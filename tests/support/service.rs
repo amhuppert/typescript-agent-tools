@@ -24,6 +24,11 @@ impl Service {
         Self::of(super::project(files))
     }
 
+    /// The same, with `files` made modules (`super::modules`).
+    pub fn modules(files: &[(&str, &str)]) -> Self {
+        Self::of(super::module_project(files))
+    }
+
     /// A service for `fixture`, not yet started.
     pub fn of(fixture: Fixture) -> Self {
         // Unix socket paths are short, so not under the temporary directory.

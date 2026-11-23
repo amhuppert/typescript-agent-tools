@@ -1,0 +1,106 @@
+{
+  "basis": "Independently authored inclusion solution. Prototype replacement retains the automatic data branch, so pair includes the assigned second as well as the getter result. Construction keeps its instance even when R returns an object; primitive 7 is excluded. Instance origins are static-only proof.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "viaField",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaMethod",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaInherited",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaGetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "assigned",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaSetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "prototypeUnchanged",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "replaced",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ],
+        [
+          "main.ts",
+          "instance",
+          "new R()"
+        ]
+      ]
+    },
+    {
+      "name": "instance",
+      "origins": [
+        [
+          "main.ts",
+          "instance",
+          "new C(first)"
+        ]
+      ]
+    }
+  ]
+}

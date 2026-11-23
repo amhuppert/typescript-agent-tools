@@ -396,12 +396,19 @@ fn deprecated_jsdoc_is_collected_where_typescript_collects_comments() {
 fn only_typescripts_module_indicators_reparse_top_level_await() {
     // In a script, `await (x)` calls a function named `await`; in a module it
     // awaits. `import x = N.y` and `export as namespace` leave a file a
-    // script, as in TypeScript's `isAnExternalModuleIndicatorNode`.
+    // script, as in TypeScript's `isAnExternalModuleIndicatorNode`, whose
+    // `export` modifier makes any statement an indicator, `export import x =
+    // N.y` too.
     for (header, module) in [
         (
             "namespace N { export const y = 1; }\nimport x = N.y;",
             false,
         ),
+        (
+            "namespace N { export const y = 1; }\nexport import x = N.y;",
+            true,
+        ),
+        ("export import x = require(\"m\");", true),
         ("export as namespace X;", false),
         ("declare module \"m\" {}", false),
         ("import x = require(\"m\");", true),

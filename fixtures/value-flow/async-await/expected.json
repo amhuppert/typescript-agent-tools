@@ -1,0 +1,87 @@
+{
+  "basis": "Authored from ECMA-262 PromiseResolve and thenable resolution before any product run on this fixture: await p of a standard-constructor promise is its resolution (original); async return of a standard promise and await of a plain function's returned promise resolve to inner; await of an object without then is that object. No value escapes and no unknown is reached, so every answer is complete. A then getter returning undefined runs with the awaited object as this, and the object, having no callable then, resolves to itself.",
+  "assumptions": [
+    "closed_project",
+    "unmodified_builtins",
+    "source_semantics"
+  ],
+  "sources": [
+    {
+      "name": "awaited",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"original\"}"
+        ]
+      ]
+    },
+    {
+      "name": "fromAwait",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"original\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaAsync",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"inner\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaPlain",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"inner\"}"
+        ]
+      ]
+    },
+    {
+      "name": "gotPlain",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"plain\"}"
+        ]
+      ]
+    },
+    {
+      "name": "gotGetter",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"gt\"}"
+        ]
+      ]
+    },
+    {
+      "name": "observedGetter",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"gt\"}"
+        ]
+      ]
+    }
+  ]
+}

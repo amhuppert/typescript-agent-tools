@@ -18,8 +18,9 @@ mod optional;
 mod reference_search;
 mod returns;
 pub(crate) use assignment::{
-    AccessKind, access_kind, assignment_target, is_assignment_expression, is_assignment_operator,
-    is_destructuring_assignment, is_literal_destructuring_pattern,
+    AccessKind, access_kind, assignment_reference, assignment_target, delete_reference,
+    is_assignment_expression, is_assignment_operator, is_destructuring_assignment,
+    is_literal_destructuring_pattern,
 };
 pub(crate) use declarations::{
     can_have_symbol, class_of_heritage_element, has_inferred_type, is_declaration,
@@ -47,7 +48,7 @@ pub(crate) use expression::{
 };
 pub(crate) use optional::{
     is_expression_of_optional_chain_root, is_optional_chain, is_optional_chain_root,
-    is_outermost_optional_chain,
+    is_outermost_optional_chain, is_tagged_template_chain, optional_chain_guards,
 };
 pub(crate) use reference_search::{
     is_string_or_numeric_literal_like, is_valid_reference_position,
@@ -249,6 +250,19 @@ pub(crate) fn is_this_parameter(ast: &Ast<'_>, id: NodeId) -> bool {
         && self::id(node, "name").is_some_and(|name| is_this_identifier(ast, name))
 }
 
+/// TypeScript `NodeList.HasTrailingComma` of the list whose final element is
+/// `last`. The parser does not publish NodeList metadata, so the element's
+/// boundary and the shared scanner's next token recover only this
+/// punctuation observation.
+pub(crate) fn has_trailing_comma(
+    ast: &Ast<'_>,
+    last: NodeId,
+    control: Option<&crate::resources::Control>,
+) -> Result<bool, crate::resources::Stop> {
+    let mut scanner = crate::lexer::Lexer::new(ast.source(), ast.node(last).span.end);
+    Ok(scanner.next_controlled(control)?.raw == ",")
+}
+
 /// TypeScript checker `GetSetAccessorValueParameter`: only an exactly two-
 /// parameter setter treats a leading this parameter as a separate receiver.
 /// Other arities select their first actual parameter, including a first this.
@@ -281,6 +295,13 @@ pub(crate) fn is_require_call(ast: &Ast<'_>, node: NodeId, string_argument: bool
                 ast.node(arguments[0]).syntax_kind,
                 SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
             ))
+}
+
+/// TypeScript `isEmptyArrayLiteral` (checker `utilities.go`): an array
+/// literal with no elements.
+pub(crate) fn is_empty_array_literal(ast: &Ast<'_>, id: NodeId) -> bool {
+    ast.node(id).syntax_kind == SyntaxKind::ArrayLiteralExpression
+        && ids(ast.node(id), "elements").is_empty()
 }
 
 /// TypeScript `IsPushOrUnshiftIdentifier`: the syntax role and exact decoded
@@ -727,22 +748,25 @@ pub(crate) fn is_dynamic_name(ast: &Ast<'_>, name: NodeId) -> bool {
     let Some(expression) = expression else {
         return false;
     };
-    let expression = ast.node(expression);
-    let signed_numeric = || {
-        expression.syntax_kind == SyntaxKind::PrefixUnaryExpression
-            && number(expression, "operator").is_some_and(|operator| {
-                operator == SyntaxKind::PlusToken.number()
-                    || operator == SyntaxKind::MinusToken.number()
-            })
-            && id(expression, "operand")
-                .is_some_and(|operand| ast.node(operand).syntax_kind == SyntaxKind::NumericLiteral)
-    };
     !(matches!(
-        expression.syntax_kind,
+        ast.node(expression).syntax_kind,
         SyntaxKind::StringLiteral
             | SyntaxKind::NoSubstitutionTemplateLiteral
             | SyntaxKind::NumericLiteral
-    ) || signed_numeric())
+    ) || is_signed_numeric_literal(ast, expression))
+}
+
+/// TypeScript `IsSignedNumericLiteral`: a prefix `+` or `-` applied directly
+/// to a numeric literal.
+pub(crate) fn is_signed_numeric_literal(ast: &Ast<'_>, node: NodeId) -> bool {
+    let expression = ast.node(node);
+    expression.syntax_kind == SyntaxKind::PrefixUnaryExpression
+        && number(expression, "operator").is_some_and(|operator| {
+            operator == SyntaxKind::PlusToken.number()
+                || operator == SyntaxKind::MinusToken.number()
+        })
+        && id(expression, "operand")
+            .is_some_and(|operand| ast.node(operand).syntax_kind == SyntaxKind::NumericLiteral)
 }
 
 /// TypeScript `IsParameterPropertyDeclaration`: the actual declaration is
@@ -857,6 +881,91 @@ pub(crate) fn skip_parentheses(ast: &Ast<'_>, mut id: NodeId) -> NodeId {
     id
 }
 
+/// Where a private identifier stands, as TypeScript's checks of its
+/// placement classify it:
+/// - `checkGrammarPrivateIdentifierExpression`: as an expression it is valid
+///   only as the left operand of `in` inside a class; the name of a property
+///   access has its own check (`checkPropertyAccessExpression`), which the
+///   private-name resolution rows port;
+/// - `checkGrammarObjectLiteralExpression` and `checkSignatureDeclaration`:
+///   the name of an object-literal member (property, method or accessor) is
+///   rejected, and only a class member's name is valid;
+/// - `checkEnumMember`: an enum member's name is rejected.
+///
+/// A binding element's property name, and a property name of an object
+/// literal that is an assignment target, belong to their pattern. Every
+/// other placement is an expression TypeScript rejects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrivatePlacement {
+    /// The name of a member of a class.
+    ClassMember,
+    /// The name of a property access, `o.#x`.
+    Access,
+    /// The left operand of `in`, `#x in o`.
+    InLeft,
+    /// The name of this object-literal member, which TypeScript rejects.
+    ObjectLiteralMember(NodeId),
+    /// A property name in a binding or assignment pattern.
+    Pattern,
+    /// The name of an enum member, which TypeScript rejects.
+    EnumMember,
+    /// Any other placement: an expression TypeScript rejects.
+    Expression,
+}
+
+/// The placement of the private identifier `id` (`PrivatePlacement`). It
+/// reads only `id`'s parents: the caller has checked that `id` is a
+/// `PrivateIdentifier`.
+pub(crate) fn private_placement(
+    ast: &Ast<'_>,
+    parents: &[Option<NodeId>],
+    id: NodeId,
+) -> PrivatePlacement {
+    use SyntaxKind as K;
+    let Some(parent) = parents[id.index()] else {
+        return PrivatePlacement::Expression;
+    };
+    let node = ast.node(parent);
+    let named = self::id(node, "name") == Some(id);
+    match node.syntax_kind {
+        K::PropertyAccessExpression if named => PrivatePlacement::Access,
+        K::BinaryExpression
+            if self::id(node, "left") == Some(id)
+                && self::id(node, "operatorToken")
+                    .is_some_and(|op| ast.node(op).syntax_kind == K::InKeyword) =>
+        {
+            PrivatePlacement::InLeft
+        }
+        K::PropertyDeclaration
+        | K::MethodDeclaration
+        | K::GetAccessor
+        | K::SetAccessor
+        | K::PropertyAssignment
+        | K::ShorthandPropertyAssignment
+            if named =>
+        {
+            let owner = parents[parent.index()].map(|owner| ast.node(owner).syntax_kind);
+            match owner {
+                Some(K::ClassDeclaration | K::ClassExpression) => PrivatePlacement::ClassMember,
+                Some(K::ObjectLiteralExpression) => {
+                    let literal = parents[parent.index()].expect("member literal");
+                    if assignment_target(ast, |n| parents[n.index()], literal).is_some() {
+                        PrivatePlacement::Pattern
+                    } else {
+                        PrivatePlacement::ObjectLiteralMember(parent)
+                    }
+                }
+                _ => PrivatePlacement::Expression,
+            }
+        }
+        K::BindingElement if self::id(node, "propertyName") == Some(id) => {
+            PrivatePlacement::Pattern
+        }
+        K::EnumMember if named => PrivatePlacement::EnumMember,
+        _ => PrivatePlacement::Expression,
+    }
+}
+
 /// TypeScript `IsStatement`, including the parent-sensitive Block exclusion.
 pub(crate) fn is_statement(ast: &Ast<'_>, parents: &[Option<NodeId>], node: NodeId) -> bool {
     use SyntaxKind as K;
@@ -935,6 +1044,25 @@ pub(crate) fn node_is_present(ast: &Ast<'_>, node: Option<NodeId>) -> bool {
     })
 }
 
+/// TypeScript `getFirstToken` after a constructor's modifiers: the reserved
+/// constructor keyword (or quoted name) has no name node. Navigation and
+/// semantic selection share this exact token span, including trivia handling.
+pub(crate) fn constructor_name_span(
+    ast: &Ast<'_>,
+    constructor: NodeId,
+    control: Option<&crate::resources::Control>,
+) -> Result<crate::Span, crate::resources::Stop> {
+    let node = ast.node(constructor);
+    let after = ids(node, "modifiers")
+        .last()
+        .map_or(node.span.start, |&modifier| ast.node(modifier).span.end);
+    let token = crate::lexer::Lexer::new(ast.source(), after).next_controlled(control)?;
+    Ok(crate::Span {
+        start: token.start,
+        end: token.end,
+    })
+}
+
 /// TypeScript `FindConstructorDeclaration` / `GetFirstConstructorWithBody`:
 /// select the first implementation, skipping every bodyless signature.
 pub(crate) fn find_constructor_declaration(ast: &Ast<'_>, class: NodeId) -> Option<NodeId> {
@@ -952,6 +1080,34 @@ pub(crate) fn find_constructor_declaration(ast: &Ast<'_>, class: NodeId) -> Opti
 /// `SkipParentheses` remains narrower for its existing callers.
 pub(crate) fn skip_outer_expressions(ast: &Ast<'_>, node: NodeId) -> NodeId {
     skip_outer_expressions_ex(ast, node, true)
+}
+
+/// TypeScript `getThisArgumentOfCall`: an ordinary call or tag retains a
+/// property reference through parentheses and erased wrappers, but not through
+/// value-producing expressions. Returns the access and its base so callers
+/// can ask their separate optional-chain question. `new` supplies no receiver
+/// this way; a checker's implicit `instanceof` invocation is also separate.
+pub(crate) fn call_receiver(
+    ast: &Ast<'_>,
+    call: NodeId,
+) -> Result<Option<(NodeId, NodeId)>, &'static str> {
+    let node = ast.node(call);
+    let field = match node.syntax_kind {
+        SyntaxKind::CallExpression => "expression",
+        SyntaxKind::TaggedTemplateExpression => "tag",
+        _ => return Ok(None),
+    };
+    let callee = id(node, field).ok_or("native call has no callee")?;
+    let access = skip_outer_expressions(ast, callee);
+    if !matches!(
+        ast.node(access).syntax_kind,
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+    ) {
+        return Ok(None);
+    }
+    let receiver =
+        id(ast.node(access), "expression").ok_or("native this access has no receiver")?;
+    Ok(Some((access, receiver)))
 }
 
 /// `skipOuterExpressions` with Assertions|Parentheses for reference checking,
@@ -983,6 +1139,37 @@ pub(crate) fn is_outer_expression(ast: &Ast<'_>, node: NodeId, instantiations: b
     ) || instantiations && ast.node(node).syntax_kind == SyntaxKind::ExpressionWithTypeArguments
 }
 
+/// ECMA-262 IsProtoSetter: only a noncomputed PropertyAssignment named
+/// __proto__ changes an object literal's prototype. Methods and shorthand do not.
+pub(crate) fn is_proto_setter(ast: &Ast<'_>, node: &crate::Node<'_>) -> bool {
+    node.syntax_kind == SyntaxKind::PropertyAssignment
+        && id(node, "name").is_some_and(|name| match ast.node(name).syntax_kind {
+            SyntaxKind::Identifier => ast.identifier_name(name).is_some_and(is_proto_setter_name),
+            SyntaxKind::StringLiteral => ast
+                .cooked_literal(ast.node(name))
+                .is_some_and(|cooked| cooked == is_proto_setter_name_bytes()),
+            _ => false,
+        })
+}
+
+/// ECMA-262 EvaluateCall's direct-eval test, by the callee's spelling: a
+/// call whose callee is the identifier `eval`. Value flow decides by
+/// spelling, whatever the name resolves to, for a source call and for a JSX
+/// factory the emit writes as `eval(…)` (`program::jsx`).
+pub(crate) fn spells_direct_eval(callee: &str) -> bool {
+    callee == "eval"
+}
+
+/// `IsProtoSetter`'s name: a noncomputed identifier or string-literal
+/// property name whose value is `__proto__`. The JSX transform's emitted
+/// attribute properties (`program::jsx`) ask it of their key text.
+pub(crate) fn is_proto_setter_name(name: &str) -> bool {
+    name.as_bytes() == is_proto_setter_name_bytes()
+}
+fn is_proto_setter_name_bytes() -> &'static [u8] {
+    b"__proto__"
+}
+
 /// `IsNamedEvaluationSource`, including the narrow noncomputed `IsProtoSetter` gate.
 pub(crate) fn is_named_evaluation_source(ast: &Ast<'_>, node: NodeId) -> bool {
     use SyntaxKind as K;
@@ -990,15 +1177,7 @@ pub(crate) fn is_named_evaluation_source(ast: &Ast<'_>, node: NodeId) -> bool {
     let identifier_name =
         || id(node, "name").is_some_and(|name| ast.node(name).syntax_kind == K::Identifier);
     match node.syntax_kind {
-        K::PropertyAssignment => {
-            !id(node, "name").is_some_and(|name| match ast.node(name).syntax_kind {
-                K::Identifier => ast.identifier_name(name) == Some("__proto__"),
-                K::StringLiteral => {
-                    ast.cooked_literal(ast.node(name)) == Some(b"__proto__".as_slice())
-                }
-                _ => false,
-            })
-        }
+        K::PropertyAssignment => !is_proto_setter(ast, node),
         K::ShorthandPropertyAssignment => id(node, "objectAssignmentInitializer").is_some(),
         K::VariableDeclaration => identifier_name() && id(node, "initializer").is_some(),
         K::Parameter | K::BindingElement => {
@@ -1069,6 +1248,54 @@ pub(crate) fn invoked_expression(ast: &Ast<'_>, call: NodeId) -> Option<NodeId> 
     }
 }
 
+/// A template literal's literal pieces and substitutions, each in source
+/// order: ECMA-262 TemplateStrings and SubstitutionEvaluation, which
+/// TypeScript `getEffectiveCallArguments` and `checkTemplateExpression` read
+/// as the head and each span's literal and expression. A no-substitution
+/// template is its own one piece.
+pub(crate) struct TemplateParts {
+    pub(crate) pieces: Vec<NodeId>,
+    pub(crate) substitutions: Vec<NodeId>,
+}
+pub(crate) fn template_parts(
+    ast: &Ast<'_>,
+    template: NodeId,
+) -> Result<TemplateParts, &'static str> {
+    let node = ast.node(template);
+    match node.syntax_kind {
+        SyntaxKind::NoSubstitutionTemplateLiteral => Ok(TemplateParts {
+            pieces: vec![template],
+            substitutions: Vec::new(),
+        }),
+        SyntaxKind::TemplateExpression => {
+            let mut pieces = vec![id(node, "head").ok_or("template expression has no head")?];
+            let mut substitutions = Vec::new();
+            for &span in ids(node, "templateSpans") {
+                let span = ast.node(span);
+                substitutions
+                    .push(id(span, "expression").ok_or("template span has no substitution")?);
+                pieces.push(id(span, "literal").ok_or("template span has no literal")?);
+            }
+            Ok(TemplateParts {
+                pieces,
+                substitutions,
+            })
+        }
+        _ => Err("node is not a template literal"),
+    }
+}
+
+/// Whether a template piece cooks to a string, TypeScript
+/// `createTemplateCooked` (estransforms/taggedtemplate.go): a piece the
+/// scanner flagged invalid, only possible in a tagged template, cooks to
+/// `undefined`. A template's `templateFlags` hold only template-literal
+/// flags, so of `TokenFlagsIsInvalid` only `ContainsInvalidEscape` can be
+/// set. `None` for a node that is not a template piece.
+pub(crate) fn template_cooked(ast: &Ast<'_>, piece: NodeId) -> Option<bool> {
+    number(ast.node(piece), "templateFlags")
+        .map(|flags| flags & crate::compiler::token::CONTAINS_INVALID_ESCAPE == 0)
+}
+
 /// Whether a node of `kind` collects as JSDoc the comments trailing on the
 /// line before it, as well as those leading it: the first half of
 /// TypeScript's `GetJSDocCommentRanges` (internal/parser/utilities.go), whose
@@ -1119,12 +1346,25 @@ pub(crate) fn is_block_scope(ast: &Ast<'_>, node: NodeId, parent: Option<NodeId>
 /// Native JSTypeAliasDeclaration has no producer in the admitted TS/TSX tree.
 pub(crate) fn is_in_ambient_or_type_node(
     ast: &Ast<'_>,
+    parent: impl FnMut(NodeId) -> Option<NodeId>,
+    node: NodeId,
+) -> bool {
+    is_ambient(ast, node) || is_in_type_declaration(ast, parent, node)
+}
+
+/// The `NodeFlags.Ambient` half of `isInAmbientOrTypeNode`: the parser marks
+/// every node of a declaration file and of a `declare` declaration.
+pub(crate) fn is_ambient(ast: &Ast<'_>, node: NodeId) -> bool {
+    ast.node(node).flags & crate::compiler::node::AMBIENT != 0
+}
+
+/// The type-declaration half of `isInAmbientOrTypeNode`: `node` or an
+/// ancestor `parent` yields is an interface, type alias or type literal.
+pub(crate) fn is_in_type_declaration(
+    ast: &Ast<'_>,
     mut parent: impl FnMut(NodeId) -> Option<NodeId>,
     node: NodeId,
 ) -> bool {
-    if ast.node(node).flags & crate::compiler::node::AMBIENT != 0 {
-        return true;
-    }
     let mut current = Some(node);
     while let Some(id) = current {
         if matches!(

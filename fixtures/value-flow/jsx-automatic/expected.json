@@ -1,0 +1,140 @@
+{
+ "basis": "Row 1: the automatic runtime's jsx, jsxs and Fragment are imports of projrt/jsx-runtime, read at the element; children are the props object's children property (several in one array), the key the third argument; a key after a spread calls the base's createElement with classic placement, the child third. A @jsxRuntime classic file calls its @jsx factory. Hand authored from the emit.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "runtimeData",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"rows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "runtimeChild",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"only\"}"
+    ]
+   ]
+  },
+  {
+   "name": "runtimeType",
+   "origins": [
+    [
+     "app.tsx",
+     "function",
+     "function Panel(props: unknown) { return null; }"
+    ],
+    [
+     "rt-jsx-runtime.ts",
+     "computed",
+     "void 0"
+    ],
+    [
+     "rt-jsx-runtime.ts",
+     "object_literal",
+     "{tag: \"runtimeFragment\"}"
+    ]
+   ]
+  },
+  {
+   "name": "staticFirst",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"a\"}"
+    ],
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"b\"}"
+    ]
+   ]
+  },
+  {
+   "name": "staticKey",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"keyValue\"}"
+    ]
+   ]
+  },
+  {
+   "name": "third",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"payload\"}"
+    ]
+   ]
+  },
+  {
+   "name": "hData",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"classicRows\"}"
+    ],
+    [
+     "h.ts",
+     "computed",
+     "void 0"
+    ]
+   ]
+  },
+  {
+   "name": "element",
+   "origins": [
+    [
+     "rt-jsx-runtime.ts",
+     "object_literal",
+     "{tag: \"fromJsx\"}"
+    ]
+   ]
+  },
+  {
+   "name": "keyed",
+   "origins": [
+    [
+     "rt-jsx-runtime.ts",
+     "object_literal",
+     "{tag: \"fromJsxs\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fallback",
+   "origins": [
+    [
+     "rt-index.ts",
+     "object_literal",
+     "{tag: \"fromCreate\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromClassic",
+   "origins": [
+    [
+     "h.ts",
+     "object_literal",
+     "{tag: \"fromH\"}"
+    ]
+   ]
+  }
+ ]
+}

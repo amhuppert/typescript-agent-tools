@@ -1,8 +1,8 @@
-//! Completed read admission permits exact intermediate facts to rejoin.
+//! Optional-chain and truthiness facts narrow their arms, and the exact intermediate facts
+//! rejoin to the declared read type afterwards.
 mod support;
 
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
 use typescript_parser::types::{TypeAnswer, TypeOutcome, TypeQuery, TypeRequest};
 
 const SOURCE: &str = include_str!("../fixtures/types/optional-joins/cases.ts");
@@ -26,7 +26,7 @@ fn fixture() -> Fixture {
 }
 
 #[test]
-fn optionality_and_truthiness_join_types_are_admitted_only_after_final_identity() {
+fn optionality_and_truthiness_narrow_their_arms_and_rejoin_the_declared_type() {
     let fixture = fixture();
     for config in ["tsconfig.json", "loose.json"] {
         let project = fixture.load_config(config);
@@ -58,23 +58,16 @@ fn optionality_and_truthiness_join_types_are_admitted_only_after_final_identity(
                 });
                 request.expand = expand;
                 let answer = project.type_of(request);
-                if narrowed && config == "tsconfig.json" {
-                    assert!(
-                        matches!(&answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::UnsupportedSemantic
-                        && error.reason == SemanticFailureReason::FlowRequired.into()),
-                        "{config}/{name}: {answer:?}"
-                    );
+                let Ok(TypeAnswer::Selected(result)) = answer else {
+                    panic!("{config}/{name}: {answer:?}");
+                };
+                assert_eq!(result.outcome, TypeOutcome::Found, "{config}/{name}");
+                let summary = if narrowed {
+                    base.to_owned()
                 } else {
-                    let Ok(TypeAnswer::Selected(result)) = answer else {
-                        panic!("{config}/{name}: {answer:?}");
-                    };
-                    assert_eq!(result.outcome, TypeOutcome::Found, "{config}/{name}");
-                    assert_eq!(
-                        result.description.summary,
-                        format!("{base}{optional}"),
-                        "{config}/{name}"
-                    );
-                }
+                    format!("{base}{optional}")
+                };
+                assert_eq!(result.description.summary, summary, "{config}/{name}");
             }
         }
     }

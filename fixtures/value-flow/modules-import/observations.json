@@ -1,0 +1,80 @@
+{
+  "basis": "ECMA-262 module namespaces and import() (V4d, row 11): a namespace import, a re-exported export * as and a literal import() held as a promise and awaited later all reach f's parameter through the namespace; import() of a module exporting then resolves the namespace by calling that then (P20), so fromThenable is what it passes to resolve, credited to the deferral at the import.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "got",
+      "file": "a.ts",
+      "line": "  const got = x;",
+      "binding": "got",
+      "observe": [
+        {
+          "after": "  const got = x;",
+          "value": "got"
+        }
+      ],
+      "tags": [
+        "through",
+        "again",
+        "dynamic"
+      ]
+    },
+    {
+      "name": "kk",
+      "file": "main.ts",
+      "line": "  const kk = loaded.k;",
+      "binding": "kk",
+      "observe": [
+        {
+          "after": "  const kk = loaded.k;",
+          "value": "kk"
+        }
+      ],
+      "tags": [
+        "kay"
+      ]
+    },
+    {
+      "name": "fromThenable",
+      "file": "main.ts",
+      "line": "  const fromThenable = t;",
+      "binding": "fromThenable",
+      "observe": [
+        {
+          "after": "  const fromThenable = t;",
+          "value": "fromThenable"
+        }
+      ],
+      "tags": [
+        "thenValue"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "import(\"./thenable\")"
+        ],
+        "path": [
+          [
+            "await",
+            "main.ts",
+            "await import(\"./thenable\")"
+          ],
+          [
+            "initialize",
+            "main.ts",
+            "t = await import(\"./thenable\")"
+          ],
+          [
+            "initialize",
+            "main.ts",
+            "fromThenable = t"
+          ]
+        ]
+      }
+    }
+  ]
+}

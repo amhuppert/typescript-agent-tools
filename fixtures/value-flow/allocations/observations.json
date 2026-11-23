@@ -1,0 +1,17 @@
+{
+  "basis": "ECMA-262: each call of make evaluates the one {tag: \"made\"} literal and so returns a new object; first and second hold the first and second of them, alias holds first's object, and latest holds first's object and then second's. The oracle registers both objects at the made site; each slot's requirement is that site's tag.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "first", "file": "main.ts", "line": "const first = make();", "binding": "first",
+     "observe": [{"after": "const first = make();", "value": "first"}], "tags": ["made"]},
+    {"name": "second", "file": "main.ts", "line": "const second = make();", "binding": "second",
+     "observe": [{"after": "const second = make();", "value": "second"}], "tags": ["made"]},
+    {"name": "alias", "file": "main.ts", "line": "const alias = first;", "binding": "alias",
+     "observe": [{"after": "const alias = first;", "value": "alias"}], "tags": ["made"]},
+    {"name": "latest", "file": "main.ts", "line": "let latest = first;", "binding": "latest",
+     "observe": [{"after": "let latest = first;", "value": "latest"}, {"after": "latest = second;", "value": "latest"}], "tags": ["made"]}
+  ]
+}

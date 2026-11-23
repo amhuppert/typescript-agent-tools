@@ -67,6 +67,26 @@ pub(super) fn selection(
     })
 }
 
+/// `selection` for the semantic queries' `TypeQuery`, which their results
+/// (`--constructs`, `--value-flow`) echo in the same form.
+pub(super) fn type_selection(
+    project: &Project,
+    query: &crate::types::TypeQuery,
+) -> Result<crate::types::TypeQuery, AnalysisError> {
+    use crate::types::TypeQuery;
+    let echo = |file: &std::path::Path| echoed_file(project, file);
+    Ok(match query {
+        TypeQuery::At { file, position } => TypeQuery::At {
+            file: echo(file)?,
+            position: *position,
+        },
+        TypeQuery::Name { name, file } => TypeQuery::Name {
+            name: name.clone(),
+            file: file.as_deref().map(echo).transpose()?,
+        },
+    })
+}
+
 /// A request's file as its result echoes it: the searched file it names,
 /// relative to the configuration's directory with `/` separators.
 pub(super) fn echoed_file(

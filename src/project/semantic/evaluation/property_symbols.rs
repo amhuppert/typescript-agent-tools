@@ -2073,11 +2073,7 @@ impl Evaluator<'_, '_> {
         let id = self.register_demand(TypeDemandState {
             location: Some(consumer.clone()),
             state: None,
-            recipe: DemandRecipe::PropertySymbolValue {
-                symbol,
-                writing,
-                consumer: consumer.clone(),
-            },
+            recipe: DemandRecipe::PropertySymbolValue { symbol, writing },
         });
         self.native_members
             .symbols

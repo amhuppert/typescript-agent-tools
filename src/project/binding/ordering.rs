@@ -145,6 +145,40 @@ impl NativePropertyKey {
     pub(in crate::project) fn is_known_symbol(&self) -> bool {
         self.0.byte_prefix(b"\xfe@")
     }
+
+    /// The text of the name node `getFlowTypeInConstructor` and
+    /// `getFlowTypeInStaticBlocks` create from `Symbol.Name`: after the
+    /// internal private prefix, a PrivateIdentifier of what follows the first
+    /// `@` (`strings.Index`; a class identity holds no `@`), which is the
+    /// `#name` the class wrote; otherwise an Identifier of the whole name,
+    /// computed and internal names included. An access matches that node by
+    /// this text alone (`getAccessedPropertyName`), not by private identity.
+    pub(in crate::project) fn created_access_name(&self) -> Self {
+        if !self.0.byte_prefix(b"\xfe#") {
+            return self.clone();
+        }
+        let mut name = NativeStringBuilder::new();
+        let mut found = false;
+        for part in self.0.parts() {
+            match part {
+                NativeStringPart::Bytes(bytes) if found => name.bytes(&bytes),
+                NativeStringPart::Bytes(bytes) => {
+                    if let Some(at) = bytes.iter().position(|&byte| byte == b'@') {
+                        found = true;
+                        name.bytes(&bytes[at + 1..]);
+                    }
+                }
+                NativeStringPart::Identity(identity) if found => name.identity(identity),
+                NativeStringPart::Identity(_) => {}
+            }
+        }
+        // Without an `@`, Index's -1 keeps the whole name.
+        if found {
+            Self(name.finish())
+        } else {
+            self.clone()
+        }
+    }
 }
 
 impl NativeNodeIdentity {

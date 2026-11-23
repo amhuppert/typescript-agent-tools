@@ -1,0 +1,77 @@
+{
+  "profile": "unchecked",
+  "compiler": "7.0.2",
+  "sourceCommit": "2bd066d87f5bafd315be9f40889d0a60b9e58e0b",
+  "compilerOptions": {
+    "module": 99,
+    "noLib": true,
+    "noUncheckedIndexedAccess": true,
+    "strict": true,
+    "target": 99,
+    "types": []
+  },
+  "inputs": [
+    {
+      "file": "cases.ts",
+      "sha256": "bcbfaa77c60c68664a43f0b1f3fe308e259c5f51796be728df12d005f3c4cb42"
+    },
+    {
+      "file": "globals.d.ts",
+      "sha256": "d9f0f46b1159a4baa4a095b3ee47cbc68761aba3b2da2cdab7284c1ca03729e0"
+    },
+    {
+      "file": "tsconfig.json",
+      "sha256": "f7e95ec13073ee08f740d2ea087232cb0b196c1617410e186a0fa16e07a3a090"
+    },
+    {
+      "file": "unchecked.json",
+      "sha256": "dbf6bdd32c0048101db57b3dd60dc0c4579a9f80fee8c984436aa89b7701353c"
+    }
+  ],
+  "reads": [
+    {
+      "name": "inNoRecord",
+      "file": "cases.ts",
+      "at": {
+        "line": 6,
+        "column": 45
+      },
+      "kind": "expression",
+      "summary": "object",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2318
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "inNoRecordKnown",
+      "file": "cases.ts",
+      "at": {
+        "line": 10,
+        "column": 50
+      },
+      "kind": "expression",
+      "summary": "{ q: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    }
+  ]
+}

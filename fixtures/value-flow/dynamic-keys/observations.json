@@ -1,0 +1,131 @@
+{
+  "basis": "Authored ECMA-262 Get/Set payload expectations, emitted by TypeScript 7.0.2. A singleton alias reads item; the reassigned key stores and reads other; numeric array access replaces its indexed payload. Static dynamic stores conservatively join every exact read. Derived field initialization defines name on the returned constructor object; the later read observes first. Parenthesized prototype stores are statically dynamic; construction, heritage and super still observe the replacement payload.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "singleton",
+      "file": "main.ts",
+      "line": "const singleton = box[key];",
+      "binding": "singleton",
+      "observe": [
+        {
+          "after": "const singleton = box[key];",
+          "value": "singleton"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "dynamic",
+      "file": "main.ts",
+      "line": "const dynamic = box[changing];",
+      "binding": "dynamic",
+      "observe": [
+        {
+          "after": "const dynamic = box[changing];",
+          "value": "dynamic"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "exact",
+      "file": "main.ts",
+      "line": "const exact = box.other;",
+      "binding": "exact",
+      "observe": [
+        {
+          "after": "const exact = box.other;",
+          "value": "exact"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "element",
+      "file": "main.ts",
+      "line": "const element = array[numeric];",
+      "binding": "element",
+      "observe": [
+        {
+          "after": "const element = array[numeric];",
+          "value": "element"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "lateName",
+      "file": "main.ts",
+      "line": "const lateName = (Replacement as any)[nameKey];",
+      "binding": "lateName",
+      "observe": [
+        {
+          "after": "const lateName = (Replacement as any)[nameKey];",
+          "value": "lateName"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "constructedPrototype",
+      "file": "main.ts",
+      "line": "const constructedPrototype = new ctor().item;",
+      "binding": "constructedPrototype",
+      "observe": [
+        {
+          "after": "const constructedPrototype = new ctor().item;",
+          "value": "constructedPrototype"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "inheritedPrototype",
+      "file": "main.ts",
+      "line": "const inheritedPrototype = new Child().item;",
+      "binding": "inheritedPrototype",
+      "observe": [
+        {
+          "after": "const inheritedPrototype = new Child().item;",
+          "value": "inheritedPrototype"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "superPrototype",
+      "file": "main.ts",
+      "line": "const superPrototype = new Child().read();",
+      "binding": "superPrototype",
+      "observe": [
+        {
+          "after": "const superPrototype = new Child().read();",
+          "value": "superPrototype"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    }
+  ]
+}

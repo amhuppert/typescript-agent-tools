@@ -216,3 +216,35 @@ pub(crate) fn access_kind(
         result
     }
 }
+
+/// TypeScript `checkReferenceExpression`: assertions and parentheses preserve
+/// references; optional-chain flags reject the resulting assignment target.
+/// This syntax decision does not perform diagnostics or private-brand checks.
+pub(crate) fn assignment_reference(ast: &Ast<'_>, node: NodeId) -> Option<NodeId> {
+    let target = super::skip_outer_expressions_ex(ast, node, false);
+    let node = ast.node(target);
+    (matches!(
+        node.syntax_kind,
+        SyntaxKind::Identifier
+            | SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+    ) && node.flags & crate::compiler::node::OPTIONAL_CHAIN == 0)
+        .then_some(target)
+}
+
+/// ECMA-262 DeleteExpression Evaluation after TypeScript type erasure:
+/// unlike checkReferenceExpression for writes, optional references are valid.
+/// checkDeleteExpression/isDeleteTarget ask narrower source-diagnostic
+/// questions and deliberately retain their parenthesis-only traversal.
+pub(crate) fn delete_reference(ast: &Ast<'_>, operand: NodeId) -> Option<NodeId> {
+    // tstransforms/typeeraser also erases instantiation expressions; use
+    // skipOuterExpressions(All), not the checker's narrower reference mode.
+    let target = super::skip_outer_expressions_ex(ast, operand, true);
+    matches!(
+        ast.node(target).syntax_kind,
+        SyntaxKind::Identifier
+            | SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+    )
+    .then_some(target)
+}

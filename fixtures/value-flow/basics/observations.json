@@ -1,0 +1,25 @@
+{
+  "basis": "ECMA-262 lexical environments, assignment, EvaluateCall and return, and ES module evaluation order (live.ts finishes before main.ts reads the live binding); TypeScript 7.0.2 erases the wrapper. Each slot's tags are what the program must hold there at runtime, authored from those rules.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "constant", "file": "main.ts", "line": "const constant = first;", "binding": "constant",
+     "observe": [{"after": "const constant = first;", "value": "constant"}], "tags": ["A"]},
+    {"name": "changing", "file": "main.ts", "line": "let changing = first;", "binding": "changing",
+     "observe": [{"after": "let changing = first;", "value": "changing"}, {"after": "changing = second;", "value": "changing"}], "tags": ["A", "B"]},
+    {"name": "fromImport", "file": "main.ts", "line": "const fromImport = imported;", "binding": "fromImport",
+     "observe": [{"after": "const fromImport = imported;", "value": "fromImport"}], "tags": ["live-second"]},
+    {"name": "resultA", "file": "main.ts", "line": "const resultA = identity(first);", "binding": "resultA",
+     "observe": [{"after": "const resultA = identity(first);", "value": "resultA"}], "tags": ["A"]},
+    {"name": "resultB", "file": "main.ts", "line": "const resultB = identity(second);", "binding": "resultB",
+     "observe": [{"after": "const resultB = identity(second);", "value": "resultB"}], "tags": ["B"]},
+    {"name": "wrapped", "file": "main.ts", "line": "const wrapped = (first as unknown)! satisfies unknown;", "binding": "wrapped",
+     "observe": [{"after": "const wrapped = (first as unknown)! satisfies unknown;", "value": "wrapped"}], "tags": ["A"]},
+    {"name": "chosen", "file": "main.ts", "line": "const chosen = true ? first : second;", "binding": "chosen",
+     "observe": [{"after": "const chosen = true ? first : second;", "value": "chosen"}], "tags": ["A"]},
+    {"name": "exportedResult", "file": "main.ts", "line": "const exportedResult = usedExport(first);", "binding": "exportedResult",
+     "observe": [{"after": "const exportedResult = usedExport(first);", "value": "exportedResult"}], "tags": ["A"]}
+  ]
+}

@@ -1555,6 +1555,14 @@ enum Type {
         constituents: Arc<[TypeId]>,
         alias: Option<Arc<Alias>>,
     },
+    /// `getEvolvingArrayType`'s object (`ObjectFlags::EVOLVING_ARRAY`): the
+    /// element type seen so far and the final array `getFinalArrayType`
+    /// publishes once its calculation completes. It never escapes
+    /// `getFlowTypeOfReference`, so it has no view.
+    EvolvingArray {
+        element: TypeId,
+        final_array: Option<NativeCompletion<TypeId>>,
+    },
 }
 
 /// The two predicate passes of native `filterType`. Both pure model filters
@@ -1640,6 +1648,7 @@ pub(super) struct Model {
     error_alias_types: crate::resources::CheckedMap<keys::ErrorAliasKey, TypeId>,
     intrinsic_aliases: HashMap<TypeId, Arc<Alias>>,
     automatic_array: Option<TypeId>,
+    evolving_arrays: HashMap<TypeId, TypeId>,
     fresh_literals: HashMap<TypeId, TypeId>,
     enum_literals: crate::resources::CheckedMap<LiteralKey, TypeId>,
     regular_literals: crate::resources::CheckedMap<LiteralKey, TypeId>,
@@ -2142,6 +2151,14 @@ impl Model {
             Type::Union { alternatives, .. } => TypeView::Union(Arc::clone(alternatives)),
             Type::Intersection { constituents, .. } => {
                 TypeView::Intersection(Arc::clone(constituents))
+            }
+            // The compiler's `resolveStructuredTypeMembers` has no case for
+            // it either: only the evolving family and identity observe it.
+            Type::EvolvingArray { .. } => {
+                return Err(super::internal(
+                    "an operation inspected an evolving array type, which has no structure",
+                )
+                .into());
             }
         })
     }
@@ -2875,6 +2892,18 @@ impl Model {
             Type::Target(_) => Some(ty),
             _ => None,
         }
+    }
+
+    /// `isReferenceToType` requires the actual Reference object flag and
+    /// target identity. A related shape or a non-reference target is not a
+    /// match; poisoned factory headers retain their original failure.
+    pub(super) fn is_reference_to_type(
+        &self,
+        ty: TypeId,
+        target: TypeId,
+    ) -> Result<bool, DemandError> {
+        Ok(self.object_flags(ty)?.contains(ObjectFlags::REFERENCE)
+            && self.reference_target(ty) == Some(target))
     }
 
     /// `containsMissingType` deliberately examines only the first ordered
@@ -4051,7 +4080,8 @@ impl Model {
             Type::Object { .. }
             | Type::LazyObject { .. }
             | Type::Target(_)
-            | Type::Reference { .. } => TypeFlags::OBJECT,
+            | Type::Reference { .. }
+            | Type::EvolvingArray { .. } => TypeFlags::OBJECT,
             Type::Intersection { .. } => TypeFlags::INTERSECTION,
             Type::IndexedAccess { .. } => TypeFlags::INDEXED_ACCESS,
             Type::Conditional { .. } => TypeFlags::CONDITIONAL,
@@ -4127,6 +4157,57 @@ impl Model {
     /// from the genuine anyArrayType reference and its canonical arguments.
     pub(super) fn set_automatic_array(&mut self, ty: TypeId) {
         self.automatic_array = Some(ty);
+    }
+
+    /// `getEvolvingArrayType`: one evolving object per element `TypeId`, the
+    /// compiler's `cachedTypes` entry, kept for this request only.
+    pub(super) fn evolving_array(&mut self, element: TypeId) -> TypeId {
+        if let Some(&id) = self.evolving_arrays.get(&element) {
+            return id;
+        }
+        let id = self.push(Type::EvolvingArray {
+            element,
+            final_array: None,
+        });
+        self.evolving_arrays.insert(element, id);
+        id
+    }
+
+    /// `ObjectFlags::EVOLVING_ARRAY`: a `getEvolvingArrayType` object.
+    pub(super) fn is_evolving_array(&self, id: TypeId) -> bool {
+        matches!(self.types[id.0], Type::EvolvingArray { .. })
+    }
+
+    /// The element type of an evolving array object; `None` for any other type.
+    pub(super) fn evolving_array_element(&self, id: TypeId) -> Option<TypeId> {
+        match &self.types[id.0] {
+            Type::EvolvingArray { element, .. } => Some(*element),
+            _ => None,
+        }
+    }
+
+    /// The final array `getFinalArrayType` published for an evolving object.
+    pub(super) fn evolving_final_array(&self, id: TypeId) -> Option<&NativeCompletion<TypeId>> {
+        match &self.types[id.0] {
+            Type::EvolvingArray { final_array, .. } => final_array.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Install a completed `createFinalArrayType` result, with the failures
+    /// it consumed, so every later finalization replays both.
+    pub(super) fn publish_evolving_final_array(
+        &mut self,
+        id: TypeId,
+        completed: NativeCompletion<TypeId>,
+    ) -> Result<(), DemandError> {
+        match &mut self.types[id.0] {
+            Type::EvolvingArray { final_array, .. } => {
+                *final_array = Some(completed);
+                Ok(())
+            }
+            _ => Err(super::internal("a final array was published for a non-evolving type").into()),
+        }
     }
 
     /// The native cached `unreachableNeverType` is distinct from ordinary and
@@ -4834,6 +4915,7 @@ impl Model {
                 ObjectFlags::CONTAINS_WIDENING_TYPE
             }
             Type::AutomaticAny | Type::SilentNever => ObjectFlags::NON_INFERRABLE_TYPE,
+            Type::EvolvingArray { .. } => ObjectFlags::EVOLVING_ARRAY,
             Type::Object { literal, kind, .. } => {
                 let kind = match kind {
                     ObjectKind::Anonymous => ObjectFlags::ANONYMOUS,

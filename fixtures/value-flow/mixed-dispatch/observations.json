@@ -1,0 +1,71 @@
+{
+  "basis": "Both flags execute interface dispatch; body stores and returns require the actual receiver. Only the original payload is tagged.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "structuralResult",
+      "file": "main.ts",
+      "line": "const structuralResult = invoke(true);",
+      "binding": "structuralResult",
+      "observe": [
+        {
+          "after": "const structuralResult = invoke(true);",
+          "value": "structuralResult"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "declaredResult",
+      "file": "main.ts",
+      "line": "const declaredResult = invoke(false);",
+      "binding": "declaredResult",
+      "observe": [
+        {
+          "after": "const declaredResult = invoke(false);",
+          "value": "declaredResult"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "structuralStored",
+      "file": "main.ts",
+      "line": "const structuralStored = structural.stored;",
+      "binding": "structuralStored",
+      "observe": [
+        {
+          "after": "const structuralStored = structural.stored;",
+          "value": "structuralStored"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "declaredStored",
+      "file": "main.ts",
+      "line": "const declaredStored = declared.stored;",
+      "binding": "declaredStored",
+      "observe": [
+        {
+          "after": "const declaredStored = declared.stored;",
+          "value": "declaredStored"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

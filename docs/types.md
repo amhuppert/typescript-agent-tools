@@ -25,6 +25,8 @@ otherwise, counts every one, and ends a cut with the command that lists the
 rest, as show does ([display limits](navigation.md#display-limits)).
 Positions inside JSON modules are not selectable.
 
+`--type --at` at a use site follows the compiler's control-flow narrowing; declaration selection (`--name` or a declaration anchor) asks the declaration's type. Member receivers and construction dependencies use the same narrowing behavior. Unsupported or invalid/recovery dependencies remain explicit; resource and internal failures remain whole-query failures. Interprocedural runtime value relationships are not implemented.
+
 For references, a bare name keeps lexical selection across matching declarations
 and aliases. Its `unsearchedMembers` suggestions identify matching catalog members
 outside that question. Use a dotted member selector or a member declaration/use

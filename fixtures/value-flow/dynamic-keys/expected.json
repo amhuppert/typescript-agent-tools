@@ -1,0 +1,62 @@
+{
+  "basis": "Authored ECMA-262 Get/Set payload expectations, emitted by TypeScript 7.0.2. A singleton alias reads item; the reassigned key stores and reads other; numeric array access replaces its indexed payload. Static dynamic stores conservatively join every exact read.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "singleton",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "dynamic",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "exact",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "element",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    }
+  ]
+}

@@ -120,37 +120,7 @@ fn check(group: u8) {
                         expand,
                         depth: 1,
                     });
-                    if name == "initializedOverride" {
-                        // Native constructor flow is an explicit profile
-                        // boundary; noCheck does not suppress this acquisition.
-                        let Err(AnalysisError::Semantic(error)) = answer else {
-                            panic!("{label}: {answer:?}");
-                        };
-                        let start = SOURCE
-                            .find("class extends PropertyBase { static value: 218")
-                            .unwrap();
-                        assert_eq!(
-                            error.kind,
-                            SemanticErrorKind::UnsupportedSemantic,
-                            "{label}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.reason,
-                            SemanticFailureReason::FlowRequired.into(),
-                            "{label}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.path.as_deref(),
-                            Some(fixture.path("cases.ts").as_path())
-                        );
-                        assert_eq!(
-                            error.position,
-                            Some(position(SOURCE, start)),
-                            "{label}: {error:?}"
-                        );
-                        assert!(error.causes.is_empty(), "{label}: {error:?}");
-                        assert!(error.omitted_causes.is_none(), "{label}: {error:?}");
-                    } else if let Some(missing) = missing {
+                    if let Some(missing) = missing {
                         let Err(AnalysisError::Semantic(error)) = answer else {
                             panic!("{label}: {answer:?}");
                         };

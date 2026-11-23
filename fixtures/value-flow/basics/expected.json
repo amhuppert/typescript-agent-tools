@@ -1,0 +1,20 @@
+{
+  "basis": "ECMA-262 lexical environments, assignment, EvaluateCall and return; TypeScript 7.0.2 type erasure and live ES module bindings. Hand authored before implementation; V2 dynamic certification pending.",
+  "sources": [
+    {"name":"constant","origins":[["main.ts","object_literal","{tag: \"A\"}"]]},
+    {"name":"changing","origins":[["main.ts","object_literal","{tag: \"A\"}"],["main.ts","object_literal","{tag: \"B\"}"]]},
+    {"name":"fromImport","origins":[["live.ts","object_literal","{tag: \"live-first\"}"],["live.ts","object_literal","{tag: \"live-second\"}"]]},
+    {"at":["main.ts",8,19],"origins":[["main.ts","object_literal","{tag: \"A\"}"],["main.ts","object_literal","{tag: \"B\"}"]]},
+    {"name":"computed","origins":[["main.ts","computed","first === second"]]},
+    {"name":"wrapped","origins":[["main.ts","object_literal","{tag: \"A\"}"]]},
+    {"name":"chosen","origins":[["main.ts","object_literal","{tag: \"A\"}"],["main.ts","object_literal","{tag: \"B\"}"]]},
+    {"name":"empty","origins":[]},
+    {"name":"absentReturn","origins":[]},
+    {"name":"exportedResult","origins":[["main.ts","object_literal","{tag: \"A\"}"]]}
+  ],
+  "wrapper_soundness": [{"name":"resultA","own_tag":"A"},{"name":"resultB","own_tag":"B"}],
+  "sinks_first_include": ["constant","changing","value","resultA","wrapped","chosen","input","exportedResult"],
+  "sinks_first_exclude": ["computed","second","fromImport"],
+  "returns_identity_origins": ["A","B"],
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"]
+}

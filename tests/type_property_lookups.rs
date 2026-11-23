@@ -2,7 +2,6 @@
 mod support;
 
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
 use typescript_parser::types::{TypeAnswer, TypeOutcome, TypeQuery, TypeRequest};
 
 const SOURCE: &str = include_str!("../fixtures/types/native-property-lookups/cases.ts");
@@ -49,25 +48,19 @@ fn exact_numeric_names_select_number_indexes_before_string_fallback() {
                 request.expand = expand;
                 request.depth = 2;
                 let answer = project.type_of(request);
-                if row["numeric"].as_bool().unwrap() && config != "unchecked.json" {
-                    // The compiler narrows to number. T must establish that
-                    // excluded flow dependency, never return the declared union.
-                    assert!(
-                        matches!(&answer, Err(AnalysisError::Semantic(error))
-                        if error.kind == SemanticErrorKind::UnsupportedSemantic
-                            && error.reason == SemanticFailureReason::FlowRequired.into()),
-                        "{config}/{row:?}: expected actual number assignment flow: {answer:?}"
-                    );
+                let Ok(TypeAnswer::Selected(result)) = answer else {
+                    panic!("{config}/{row:?}: {answer:?}");
+                };
+                // The compiler narrows a numeric name's assignment to `number`
+                // except under unchecked.json; other reads keep the declared union.
+                let summary = if row["numeric"].as_bool().unwrap() && config != "unchecked.json" {
+                    "number"
                 } else {
-                    let Ok(TypeAnswer::Selected(result)) = answer else {
-                        panic!(
-                            "{config}/{row:?}: string fallback preserves declared identity: {answer:?}"
-                        );
-                    };
-                    assert_eq!(result.outcome, TypeOutcome::Found);
-                    assert_eq!(result.description.summary, "string | number");
-                    assert!(result.issues.is_empty());
-                }
+                    "string | number"
+                };
+                assert_eq!(result.outcome, TypeOutcome::Found, "{config}/{row:?}");
+                assert_eq!(result.description.summary, summary, "{config}/{row:?}");
+                assert!(result.issues.is_empty(), "{config}/{row:?}");
             }
         }
     }

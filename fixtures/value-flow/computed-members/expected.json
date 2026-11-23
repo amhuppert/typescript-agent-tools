@@ -1,0 +1,148 @@
+{
+  "basis": "Hand-authored PropertyDefinitionEvaluation, DefineField and getter/setter expectations. TypeScript 7.0.2 emits the payload program. Runtime identities, including inherited method receivers and replacement-receiver fields, must be explained by origins; product code never executes application input.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "data",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "method",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "getter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"later\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "inherited",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "staticField",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "automatic",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"later\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "dynamic",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "replaced",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "dynamicGetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "dynamicAuto",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "computedProto",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "arrayField",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    }
+  ]
+}

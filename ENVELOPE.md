@@ -11,7 +11,20 @@
 | Lifetime | A CLI run lasts milliseconds to seconds; a service lives until ten idle minutes pass. A saved plan is applied in the same session with the same build. The tool owns no durable state: runtime sockets and locks, saved plans, and harness pass-trees are all disposable. |
 | Failure cost | The author's time. A wrong edit is recovered from git; a wrong answer misleads one agent step. A service killed by a limit rebuilds on the next query. |
 | Compatibility | The author's agents, through the plugin skill and the shared `AGENTS.md` block. The Node harness and Command Center validation depend on exit codes 0/1/2. Its own plan format within one build. No external consumers: nothing is published or tagged. |
-| Scale | One very large TypeScript project at a time, on the order of 4,000 to 8,000 program inputs and 460,000 declarations. Two services resident on a 16 GiB machine. Warm queries in the 100 to 200 ms range. Retained memory per service is about 2 GB today, which is the working ceiling. |
+| Scale | One very large TypeScript project at a time, on the order of 4,000 to 8,000 program inputs and 460,000 declarations. Two services resident on a 16 GiB machine. General warm-query expectation: 100 to 200 ms, with the explicit Capability F member-search exception below. Retained memory per service is about 2 GB today, which is the working ceiling. |
+
+### Capability F member-search exception, approved 2026-10-28
+
+For the existing fixed-corpus member-reference journeys, the warm per-request
+ceilings are 7,000 ms for annotated-member and contextual-member, and 4,000 ms
+for jsx-member. These multi-second budgets supersede the general 100–200 ms
+expectation for these large-project member searches. Direct member limits remain
+1.5× the corresponding C-N0 observations; cold initialization remains separately
+reported. All non-member requirements, existing request/resource controls and
+the 2,471,798,784-byte settled-footprint ceiling are unchanged. The
+[separate acceptance policy](docs/flow-acceptance-policy.md) governs remaining F
+checkpoints and preserves the failed historical measurements. Per-generation
+semantic caching remains deferred.
 
 ## Outside the envelope
 

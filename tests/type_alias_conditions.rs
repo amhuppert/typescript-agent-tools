@@ -47,42 +47,8 @@ fn alias_conditions_keep_file_identity_constant_gates_and_inline_depth() {
                         expand,
                         depth: 1,
                     });
-                    if dependencies.is_empty() && row["sameDeclared"] == false {
-                        let Err(AnalysisError::Semantic(error)) = answer else {
-                            panic!("{profile}/{name}/{expand}: {answer:?}");
-                        };
-                        assert_eq!(
-                            error.kind,
-                            SemanticErrorKind::UnsupportedSemantic,
-                            "{profile}/{name}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.reason,
-                            SemanticFailureReason::FlowRequired.into(),
-                            "{profile}/{name}: {error:?}"
-                        );
-                        let start = if name == "readonlyReference" {
-                            SOURCE[..offset].rfind("x.").unwrap()
-                        } else {
-                            offset
-                        };
-                        assert_eq!(
-                            error.position,
-                            Some(position(SOURCE, start)),
-                            "{profile}/{name}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.path.as_deref(),
-                            Some(fixture.path("cases.ts").as_path())
-                        );
-                        assert!(error.causes.is_empty(), "{profile}/{name}: {error:?}");
-                        assert!(
-                            error.omitted_causes.is_none(),
-                            "{profile}/{name}: {error:?}"
-                        );
-                        continue;
-                    }
                     if dependencies.is_empty() {
+                        assert_eq!(row["errorType"], false, "{profile}/{name}");
                         let Ok(TypeAnswer::Selected(answer)) = answer else {
                             panic!("{profile}/{name}/{expand}: {answer:?}");
                         };

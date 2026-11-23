@@ -6,9 +6,10 @@ description: Navigate, query, and edit TypeScript and TSX code with the
   declaration's exact source (`--show`), find symbol or member references and
   call sites across a project (`--references`), inspect types (`--type`), list
   the object literals that construct a type and the properties each lacks
-  (`--constructs`), replace callable bodies or insert statements
-  (`--replace-body`, `--insert-after`, `--edit-batch`, `--apply`), or check
-  TypeScript 7 syntax (`--check`).
+  (`--constructs`), trace runtime value sources or sinks (`--value-flow`),
+  replace callable bodies or insert statements (`--replace-body`,
+  `--insert-after`, `--edit-batch`, `--apply`), or check TypeScript 7 syntax
+  (`--check`).
 ---
 
 # Working on TypeScript Projects with `tsparse`
@@ -27,6 +28,7 @@ Assume `tsparse` is on `PATH`; it builds and runs on macOS and Linux only. For a
 | Find uses or callers of a member | `tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests` | Matches members by resolved receiver type rather than property spelling, optionally restricted to call sites outside tests. |
 | Inspect a declaration or token type | `tsparse --type --project tsconfig.json --at src/host.ts:42:10` | Reports the resolved type summary (and a bounded structural graph with `--expand [--depth 0..32]`). |
 | Find every literal that builds a type, e.g. after adding a property | `tsparse --constructs --project tsconfig.json --name RunView --missing lane` | Lists each object literal TypeScript contextually types as the target (annotations, `satisfies`, returns, arguments, array elements, nested values; per union alternative; generic instantiations), with the properties it lacks, optional ones included, which the compiler never reports. By default it examines the literals naming one of the target's keys or none; `--all-literals` examines the rest, slowly. |
+| Trace possible runtime identities | `tsparse --value-flow --project tsconfig.json --name value --sources` (or `--sinks`) | Follows lexical bindings, compound/update write-back, live imports, ordinary calls/returns, object methods and own accessors, receivers and lexical arrow `this`, class construction/inheritance and class/object super properties, exact callable members, plain-object fields and array and rest-parameter elements without guessing identity from types; deferred effects are located unknowns. |
 | Replace a callable body | `tsparse --replace-body --name RunHost.run src/host.ts --from body.ts --plan run.plan.json` | Replaces only the body, preserves all surrounding bytes, and validates syntax, AST boundaries, `@ts-ignore`/`@ts-expect-error` reach, and JSDoc attachment before writing. |
 | Insert statements after a declaration | `tsparse --insert-after --name start src/host.ts --from stmts.ts --plan add.plan.json` | Inserts at the statement seam with matching indentation, line breaks, and automatic semicolon safety. |
 | Apply a prepared edit plan | `tsparse --apply run.plan.json` | Verifies every target file's original bytes and inode identity before replacing, rolling back all files if any replacement fails. Replaced files keep only their permission mode. |
@@ -49,10 +51,13 @@ Every selector is exact so a typo or overloaded name never silently targets the 
   - A **dotted name** (`--references --project tsconfig.json --name RunHost.observe`) or **`--at` on a member token** performs a semantic member search across resolved receiver types.
 - **Positions (`--at`):** Uses 1-based line and 1-based UTF-16 column.
   - Pass either `--at FILE:LINE:COLUMN` (the exact handle printed by `--show`, `--references`, and candidate lists—paste it directly with no `FILE` operand) or `--at LINE:COLUMN FILE` (the `LINE:COLUMN` printed under a file header in `--outline`). Giving a `FILE` operand alongside `--at FILE:LINE:COLUMN` is a usage error.
-  - For constructor parameter properties (`constructor(public readonly id: string)`), the identifier `id` selects the lexical parameter; the first modifier (`public`) anchors the semantic class property.
+  - For references/type queries on constructor parameter properties (`constructor(public readonly id: string)`), the identifier `id` selects the lexical parameter; the first modifier (`public`) anchors the semantic class property. In value-flow, the declaration name selects existing field storage; parameter uses stay lexical.
+- **Use-site types:** `--type --at` at a use site follows the compiler's control-flow narrowing; declaration selection (`--name` or a declaration anchor) asks the declaration's type. Member receivers and construction dependencies use the same narrowing behavior. Unsupported or invalid/recovery dependencies remain explicit; resource and internal failures remain whole-query failures. `--value-flow` provides the bounded runtime relationship query described below.
+- **JSX dependencies and gaps:** Demanded JSX dependencies, including contextual JSX, use `jsx_typing_required`. Partial search gaps name excluded locations, not proven matches; other unsupported dependencies keep their distinct reasons. Resource and internal failures still end the whole query.
+- **Type summaries:** `--type` and `--constructs` use TypeScript's reduced spelling, including nested types. A graph node can keep its intersection kind and edges while its label is `never`; use graph structure and construction alternatives for identity. Display can encounter a missing or malformed global dependency even when an alias name would fit. Such recovery fails the query; shortening the display does not erase an encountered failure. Encountered unsupported child details in `--type` remain partial with located issues, even if their text is elided. Children excluded before a visit are unchecked; expand elided children when their details matter. Unrelated diagnostics alone do not invalidate a result.
 - **Construction sites (`--constructs`):** Select the interface, class, or type alias by `--name` or by `--at` on its declaration name (a type reference in an annotation is `UnsupportedTarget`). Each site line reads `FILE:LINE:COLUMN lacks "lane"?, "status" (unknown)`: keys are quoted, `?` marks an optional property, `(unknown)` a property a spread, index signature, or `any` may provide. Aliases of intersections (`type Props = Base<string> & Extra`) match the literals annotated with them, a type parameter's constraint (and a class's `this`) stands for it, and a literal passed through an inferred type parameter (`const p: Plain = id({...})`) has the inferred type, not the target. Presence is the compiler's type of the literal, not the runtime object. Bases, intersection parts, and `Partial<T>`-style mapped forms are separate types; query them by name. A literal spread into another literal (`{id, ...(c ? {lane} : {})}`) belongs to the outer site. `--missing KEY` keeps the sites lacking the string key `KEY` (exact; `''` is a key); a key the target does not declare as a string key fails with `UnknownProperty` and the nearest key.
   - **Examined literals:** By default only literals with a member naming one of the target's keys, or with no named member (`{}`, only spreads, only computed names), are examined; the header reads `N of M literals examined` and a line counts the rest. Literals whose named members name only other keys can still construct the target (for example a type assertion such as `{other: 1} as Options`, a union context beside the member those keys choose or with a member accepting any key such as `View | {}`, or an excess-property error such as `{...base, other: 1}`): `--all-literals` examines them too, at several times the cost (about 75 s on a ~4,000-file project, past the default 60 s deadline), so narrow it with `--file` or `--no-tests` or raise `TSPARSE_QUERY_TIMEOUT_MS`. A target with an index signature, an empty alternative (`interface Empty {}`), or the global `Object` as an alternative always examines every literal.
-  - **Partial answers are normal on real projects:** literals whose context needs flow narrowing, JSX attribute typing, or another unsupported form are located gaps (exit `1`, `coverage partial (N gaps: …)`); every site listed is still exact, and each gap names the literal to inspect by hand.
+  - **Partial answers are normal on real projects:** literals whose context needs JSX attribute typing or another unsupported dependency are located gaps (exit `1`, `coverage partial (N gaps: …)`); every site listed is still exact, and each gap names the literal to inspect by hand.
 - **Candidate narrowing (`FILE`) vs. occurrence filtering (`--file FILE`):**
   - The positional `FILE` operand narrows which file's candidate declarations `--name` selects.
   - In `--references`, `--file FILE` filters the reported occurrences to `FILE` without narrowing where the symbol is declared. Combine both when needed:
@@ -61,9 +66,346 @@ Every selector is exact so a typo or overloaded name never silently targets the 
     ```
 - **Ambiguity (`exit 1`):** Overloads, merged interfaces/namespaces, and same-named locals in separate blocks are distinct syntax sites. When `--name` matches more than one, `tsparse` exits `1` and lists every candidate's `FILE:LINE:COLUMN` and qualified selector. Re-run with the desired candidate's `--at FILE:LINE:COLUMN` or narrower `--name`.
 
+## Runtime Value Relationships (`--value-flow`)
+
+Choose exactly one of `--sources` or `--sinks`. Select declarations with
+`--name` (dotted containment and optional FILE narrowing), or tokens with
+`--at [FILE:]LINE:COLUMN [FILE]`. Ordinary parameters require `--at` because
+the declaration catalog omits them. Without `--returns`, a function root is
+its function object. `--returns` addresses the selected function declaration's
+own returns. Type-only targets are refused (exit 1), and so are `--returns` on a
+variable or parameter, even one holding a function, and on a setter. It cannot
+select a function expression or arrow; to see what one returns, run
+`--sources --at` on a call's closing parenthesis, or on the binding that call
+initializes.
+Unsupported initializer expressions give a partial answer with a located
+unknown; a decorated class is modeled with its body. Async functions and generators have their own return
+slot; an async call's value is the function's `async_result`, whose resolution
+slot is that return slot, and a generator call's a deferral at the call. Using `--returns` with another operation is usage exit 2.
+Declaration files and `declare` bindings are external values.
+
+Classes (V3o–V3r): undecorated class declarations/expressions
+own distinct class/prototype origins. Explicit and implicit base constructors
+share argument entry and per-new-site instances with ordinary construction;
+class values cannot be ordinarily called or tagged. Exact instance callable
+members live on the prototype and static ones on the class, with actual receivers
+and lexical arrow `this`; methods/accessors remain nonconstructible. Own static
+`name`/`length` definitions keep their data/accessor values; class `prototype`
+stores are deferred. Class names select class objects. Select constructors with
+`--at` at the catalog anchor or constructor token (no constructor catalog name).
+Class/constructor `--returns` traces existing new results and destinations without
+creating execution; uncalled exports retain uncertainty. Method/accessor roots
+follow the ordinary field/return rules, including getter-readable roots and setter
+return refusal.
+
+Ordinary public-key instance/static fields, identifier parameter properties and
+static blocks share constructor/class receivers, including lexical arrows (V3p).
+Retained TypeScript options decide definitions versus assignments; definitions
+bypass setters. Native parameter properties define an empty field then assign;
+downlevel emit uses one value-bearing action. Erased fields do not execute;
+implicit undefined creates no origin. Select field/parameter-property declaration
+names or computed-name brackets for existing owning storage, including later
+stores; instance roots follow actual initialization receivers and create no new
+instance. A base replacement can receive derived fields; an unrelated final
+return object does not. Parameter uses remain lexical. Field `--returns` is refused, even for
+an arrow-valued field. Other symbol keys, decorators and generator calls remain located
+deferrals; modeled portions can be partial.
+
+
+Inheritance (V3q) resolves `extends` from runtime class/ordinary-function values,
+including aliases and late candidates. Class-object and prototype chains stay
+separate. Implicit derived constructors forward arguments; `super(...)` shares
+fixed/default/rest/spread entry. Derived fields initialize the receiver supplied
+by base construction, including base replacement objects. Exact class `super`
+reads/calls start at the lexical home object's base while retaining actual `this`;
+stores write that receiver or call the inherited setter. This includes static
+initializers/blocks and lexical arrows; ordinary nested functions keep their own
+context. Base field roots include subclass owners, and selection invokes nothing.
+External bases retain `external_code` entries/escapes, including derived methods;
+invalid heritage and null heritage/prototype chains retain an explicit unsupported
+boundary.
+Public auto-accessors (V3r) use distinct per-declaration backing storage on
+actual initialized receivers. Exact undecorated instance/static keys participate
+in initialization, later assignments, inherited and class `super` access; the
+initializer bypasses inherited setters. TypeScript accessibility modifiers keep
+the public runtime key. Downlevel transformed static redirectors use the declaring
+class. ESNext can retain native accessors with dynamic receivers; with
+`useDefineForClassFields: false`, initialized ordinary instance fields can force
+transformation (named classes then use their class identity, anonymous ones keep
+`this`). A receiver without that declaration's initialized backing storage stays
+a located unsupported boundary. Declaration roots project existing values with
+public keys and real owners, without constructing or invoking anything;
+function-valued fields still refuse `--returns`. Backing names and synthesized
+functions are never reported. Uninitialized storage has implicit undefined;
+erased declarations remain erased. Same-class conflicts rejected by the loader keep their whole, located failure.
+Admitted declarations whose spellings normalize to a conflicting public key are
+located unsupported cases. A data definition on a replacement receiver that
+already owns an accessor descriptor is also a located unsupported case; assignment
+semantics still use that accessor. Backing reads/writes wait for actual initializer
+arrivals; solver scheduling alone does not create a missing-brand unknown. Decorators, other symbol keys
+and descriptor mutation remain deferred. This is the existing
+flow-insensitive analysis, not execution-order or performance certification.
+
+Decorators, other symbol keys and
+general descriptor/prototype mutation remain deferred. No performance claim.
+
+
+The query follows possible identity transfers, not computation dependencies:
+`a === b` creates a computed origin. Implicit undefined is excluded, so even
+complete sources do not enumerate every possible value. Every result states three
+coverage assumptions, in `coverage.assumptions` and the text header:
+- `closed_project` (`closed project`): exports called in the project are answered
+  from those calls; uncalled exported functions, including those held in exported
+  objects' fields or arrays' elements and accessor callables, have external
+  parameter uncertainty and, for non-arrows, external `this`.
+- `unmodified_builtins` (`unmodified built-ins`): built-in objects keep their
+  standard properties and prototypes (no replaced `Array.prototype[Symbol.iterator]`,
+  no `Object.prototype.then`), and external code does not install accessors on, or
+  change the prototypes of, project objects that never reached it.
+- `source_semantics` (`source semantics`): the build preserves the source's
+  semantics; down-leveling, module-format conversion and emit helpers are not
+  modeled.
+A `complete` answer can be wrong only where one of these fails.
+
+Examined ordinary functions own exact-key fields while keeping their callable
+and receiver identity; numeric keys remain separate. Ordinary declarations and
+expressions own a distinct `prototype` object with a `constructor` back-reference;
+arrows and object methods/accessors gain a prototype property only by an explicit
+store. Prototype fields stay separate from function fields, and replacement
+retains old and new candidates. Prototype origins identify their owning function
+at its whole site; fields identify their function or prototype owner. Function
+`name`/`length` reads are computed. Function.prototype and Object.prototype keys
+remain external even under shadows; `call`/`apply`/`bind` are external calls.
+Writes to `name`/`length` and legacy `caller`/`arguments` remain located unsupported
+effects. Symbol keys, general descriptors, decorated construction remain
+deferred. Export/escape traversal keeps callable entry and owned-field uncertainty,
+including prototype cycles. Use property-expression anchors; function/`--returns`
+roots are unchanged and runtime stores add no catalog names.
+
+Ordinary `new` of an examined non-async, non-generator function declaration or
+expression shares call argument entry (fixed/rest/default/spread) and binds its
+instance as `this`, including for a property callee. Each new site has one
+`instance` origin and a `constructed` sink for admitted constructor values.
+Arrows/methods stay nonconstructible after `prototype` stores. The result keeps
+its instance plus only object-valued explicit returns (functions, arrays and
+regexp objects included); ordinary `--returns` still includes primitives.
+Select at `new` or its terminal `)`. Internal prototype links follow automatic,
+replacement and late candidates without making them instance-value origins.
+Primitive prototypes use Object.prototype fallback; unknown/unmodeled ones stay
+explicit. Inherited methods/getters/setters keep the original receiver; data
+writes create receiver-owned fields. Candidate branches accumulate without
+shadow pruning: retained automatic data branches can coexist with replacement
+accessors. Calls to the same constructor may mix receiver payloads. Decorated classes,
+bound/native constructors and `new.target` stay deferred.
+
+
+Ordinary object methods/getters/setters support `super` properties, including
+lexical arrows. Lookup starts at Object.prototype, excluding the home's and
+actual receiver's own fields. A moved method keeps its lexical home; calls and
+stores use its invocation `this`. Known absent base keys are implicit undefined;
+built-in members stay external. Computed keys, compound/update write-back and
+receiver descriptors use the ordinary property rules. `super.__proto__` stores
+set the actual receiver's prototype links, and a home's `__proto__` literal or
+store changes its super lookup base. Escaped homes retain uncertainty; ordinary
+function-valued properties acquire no method home.
+Selection and `--returns` project existing values without invoking declarations.
+
+Ordinary object-literal methods are function values in their literal's exact
+keyed field. Select their name token, a computed name's `[` or `]`, or an
+existing catalog name (`box.run`) to trace all stores into that field;
+`--returns` selects only that method's return slot. Calls and tags through a
+property reference pass the actual object, function or modeled array to the non-arrow
+function's `this` destination, with a `receiver` witness at the call. Aliases
+keep function identity, and multiple calls may merge receivers. Select a
+`this` token for receiver sources or the receiver binding's sinks for its
+`this` destinations. Arrows capture the nearest enclosing non-arrow slot,
+including returned/nested arrows called through other objects. Parentheses
+and erased wrappers preserve a call reference; comma, assignment, logical and
+conditional callee values do not. Free/global/boxed and top-level `this` stay
+located unknowns; supplying an unused unknown receiver alone is not an effect.
+Async functions and generators are modeled functions (not constructors)
+with their own `this`.
+
+Own object-literal getters and setters at admitted public keys execute through ordinary
+calls. Reads invoke getters with the actual receiver and return through a
+`getter` witness; writes pass the assigned value to setters through `setter`
+and `argument` witnesses. Definitions keep descriptor callables out of property
+data, and setter returns never replace assignment values. Getter-only writes
+create no field; setter-only reads have implicit undefined and no origin.
+A getter has no parameters; a setter has one non-rest, non-optional parameter, an identifier or a destructuring pattern (its default and annotation use the existing rules; a pattern is the interim pattern deferral), and an explicit `this` parameter is erased. An accessor TypeScript rejects (a getter with parameters, a setter without exactly one, or with an optional or rest one) is a deferral at its member that its field exchanges with. A getter/setter
+pair is supported. Select an access's name or closing `]` for its result, or
+an admitted getter declaration with `--returns` for its own return slot.
+Setter `--returns` is refused. Accessor declaration names select the owning property's **readable value**:
+`--sources` follows getter returns and `--sinks` their existing read destinations.
+Both names of a pair project the owning property's readable storage. Setter input stays separate;
+inspect its parameter or assignment. Setter-only roots are empty implicit
+undefined, with existing uncertainty preserved. Selection creates no call or
+receiver. Computed brackets select the field, interiors the key expression;
+computed names have no catalog entry. Computed public definitions use the shared runtime-key rules, including ordinary computed `__proto__` keys.
+Collisions and descriptor replacement remain staged (every candidate kept, one unknown at the colliding field), noncomputed object-literal prototype initializers set prototype links; existing duplicate-member load failures
+remain whole failures. Built-in terminus uncertainty still applies, including
+an own getter named `toString`. Exported accessor functions use existing
+external entry; escaped objects retain located uncertainty at their escape sites.
+
+Object-literal data properties have fields: one per allocation and exact key,
+shared by every alias, so two literals never share one. Literal members, shorthand, `=`, `||=`,
+`&&=` and `??=` write them; `o.key`, `o?.key` and `o["key"]` read them,
+flow-insensitively, through every receiver the object reaches. To trace a
+field's values, use `--at` on a property read's name (what the read yields),
+on a `=` target's name or `]` (what that write assigns: `--sinks` there lists
+the field and its reads), or on the binding a read initializes. To trace the
+field itself, select its member declaration: `item` in `{item: v}` or the
+shorthand `v` in `{v}` with `--at`, or `--name box.item` where the catalog
+lists it. The catalog lists no shorthand, so a shorthand needs `--at`. The root is that literal's own field, so `--sources` lists every
+value stored under the key through any alias, and `--sinks` its reads, not
+other uses of `v`; duplicate keys in one literal share it, and same-key
+members of other literals stay separate candidates. For a computed name,
+`--at` its `[` or `]` selects the member like a direct name (`["item"]` is the
+field `"item"`; the catalog lists no computed name), while a position inside
+the brackets selects the key expression. Computed definitions use the runtime key rules below. Noncomputed prototype
+initializers and pattern members remain deferred, and `--returns` on a data
+member is refused even when it holds a function. A field sink has `kind:
+"field"`, its exact `key` and `owner: {kind, location}`, located at the owning
+allocation; `field_store`/`field_load` steps carry the `key`. A read of an
+`Object.prototype` key (`toString`, `constructor`, `__proto__`, ...) is an
+`external_code` unknown even beside an own field; another absent key adds no
+origin. Computed keys (`o[k]`), properties of strings and other
+non-object values and object spreads
+are located unknowns. A read of such a property, or of an external value's, is
+uncertain at that read only. A write through an external value, such as
+`req.user = user`, `a.__proto__.x = f` or `a.constructor.prototype[0] = 1`,
+reports the stored value's escape at the assignment, in `--sinks` of that
+value. It changes no other object's reads: a write to a built-in prototype is
+outside coverage under `unmodified_builtins`, so `b[0]` on another array stays
+complete. A write to a primitive or other unmodeled receiver escapes the stored value at the assignment and changes no read.
+
+Array literals have one `elements` slot per allocation. Every numeric key
+(one that round-trips through Number: `0`, `"0"`, `1.5`, `"-1"`) addresses
+it, so indices merge: `arr[0]` reports every value stored at any index of
+that array, by the literal or a later `arr[2] = v`, through every alias.
+Other keys (`"01"`, `"1.0"`, `"-0"`, `extra`) are the array's named fields.
+Holes add nothing; `[a] = xs` is a pattern and allocates nothing. A read of
+an `Array.prototype` or `Object.prototype` key (`map`, `push`, `toString`)
+is an `external_code` unknown, so `arr.push(v)` is an external call whose
+effects make answers partial. `arr.length` stays computed. Admitted length
+writes on actual arrays invoke shared conversion hooks on the RHS; ordinary
+object length fields do not. Dynamic keys, super stores and late replacement
+receivers use the same admission. Spreads (`[...xs]`), iteration (`for … of`),
+patterns and other symbol keys stay located unknowns. An elements sink has `kind: "elements"`
+and `owner`, no `key`; its steps are `elements_store`/`elements_load`. Select
+a binding or an element read: nothing selects the slot itself. An array's
+sources are its literal, never its contents.
+
+ArraySetLength performs ToUint32 then ToNumber. The analysis conservatively
+calls authored Symbol.toPrimitive with one computed hint and valueOf/toString
+with no arguments, using the operand as this and retaining external alternatives
+and escape. It does not simulate repetition, order or early stopping. Primitive
+operands invoke no hooks. Assignment results keep RHS identity; length reads
+stay computed and existing element origins are never removed. DefineField data
+on an array replacement can reach conversion before the retained nonconfigurable
+property failure; accessor definitions have no value to convert. No numeric
+evaluator, index precision or general descriptor support is claimed.
+
+A trailing rest parameter (`function f(head, ...tail)`, in a function
+declaration, expression or arrow) is one `rest` array per function, allocated
+even when a call passes no extra argument. `tail` holds that array, never its
+contents. Fixed arguments bind their parameters (an erased `this` parameter
+takes none; defaults are unchanged), and every extra argument of every call is
+one of its elements: calls share the array, so `tail[0]` reports the extras of
+all calls at every index, each through an `argument` step whose `index` is its
+position in the call. It is an ordinary array for keys, `length`, built-in
+reads, aliases, returns and callbacks; its origin and elements sinks are
+located at the parameter, with `owner.kind: "rest"`. Two functions never share
+an array, whatever their parameters are named. An uncalled export's or
+escaped function's extra arguments are unknown elements, while `tail` still
+holds only its own array, also in async functions and generators. Rest
+patterns (`...[a]`) and rest forms TypeScript rejects (not last, a trailing
+comma, `?`, an initializer) stay located unknowns.
+
+A spread argument of an ordinary call (`f(head, ...xs, tail)`, aliases,
+returned and forwarded rest arrays, optional calls and every function the
+callee may hold included) passes the elements of each array literal, rest
+array, `template_strings` array or `template_raw` array its operand holds,
+never the array, through a `spread` step at
+`...xs` and then an `argument` step at the call. Arguments before the first
+spread keep their exact position and `index`. The spread's elements and every
+later argument may reach each parameter from the count of ordinary arguments
+before them on, plus the rest elements, and their `argument` step has no
+`index`: lengths are not tracked, so `tail` above may reach every parameter
+after `head`, even when `xs` is empty. Elements stored later reach the call
+too. Spreading any other value (a string, an object, an external value) may
+run iterator code: a located effect at the spread, `external_code` for an
+external value, that makes every answer partial even when the callee takes no
+parameters or the result is unused; an operand that may also be an array
+keeps its elements. External call results and unexamined globals keep their
+original uncertainty and, when spread, also reach that iteration boundary. Spreads in
+array literals (`[...xs]`) stay located unknowns.
+
+A tagged template (`` tag`a${x}b` ``) is an ordinary call of every function
+its tag may hold, aliases included. The tag receives its site's strings array
+as argument 1 (an `argument` step with `index` 1 at the tagged template) and
+each substitution unchanged, never converted to a string, as arguments 2
+onward; the call's value is what the tag returns, which `--at` on the closing
+backtick selects. Each template site has one `template_strings` and one
+distinct `template_raw` array, both located at the template's backticks (not
+the tag), shared by every execution of that site and never by another site
+with the same text. The strings array's own `raw` field holds the raw array
+(`field_store` with `key: "raw"` at the template); both are ordinary arrays
+for element reads, `length`, built-in reads, spreads and escapes. Their
+elements are the site's literal pieces, each one `computed` origin at its
+token (`` `a${ ``, `` }b` ``), merged across indices; a piece with an invalid
+escape (`\unicode`) is a raw element only, because its cooked element is
+`undefined`. Untagged substitutions use the V3w conversion calls. Tagged templates
+in an optional chain (which TypeScript rejects) stay located unknowns.
+
+Read `coverage.unknowns` before acting on absence. Complete answers exit 0;
+partial answers exit 1 and absence is unknown. Deferred runtime operations
+include possible writes and callbacks, even when their results are unused.
+External code is located where values cross: an unknown is reported only when
+the selected flow reaches it. An external call's value is an entry at the call,
+and its arguments and receiver exits there; a value retained by external code is
+reported at the call it was passed to, not at later external calls. An escaped
+function is entered with unknown inputs at its escape sites and reaches its
+captured bindings only through its body. An escaped object's fields, elements,
+prototype link and keys are exchanged at its escape sites. Each read of a
+binding with no examined definition (an ambient or library global) has its own
+unknown; a write to one escapes at the write. Each script-global binding (a
+top-level declaration in a file without `import`/`export`) has one unknown at
+its declaration, because another script may read or replace it; a module's
+bindings have none. So in a script a call of a top-level function may enter
+external code (the binding may hold a replacement), `new` of a top-level class is an external construction at the `new`,
+and objects held by top-level bindings have escaped: most answers in a project
+of scripts are `partial`. Modules avoid this. A property lookup that passes an escaped or external
+prototype reports the receiver, a stored value and the key at that read or
+store; a key that may reach a Proxy trap (`in`, get or set on an escaped or
+external object) escapes there. `obj.__proto__` reads the receiver's prototype
+links. Spreading an array whose `Symbol.iterator` may be project or external
+code (an own iterator, an escaped array) is a deferral at the spread. A store
+stops at an own definition only if it is guaranteed present (an object
+literal's own member or a class method or accessor, never deleted or escaped);
+otherwise inherited setters also receive it. Unused results and zero arguments
+do not imply purity.
+External construction hands out its arguments, receiver and derived class at the `new` or `super(…)`, or at the class declaration for an implicit constructor; `__proto__` stores and `{ __proto__: p }` set prototype links, and a `null` prototype escapes with its owner; nullish and uninitialized bases throw and add no unknown; descriptor collisions, private failures, rejected special writes and invalid heritage are deferrals at their own field, operation or class. Patterns, spreads, `for … of`, `throw`, `catch` and `using` are deferrals at their own site (operands escape there; the values they produce are that unknown). `await` is PromiseResolve: a promise whose `constructor` can only be the built-in gives its resolution without reading `then`; any other value is resolved as an async `return` resolves it. An async `return` reads `then` (getters included), and a returned promise gives its resolution only when its `then` and `constructor` can only be the built-ins. A `then` or `constructor` that may be project or external code, also one external code may define on an escaped object, makes the `await` or `return` a deferral there: the value escapes and its resolution is that unknown. Rejections are not routed yet (a thrown value escapes at its `throw`). A `for … in` key is computed; a generator call's value is a deferral at the call; `arguments` escapes every argument at its site; `new.target` holds the constructed class or function; `import.meta`, `undefined`, `globalThis`, undeclared names (a write to one escapes the stored value there) and a literal `import()` of a module outside the project are external at their site; invalid forms are deferrals at their site. A JSX element or fragment is the call its file's JSX transform emits (`jsxFactory`, `reactNamespace` or `@jsx` for the classic factory; `jsxImportSource`, `@jsxImportSource` or `@jsxRuntime` for the automatic runtime): a project factory receives the tag, one props object per element, the key and the children, an intrinsic tag is a string, and a factory or runtime outside the project makes the element an external call whose operands escape and whose value is unknown at the element; with `jsx` unset, `preserve` or `react-native` the element is an external construct at its site. A decorated class's decorators are one deferral at its first decorator: decorator values, the class, its prototype, each instance and each decorated member's initial value escape there (with `experimentalDecorators` and `emitDecoratorMetadata`, so do the classes its metadata names), and the class binding receives that unknown, so `new` of the class may be an external construction. A direct `eval(…)` is a deferral at the call that may read and write every binding visible there (not `const` or imported ones for writes) and reads its function's `this`, `arguments`, `new.target` and home object; a sibling scope or another module is unaffected. `import * as ns`, `export * as` and `import x = require(…)` give the module's namespace object, whose fields are its exports, and `export default`/`export =` expressions reach their importers. A literal `import("./m")` of a project module is an `async_result` at the call that resolves, wherever the promise is used, to the module's namespace (a JSON module's value; for an `export =` module its namespace and its value); a module exporting `then` makes it a deferral at the import where every export escapes. A non-literal `import(spec)` resolves to a summary namespace whose field `k` holds every module's export `k` (`--sources` lists the module namespaces) plus an external unknown at the call; a read through it is also an external read there. A JSX factory written `eval`, `import` or `return` makes the element that construct. An enum (also `const`) or an instantiated namespace is one object for all its declarations, or the function or class it merges with, whose fields are its members and exports, each export's binding read back from its field (an exported variable's or `import =` alias's references inside are that field, and `import a = N.f` sees a replaced `N.f`); an enum's numeric keys hold its reverse mappings (`computed`); `import x = N.y` reads `N.y` as the emit's `var x = N.y` does (an enum member or external value included), and an exported one is its namespace's field. A name reads what TypeScript resolves it to: inside a namespace an exported alias of an enum member or a JSON value is invisible (its references read the outer name, as the emit does), an enclosing enum's member read from a nested enum is that enum's field, and an `import x = A.b` alias reads what its emit `var x = A.b` reads (the field `A.b`, including a value a store put there), also through any import, export or namespace import of it; a call or tag of a name the emit qualifies (`f()` inside `N`, emitted `N.f()`) passes `N` as `this`; selecting a member declaration's name (`--name E.A`, a quoted enum member, a namespace's exported declaration or `export import a = …`, `--name N.a`) answers its field on the enum or namespace object, as an object-literal member does: what is stored there and every load that reads it; selecting a binding's name (an import, an `import =` alias, a named JSON import, a namespace's own name) answers as a read of it in both directions, a deferral it reads included; a property-access name, an element access's `]` and a call's `)` answer that expression, never what its leading alias denotes; a name with nothing to read is refused rather than answered `complete` with nothing; an import of a value the binder cannot identify (a library member, a property of another value, a missing enum member) is an `unsupported_semantic_form` deferral at the name. A JSON module's value is one `json_module` origin, which its default and namespace imports and `import x = require(…)` give; every read of it yields that value and its unknown-key field, which every store into it reaches, so a JSON value that escapes yields the escape's unknown; a named import or re-export of a property is an ordinary read of it, and `__proto__` stores and prototype lookup are as on any object. Module answers are the same under every `module` format and `esModuleInterop` setting. No construct makes every answer partial any more.
+`with` remains a binder refusal. Eager whole-universe collection remains; no performance gain or
+completion of V5 is claimed.
+
+Use this whole-universe operation for occasional exploration, not in loops.
+It retains no graph between requests and has no measured performance claim.
+`--direct`, service, JSON/text and `-o` share the usual delivery contract.
+It has no `--limit`, and the unknown list grows with the project: write answers
+with `--json -o FILE`, then read `results` before `coverage.unknowns`. Other symbol keys, object-literal
+`super`, decorators, general descriptor mutation, array-literal spreads and other
+iteration, patterns, rejection routing, the remaining boundary refinements,
+matched call/return precision, graph budgets and display caps remain V3–V8
+work. The repository's runtime oracle checks the origins its own
+authored fixtures are observed to hold, as lower bounds; it proves neither
+completeness nor precision for your project.
+Describe it as Capability F's implemented V1–V3 slice with V4a's located
+boundaries; the rest of F is open.
+
 ## Work with the Project Service and Cost Model
 
-Project queries (`--references`, `--type`, `--constructs`, and `--outline`/`--show`/edits with `--project`) require an explicit `--project TSCONFIG`. `tsparse` never searches ancestor directories for `tsconfig.json`, and it rejects configs with project `references` rather than searching partially (pass the specific subproject's `tsconfig.json` instead).
+Project queries (`--references`, `--type`, `--constructs`, `--value-flow`, and `--outline`/`--show`/edits with `--project`) require an explicit `--project TSCONFIG`. `tsparse` never searches ancestor directories for `tsconfig.json`, and it rejects configs with project `references` rather than searching partially (pass the specific subproject's `tsconfig.json` instead).
 
 `--project` queries automatically start and reuse a per-project background service (keyed by the exact `--project` path spelling and build, expiring after 10 idle minutes). Before each request, the service verifies that no captured source, config, or package manifest changed, rebuilding the snapshot when any input changed.
 
@@ -156,3 +498,151 @@ When output is truncated, the last line of text (or the `display` object in `--j
 - **Input that is not a regular file (`Io`, exit `2`):** Project loading (`--project`) refuses a source, `tsconfig.json`, or `package.json` that is a pipe, device, or socket with `PATH: not a regular file` and never reads it; the service reloads and reports the same once an input becomes one. Replace it with a regular file. Single-file parse and navigation without `--project` do not make this check.
 - **Service transport errors (`transport.*`, exit `2`):** `tsparse` never falls back silently from a broken service to `--direct`. Run the `tsparse --doctor --project CONFIG` command printed at the end of the error, and follow its `next:` remedy (such as `chmod 700` on the runtime directory or setting a shorter `TSPARSE_SERVICE_DIR` if the Unix socket path exceeds ~100 bytes).
 - **Surface friction and enhancements:** Do not work around `tsparse` defects or gaps silently. In your final response, report any bugs, misleading messages/remedies, stale results after edits, silent truncation, or missing operations/enhancements that forced you to fall back to text search or raw file reads, along with the command run, its output, and what you expected.
+
+
+Value-flow element access (`box[key]`, stores and calls, including class super):
+an identifier/property-access key with one string/number literal origin uses its
+exact spelling; another origin widens to dynamic. Other expressions are dynamic,
+without constant evaluation. Dynamic reads include public fields/elements along
+the lookup chain, getter results and built-in uncertainty. Dynamic writes feed
+unknown-key storage and array elements invoke possible setters, and take the standard `__proto__` setter (which stores prototype links) when their key may spell it; rejected special stores are deferrals at the store.
+Every exact read and declaration storage projection includes relevant unknown
+stores, including implicit prototype reads for construction and class heritage. Unknown-key field destinations carry `role: "unknown_key"`, their actual
+`owner`, and no `key`; witnesses use `unknown_key_store` / `unknown_key_load`.
+They are distinct from `"*"`, `""` and every exact name. Descriptor callables,
+internal prototype links and generated private backing are not public data.
+Computed public object/class data, methods, getters/setters, fields and auto-accessors use these same key rules. Definitions retain their own storage and initialization semantics; they do not become assignments. Dynamic data uses unknown-key storage, while descriptor callables and generated backing stay separate. Brackets project solved readable storage (including later alias writes), and the interior selects the key expression. Selection creates no calls or construction; method/getter returns and setter/field refusal rules remain unchanged. Computed __proto__ definitions are ordinary keys; the noncomputed object prototype-initializer form sets the prototype links. Descriptor collisions keep every candidate and exchange one unknown with the colliding field, which stores onto the key also write; definitions that may target language-created nonconfigurable properties (class/function prototype, array length and legacy function properties) install nothing and keep that unknown at the field. Destructuring, other symbol identities, decorators remain deferred.
+Unrepresentable names keep located boundaries; whole failures remain failures.
+
+
+Selecting the `Symbol` receiver itself still reports an external value;
+the intrinsic property's exemption does not make its constructor an examined value.
+Library provenance alone is insufficient: the resolved declaration must belong
+to the global value scope, including a valid global augmentation.
+
+Well-known symbol keys (V3u): a read such as `Symbol.iterator` produces one
+primitive `symbol` origin only when the identifier resolves to the configured
+library's global Symbol declaration. Shadows, user ambient declarations,
+constructor aliases, `Symbol()` and `Symbol.for()` gain no intrinsic admission.
+The closed ECMA-262 2026 inventory has 15 symbols; proposal-only `Symbol.metadata`
+is outside it. Singleton symbol-valued entity keys share existing field,
+descriptor, initialization and declaration-root operations; mixed candidates
+widen to the existing unknown-key behavior. Symbol fields and witness steps
+carry `key_kind: "symbol"` beside a canonical `key` such as `Symbol.iterator`;
+text displays `[Symbol.iterator]`. String keys retain their JSON shape and
+quoted text display. Identity includes the discriminator. Symbol keys on arrays
+are named fields, never elements. Explicit built-in symbol-member calls remain
+external, including Function.prototype[Symbol.hasInstance]. Automatic iteration,
+async iteration and disposal protocols and
+later V phases remain staged. See `docs/value-flow-v3u-evidence.md` for proof limits.
+
+Implicit `instanceof` (V3v) looks up `[Symbol.hasInstance]` through each RHS
+value's existing property chain and calls authored hooks with that value as
+`this` and the LHS as argument zero. Fields, inherited hooks, getters,
+unknown-key stores and late candidates participate. Read lookup retains inherited alternatives even beside an own definition, which may not yet have executed; stores still stop at an own definition. The operator has its own
+`computed` origin; hook returns are discarded, while payload transfers and
+effects remain. Only the implicit Function.prototype built-in branch transfers
+and escapes nothing. Explicit built-in reads/calls stay external. External RHS,
+opaque bases and escaped receiver state retain uncertainty and LHS escapes.
+Primitive RHS and noncallable hook candidates retain the existing conservative
+uncertainty boundary; this is not boolean evaluation or a runtime validity check.
+Selection creates no calls. Disposal, iteration,
+async iteration and later V phases remain staged.
+
+
+Implicit conversions (V3w) share ordinary property lookup and receiver-correct
+calls for `[Symbol.toPrimitive]`, `valueOf` and `toString`. All three are invoked
+conservatively; only `toPrimitive` receives one `computed` hint argument.
+Untagged substitutions, non-mutating arithmetic/bitwise/shift/relational
+operators, unary `+`, `-`, `~`, admitted element/public-definition keys and the
+`in` left operand participate. Loose `==`/`!=` converts an operand only when
+its opposite may hold a non-null/undefined primitive or an unknown, including
+late arrivals. Effect-free object/object
+and object/null/implicit-undefined controls do not convert. Primitive origins
+invoke nothing; RegExp literals use ordinary object conversion hooks. Tagged substitutions retain identity;
+strict equality, logical operators, `!`, `typeof` and `void` add no conversions.
+Operators keep their computed origin. A known `void` result retains that public
+origin but cannot enable loose-equality conversion, including through aliases
+and returns. A logical assignment shares one key conversion and hint identity
+between its separate load and store. Hook returns do not refine key identity:
+singleton string/number/symbol eligibility and dynamic widening stay unchanged.
+Built-in termini, external calls/escapes, getters and key operand effects remain
+visible. Computed
+destructuring and other protocols remain staged. Product analysis executes no
+input. Full V3 and final resource/performance gates remain open.
+
+Compound/update assignments (V3x) read admitted bindings or public properties,
+convert through the shared hooks and store computed values through ordinary
+assignment. All arithmetic (including exponentiation), bitwise and shift
+compounds and prefix/postfix `++`/`--` are admitted through erased wrappers.
+Compound and prefix results are the stored computed value. Postfix returns a
+separate computed old numeric origin; its stored new origin has role
+`write_back` at the same operator location. No numeric value is inferred.
+Hook returns and raw operands do not become results or setter arguments.
+Flow-insensitive binding/field reads may retain both original and stored
+candidates. One evaluated key shares one conversion/hint across load/store;
+separate evaluations remain distinct. Getter/setter, super, auto-accessor,
+unknown-key and external-store behavior uses existing owners. Patterns,
+async iteration, disposal and other staged protocols remain deferred.
+
+Primitive property reads (V3y) admit known strings, numbers, booleans, bigints
+and well-known symbols through their standard wrapper prototypes and
+Object.prototype. Matching built-ins remain external reads/calls with ordinary
+argument/callback escapes and unknown returns. Absent exact names contribute
+no origin; dynamic keys retain external uncertainty. String length and in-range
+canonical integer indices produce computed values at the read, never the input
+string origin; indices count UTF-16 units. Computed receivers use the union of
+primitive wrappers, including possible string own values, without inferring a
+literal spelling or primitive type. Text and symbol keys stay distinct and
+singleton/dynamic eligibility is unchanged. Known null/undefined (including void
+aliases) and primitive writes retain explicit boundaries.
+No wrapper heap, built-in summaries or numeric/string evaluator is implied.
+
+## Authored private members (V3ab)
+
+Authored `#private` fields, methods, getters/setters and auto-accessors in admitted undecorated classes retain lexical declaring-class identity, including nested outer names and distinct instance/static receivers. Private access consults only installed private elements on the actual receiver; it does not search public prototypes. Base private state can belong to derived instances, while a derived constructor has no base static brand. Replacement receivers and late initialization use the existing construction and replay paths. Invalid brands and private accessor operations missing a getter/setter retain located unsupported uncertainty; external receivers retain their uncertainty.
+
+Private elements are not ECMAScript public property keys: public exact/dynamic access, unknown-key storage and public copying cannot address or enumerate them. This is language behavior, not a feature deferral. Conservative escape reachability still includes private state and callables. TypeScript `private`/`protected` modifiers remain erased public names. Private brand tests (`#name in receiver`) evaluate the operand and produce computed boolean origins without a private read or key conversion; they do not evaluate boolean constants.
+
+Private field sites and field witnesses add `key_kind: "private"` and `key_class` (the declaring class's source location) beside the exact `key` and actual storage `owner`. Text prints the private name and declaring location. String and symbol output shapes are unchanged. Declaration selection projects existing readable storage without construction, initialization or an accessor call. Class-created private method functions and getter return slots remain readable before construction; this grants no receiver brand. Methods/getters support `--returns`; fields/auto-accessors and setters retain their existing rejection rules. The graph remains flow-insensitive: initialized receiver alternatives and earlier/later stores join, and uncalled bodies are collected. This is not temporal brand checking or runtime execution.
+
+## Delete references (V3ac)
+
+Value-flow `delete` produces a computed origin, evaluates bases/keys and key
+conversion, and never reads the deleted property or invokes its getter/setter.
+Inner reads and non-reference operands keep their effects. Erased wrappers and
+optional references are admitted; optional branches join conservatively.
+Storage candidates remain reachable after deletion. Invalid private/super or
+binding deletes are located deferrals; a possibly external receiver's Proxy
+trap receives the key, which escapes at the `delete`; a nullish base throws and
+adds no unknown. Selection does not execute declarations. This does
+not close full V3 or Capability F.
+
+Optional delete chains guard only the receiver at each `?.`; a known nullish
+`obj` short-circuits its continuation, and known nullish optional callees skip
+dispatch. Parentheses end the chain; erased outer wrappers preserve the
+deletion reference. A continuation whose base may be nullish throws at run
+time and adds no unknown (V4b, row 9).
+
+
+RegExp literals (V3ae) retain `literal` identity with ordinary object fields,
+including exact numeric and well-known symbol keys. Own `lastIndex` starts as
+one stable `computed` origin at the literal (`role: initial_value`, name
+`lastIndex`); ordinary stores retain it alongside stored values without
+conversion. Dynamic public operations share existing storage and private
+isolation. RegExp/Object prototype reads and calls remain external even beside
+an authored property. Getter-only prototype accessors such as `source` cannot
+be replaced by direct assignment; class own definitions can shadow them.
+A resolved `super` data store checks only the actual receiver’s own descriptor:
+it can create an own field despite that receiver’s inherited RegExp accessor.
+Successful data stores record candidate own-data existence and replay dependent
+stores, retaining earlier and later candidates. These candidates do not prune
+alternative inherited setters; explicit definitions retain their shadowing rule. Reserving a field for a read
+does not define it; getter-only rejection waits for descriptor propagation.
+Own data does not exempt a write that the storage classifier still defers,
+including function `name`/`length` on constructor replacement receivers.
+Nonconfigurable `lastIndex` redefinition remains an explicit boundary. Delete
+keeps monotone storage and a computed result, without inferring success (strict
+delete of `lastIndex` throws). Construction replacements, private stamping,
+conversion hooks and escape traversal use the same object owners. No matcher,
+method summary or intrinsic `RegExp` constructor is admitted; Promise remains V4.

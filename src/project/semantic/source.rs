@@ -77,7 +77,7 @@ pub(super) use members::{
 pub(super) use narrowing::{ConstraintPosition, ContextRecipe, ReferencePosition};
 pub(super) use overloads::SignatureParent;
 pub(super) use property_names::{EffectivePropertyName, PropertyNameForm};
-pub(super) use reads::{FlowSyntax, VariableReadFacts};
+pub(super) use reads::{ArrayOperationSyntax, FlowSyntax, VariableReadFacts};
 pub(super) use returns::{ReturnBodyKind, ReturnBodyRecipe, ReturnExpressionRecipe};
 pub(super) use tuples::{
     AliasResolutionRecipe, ArrayOrTupleRecipe, DeferredReferenceRecipe, TupleElementRecipe,
@@ -109,6 +109,20 @@ pub(super) enum SelectedSyntax {
     },
     Member {
         anchor: Span,
+        declaration: DeclarationIdentity,
+    },
+    /// A shorthand property's name: its own property's declaration name and,
+    /// at the same token, the IdentifierReference whose value it stores
+    /// (`getShorthandAssignmentValueSymbol`). Q4 has no type anchor for it.
+    ShorthandProperty {
+        anchor: Span,
+        declaration: DeclarationIdentity,
+    },
+    /// Either bracket of a ComputedPropertyName: the whole name and the
+    /// member declaration that owns it. Positions inside the brackets keep
+    /// their expression question. Q4 has no type anchor for it.
+    ComputedName {
+        name: Span,
         declaration: DeclarationIdentity,
     },
     Type(TypeExpression),
@@ -854,6 +868,17 @@ impl<'p, 'w> Source<'p, 'w> {
         Ok(calls)
     }
 
+    /// Read-only access to the captured final tree and its shared parent table.
+    /// Runtime facts own copied identities/constraints before releasing a file;
+    /// neither caller can mutate syntax or retain arena links in a response.
+    pub(super) fn captured_syntax(
+        &mut self,
+        file: FileId,
+    ) -> Result<(&Ast<'p>, &[Option<NodeId>]), AnalysisError> {
+        let captured = self.syntax(file)?;
+        Ok((&captured.ast, &captured.parents))
+    }
+
     /// Whether `file`'s syntax is captured for this request.
     pub(super) fn holds_syntax(&self, file: FileId) -> bool {
         self.syntax.contains_key(&file)
@@ -972,6 +997,13 @@ impl<'p, 'w> Source<'p, 'w> {
                         declaration: DeclarationIdentity::new(file, parent),
                     }));
                 }
+                // A computed name's own `[` and `]`, never its interior.
+                if kind == SyntaxKind::ComputedPropertyName && (offset == token.start || terminal) {
+                    return Ok(Some(SelectedSyntax::ComputedName {
+                        name: token,
+                        declaration: DeclarationIdentity::new(file, parent),
+                    }));
+                }
                 if matches!(
                     kind,
                     SyntaxKind::Identifier
@@ -1002,6 +1034,22 @@ impl<'p, 'w> Source<'p, 'w> {
                     return Ok(Some(SelectedSyntax::Member {
                         anchor: token,
                         declaration: DeclarationIdentity::new(file, parent),
+                    }));
+                }
+            }
+            // Constructors have no name node. Use the same reserved-role
+            // declaration anchor as catalog/binder selection, not a nearby
+            // identifier or an enclosing class's spelling.
+            if kind == SyntaxKind::Constructor {
+                let anchor = captured.declaration_anchor(id);
+                let name = syntax::constructor_name_span(ast, id, captured.control.as_ref())
+                    .map_err(super::resource_failure)?;
+                if anchor.start <= offset && offset < anchor.end
+                    || name.start <= offset && offset < name.end
+                {
+                    return Ok(Some(SelectedSyntax::Member {
+                        anchor,
+                        declaration: DeclarationIdentity::new(file, id),
                     }));
                 }
             }
@@ -1674,7 +1722,8 @@ fn index_signature_recipe<'src>(
 /// its actual declaration value symbol. Exact
 /// identifier and literal payloads come from the parser's existing name and
 /// `parseLiteralLikeNode` owners; the raw own token remains its source root.
-/// Computed-name expressions retain their expression question instead.
+/// A shorthand name is its own role. Computed-name expressions retain their
+/// expression question instead.
 fn property_value_selection(
     file: FileId,
     ast: &Ast<'_>,
@@ -1685,6 +1734,14 @@ fn property_value_selection(
         return Ok(None);
     };
     let property = ast.node(parent);
+    if property.syntax_kind == SyntaxKind::ShorthandPropertyAssignment
+        && syntax::id(property, "name") == Some(id)
+    {
+        return Ok(Some(SelectedSyntax::ShorthandProperty {
+            anchor: ast.token_span(id),
+            declaration: DeclarationIdentity::new(file, parent),
+        }));
+    }
     if property.syntax_kind != SyntaxKind::PropertyAssignment
         || syntax::id(property, "name") != Some(id)
     {

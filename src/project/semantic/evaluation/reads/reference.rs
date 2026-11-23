@@ -4,6 +4,7 @@ use super::super::super::model::{DemandError, NativeCompletion, NativeResult, Ty
 use super::super::super::source::{ExpressionRoot, FlowSyntax};
 use super::super::Evaluator;
 use super::{FlowType, ReadInvocations, ReadStack, ReadState, ReadWork};
+use crate::project::binding::NativePropertyKey;
 use crate::project::binding::flow::{ContainerId, FlowId, Site};
 use crate::project::sources::FileId;
 use crate::references::Location;
@@ -67,8 +68,23 @@ struct CreatedReference {
     expression: Option<ReferenceNode>,
     name: Option<ExpressionRoot>,
     argument: Option<ReferenceNode>,
-    property_name: Option<String>,
+    /// The exact accessed name of a created node whose name is not a captured
+    /// node: a destructuring literal and its access, or a checker-created
+    /// Identifier or PrivateIdentifier (`AccessName::Created`).
+    property_name: Option<NativePropertyKey>,
     flow: Option<FlowId>,
+}
+/// The member name of a created `this` access, one shape per native caller.
+enum AccessName {
+    /// The declaration's own name node (`isPropertyInitializedInStaticBlocks`
+    /// and `isPropertyInitializedInConstructor`'s non-computed form).
+    Captured(ExpressionRoot),
+    /// A computed name's original expression, as an ElementAccessExpression
+    /// argument (`isPropertyInitializedInConstructor`).
+    Element(ExpressionRoot),
+    /// A name node the checker creates, with no source site and no parent;
+    /// only its text is observable (`getFlowTypeInConstructor`).
+    Created(NativePropertyKey),
 }
 #[derive(Clone, Copy)]
 pub(in crate::project::semantic::evaluation) struct CreatedFlowId(usize);
@@ -97,15 +113,21 @@ pub(super) struct ReferenceState {
     flows: Vec<CreatedFlow>,
 }
 
+/// Attachment input to `getFlowTypeOfReferenceEx`. Lookup reads the reference's
+/// captured or checker-created node; Resolved preserves an already selected
+/// attachment, including absence (declared type while analysis is enabled).
+pub(in crate::project::semantic::evaluation) enum FlowAttachment {
+    Lookup,
+    Resolved(Option<FlowNodeRef>),
+}
+
 pub(in crate::project::semantic::evaluation) struct FlowReferenceQuestion {
     pub(in crate::project::semantic::evaluation) file: FileId,
     pub(in crate::project::semantic::evaluation) reference: ReferenceNode,
     pub(in crate::project::semantic::evaluation) declared: TypeId,
     pub(in crate::project::semantic::evaluation) initial: TypeId,
-    pub(in crate::project::semantic::evaluation) admitted: TypeId,
     pub(in crate::project::semantic::evaluation) container: Option<ContainerId>,
-    /// None asks the reference's own FlowNode attachment, as native does.
-    pub(in crate::project::semantic::evaluation) flow: Option<FlowNodeRef>,
+    pub(in crate::project::semantic::evaluation) flow: FlowAttachment,
 }
 impl ReadWork {
     pub(super) fn visit_reference(frame: usize, flow: FlowNodeRef) -> Self {
@@ -147,6 +169,7 @@ impl Evaluator<'_, '_> {
         } else {
             expression
         };
+        let name = NativePropertyKey::fixed(name.as_bytes());
         self.reads.references.nodes.push(CreatedReference {
             parent: access,
             expression: None,
@@ -250,7 +273,7 @@ impl Evaluator<'_, '_> {
         parent: ExpressionRoot,
         flow: Option<FlowId>,
     ) -> ReferenceNode {
-        self.new_this_access_reference(Some(name), None, parent, flow)
+        self.new_this_access_reference(AccessName::Captured(name), parent, flow)
     }
 
     /// `isPropertyInitializedInConstructor` uses an ElementAccessExpression
@@ -263,17 +286,30 @@ impl Evaluator<'_, '_> {
         flow: Option<FlowId>,
     ) -> ReferenceNode {
         self.new_this_access_reference(
-            if argument.is_some() { None } else { Some(name) },
-            argument,
+            argument.map_or(AccessName::Captured(name), AccessName::Element),
             parent,
             flow,
         )
     }
 
+    /// `getFlowTypeInConstructor` and `getFlowTypeInStaticBlocks` name the
+    /// access with a node they create from the symbol's name
+    /// (`NativePropertyKey::created_access_name`).
+    pub(in crate::project::semantic::evaluation) fn new_this_created_property_reference(
+        &mut self,
+        name: NativePropertyKey,
+        parent: ExpressionRoot,
+        flow: Option<FlowId>,
+    ) -> ReferenceNode {
+        self.new_this_access_reference(AccessName::Created(name), parent, flow)
+    }
+
+    /// `NewKeywordExpression(ThisKeyword)` and the access over it: two fresh
+    /// nodes, the receiver parented by the access and the access by `parent`
+    /// (the constructor or static block), attached to `flow`.
     fn new_this_access_reference(
         &mut self,
-        name: Option<ExpressionRoot>,
-        argument: Option<ExpressionRoot>,
+        name: AccessName,
         parent: ExpressionRoot,
         flow: Option<FlowId>,
     ) -> ReferenceNode {
@@ -284,7 +320,7 @@ impl Evaluator<'_, '_> {
         };
         let access = ReferenceNode {
             file: parent.file,
-            kind: if argument.is_some() {
+            kind: if matches!(name, AccessName::Element(_)) {
                 SyntaxKind::ElementAccessExpression
             } else {
                 SyntaxKind::PropertyAccessExpression
@@ -292,6 +328,11 @@ impl Evaluator<'_, '_> {
             origin: ReferenceOrigin::Created(CreatedReferenceId(
                 self.reads.references.nodes.len() + 1,
             )),
+        };
+        let (name, argument, property_name) = match name {
+            AccessName::Captured(name) => (Some(name), None, None),
+            AccessName::Element(argument) => (None, Some(argument.into()), None),
+            AccessName::Created(text) => (None, None, Some(text)),
         };
         self.reads.references.nodes.push(CreatedReference {
             parent: access,
@@ -305,8 +346,8 @@ impl Evaluator<'_, '_> {
             parent: parent.into(),
             expression: Some(this),
             name,
-            argument: argument.map(Into::into),
-            property_name: None,
+            argument,
+            property_name,
             flow,
         });
         access
@@ -335,8 +376,7 @@ impl Evaluator<'_, '_> {
         self.reads.references.flows[id.0]
     }
 
-    /// `getFlowTypeOfReferenceEx`: explicit flow overrides attachment lookup;
-    /// absent flow returns declared before any interpretation/admission work.
+    /// Admitting entry for `getFlowTypeOfReferenceEx`.
     pub(in crate::project::semantic::evaluation) fn flow_type_of_reference(
         &mut self,
         question: FlowReferenceQuestion,
@@ -346,22 +386,13 @@ impl Evaluator<'_, '_> {
             .admit()
     }
 
+    /// `getFlowTypeOfReferenceEx`: disabled analysis recovers before attachment
+    /// lookup or resolved absence. With analysis enabled, absent flow returns
+    /// declared without interpretation; callers still complete their own tails.
     pub(in crate::project::semantic::evaluation) fn flow_type_of_reference_completion(
         &mut self,
         question: FlowReferenceQuestion,
         consumer: &Location,
-    ) -> NativeResult<TypeId> {
-        self.flow_type_of_reference_with_admission_completion(question, consumer, false)
-    }
-
-    /// Existing source-value questions can establish a native literal-base
-    /// admission proof. Internal initialization/predicate questions require
-    /// their exact supplied initial identity and cannot borrow that proof.
-    pub(super) fn flow_type_of_reference_with_admission_completion(
-        &mut self,
-        question: FlowReferenceQuestion,
-        consumer: &Location,
-        literal_base_admission: bool,
     ) -> NativeResult<TypeId> {
         if self.reads.analysis_disabled {
             return NativeCompletion::recovered(
@@ -370,8 +401,8 @@ impl Evaluator<'_, '_> {
             );
         }
         let flow = match question.flow {
-            Some(flow) => Some(flow),
-            None => self
+            FlowAttachment::Resolved(flow) => flow,
+            FlowAttachment::Lookup => self
                 .reference_flow_node(question.reference, consumer)?
                 .map(Into::into),
         };
@@ -384,9 +415,6 @@ impl Evaluator<'_, '_> {
             reference: question.reference,
             declared: question.declared,
             initial: question.initial,
-            admitted: question.admitted,
-            regular_expression: false,
-            literal_base_admission,
             location: consumer,
         };
         self.read_flow_completion(&state, flow)
@@ -424,6 +452,7 @@ impl Evaluator<'_, '_> {
                 left: s.left.map(child),
                 right: s.right.map(child),
                 name: s.name.map(child),
+                initializer: s.initializer.map(child),
                 reference_name: s.reference_name,
                 keyword_token: s.keyword_token,
                 operator: s.operator,
@@ -448,7 +477,10 @@ impl Evaluator<'_, '_> {
             left: None,
             right: None,
             name: node.name.map(Into::into),
-            reference_name: node.property_name.clone(),
+            initializer: None,
+            // Only qualified names and meta-properties carry this name, as
+            // for captured syntax; created accesses name through property_name.
+            reference_name: None,
             keyword_token: None,
             operator: None,
             unary_operator: None,
@@ -471,30 +503,22 @@ impl Evaluator<'_, '_> {
             ReferenceOrigin::Captured(site) => {
                 self.accessed_property_name_completion(reference.file, site, consumer)
             }
-            ReferenceOrigin::Created(id)
-                if self.reads.references.nodes[id.0].property_name.is_some() =>
-            {
-                Ok(NativeCompletion::clean(
-                    self.reads.references.nodes[id.0]
-                        .property_name
-                        .as_ref()
+            ReferenceOrigin::Created(id) => {
+                let node = &self.reads.references.nodes[id.0];
+                if let Some(name) = &node.property_name {
+                    return Ok(NativeCompletion::clean(Some(name.clone())));
+                }
+                match node.name {
+                    Some(name) => self
+                        .source
+                        .access_name_text(name)
                         .map(|name| {
-                            crate::project::binding::NativePropertyKey::fixed(name.as_bytes())
-                        }),
-                ))
+                            NativeCompletion::clean(Some(NativePropertyKey::fixed(name.as_bytes())))
+                        })
+                        .map_err(Into::into),
+                    None => Ok(NativeCompletion::clean(None)),
+                }
             }
-            ReferenceOrigin::Created(id) => match self.reads.references.nodes[id.0].name {
-                Some(name) => self
-                    .source
-                    .access_name_text(name)
-                    .map(|name| {
-                        NativeCompletion::clean(Some(
-                            crate::project::binding::NativePropertyKey::fixed(name.as_bytes()),
-                        ))
-                    })
-                    .map_err(Into::into),
-                None => Ok(NativeCompletion::clean(None)),
-            },
         }
     }
 }

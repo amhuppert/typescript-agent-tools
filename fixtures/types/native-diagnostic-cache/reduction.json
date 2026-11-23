@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"noLib":true,"types":[],"target":"es2022"},"files":["../diagnostic-continuation/globals.d.ts","reduction.ts"]}

@@ -1207,6 +1207,21 @@ struct JsdocSite {
     start: usize,
 }
 
+/// An identifier token's decoded name, or `None` where its escapes are not a
+/// valid identifier (the parser's diagnostic). For names spelled outside a
+/// source file, such as `jsxFactory`'s entity.
+pub(crate) fn decode_identifier_text(raw: &str) -> Option<String> {
+    decode_identifier(
+        raw,
+        Span {
+            start: 0,
+            end: raw.len(),
+        },
+    )
+    .ok()
+    .map(std::borrow::Cow::into_owned)
+}
+
 fn decode_identifier<'s>(raw: &'s str, span: Span) -> Result<std::borrow::Cow<'s, str>> {
     let invalid = |message: &str| {
         Failure::Syntax(Diagnostic {

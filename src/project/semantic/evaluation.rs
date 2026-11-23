@@ -36,7 +36,7 @@ mod members;
 mod named_members;
 mod narrowing;
 mod native_display;
-pub(super) use native_display::property_key_name;
+pub(super) use native_display::{TypeDisplayView, property_key_name};
 mod declarations;
 pub(super) mod initialization;
 mod module_exports;
@@ -204,7 +204,6 @@ enum DemandRecipe {
     PropertySymbolValue {
         symbol: super::model::PropertySymbolId,
         writing: bool,
-        consumer: Location,
     },
     ParameterDisplay {
         read_type: TypeDemand,
@@ -487,13 +486,12 @@ impl<'p, 'w> Evaluator<'p, 'w> {
         // A demand handle names the actual symbol property; it is not another
         // resolvedType cache. In particular, a diagnostic interruption after
         // native installation must not leave a shadow Failed wrapper entry.
-        if let DemandRecipe::PropertySymbolValue {
-            symbol,
-            writing,
-            consumer,
-        } = &entry.recipe
-        {
-            let (symbol, writing, consumer) = (*symbol, *writing, consumer.clone());
+        if let DemandRecipe::PropertySymbolValue { symbol, writing } = &entry.recipe {
+            let (symbol, writing) = (*symbol, *writing);
+            let consumer = entry
+                .location
+                .clone()
+                .ok_or_else(|| super::internal("unresolved demand has no source"))?;
             return if writing {
                 self.property_write_type_completion(symbol, &consumer)
             } else {

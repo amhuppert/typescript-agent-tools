@@ -21,9 +21,8 @@ impl Source<'_, '_> {
             .collect())
     }
 
-    /// The retained binding list's native HasTrailingComma fact. The parser
-    /// does not publish NodeList metadata, so its final element boundary and
-    /// the shared scanner recover only this punctuation observation.
+    /// The retained binding list's native HasTrailingComma fact
+    /// (`syntax::has_trailing_comma`).
     pub(in crate::project::semantic) fn diagnostic_binding_trailing_comma(
         &mut self,
         node: DeclarationIdentity,
@@ -33,12 +32,8 @@ impl Source<'_, '_> {
         let Some(&last) = syntax::ids(captured.ast.node(node.node), "elements").last() else {
             return Ok(false);
         };
-        let mut scanner =
-            crate::lexer::Lexer::new(captured.ast.source(), captured.ast.node(last).span.end);
-        let token = scanner
-            .next_controlled(control.as_ref())
-            .map_err(super::super::resource_failure)?;
-        Ok(token.raw == ",")
+        syntax::has_trailing_comma(&captured.ast, last, control.as_ref())
+            .map_err(|stop| super::super::resource_failure(stop).into())
     }
 
     /// `GetFirstIdentifier` consumes the actual entity expression.

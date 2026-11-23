@@ -1,0 +1,41 @@
+{
+  "basis": "Authored TypeScript 7.0.2 payload expectations for V3r blocker corrections. Static projections follow the bounded flow-insensitive graph; unsupported descriptor changes require the located whole-universe effect.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "before",
+      "file": "main.ts",
+      "line": "const before = D.prototype.item;",
+      "binding": "before",
+      "observe": [
+        {
+          "after": "const before = D.prototype.item;",
+          "value": "before"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "after",
+      "file": "main.ts",
+      "line": "const after = D.prototype.item;",
+      "binding": "after",
+      "observe": [
+        {
+          "after": "const after = D.prototype.item;",
+          "value": "after"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    }
+  ]
+}

@@ -62,6 +62,52 @@ pub fn project(files: &[(&str, &str)]) -> Fixture {
     Fixture::new(&all)
 }
 
+/// `files`, with each TypeScript source file made a module by a last line
+/// `export {};`. Value-flow tests whose subject is not script semantics use
+/// it: a script's top-level bindings are shared with every other script in
+/// the realm (value-flow R4), and appending the marker moves no location.
+/// Declaration files keep their global declarations.
+pub fn modules(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|&(path, contents)| {
+            let source =
+                (path.ends_with(".ts") || path.ends_with(".tsx")) && !path.ends_with(".d.ts");
+            let contents = if source {
+                let separator = if contents.is_empty() || contents.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                format!("{contents}{separator}export {{}};\n")
+            } else {
+                contents.to_string()
+            };
+            (path.to_string(), contents)
+        })
+        .collect()
+}
+
+/// A temporary `CONFIG` project with `files` made modules (`modules`).
+pub fn module_project(files: &[(&str, &str)]) -> Fixture {
+    let owned = modules(files);
+    let borrowed: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(path, contents)| (path.as_str(), contents.as_str()))
+        .collect();
+    project(&borrowed)
+}
+
+/// `Fixture::new` with `files` made modules (`modules`).
+pub fn module_fixture(files: &[(&str, &str)]) -> Fixture {
+    let owned = modules(files);
+    let borrowed: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(path, contents)| (path.as_str(), contents.as_str()))
+        .collect();
+    Fixture::new(&borrowed)
+}
+
 /// Query every marked token of a temporary `CONFIG` project with `files`.
 pub fn check(files: &[(&str, &str)]) {
     let fixture = project(files);
@@ -110,6 +156,7 @@ impl Fixture {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, contents).unwrap();
         }
+        dump(files);
         Self::temporary(root)
     }
 
@@ -582,4 +629,22 @@ pub fn position(text: &str, byte: usize) -> SourcePosition {
         previous_cr = c == '\r';
     }
     SourcePosition { line, column }
+}
+
+/// With `TSPARSE_DUMP_FIXTURES` set, also writes `files` to a directory
+/// under it named by their hash, for differentials over the programs the
+/// tests build (V4d owner ruling 6, point 3). Nothing otherwise.
+fn dump(files: &[(&str, &str)]) {
+    use std::hash::{Hash, Hasher};
+    let Some(root) = std::env::var_os("TSPARSE_DUMP_FIXTURES") else {
+        return;
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut hasher);
+    let dir = Path::new(&root).join(format!("{:016x}", hasher.finish()));
+    for (path, contents) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
 }

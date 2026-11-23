@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "lib": [
+      "esnext"
+    ],
+    "target": "ES2022",
+    "module": "ESNext"
+  },
+  "files": [
+    "main.ts"
+  ]
+}

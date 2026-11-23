@@ -12,46 +12,65 @@ use typescript_parser::types::{
     TypeOutcome, TypeQuery, TypeRef, TypeRequest,
 };
 
-// Native proof: presentation-flow/cases.ts and its pinned oracle establish
-// string | 0. The getter consumes an actually changed read, so this remains
-// excluded by F even as conditionals and unchanged guard joins gain support.
-const FLOW_DEPENDENCY: &str = include_str!("../fixtures/types/presentation-flow/dependency.ts");
-fn flow_location(file: &str) -> Location {
-    dependency_read_location(FLOW_DEPENDENCY, "input", file)
+// Native proof: presentation-jsx/cases.ts and its pinned oracle
+// (tools/type-presentation-flow-oracle.test.mjs) establish the same graphs with
+// every lazy getter-dependent member the JSX `Element`. The getter's return
+// expression needs JSX typing, which the product excludes, so the child stays
+// a located unsupported dependency while its parent is established.
+const JSX_SOURCES: &str = include_str!("../fixtures/types/presentation-jsx/dependency.tsx");
+const JSX_GLOBALS: &str = include_str!("../fixtures/types/presentation-jsx/globals.d.ts");
+const JSX_CONFIG: &str = r#"{ "compilerOptions": { "noLib": true, "jsx": "preserve" } }"#;
+/// The fixture's first getter and its `dependency`.
+fn jsx_dependency() -> &'static str {
+    JSX_SOURCES
+        .split_at(JSX_SOURCES.find("class LaterJsxSource").unwrap())
+        .0
 }
-fn dependency_read_location(source: &str, name: &str, file: &str) -> Location {
-    let start = source.find(&format!("return {name};")).unwrap() + "return ".len();
+/// The fixture's second getter and its `laterDependency`.
+fn later_jsx_dependency() -> &'static str {
+    JSX_SOURCES
+        .split_at(JSX_SOURCES.find("class LaterJsxSource").unwrap())
+        .1
+}
+fn jsx_location(file: &str) -> Location {
+    jsx_element_location(jsx_dependency(), "JsxSource", file)
+}
+/// The JSX element returned by `class` in `source`, where the product refuses.
+fn jsx_element_location(source: &str, class: &str, file: &str) -> Location {
+    let getter = source.find(&format!("class {class} ")).unwrap();
+    let start = getter + source[getter..].find("<div />").unwrap();
     Location {
         file: file.into(),
         start: support::position(source, start),
-        end: support::position(source, start + name.len()),
+        end: support::position(source, start + "<div />".len()),
     }
 }
-fn other_flow_dependency() -> String {
-    FLOW_DEPENDENCY
-        .replace("input", "laterInput")
-        .replace("FlowSource", "LaterFlowSource")
-        .replace("dependency", "laterDependency")
-}
-fn flow_index_globals() -> String {
+fn jsx_index_globals() -> String {
     format!(
-        "{FLOW_DEPENDENCY}\ninterface Array<T> {{ length: number; [index: number]: typeof dependency.value; }}\n"
+        "{}\ninterface Array<T> {{ length: number; [index: number]: typeof dependency.value; }}\n",
+        jsx_dependency()
     )
 }
+/// A `support::project` whose sources may hold the JSX dependency: the
+/// control's JSX namespace and `jsx: preserve`.
+fn jsx_project(files: &[(&str, &str)]) -> support::Fixture {
+    let mut all = vec![("tsconfig.json", JSX_CONFIG), ("jsx.d.ts", JSX_GLOBALS)];
+    all.extend_from_slice(files);
+    support::Fixture::new(&all)
+}
 
-const FLOW_MESSAGE: &str =
-    "native reference flow changes this read and requires excluded flow analysis";
+const JSX_MESSAGE: &str = "JSX result types require deferred JSX typing";
 
 // Calculate boundary inputs from the closed public wire shape, independently
 // of the implementation's admission/accounting code or its observed output.
 fn failed_property_wire(key_bytes: usize, array: bool) -> serde_json::Value {
     let key = "p".repeat(key_bytes);
     let (file, declaration, summary, failed_id, key_column) = if array {
-        ("globals.ts", "interface Array<T>", "number[]", "t2", 22)
+        ("globals.tsx", "interface Array<T>", "number[]", "t2", 22)
     } else {
-        ("value.ts", "export interface Budget", "Budget", "t1", 27)
+        ("value.tsx", "export interface Budget", "Budget", "t1", 27)
     };
-    let line = FLOW_DEPENDENCY.lines().count() + 2;
+    let line = jsx_dependency().lines().count() + 2;
     let graph_summary = if array {
         summary.to_owned()
     } else {
@@ -81,13 +100,13 @@ fn failed_property_wire(key_bytes: usize, array: bool) -> serde_json::Value {
         nodes.push(serde_json::json!({"id":"t1","summary":"number","summaryTruncated":false,"kind":"primitive","name":"number"}));
     }
     nodes.push(serde_json::json!({"id":failed_id,"summary":"unsupported","summaryTruncated":false,
-        "kind":"unsupported","reason":"flow_required","location":flow_location(file),"message":FLOW_MESSAGE}));
+        "kind":"unsupported","reason":"jsx_typing_required","location":jsx_location(file),"message":JSX_MESSAGE}));
     serde_json::json!({"summary":summary,"summaryTruncated":false,
         "expansion":{"root":"t0","nodes":nodes,"truncated":false}})
 }
 
 fn blocked_array_wire(literal_bytes: usize) -> serde_json::Value {
-    let issue = serde_json::json!({"reason":"flow_required","location":flow_location("globals.ts"),"message":FLOW_MESSAGE});
+    let issue = serde_json::json!({"reason":"jsx_typing_required","location":jsx_location("globals.tsx"),"message":JSX_MESSAGE});
     let blocked: Vec<_> = [
         "properties",
         "callSignatures",
@@ -353,10 +372,11 @@ fn ordinary_reference_real_kind_consumes_invalid_index_inventory_even_at_depth_z
 #[test]
 fn unsupported_required_kind_of_an_admitted_reference_child_preserves_the_established_parent() {
     let source = format!(
-        "{FLOW_DEPENDENCY}\ninterface Child {{ (value: string): string; [key: string]: typeof dependency.value }}\nexport interface Host {{ nested: Child }}\n"
+        "{}\ninterface Child {{ (value: string): string; [key: string]: typeof dependency.value }}\nexport interface Host {{ nested: Child }}\n",
+        jsx_dependency()
     );
-    let fixture = project(&[
-        ("value.ts", &source),
+    let fixture = jsx_project(&[
+        ("value.tsx", &source),
         ("consumer.ts", "import { Host } from './value';\n"),
     ]);
     let loaded = fixture.load();
@@ -408,6 +428,85 @@ fn unsupported_required_kind_of_an_admitted_reference_child_preserves_the_establ
         assert_eq!(message, &issue.message);
         assert_eq!(failed.alias, None);
         assert_eq!(failed.type_arguments, None);
+    }
+}
+
+/// The graphs of `presentation-flow/cases.ts`: each lazy member, index value
+/// and accessor depends on a getter whose return reads a narrowed `input`.
+/// The pinned compiler (tools/type-presentation-flow-oracle.test.mjs) gives
+/// every one of them `string | 0` in all three profiles, and the expansion
+/// presents them as that type, not as unsupported children.
+#[test]
+fn narrowed_lazy_dependencies_expand_as_their_typescript_types() {
+    let fixture = support::Fixture::existing(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/types/presentation-flow"),
+    );
+    let source = include_str!("../fixtures/types/presentation-flow/cases.ts");
+    for config in ["tsconfig.json", "loose.json", "exact.json"] {
+        let project = fixture.load_config(config);
+        for (name, summary, depth) in [
+            ("array", "number[]", 1),
+            ("host", "Host", 2),
+            ("shared", "Shared", 1),
+            ("independent", "Independent", 1),
+            ("later", "string | 0", 0),
+        ] {
+            let context = format!("{config}/{name}");
+            let offset = source.find(&format!("const {name}:")).unwrap() + "const ".len();
+            let answer = project.type_of(TypeRequest {
+                query: TypeQuery::At {
+                    file: fixture.path("cases.ts"),
+                    position: support::position(source, offset),
+                },
+                expand: true,
+                depth,
+            });
+            let Ok(TypeAnswer::Selected(result)) = answer else {
+                panic!("{context}: {answer:?}");
+            };
+            assert_eq!(result.outcome, TypeOutcome::Found, "{context}");
+            assert!(result.issues.is_empty(), "{context}: {:?}", result.issues);
+            assert_eq!(result.description.summary, summary, "{context}");
+            let wire = serde_json::to_value(&result.description).unwrap();
+            let nodes = wire["expansion"]["nodes"].as_array().unwrap();
+            let by_id = |id: &serde_json::Value| {
+                nodes
+                    .iter()
+                    .find(|node| &node["id"] == id)
+                    .unwrap_or_else(|| panic!("{context}: no node {id}"))
+            };
+            let node = |reference: &serde_json::Value| by_id(&reference["ref"]);
+            assert!(
+                nodes.iter().all(|node| node["kind"] != "unsupported"),
+                "{context}: {wire}"
+            );
+            let root = by_id(&wire["expansion"]["root"]);
+            // The dependency-typed values of each graph, in member order.
+            let values: Vec<&serde_json::Value> = match name {
+                "array" => vec![node(&root["indexSignatures"][0]["valueType"])],
+                "host" => {
+                    let properties = root["properties"].as_array().unwrap();
+                    let nested = node(&properties[0]["type"]);
+                    vec![
+                        node(&nested["indexSignatures"][0]["valueType"]),
+                        node(&properties[1]["type"]),
+                    ]
+                }
+                "shared" | "independent" => {
+                    let property = &root["properties"][0];
+                    let mut values = vec![node(&property["type"])];
+                    if let Some(write) = property.get("writeType") {
+                        values.push(node(write));
+                    }
+                    values
+                }
+                _ => vec![root],
+            };
+            for value in values {
+                assert_eq!(value["summary"], "string | 0", "{context}: {value}");
+                assert_eq!(value["kind"], "union", "{context}: {value}");
+            }
+        }
     }
 }
 
@@ -515,8 +614,8 @@ fn unchanged_flow_join_establishes_the_complete_array_inventory() {
 #[test]
 fn demanded_unsupported_array_inventory_is_partial_and_blocked_without_guessed_counts() {
     for strict in [false, true] {
-        let fixture = annotated_array_fixture(
-            &flow_index_globals(),
+        let fixture = jsx_array_fixture(
+            &jsx_index_globals(),
             "export let current: Array<number>;\n",
             strict,
         );
@@ -531,8 +630,11 @@ fn demanded_unsupported_array_inventory_is_partial_and_blocked_without_guessed_c
         assert_eq!(result.outcome, TypeOutcome::Partial);
         assert_eq!(result.description.summary, "number[]");
         assert_eq!(result.issues.len(), 1);
-        assert_eq!(result.issues[0].reason, SemanticFailureReason::FlowRequired);
-        assert_eq!(result.issues[0].location, flow_location("globals.ts"));
+        assert_eq!(
+            result.issues[0].reason,
+            SemanticFailureReason::JsxTypingRequired
+        );
+        assert_eq!(result.issues[0].location, jsx_location("globals.tsx"));
         let graph = result.description.expansion.unwrap();
         assert!(
             !graph.truncated,
@@ -608,6 +710,21 @@ fn annotated_array_fixture(globals: &str, value: &str, strict: bool) -> support:
     support::Fixture::new(&[
         ("tsconfig.json", &config),
         ("globals.ts", globals),
+        ("value.ts", value),
+        ("consumer.ts", "import { current } from './value';\n"),
+    ])
+}
+
+/// `annotated_array_fixture` whose globals hold the JSX dependency, with the
+/// control's JSX namespace and `jsx: preserve`.
+fn jsx_array_fixture(globals: &str, value: &str, strict: bool) -> support::Fixture {
+    let config = format!(
+        r#"{{"compilerOptions":{{"strict":{strict},"noLib":true,"jsx":"preserve"}},"files":["jsx.d.ts","globals.tsx","consumer.ts"]}}"#
+    );
+    support::Fixture::new(&[
+        ("tsconfig.json", &config),
+        ("jsx.d.ts", JSX_GLOBALS),
+        ("globals.tsx", globals),
         ("value.ts", value),
         ("consumer.ts", "import { current } from './value';\n"),
     ])
@@ -735,17 +852,19 @@ fn actual_array_graph_shares_union_arguments_at_depth_and_node_boundaries() {
 
 #[test]
 fn array_failed_child_preserves_partial_at_exact_compact_byte_boundaries() {
-    // Pinned native roots are number[] and each lazy property is string | 0.
-    // The excluded flow read is demanded only after property metadata fits.
+    // Pinned native roots are number[] and each lazy property is the JSX
+    // Element. The excluded JSX expression is demanded only after property
+    // metadata fits.
     for complete_bytes in [262_143, 262_144, 262_145] {
         let key_bytes = wire_boundary(complete_bytes, |bytes| failed_property_wire(bytes, true));
         let key = "p".repeat(key_bytes);
         let globals = format!(
-            "{FLOW_DEPENDENCY}\ninterface Array<T> {{ {key}: typeof dependency.value; }}\n"
+            "{}\ninterface Array<T> {{ {key}: typeof dependency.value; }}\n",
+            jsx_dependency()
         );
         for strict in [false, true] {
             let fixture =
-                annotated_array_fixture(&globals, "export let current: Array<number>;\n", strict);
+                jsx_array_fixture(&globals, "export let current: Array<number>;\n", strict);
             let answer = fixture.load().type_of(annotated_array_request(&fixture, 1));
             assert!(
                 matches!(&answer, Ok(TypeAnswer::Selected(_))),
@@ -757,8 +876,8 @@ fn array_failed_child_preserves_partial_at_exact_compact_byte_boundaries() {
             assert_eq!(result.outcome, TypeOutcome::Partial);
             assert_eq!(result.issues.len(), 1);
             let issue = &result.issues[0];
-            assert_eq!(issue.reason, SemanticFailureReason::FlowRequired);
-            assert_eq!(issue.location, flow_location("globals.ts"));
+            assert_eq!(issue.reason, SemanticFailureReason::JsxTypingRequired);
+            assert_eq!(issue.location, jsx_location("globals.tsx"));
             let bytes = serde_json::to_vec(&result.description).unwrap().len();
             let graph = result.description.expansion.as_ref().unwrap();
             let TypeNodeData::Array {
@@ -831,14 +950,15 @@ fn array_property_metadata_avoids_an_unshown_invalid_child_question() {
 #[test]
 fn blocked_array_inventory_retains_its_issue_when_explanation_exceeds_byte_budget() {
     // Fresh native sessions establish healthy Array roots and an index
-    // annotation that consumes excluded site-sensitive flow. Independent closed-schema
-    // encoding places the complete four explanations at limit-1/limit/limit+1.
+    // annotation whose getter needs excluded JSX typing. Independent
+    // closed-schema encoding places the complete four explanations at
+    // limit-1/limit/limit+1.
     for complete_bytes in [262_143, 262_144, 262_145] {
         let literal_bytes = wire_boundary(complete_bytes, blocked_array_wire);
         let payload = "p".repeat(literal_bytes);
         let value = format!("export let current: Array<\"{payload}\">;\n");
         for strict in [false, true] {
-            let fixture = annotated_array_fixture(&flow_index_globals(), &value, strict);
+            let fixture = jsx_array_fixture(&jsx_index_globals(), &value, strict);
             let answer = fixture.load().type_of(annotated_array_request(&fixture, 1));
             assert!(
                 matches!(&answer, Ok(TypeAnswer::Selected(_))),
@@ -850,8 +970,8 @@ fn blocked_array_inventory_retains_its_issue_when_explanation_exceeds_byte_budge
             assert_eq!(result.outcome, TypeOutcome::Partial);
             assert_eq!(result.issues.len(), 1);
             let issue = &result.issues[0];
-            assert_eq!(issue.reason, SemanticFailureReason::FlowRequired);
-            assert_eq!(issue.location, flow_location("globals.ts"));
+            assert_eq!(issue.reason, SemanticFailureReason::JsxTypingRequired);
+            assert_eq!(issue.location, jsx_location("globals.tsx"));
             assert_eq!(result.description.summary, "…[]");
             assert!(result.description.summary_truncated);
             let bytes = serde_json::to_vec(&result.description).unwrap().len();
@@ -1002,10 +1122,13 @@ fn invalid_type_depth_fails_before_target_selection_or_semantic_demand() {
 
 #[test]
 fn issues_sort_by_exact_source_site_without_reordering_graph_members() {
-    let earlier = format!("{FLOW_DEPENDENCY}export type Earlier = typeof dependency.value;\n");
+    let earlier = format!(
+        "{}export type Earlier = typeof dependency.value;\n",
+        jsx_dependency()
+    );
     let later = format!(
         "{}export type Later = typeof laterDependency.value;\n",
-        other_flow_dependency()
+        later_jsx_dependency()
     );
     let combined = format!("{earlier}{later}");
     for (early_module, late_module, expected) in [
@@ -1013,26 +1136,26 @@ fn issues_sort_by_exact_source_site_without_reordering_graph_members() {
             "./same",
             "./same",
             vec![
-                dependency_read_location(&combined, "input", "same.ts"),
-                dependency_read_location(&combined, "laterInput", "same.ts"),
+                jsx_element_location(&combined, "JsxSource", "same.tsx"),
+                jsx_element_location(&combined, "LaterJsxSource", "same.tsx"),
             ],
         ),
         (
             "./A",
             "./z",
             vec![
-                flow_location("A.ts"),
-                dependency_read_location(&later, "laterInput", "z.ts"),
+                jsx_location("A.tsx"),
+                jsx_element_location(&later, "LaterJsxSource", "z.tsx"),
             ],
         ),
     ] {
         let value = format!(
             "import {{ Earlier }} from '{early_module}';\nimport {{ Later }} from '{late_module}';\nexport interface Sorted {{ later: Later; earlier: Earlier; }}\n"
         );
-        let fixture = project(&[
-            ("same.ts", &combined),
-            ("A.ts", &earlier),
-            ("z.ts", &later),
+        let fixture = jsx_project(&[
+            ("same.tsx", &combined),
+            ("A.tsx", &earlier),
+            ("z.tsx", &later),
             ("value.ts", &value),
             ("consumer.ts", "import { Sorted } from './value';\n"),
         ]);
@@ -1093,15 +1216,16 @@ fn issues_sort_by_exact_source_site_without_reordering_graph_members() {
 #[test]
 fn encountered_lazy_failure_remains_partial_when_its_display_record_exceeds_bytes() {
     // The closed schema fixes the exact boundary; native evidence fixes the
-    // healthy root and the changed-flow dependency behind its lazy property.
+    // healthy root and the JSX-typed dependency behind its lazy property.
     for complete_bytes in [262_143, 262_144, 262_145] {
         let key_bytes = wire_boundary(complete_bytes, |bytes| failed_property_wire(bytes, false));
         let key = "p".repeat(key_bytes);
         let value = format!(
-            "{FLOW_DEPENDENCY}\nexport interface Budget {{ {key}: typeof dependency.value; }}\n"
+            "{}\nexport interface Budget {{ {key}: typeof dependency.value; }}\n",
+            jsx_dependency()
         );
-        let fixture = project(&[
-            ("value.ts", &value),
+        let fixture = jsx_project(&[
+            ("value.tsx", &value),
             ("consumer.ts", "import { Budget } from './value';\n"),
         ]);
         let answer = fixture.load().type_of(TypeRequest {
@@ -1125,8 +1249,8 @@ fn encountered_lazy_failure_remains_partial_when_its_display_record_exceeds_byte
         assert_eq!(result.outcome, TypeOutcome::Partial);
         assert_eq!(result.issues.len(), 1);
         let issue = &result.issues[0];
-        assert_eq!(issue.reason, SemanticFailureReason::FlowRequired);
-        assert_eq!(issue.location, flow_location("value.ts"));
+        assert_eq!(issue.reason, SemanticFailureReason::JsxTypingRequired);
+        assert_eq!(issue.location, jsx_location("value.tsx"));
         let encoded = serde_json::to_vec(&result.description).unwrap().len();
         let graph = result.description.expansion.as_ref().unwrap();
         let TypeNodeData::Object { members } = &graph.nodes[0].data else {
@@ -1177,11 +1301,13 @@ fn property_failure_edges_distinguish_shared_reads_from_independent_accessor_wri
             2,
         ),
     ] {
-        let other = other_flow_dependency();
-        let value =
-            format!("{FLOW_DEPENDENCY}{other}export interface Budget {{ {declaration} }}\n");
-        let fixture = project(&[
-            ("value.ts", &value),
+        let value = format!(
+            "{}{}export interface Budget {{ {declaration} }}\n",
+            jsx_dependency(),
+            later_jsx_dependency()
+        );
+        let fixture = jsx_project(&[
+            ("value.tsx", &value),
             ("consumer.ts", "import { Budget } from './value';\n"),
         ]);
         let answer = fixture.load().type_of(TypeRequest {
@@ -1200,17 +1326,17 @@ fn property_failure_edges_distinguish_shared_reads_from_independent_accessor_wri
         };
         assert_eq!(result.outcome, TypeOutcome::Partial);
         assert_eq!(result.issues.len(), failures);
-        assert_eq!(result.issues[0].location, flow_location("value.ts"));
+        assert_eq!(result.issues[0].location, jsx_location("value.tsx"));
         assert!(
             result
                 .issues
                 .iter()
-                .all(|issue| issue.reason == SemanticFailureReason::FlowRequired)
+                .all(|issue| issue.reason == SemanticFailureReason::JsxTypingRequired)
         );
         if failures == 2 {
             assert_eq!(
                 result.issues[1].location,
-                dependency_read_location(&value, "laterInput", "value.ts")
+                jsx_element_location(&value, "LaterJsxSource", "value.tsx")
             );
         }
         let graph = result.description.expansion.unwrap();
@@ -2022,18 +2148,20 @@ fn breadth_first_ids_share_a_scalar_at_its_shortest_root_distance() {
 #[test]
 fn encountered_lazy_failure_preserves_partial_at_the_node_record_boundary() {
     // Native 7.0.2 admits every union alternative and resolves the late
-    // getter-dependent member to string | 0. BFS reaches that member only after
-    // reserving the wide union's scalar nodes; bytes remain below their cap.
+    // getter-dependent member to the JSX Element. BFS reaches that member only
+    // after reserving the wide union's scalar nodes; bytes remain below their
+    // cap.
     for alternatives in [1995, 1996, 1997] {
         let union = (0..alternatives)
             .map(|value| value.to_string())
             .collect::<Vec<_>>()
             .join(" | ");
         let source = format!(
-            "{FLOW_DEPENDENCY}\nexport interface Budget {{ values: {union}; late: Late; }}\nexport interface Late {{ blocked: typeof dependency.value; }}\n"
+            "{}\nexport interface Budget {{ values: {union}; late: Late; }}\nexport interface Late {{ blocked: typeof dependency.value; }}\n",
+            jsx_dependency()
         );
-        let fixture = project(&[
-            ("value.ts", &source),
+        let fixture = jsx_project(&[
+            ("value.tsx", &source),
             ("consumer.ts", "import { Budget } from './value';\n"),
         ]);
         let answer = fixture.load().type_of(TypeRequest {
@@ -2057,8 +2185,8 @@ fn encountered_lazy_failure_preserves_partial_at_the_node_record_boundary() {
         assert_eq!(result.outcome, TypeOutcome::Partial);
         assert_eq!(result.issues.len(), 1);
         let issue = &result.issues[0];
-        assert_eq!(issue.location, flow_location("value.ts"));
-        assert_eq!(issue.reason, SemanticFailureReason::FlowRequired);
+        assert_eq!(issue.location, jsx_location("value.tsx"));
+        assert_eq!(issue.reason, SemanticFailureReason::JsxTypingRequired);
         assert!(serde_json::to_vec(&result.description).unwrap().len() < 262_144);
         let graph = result.description.expansion.as_ref().unwrap();
         assert_eq!(graph.nodes.len(), (alternatives + 4).min(2000));
@@ -2100,6 +2228,295 @@ fn encountered_lazy_failure_preserves_partial_at_the_node_record_boundary() {
                     .iter()
                     .any(|node| matches!(node.data, TypeNodeData::Unsupported { .. }))
             );
+        }
+    }
+}
+
+#[test]
+fn reduced_substitution_bases_and_child_labels_use_native_precedence() {
+    let fixture = support::Fixture::existing(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/types/type-presentation-reduction"),
+    );
+    let source = include_str!("../fixtures/types/type-presentation-reduction/cases.ts");
+    let project = fixture.load_config("supplied.json");
+    for depth in [0, 2] {
+        let tag = "/*#substitution*/";
+        let mut request = TypeRequest::new(TypeQuery::At {
+            file: fixture.path("cases.ts"),
+            position: support::position(source, source.find(tag).unwrap() + tag.len()),
+        });
+        request.expand = true;
+        request.depth = depth;
+        let answer = project.type_of(request);
+        let Ok(TypeAnswer::Selected(result)) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(result.outcome, TypeOutcome::Found);
+        assert_eq!(result.description.summary, "NoInfer<never>");
+        let graph = result.description.expansion.unwrap();
+        let root = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == graph.root)
+            .unwrap();
+        assert_eq!(root.summary, "NoInfer<never>");
+    }
+}
+
+#[test]
+fn interrupted_reduction_keeps_the_first_issue_across_shared_summary_and_graph_visits() {
+    // Both properties refer to the same non-generic alias, not merely equal text.
+    // Its intersection installs the native computed marker before reading key.
+    for nominal in [false, true] {
+        let host = if nominal {
+            "export interface Host { first: Shared; second: Shared; third: Shared }"
+        } else {
+            "export declare const host: { first: Shared; second: Shared; third: Shared };"
+        };
+        let source = format!(
+            "{}\ntype Shared = {{ key: typeof dependency.value }} & {{ key: 'x' }};\n{host}\n",
+            jsx_dependency()
+        );
+        let fixture = jsx_project(&[("value.tsx", &source)]);
+        for expand in [false, true] {
+            if nominal && !expand {
+                continue;
+            }
+            let answer = fixture.load().type_of(TypeRequest {
+                query: TypeQuery::Name {
+                    name: if nominal { "Host" } else { "host" }.into(),
+                    file: None,
+                },
+                expand,
+                depth: 1,
+            });
+            let Ok(TypeAnswer::Selected(result)) = answer else {
+                panic!("nominal={nominal}, expand={expand}: {answer:?}")
+            };
+            assert_eq!(result.outcome, TypeOutcome::Partial);
+            assert_eq!(result.issues.len(), 1);
+            assert_eq!(result.issues[0].location, jsx_location("value.tsx"));
+            assert_eq!(result.issues[0].message, JSX_MESSAGE);
+            assert_eq!(
+                result.description.summary,
+                if nominal {
+                    "Host"
+                } else {
+                    "{ first: unsupported; second: Shared; third: Shared; }"
+                }
+            );
+            if let Some(graph) = result.description.expansion {
+                let root = &graph.nodes[0];
+                let TypeNodeData::Object { members } = &root.data else {
+                    panic!("{root:?}")
+                };
+                let properties = members.properties.as_ref().unwrap();
+                let wire = serde_json::to_value(properties).unwrap();
+                // The two successful visits expose one actual graph identity.
+                assert_eq!(wire[1]["type"], wire[2]["type"]);
+                let shared = wire[1]["type"]["ref"].as_str().unwrap();
+                let shared = graph.nodes.iter().find(|node| node.id == shared).unwrap();
+                assert!(matches!(shared.data, TypeNodeData::Intersection { .. }));
+                assert!(shared.summary.starts_with("Shared (value.tsx:"));
+                if nominal {
+                    let first = wire[0]["type"]["ref"].as_str().unwrap();
+                    let first = graph.nodes.iter().find(|node| node.id == first).unwrap();
+                    assert_eq!(first.summary, "unsupported");
+                } else {
+                    assert_eq!(wire[0]["type"], wire[1]["type"]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn entered_reduction_issues_survive_clause_rollback_but_unvisited_children_stay_lazy() {
+    // Complete syntax is 18 bytes around the key and unsupported token.
+    // The lower bound admits a one-byte child through key length 504.
+    for key_bytes in [494, 495, 503, 504, 505, 512] {
+        let key = "p".repeat(key_bytes);
+        let source = format!(
+            "{}\ntype Shared = {{ key: typeof dependency.value }} & {{ key: 'x' }};\nexport declare const host: {{ {key}: Shared }};\n",
+            jsx_dependency()
+        );
+        let fixture = jsx_project(&[("value.tsx", &source)]);
+        let answer = fixture.load().type_of(TypeRequest {
+            query: TypeQuery::Name {
+                name: "host".into(),
+                file: None,
+            },
+            expand: false,
+            depth: 0,
+        });
+        let Ok(TypeAnswer::Selected(result)) = answer else {
+            panic!("{key_bytes}: {answer:?}")
+        };
+        assert_eq!(
+            result.outcome,
+            if key_bytes <= 504 {
+                TypeOutcome::Partial
+            } else {
+                TypeOutcome::Found
+            },
+            "{key_bytes}"
+        );
+        assert_eq!(result.issues.len(), usize::from(key_bytes <= 504));
+        if key_bytes <= 504 {
+            assert_eq!(result.issues[0].location, jsx_location("value.tsx"));
+        }
+        assert_eq!(
+            result.description.summary,
+            if key_bytes == 494 {
+                format!("{{ {key}: unsupported; }}")
+            } else {
+                "{ … 1 more … }".into()
+            }
+        );
+        assert_eq!(result.description.summary_truncated, key_bytes != 494);
+        assert!(result.description.summary.len() <= 512);
+    }
+}
+
+#[test]
+fn recovery_from_an_entered_alias_survives_display_rollback_and_graph_depth() {
+    let fixture = support::Fixture::existing(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/types/type-presentation-reduction"),
+    );
+    let source = include_str!("../fixtures/types/type-presentation-reduction/bounds.ts");
+    for config in ["bounds-missing.json", "bounds-supplied.json"] {
+        let project = fixture.load_config(config);
+        for size in [500, 501, 504, 505, 512] {
+            for (expand, depth) in [(false, 0), (true, 0), (true, 2)] {
+                let tag = format!("/*#boundary{size}*/");
+                let answer = project.type_of(TypeRequest {
+                    query: TypeQuery::At {
+                        file: fixture.path("bounds.ts"),
+                        position: support::position(source, source.find(&tag).unwrap() + tag.len()),
+                    },
+                    expand,
+                    depth,
+                });
+                if config == "bounds-missing.json" && (size <= 504 || expand && depth == 2) {
+                    let Err(AnalysisError::Semantic(error)) = answer else {
+                        panic!("{config}/{size}/{expand}/{depth}: {answer:?}")
+                    };
+                    assert_eq!(error.kind, SemanticErrorKind::InvalidSemantic);
+                    assert_eq!(error.reason, SemanticFailureReason::ErrorType.into());
+                    assert_eq!(
+                        error.message,
+                        "global type 'String' dependency consumed compiler recovery"
+                    );
+                    assert_eq!(error.causes[0].message, "Cannot find global type 'String'.");
+                } else {
+                    let Ok(TypeAnswer::Selected(result)) = answer else {
+                        panic!("{config}/{size}/{expand}/{depth}: {answer:?}")
+                    };
+                    assert_eq!(result.outcome, TypeOutcome::Found);
+                    assert!(result.issues.is_empty());
+                    assert_eq!(
+                        result.description.summary,
+                        if size == 500 {
+                            format!("{{ {}: Named; }}", "p".repeat(size))
+                        } else {
+                            "{ … 1 more … }".into()
+                        }
+                    );
+                    assert_eq!(result.description.summary_truncated, size != 500);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reduced_array_child_precedence_and_omitted_edge_labels_keep_intersection_identity() {
+    let fixture = support::Fixture::existing(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/types/native-algebra"),
+    );
+    let source = include_str!("../fixtures/types/native-algebra/cases.ts");
+    let tag = "/*#intersectionConflictElement*/";
+    for depth in [0, 2] {
+        let answer = fixture.load().type_of(TypeRequest {
+            query: TypeQuery::At {
+                file: fixture.path("cases.ts"),
+                position: support::position(source, source.find(tag).unwrap() + tag.len()),
+            },
+            expand: true,
+            depth,
+        });
+        let Ok(TypeAnswer::Selected(result)) = answer else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(result.description.summary, "never[]");
+        assert_eq!(result.outcome, TypeOutcome::Found);
+        let graph = result.description.expansion.unwrap();
+        let TypeNodeData::Array { element, .. } = &graph.nodes[0].data else {
+            panic!("{graph:?}")
+        };
+        if depth == 0 {
+            assert!(
+                matches!(element, TypeRef::Omitted { kind: TypeKind::Intersection, summary, .. } if summary == "never")
+            );
+        } else {
+            let TypeRef::Ref { r#ref } = element else {
+                panic!("{element:?}")
+            };
+            let child = graph.nodes.iter().find(|node| node.id == *r#ref).unwrap();
+            assert_eq!(child.summary, "never");
+            assert!(matches!(child.data, TypeNodeData::Intersection { .. }));
+        }
+    }
+}
+
+#[test]
+fn unsupported_child_discards_literal_handles_from_its_failed_spelling() {
+    // Native generated private-name identities follow the existing literal-output
+    // fixture. A child replaced by a leaf cannot reserve a visible symbol handle.
+    for prior in [false, true] {
+        let prefix = if prior { "before: typeof outer; " } else { "" };
+        let source = format!(
+            "{}\ntype IdentityPart<P extends string> = P extends `${{string}}#${{infer Id}}@${{string}}` ? Id : never;\n\
+         function probe<K extends string, L extends string>() {{\n\
+           const Outer: {{ [P in K]: (outer: IdentityPart<P>) => unknown }} = class {{\n\
+             static #outer = (outer) => {{\n\
+               const Inner: {{ [Q in L]: (inner: {{ {prefix}first: typeof outer | {{ [key: typeof dependency.value]: true }}; second: IdentityPart<Q> }}) => unknown }} = class {{\n\
+                 static #inner = (inner) => /*#result*/inner;\n\
+               }};\n\
+             }};\n\
+           }};\n\
+         }}\n",
+            jsx_dependency()
+        );
+        let globals =
+            include_str!("../fixtures/types/native-generated-literal-context/globals.d.ts");
+        let fixture = jsx_project(&[("value.tsx", &source), ("globals.d.ts", globals)]);
+        for (expand, depth) in [(false, 0), (true, 0), (true, 2)] {
+            let answer = fixture.load().type_of(TypeRequest {
+                query: TypeQuery::At {
+                    file: fixture.path("value.tsx"),
+                    position: support::position(
+                        &source,
+                        source.find("/*#result*/").unwrap() + "/*#result*/".len(),
+                    ),
+                },
+                expand,
+                depth,
+            });
+            let Ok(TypeAnswer::Selected(result)) = answer else {
+                panic!("{answer:?}")
+            };
+            assert_eq!(result.outcome, TypeOutcome::Partial);
+            assert_eq!(result.issues.len(), 1);
+            assert_eq!(result.issues[0].location, jsx_location("value.tsx"));
+            let expected = if prior {
+                "{ before: string(symbol(s0)); first: unsupported; second: string(symbol(s1)); }"
+            } else {
+                "{ first: unsupported; second: string(symbol(s0)); }"
+            };
+            assert_eq!(result.description.summary, expected);
         }
     }
 }

@@ -1,0 +1,1 @@
+{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true,"moduleResolution":"bundler","jsx":"react-jsx","jsxImportSource":"projrt","paths":{"projrt":["./rt-index.ts"],"projrt/jsx-runtime":["./rt-jsx-runtime.ts"]}},"files":["app.tsx","classic.tsx","h.ts","data.ts","rt-index.ts","rt-jsx-runtime.ts","jsx.d.ts"]}

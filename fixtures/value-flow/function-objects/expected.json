@@ -1,0 +1,116 @@
+{
+  "basis": "Independently authored inclusion solution: no overwrites or uncertain calls. Each payload read has its one stored value. Function and prototype rows are static identity proof, not runtime-tag observations.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "receiverPayload",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaField",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaReceiver",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaPrototype",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "zero",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "one",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "called",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "separate",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "prototype",
+      "origins": [
+        [
+          "main.ts",
+          "prototype",
+          "function f(value: any) { return value; }"
+        ]
+      ]
+    },
+    {
+      "name": "otherPrototype",
+      "origins": [
+        [
+          "main.ts",
+          "prototype",
+          "function other() {}"
+        ]
+      ]
+    },
+    {
+      "name": "callable",
+      "origins": [
+        [
+          "main.ts",
+          "function",
+          "function f(value: any) { return value; }"
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "basis": "ECMA-262 EvaluateCall and FunctionDeclarationInstantiation bind argument i to parameter i; a missing argument leaves its parameter implicitly undefined, which contributes no origin; === computes a new value from its operands; return transfers its operand to the call's value. relay has one caller and is not exported. Hand authored from these rules before any oracle or product run on this fixture.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"at": ["main.ts", 4, 3], "origins": [["main.ts", "object_literal", "{tag: \"request\"}"]]},
+    {"at": ["main.ts", 5, 3], "origins": [["main.ts", "object_literal", "{tag: \"backup\"}"]]},
+    {"at": ["main.ts", 6, 3], "origins": []},
+    {"at": ["main.ts", 8, 9], "origins": [["main.ts", "object_literal", "{tag: \"request\"}"]]},
+    {"at": ["main.ts", 9, 9], "origins": [["main.ts", "computed", "input === spare"]]},
+    {"name": "relay", "returns": true, "origins": [["main.ts", "object_literal", "{tag: \"request\"}"]]},
+    {"name": "relayed", "origins": [["main.ts", "object_literal", "{tag: \"request\"}"]]}
+  ]
+}

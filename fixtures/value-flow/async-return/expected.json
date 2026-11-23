@@ -1,0 +1,177 @@
+{
+  "basis": "Authored from ECMA-262 thenable resolution and PromiseResolve: each resolution below may run code this analysis does not run (an own then, a project constructor's species getter, or then defined by external code on an escaped object), so it is a deferral at its return or await, whose unknown is the resolved value; none has a modeled origin. A promise with a replaced prototype is no standard promise, and a spread copy may hold the copied then, so both awaits are deferrals.",
+  "assumptions": [
+    "closed_project",
+    "unmodified_builtins",
+    "source_semantics"
+  ],
+  "sources": [
+    {
+      "name": "fromReturn",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "unsupported_semantic_form",
+          "site": [
+            "main.ts",
+            "return p;"
+          ],
+          "path": [
+            [
+              "await",
+              "main.ts",
+              "await viaReturn()"
+            ],
+            [
+              "initialize",
+              "main.ts",
+              "fromReturn = await viaReturn()"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fromThenable",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "unsupported_semantic_form",
+          "site": [
+            "main.ts",
+            "await thenable"
+          ],
+          "path": [
+            [
+              "initialize",
+              "main.ts",
+              "fromThenable = await thenable"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "observedThis",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "unsupported_semantic_form",
+          "site": [
+            "main.ts",
+            "return species;"
+          ],
+          "path": [
+            [
+              "escape",
+              "main.ts",
+              "return species;"
+            ],
+            [
+              "assign",
+              "main.ts",
+              "seen = this"
+            ],
+            [
+              "initialize",
+              "main.ts",
+              "observedThis = seen"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "viaReturnEscaped",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "external_code",
+          "site": [
+            "main.ts",
+            "return o;"
+          ],
+          "path": [
+            [
+              "await",
+              "main.ts",
+              "await get()"
+            ],
+            [
+              "initialize",
+              "main.ts",
+              "viaReturnEscaped = await get()"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "viaAwaitEscaped",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "external_code",
+          "site": [
+            "main.ts",
+            "await o"
+          ],
+          "path": [
+            [
+              "initialize",
+              "main.ts",
+              "viaAwaitEscaped = await o"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fromReplaced",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "unsupported_semantic_form",
+          "site": [
+            "main.ts",
+            "await replaced"
+          ],
+          "path": [
+            [
+              "initialize",
+              "main.ts",
+              "fromReplaced = await replaced"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fromCopy",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "unsupported_semantic_form",
+          "site": [
+            "main.ts",
+            "await copy"
+          ],
+          "path": [
+            [
+              "initialize",
+              "main.ts",
+              "fromCopy = await copy"
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

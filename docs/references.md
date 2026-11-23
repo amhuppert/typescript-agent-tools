@@ -1175,7 +1175,12 @@ records the current validation status; this section is not a delivery-complete c
   implementation and final-query proof remain separate completion obligations.
 
 The design also defines product call/test filters, bounded presentation,
-unsupported-flow/JSX gaps and typed failures. These limitations are not a claim
+JSX/dependency gaps and typed failures. Member receivers use the same implemented
+control-flow narrowing as `--type --at` at a use site; declaration selection
+asks the declaration's type. Unsupported and invalid/recovery dependencies
+remain explicit, and resource/internal errors remain whole failures. This
+does not add interprocedural runtime value relationships (`--value-flow`,
+Part V, remains unimplemented). These limitations are not a claim
 that TypeScript itself cannot analyze those sites.
 
 ## Compiler identity evidence

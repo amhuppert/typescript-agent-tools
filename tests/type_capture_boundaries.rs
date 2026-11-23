@@ -2,14 +2,13 @@
 mod support;
 
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
 use typescript_parser::types::{TypeAnswer, TypeOutcome, TypeQuery, TypeRequest};
 
 const SOURCE: &str = include_str!("../fixtures/types/native-capture-boundaries/boundaries.ts");
 const STRICT: &str = include_str!("../fixtures/types/native-capture-boundaries/tsconfig.json");
 const LOOSE: &str = include_str!("../fixtures/types/native-capture-boundaries/loose.json");
 
-fn check(text: &str, bom: &str, configs: &[&str], markers: &[&str], summary: Option<&str>) {
+fn check(text: &str, bom: &str, configs: &[&str], markers: &[&str], summary: &str) {
     let disk = format!("{bom}{text}");
     let fixture = Fixture::new(&[
         ("boundaries.ts", &disk),
@@ -25,24 +24,15 @@ fn check(text: &str, bom: &str, configs: &[&str], markers: &[&str], summary: Opt
                 file: fixture.path("boundaries.ts"),
                 position: position(text, offset),
             }));
-            if let Some(summary) = summary {
-                assert!(
-                    matches!(&answer, Ok(TypeAnswer::Selected(result)) if result.outcome == TypeOutcome::Found),
-                    "native full identity must be established ({config}, {marker}): {answer:?}"
-                );
-                let TypeAnswer::Selected(result) = answer.unwrap() else {
-                    unreachable!()
-                };
-                assert_eq!(result.description.summary, summary, "{config}: {marker}");
-                assert!(result.issues.is_empty());
-            } else {
-                assert!(
-                    matches!(&answer, Err(AnalysisError::Semantic(error))
-                    if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                    "actual narrowed or definite-assignment dependency must consume F ({config}, {marker}): {answer:?}"
-                );
-            }
+            assert!(
+                matches!(&answer, Ok(TypeAnswer::Selected(result)) if result.outcome == TypeOutcome::Found),
+                "the native capture read must be found ({config}, {marker}): {answer:?}"
+            );
+            let TypeAnswer::Selected(result) = answer.unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(result.description.summary, summary, "{config}: {marker}");
+            assert!(result.issues.is_empty());
         }
     }
 }
@@ -71,7 +61,7 @@ fn assignment_positions_extend_through_every_admitted_statement_ending() {
             "for-in-after",
             "for-of-after",
         ],
-        Some("string | number"),
+        "string | number",
     );
     check(
         SOURCE,
@@ -85,7 +75,7 @@ fn assignment_positions_extend_through_every_admitted_statement_ending() {
             "try-after",
             "class-after",
         ],
-        None,
+        "string",
     );
 }
 
@@ -96,14 +86,14 @@ fn nested_capture_extends_each_eligible_container_and_preserves_shadow_identity(
         "",
         &["tsconfig.json", "loose.json"],
         &["nested-declaration"],
-        Some("string | number"),
+        "string | number",
     );
     check(
         SOURCE,
         "",
         &["tsconfig.json", "loose.json"],
         &["nested-arrow", "shadow-read"],
-        None,
+        "number",
     );
 }
 
@@ -113,16 +103,8 @@ fn nested_assignment_sentinel_does_not_erase_definite_assignment_kind() {
         SOURCE,
         "",
         &["tsconfig.json", "loose.json"],
-        &["nested-definite"],
-        Some("number"),
-    );
-    check(SOURCE, "", &["tsconfig.json"], &["nested-compound"], None);
-    check(
-        SOURCE,
-        "",
-        &["loose.json"],
-        &["nested-compound"],
-        Some("number"),
+        &["nested-definite", "nested-compound"],
+        "number",
     );
 }
 
@@ -141,14 +123,21 @@ fn raw_order_and_complete_statement_end_survive_all_line_breaks_and_leading_bom(
                     "class-inside",
                     "nested-declaration",
                 ],
-                Some("string | number"),
+                "string | number",
             );
             check(
                 &text,
                 bom,
                 &["tsconfig.json", "loose.json"],
-                &["variable-after", "class-after", "shadow-read"],
-                None,
+                &["variable-after", "class-after"],
+                "string",
+            );
+            check(
+                &text,
+                bom,
+                &["tsconfig.json", "loose.json"],
+                &["shadow-read"],
+                "number",
             );
         }
     }

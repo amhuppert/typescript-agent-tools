@@ -1,0 +1,301 @@
+{
+  "scalar-missing": {
+    "reason": "error_type",
+    "message": "global type 'Promise' dependency consumed compiler recovery",
+    "path": "scalar.ts",
+    "start": {
+      "line": 2,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "Cannot find global type 'Promise'."
+      }
+    ],
+    "omitted": null
+  },
+  "scalar-kind": {
+    "reason": "error_type",
+    "message": "global type 'Promise' dependency consumed compiler recovery",
+    "path": "scalar.ts",
+    "start": {
+      "line": 2,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "error_type",
+        "message": "Global type 'Promise' must be a class or interface type.",
+        "location": {
+          "file": "promise-kind.d.ts",
+          "start": {
+            "line": 1,
+            "column": 6
+          },
+          "end": {
+            "line": 1,
+            "column": 13
+          }
+        }
+      }
+    ],
+    "omitted": null
+  },
+  "scalar-arity": {
+    "reason": "error_type",
+    "message": "global type 'Promise' dependency consumed compiler recovery",
+    "path": "scalar.ts",
+    "start": {
+      "line": 2,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "error_type",
+        "message": "Global type 'Promise' must have 1 type parameter(s).",
+        "location": {
+          "file": "promise-arity.d.ts",
+          "start": {
+            "line": 1,
+            "column": 11
+          },
+          "end": {
+            "line": 1,
+            "column": 18
+          }
+        }
+      }
+    ],
+    "omitted": null
+  },
+  "error-valid": {
+    "reason": "unresolved_symbol",
+    "message": "cannot find `MissingAnnotation`",
+    "path": "error.ts",
+    "start": {
+      "line": 2,
+      "column": 51
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "cannot find `MissingAnnotation`",
+        "location": {
+          "file": "error.ts",
+          "start": {
+            "line": 2,
+            "column": 51
+          },
+          "end": {
+            "line": 2,
+            "column": 68
+          }
+        }
+      }
+    ],
+    "omitted": null
+  },
+  "error-missing": {
+    "reason": "unresolved_symbol",
+    "message": "cannot find `MissingAnnotation`",
+    "path": "error.ts",
+    "start": {
+      "line": 2,
+      "column": 51
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "cannot find `MissingAnnotation`",
+        "location": {
+          "file": "error.ts",
+          "start": {
+            "line": 2,
+            "column": 51
+          },
+          "end": {
+            "line": 2,
+            "column": 68
+          }
+        }
+      }
+    ],
+    "omitted": null
+  },
+  "checked-bad-valid": {
+    "reason": "error_type",
+    "message": "native checked await consumes errorType for a recursive or invalid thenable operand",
+    "path": "checked-bad.ts",
+    "start": {
+      "line": 3,
+      "column": 26
+    },
+    "causes": [],
+    "omitted": null
+  },
+  "checked-recursive-valid": {
+    "reason": "error_type",
+    "message": "native checked await consumes errorType for a recursive or invalid thenable operand",
+    "path": "checked-recursive.ts",
+    "start": {
+      "line": 3,
+      "column": 26
+    },
+    "causes": [],
+    "omitted": null
+  },
+  "global-then-missing": {
+    "reason": "error_type",
+    "message": "global type 'Promise' dependency consumed compiler recovery",
+    "path": "global-then.ts",
+    "start": {
+      "line": 3,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "Cannot find global type 'Promise'."
+      },
+      {
+        "reason": "error_type",
+        "message": "native checked await consumes errorType for a recursive or invalid thenable operand",
+        "location": {
+          "file": "global-then.ts",
+          "start": {
+            "line": 3,
+            "column": 26
+          },
+          "end": {
+            "line": 3,
+            "column": 59
+          }
+        }
+      }
+    ],
+    "omitted": null
+  },
+  "global-then-kind": {
+    "reason": "error_type",
+    "message": "global type 'Promise' dependency consumed compiler recovery",
+    "path": "global-then.ts",
+    "start": {
+      "line": 3,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "error_type",
+        "message": "Global type 'Promise' must be a class or interface type.",
+        "location": {
+          "file": "promise-kind.d.ts",
+          "start": {
+            "line": 1,
+            "column": 6
+          },
+          "end": {
+            "line": 1,
+            "column": 13
+          }
+        }
+      },
+      {
+        "reason": "error_type",
+        "message": "native checked await consumes errorType for a recursive or invalid thenable operand",
+        "location": {
+          "file": "global-then.ts",
+          "start": {
+            "line": 3,
+            "column": 26
+          },
+          "end": {
+            "line": 3,
+            "column": 59
+          }
+        }
+      }
+    ],
+    "omitted": null
+  },
+  "global-then-arity": {
+    "reason": "error_type",
+    "message": "global type 'Promise' dependency consumed compiler recovery",
+    "path": "global-then.ts",
+    "start": {
+      "line": 3,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "error_type",
+        "message": "Global type 'Promise' must have 1 type parameter(s).",
+        "location": {
+          "file": "promise-arity.d.ts",
+          "start": {
+            "line": 1,
+            "column": 11
+          },
+          "end": {
+            "line": 1,
+            "column": 18
+          }
+        }
+      },
+      {
+        "reason": "error_type",
+        "message": "native checked await consumes errorType for a recursive or invalid thenable operand",
+        "location": {
+          "file": "global-then.ts",
+          "start": {
+            "line": 3,
+            "column": 26
+          },
+          "end": {
+            "line": 3,
+            "column": 59
+          }
+        }
+      }
+    ],
+    "omitted": null
+  },
+  "awaited-missing-valid": {
+    "reason": "unresolved_symbol",
+    "message": "cannot find `MissingValue`",
+    "path": "awaited-missing.ts",
+    "start": {
+      "line": 2,
+      "column": 56
+    },
+    "causes": [],
+    "omitted": null
+  },
+  "display-valid": {
+    "reason": "unresolved_symbol",
+    "message": "cannot find `MissingDisplay`",
+    "path": "display.ts",
+    "start": {
+      "line": 2,
+      "column": 43
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "cannot find `MissingDisplay`",
+        "location": {
+          "file": "display.ts",
+          "start": {
+            "line": 2,
+            "column": 43
+          },
+          "end": {
+            "line": 2,
+            "column": 57
+          }
+        }
+      }
+    ],
+    "omitted": null
+  }
+}

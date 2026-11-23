@@ -727,3 +727,39 @@ fn help_alone_wins_over_an_argument_that_is_not_unicode() {
         );
     }
 }
+
+#[test]
+fn value_flow_help_supports_object_super_without_obsolete_deferrals() {
+    let fixture = Fixture::new(&[]);
+    let published = help(&fixture, &["--value-flow", "--help"]);
+    assert!(published.contains("Object-literal methods and accessors support super properties"));
+    let folded = published.to_lowercase();
+    for sentence in folded.split('.') {
+        assert!(
+            !(sentence.contains("object-literal super") && sentence.contains("remain deferred")),
+            "obsolete object-super deferral in published help: {sentence}"
+        );
+    }
+    // V4b-2 (rows 3 and 16): async functions and generators are modeled.
+    assert!(!folded.contains("async/generators remain deferred"));
+    assert!(folded.contains("async functions and generators are modeled functions"));
+    // V4c (rows 2 and 3): `await` and async calls are no longer deferred
+    // forms; an async call's value is its `async_result`, `await` is
+    // PromiseResolve and an async return thenable resolution.
+    assert!(!folded.contains("await, async calls"));
+    assert!(!folded.contains("an async call's value is one deferral"));
+    assert!(folded.contains("an async call's value is the function's async_result"));
+    assert!(folded.contains("await is promiseresolve"));
+    assert!(folded.contains("an async return is thenable resolution"));
+    // V4b-4 (row 17): a decorated class is modeled with its body, and its
+    // decorators are one located deferral; non-well-known symbol keys stay
+    // deferred.
+    assert!(folded.contains("non-well-known symbol keys remain deferred"));
+    assert!(!folded.contains("decorators and non-well-known symbol keys remain deferred"));
+    assert!(folded.contains("a decorated class is modeled with its body"));
+    // V4b-5: the effect envelope is deleted, and runtime syntax without a
+    // row fails the request (owner ruling 4); no generic deferral exists.
+    assert!(!folded.contains("effect envelope"));
+    assert!(!folded.contains("is a deferral at its own node"));
+    assert!(folded.contains("syntax without one fails the request as internal"));
+}

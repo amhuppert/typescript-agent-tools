@@ -30,6 +30,7 @@ pub(in crate::project::semantic) struct FlowSyntax<N = Site> {
     pub(in crate::project::semantic) left: Option<N>,
     pub(in crate::project::semantic) right: Option<N>,
     pub(in crate::project::semantic) name: Option<N>,
+    pub(in crate::project::semantic) initializer: Option<N>,
     pub(in crate::project::semantic) reference_name: Option<String>,
     pub(in crate::project::semantic) keyword_token: Option<u32>,
     pub(in crate::project::semantic) operator: Option<SyntaxKind>,
@@ -44,7 +45,95 @@ pub(in crate::project::semantic) struct FlowSyntax<N = Site> {
     pub(in crate::project::semantic) optionality_condition: bool,
 }
 
+/// The syntax half of `isEvolvingArrayOperationTarget`, asked of the parent of
+/// a reference's `getReferenceRoot`. The evaluator owns the root comparison
+/// and the element assignment's index type.
+pub(in crate::project::semantic) enum ArrayOperationSyntax {
+    /// A `.length` access, or a `push`/`unshift` access whose parent is a
+    /// call (`IsPushOrUnshiftIdentifier`). The compiler does not compare the
+    /// access's receiver with the root.
+    LengthPushOrUnshift,
+    /// An element access that is the left operand of an `=` which is not
+    /// itself an assignment target (`IsAssignmentTarget`).
+    ElementAssignment {
+        object: Site,
+        argument: Site,
+    },
+    Other,
+}
+
 impl Source<'_, '_> {
+    /// `isEmptyArrayLiteral` of the expression at `site`.
+    pub(in crate::project::semantic) fn is_empty_array_literal(
+        &mut self,
+        file: FileId,
+        site: Site,
+    ) -> Result<bool, AnalysisError> {
+        let captured = self.syntax(file)?;
+        let id = captured.node_at(site)?;
+        Ok(syntax::is_empty_array_literal(&captured.ast, id))
+    }
+
+    /// The syntax of `isEvolvingArrayOperationTarget` for the root's parent.
+    pub(in crate::project::semantic) fn array_operation_syntax(
+        &mut self,
+        file: FileId,
+        parent: Site,
+    ) -> Result<ArrayOperationSyntax, AnalysisError> {
+        let captured = self.syntax(file)?;
+        let id = captured.node_at(parent)?;
+        let CapturedSyntax { ast, parents, .. } = captured;
+        let node = ast.node(id);
+        let site = |id| Site::new(ast, id);
+        Ok(match node.syntax_kind {
+            SyntaxKind::PropertyAccessExpression => {
+                let name = syntax::id(node, "name")
+                    .ok_or_else(|| super::super::internal("property access has no name"))?;
+                // `Name().Text()` of a private name keeps its `#`.
+                let length = ast.node(name).syntax_kind == SyntaxKind::Identifier
+                    && ast.identifier_name(name) == Some("length");
+                let called = parents[id.index()]
+                    .is_some_and(|call| ast.node(call).syntax_kind == SyntaxKind::CallExpression);
+                if length || called && syntax::is_push_or_unshift_identifier(ast, name) {
+                    ArrayOperationSyntax::LengthPushOrUnshift
+                } else {
+                    ArrayOperationSyntax::Other
+                }
+            }
+            SyntaxKind::ElementAccessExpression => {
+                let assignment = parents[id.index()].filter(|&binary| {
+                    let binary_node = ast.node(binary);
+                    binary_node.syntax_kind == SyntaxKind::BinaryExpression
+                        && syntax::id(binary_node, "operatorToken").is_some_and(|token| {
+                            ast.node(token).syntax_kind == SyntaxKind::EqualsToken
+                        })
+                        && syntax::id(binary_node, "left") == Some(id)
+                        && syntax::assignment_target(ast, |id| parents[id.index()], binary)
+                            .is_none()
+                });
+                match (
+                    assignment,
+                    syntax::id(node, "expression"),
+                    syntax::id(node, "argumentExpression"),
+                ) {
+                    (Some(_), Some(object), Some(argument)) => {
+                        ArrayOperationSyntax::ElementAssignment {
+                            object: site(object),
+                            argument: site(argument),
+                        }
+                    }
+                    (Some(_), _, _) => {
+                        return Err(super::super::internal(
+                            "element assignment target has no object or argument",
+                        ));
+                    }
+                    (None, _, _) => ArrayOperationSyntax::Other,
+                }
+            }
+            _ => ArrayOperationSyntax::Other,
+        })
+    }
+
     /// The same root-declaration facts for `isParameterOrMutableLocalVariable`
     /// and identifier read setup. A pattern name need not have an Identifier
     /// anchor, so native declaration identity is the internal entry point.
@@ -129,7 +218,7 @@ impl Source<'_, '_> {
 
     /// Reproject a retained native flow site through its exact final-tree
     /// role. Source returns syntax context only; the evaluator owns matching,
-    /// narrowing admission and checking order.
+    /// narrowing and checking order.
     pub(in crate::project::semantic) fn flow_syntax(
         &mut self,
         file: FileId,
@@ -148,6 +237,7 @@ impl Source<'_, '_> {
             left: child("left"),
             right: child("right"),
             name: child("name"),
+            initializer: child("initializer"),
             reference_name: match node.syntax_kind {
                 SyntaxKind::QualifiedName | SyntaxKind::MetaProperty => {
                     let name = syntax::id(

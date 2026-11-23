@@ -1,0 +1,133 @@
+{
+  "basis": "Authored TypeScript 7.0.2 transformAutoAccessor payload expectations; static redirectors use the lexical class. Backing identity is per declaration and actual receiver. Flow-insensitive static projections include initial and later writes.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "base",
+      "file": "main.ts",
+      "line": "const base = box.read();",
+      "binding": "base",
+      "observe": [
+        {
+          "after": "const base = box.read();",
+          "value": "base"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "own",
+      "file": "main.ts",
+      "line": "const own = box.item;",
+      "binding": "own",
+      "observe": [
+        {
+          "after": "const own = box.item;",
+          "value": "own"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "written",
+      "file": "main.ts",
+      "line": "const written = box.read();",
+      "binding": "written",
+      "observe": [
+        {
+          "after": "const written = box.read();",
+          "value": "written"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "stat",
+      "file": "main.ts",
+      "line": "const stat = Derived.read();",
+      "binding": "stat",
+      "observe": [
+        {
+          "after": "const stat = Derived.read();",
+          "value": "stat"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "changed",
+      "file": "main.ts",
+      "line": "const changed = Base.item;",
+      "binding": "changed",
+      "observe": [
+        {
+          "after": "const changed = Base.item;",
+          "value": "changed"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "empty",
+      "file": "main.ts",
+      "line": "const empty = new Empty().item;",
+      "binding": "empty",
+      "observe": [
+        {
+          "after": "const empty = new Empty().item;",
+          "value": "empty"
+        }
+      ],
+      "tags": [],
+      "untagged": [
+        "undefined"
+      ]
+    },
+    {
+      "name": "emptyStatic",
+      "file": "main.ts",
+      "line": "const emptyStatic = Empty.item;",
+      "binding": "emptyStatic",
+      "observe": [
+        {
+          "after": "const emptyStatic = Empty.item;",
+          "value": "emptyStatic"
+        }
+      ],
+      "tags": [],
+      "untagged": [
+        "undefined"
+      ]
+    },
+    {
+      "name": "bound",
+      "file": "main.ts",
+      "line": "const bound = saved.item;",
+      "binding": "bound",
+      "observe": [
+        {
+          "after": "const bound = saved.item;",
+          "value": "bound"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    }
+  ]
+}

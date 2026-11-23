@@ -39,6 +39,15 @@ impl<'a> BindingFiles<'a> {
             .ok_or(TypeBindingFailure::NotRetained)
     }
 
+    pub(in crate::project) fn global_declaration_anchors(
+        &self,
+        file: FileId,
+    ) -> impl Iterator<Item = crate::Span> + 'a {
+        self.file(file)
+            .global_declarations()
+            .map(|decl| decl.anchor)
+    }
+
     pub(in crate::project) fn file_is_module(&self, file: FileId) -> bool {
         self.file(file).module()
     }

@@ -1,0 +1,57 @@
+{
+  "basis": "Under unmodified_builtins external code does not replace Array.prototype's iterator or prototype, so the spread yields list's elements and 'probe' in list is a computed boolean: observed and membership are complete (uncertainty design R6, R7). A callback retained at retain(...) is entered with unknown inputs there, so savedObserved reports that site, not the later invoke() (R5).",
+  "assumptions": [
+    "closed_project",
+    "unmodified_builtins",
+    "source_semantics"
+  ],
+  "sources": [
+    {
+      "name": "observed",
+      "outcome": "complete",
+      "origins": []
+    },
+    {
+      "name": "membership",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "computed",
+          "'probe' in list"
+        ]
+      ]
+    },
+    {
+      "name": "savedObserved",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "external_code",
+          "site": [
+            "main.ts",
+            "retain({savedCallback, savedPayload})"
+          ],
+          "path": [
+            [
+              "escape",
+              "main.ts",
+              "retain({savedCallback, savedPayload})"
+            ],
+            [
+              "assign",
+              "main.ts",
+              "saved = input"
+            ],
+            [
+              "initialize",
+              "main.ts",
+              "savedObserved = saved"
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

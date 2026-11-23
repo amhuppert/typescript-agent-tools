@@ -227,23 +227,11 @@ impl Source<'_, '_> {
                 optional_chain: syntax::is_optional_chain(ast, right),
             }));
         }
-        let callee = match node.syntax_kind {
-            SyntaxKind::CallExpression => syntax::id(node, "expression"),
-            SyntaxKind::TaggedTemplateExpression => syntax::id(node, "tag"),
-            _ => None,
-        };
-        let Some(callee) = callee else {
+        let Some((callee, receiver)) =
+            syntax::call_receiver(ast, id).map_err(super::super::internal)?
+        else {
             return Ok(None);
         };
-        let callee = syntax::skip_outer_expressions(ast, callee);
-        if !matches!(
-            ast.node(callee).syntax_kind,
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
-            return Ok(None);
-        }
-        let receiver = syntax::id(ast.node(callee), "expression")
-            .ok_or_else(|| super::super::internal("native this access has no receiver"))?;
         Ok(Some(CallThisArgument {
             expression: expression(inputs, root.file, captured, receiver),
             optional_root: syntax::is_optional_chain_root(ast, callee),
@@ -258,24 +246,13 @@ impl Source<'_, '_> {
     ) -> Result<Vec<Expression>, AnalysisError> {
         let inputs = self.inputs;
         let captured = self.syntax(root.file)?;
-        let ast = &captured.ast;
-        let node = ast.node(captured.node_at(root.site)?);
-        if node.syntax_kind == SyntaxKind::NoSubstitutionTemplateLiteral {
-            return Ok(Vec::new());
-        }
-        if node.syntax_kind != SyntaxKind::TemplateExpression {
-            return Err(super::super::internal(
-                "tagged template has no actual template node",
-            ));
-        }
-        syntax::ids(node, "templateSpans")
-            .iter()
-            .map(|&span| {
-                let operand = syntax::id(ast.node(span), "expression")
-                    .ok_or_else(|| super::super::internal("template span has no substitution"))?;
-                Ok(expression(inputs, root.file, captured, operand))
-            })
-            .collect()
+        let parts = syntax::template_parts(&captured.ast, captured.node_at(root.site)?)
+            .map_err(super::super::internal)?;
+        Ok(parts
+            .substitutions
+            .into_iter()
+            .map(|operand| expression(inputs, root.file, captured, operand))
+            .collect())
     }
 
     /// `resolveTaggedTemplateExpression` suppresses ordinary invocation

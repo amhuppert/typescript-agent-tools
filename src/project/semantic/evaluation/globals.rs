@@ -277,6 +277,17 @@ impl Evaluator<'_, '_> {
         self.global_type_alias_resolver_completion(name, arity, true, consumer)
     }
 
+    /// `getGlobalRecordSymbol`, the checker's memoized
+    /// `getGlobalTypeAliasResolver("Record", 2, reportErrors=true)`: a
+    /// missing, wrong-kind or wrong-arity global is actual nil, reported
+    /// (TS2318, TS2317) but not a failure.
+    pub(super) fn global_record_symbol_completion(
+        &mut self,
+        consumer: &Location,
+    ) -> NativeResult<Option<ReferenceSymbol>> {
+        self.global_type_alias_checked_completion("Record", 2, consumer)
+    }
+
     fn global_type_alias_resolver_completion(
         &mut self,
         name: &str,

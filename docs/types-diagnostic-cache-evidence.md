@@ -12,6 +12,35 @@ contains a lazy `hidden?: MissingCache` property, whereas the target requires an
 absent `required` property. The relation rejects before reading `hidden`; its
 diagnostic display is the first consumer of the missing annotation.
 
+## Diagnostic node-cache location policy
+
+`native_display/cache.rs::diagnostic_visit` caches the completed transform's
+acquired evidence. Replay copies that evidence, including any location already
+bound by its producer, without relocating it to the replaying call. This is the
+diagnostic node cache's policy as well as the established relation-cache policy;
+it is not an accidental property of the P2b fixture.
+
+An unobserved completion is not necessarily source-free. The global owner
+`globals.rs::global_object_type_completion` passes `Some(consumer)` to the
+installed-global conversion; `global_type_recovery_error` binds that acquisition's
+range. The diagnostic node cache therefore can retain already located recovery.
+By contrast, typed source-free markers remain unbound in cached completions.
+`analysis.rs::observe_recovery` binds only those markers on a returned copy;
+it does not erase or reattach concrete locations and does not mutate cache entries.
+The earlier P2a description that entries “hold source-free completions” should
+be read with this distinction; the historical evidence remains unchanged.
+
+The P2b control
+`completed_reduction_recovery_survives_same_evaluator_cache_replay` pins all six
+replayed/acquired String-consumed causes to the first call's argument range,
+`reduction.ts` 6:15–6:22. The later overload marker retains its distinct call
+range, 6:25–6:38. This follows the original acquisition, not a new location
+inferred from the cache hit. Its compiler transitions, exact public accounting,
+and validation are recorded in the
+[P2b implementation record](diagnostic-continuation-implementation.md).
+A future change to replay locations must deliberately revisit this contract and
+its owning producers/observers rather than treating the range as a stale cache bug.
+
 ## Measured native acquisitions
 
 [The acquisition harness](../tools/type-native-diagnostic-acquisitions-oracle.test.mjs)

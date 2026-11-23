@@ -268,18 +268,18 @@ fn partial_unselected_and_refused_answers_exit_one() {
     let text = stdout(&output);
     assert!(
         text.lines().next().unwrap().ends_with(
-            "coverage partial (5 gaps: 2 flow_required, 2 unsupported_semantic_form, 1 overload_recovery)"
+            "coverage partial (3 gaps: 1 jsx_typing_required, 1 overload_recovery, 1 unsupported_semantic_form)"
         ),
         "{text}"
     );
-    assert_eq!(text.matches("\ngap ").count(), 5, "{text}");
+    assert_eq!(text.matches("\ngap ").count(), 3, "{text}");
     // Gaps are a bounded list too; the library result keeps every one.
     let output = service.both(&["--constructs", "--name", "View", "--limit", "2"]);
     let text = stdout(&output);
     assert_eq!(text.matches("\ngap ").count(), 2, "{text}");
     assert!(
         text.lines().any(|line| line.starts_with(
-            "… 3 more gaps; see all with: tsparse --constructs --name View --limit all"
+            "… 1 more gap; see all with: tsparse --constructs --name View --limit all"
         )),
         "{text}"
     );
@@ -292,7 +292,7 @@ fn partial_unselected_and_refused_answers_exit_one() {
     assert_eq!(document["coverage"]["gaps"].as_array().unwrap().len(), 2);
     assert_eq!(
         document["display"]["gaps"],
-        json!({"total": 5, "returned": 2})
+        json!({"total": 3, "returned": 2})
     );
     assert_eq!(document["outcome"], "partial");
 

@@ -3,9 +3,9 @@
 //! state govern which dependencies are read; they are not product budgets.
 
 use super::super::model::{
-    DemandError, MapperId, MembersView, NativeCompletion, NativeResult, ObjectFlags, ObjectKind,
-    ParameterValue, Property, PropertyDisplay, PropertyDisplayDemand, Signature, SpecialName,
-    TypeFlags, TypeId, TypeSymbol, TypeView,
+    DemandError, MapperId, MembersView, MetadataView, NativeCompletion, NativeResult, ObjectFlags,
+    ObjectKind, ParameterValue, Property, PropertyDisplay, PropertyDisplayDemand, Signature,
+    SpecialName, TypeFlags, TypeId, TypeSymbol, TypeView,
 };
 use super::super::source::DeclarationIdentity;
 use super::{Evaluator, ReferenceDisplay};
@@ -71,6 +71,30 @@ pub(in crate::project::semantic) struct PropertyDisplayPreparation {
 impl PropertyDisplayPreparation {
     pub(in crate::project::semantic) fn name(&self) -> &str {
         &self.name
+    }
+}
+
+/// One `typeToTypeNode` visit: dispatch primitives and aliases on `node`, then
+/// spell `body` structurally inside that same visit. An origin is not a child;
+/// its constituents (or an Index's target) still start their own visits.
+pub(in crate::project::semantic) struct TypeDisplayView {
+    node: TypeId,
+    metadata: MetadataView,
+    body: TypeId,
+}
+impl TypeDisplayView {
+    pub(in crate::project::semantic) fn node(&self) -> TypeId {
+        self.node
+    }
+
+    /// Dispatch facts only: the origin was consumed into `body`, so neither
+    /// serializer can independently select it from this view.
+    pub(in crate::project::semantic) fn metadata(&self) -> &MetadataView {
+        &self.metadata
+    }
+
+    pub(in crate::project::semantic) fn body(&self) -> TypeId {
+        self.body
     }
 }
 
@@ -406,8 +430,9 @@ impl Evaluator<'_, '_> {
             .observe(|failure| super::super::observe_recovery(self.inputs, failure, consumer)))
     }
 
-    /// A cached native operation retains this source-free completion. Its
-    /// caller observes a returned copy only after its own cache boundary.
+    /// A cached native operation retains this unobserved completion, including
+    /// acquired locations and source-free markers. Its caller binds only those
+    /// markers on a returned copy after its own cache boundary.
     pub(super) fn raw_diagnostic_type_display_completion(
         &mut self,
         ty: TypeId,
@@ -434,8 +459,35 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `typeToTypeNode`: primitive dispatch precedes alias selection; an
-    /// alias's type arguments precede symbol spelling except for Any aliases.
+    /// Native `typeToTypeNode` entry/origin preparation. Optional reduction
+    /// precedes primitive/alias dispatch; the resulting node's established
+    /// metadata selects the structural body without evaluating that origin.
+    /// Retains the reduction completion for the renderer's admission boundary;
+    /// `getReducedType` mechanics and caches remain with `structure.rs`.
+    pub(in crate::project::semantic) fn type_display_view_completion(
+        &mut self,
+        ty: TypeId,
+        reduce: bool,
+        consumer: &Location,
+    ) -> NativeResult<TypeDisplayView> {
+        let node = if reduce {
+            self.reduced_type_completion(ty, consumer)?
+        } else {
+            NativeCompletion::clean(ty)
+        };
+        node.and_then_value(|node| {
+            let mut metadata = self.model.metadata(node)?;
+            let body = metadata.summary_origin.take().unwrap_or(node);
+            Ok(TypeDisplayView {
+                node,
+                body,
+                metadata,
+            })
+        })
+    }
+
+    /// `typeToTypeNode` entry captures and clears InTypeAlias, prepares the
+    /// actual type, and chains preparation recovery through the body completion.
     fn diagnostic_type_node(
         &mut self,
         ty: TypeId,
@@ -444,15 +496,28 @@ impl Evaluator<'_, '_> {
     ) -> NativeResult<Node> {
         let in_type_alias = context.flags.has(1 << 23);
         context.flags.0 &= !(1 << 23);
-        let ty = if context.flags.has(1 << 29) {
-            ty
-        } else {
-            self.reduced_type(ty, consumer)?
-        };
-        let metadata = self.model.metadata(ty)?;
+        self.type_display_view_completion(ty, !context.flags.has(1 << 29), consumer)?
+            .and_then(|prepared| {
+                self.diagnostic_prepared_type_node(prepared, in_type_alias, context, consumer)
+            })
+    }
+
+    /// `typeToTypeNode` body: primitive dispatch precedes alias selection;
+    /// alias arguments precede symbol spelling except for Any aliases.
+    /// Structural origins stay within this prepared visit. The entry composes
+    /// preparation recovery through every body return, including interruption.
+    fn diagnostic_prepared_type_node(
+        &mut self,
+        prepared: TypeDisplayView,
+        in_type_alias: bool,
+        context: &mut Context,
+        consumer: &Location,
+    ) -> NativeResult<Node> {
+        let ty = prepared.node();
+        let metadata = prepared.metadata();
         let flags = self.model.type_flags(ty);
         if flags.intersects(TypeFlags::ANY) {
-            if let Some(alias) = metadata.alias {
+            if let Some(alias) = &metadata.alias {
                 let name = self.diagnostic_raw_symbol_entity(
                     self.alias_reference_symbol(alias.symbol),
                     consumer,
@@ -643,6 +708,15 @@ impl Evaluator<'_, '_> {
                         )
                     });
             }
+            // Native replaces a union with its origin within this visit. In
+            // particular, an Index origin reaches the ordinary keyof arm;
+            // only its target re-enters diagnostic_type_node.
+            let ty = prepared.body();
+            let view = if ty == prepared.node() {
+                view
+            } else {
+                self.model.get(ty)?
+            };
             match view {
                 TypeView::Reference(reference) => {
                     if self.model.deferred_reference(ty).is_some() {
@@ -691,13 +765,8 @@ impl Evaluator<'_, '_> {
                         )))
                     }
                 }
-                TypeView::Union(_) | TypeView::Intersection(_) => {
-                    let displayed = metadata.summary_origin.unwrap_or(ty);
-                    let (types, union) = match self.model.get(displayed)? {
-                        TypeView::Union(types) => (types, true),
-                        TypeView::Intersection(types) => (types, false),
-                        _ => return self.diagnostic_type_node(displayed, context, consumer),
-                    };
+                TypeView::Union(types) | TypeView::Intersection(types) => {
+                    let union = self.model.has_type_flags(ty, TypeFlags::UNION);
                     let types = if union {
                         self.formatted_union_types_completion(&types, false, consumer)?
                     } else {
@@ -735,7 +804,7 @@ impl Evaluator<'_, '_> {
                             consumer,
                         );
                     }
-                    if let Some(name) = metadata.nominal_name {
+                    if let Some(name) = &metadata.nominal_name {
                         let symbol = self.model.bound_type_symbol(ty)?.ok_or_else(|| {
                             self.diagnostic_dependency(
                                 consumer,

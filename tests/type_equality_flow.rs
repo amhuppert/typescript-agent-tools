@@ -1,4 +1,4 @@
-//! Native equality flow identities remain distinct from excluded refinements.
+//! Native equality flow keeps unchanged identities and returns native refinements.
 mod support;
 use support::{Fixture, position};
 use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
@@ -92,7 +92,7 @@ fn unchanged_native_equality_flow_remains_healthy() {
 }
 
 #[test]
-fn actual_native_refinements_keep_the_existing_flow_boundary() {
+fn actual_native_refinements_return_the_narrowed_type() {
     let fixture = fixture();
     for config in ["tsconfig.json", "loose.json", "exact.json"] {
         let project = fixture.load_config(config);
@@ -106,38 +106,33 @@ fn actual_native_refinements_keep_the_existing_flow_boundary() {
             "typeofChanges",
             "discriminantChanges",
         ] {
+            let expected = match marker {
+                "literalChanges" | "swappedChanges" => "1",
+                "negativeChanges" => "2",
+                "nullableLoose" if config == "loose.json" => "number",
+                "nullableLoose" => "never",
+                "optionalChanges" => "{ value: number; }",
+                "discriminantChanges" => "{ kind: \"a\"; value: number; }",
+                _ => "number",
+            };
             for expand in [false, true] {
                 let answer = project.type_of(request(&fixture, marker, expand));
-                if config == "loose.json"
-                    && matches!(
-                        marker,
-                        "nullableChanges" | "nullableLoose" | "optionalChanges"
-                    )
-                {
-                    let Ok(TypeAnswer::Selected(result)) = answer else {
-                        panic!("{config}/{marker}/{expand}: {answer:?}");
-                    };
-                    assert_eq!(
-                        result.outcome,
-                        TypeOutcome::Found,
-                        "{config}/{marker}/{expand}: {result:?}"
-                    );
-                    assert_eq!(
-                        result.description.summary,
-                        if marker == "optionalChanges" {
-                            "{ value: number; }"
-                        } else {
-                            "number"
-                        }
-                    );
-                } else {
-                    assert!(
-                        matches!(&answer, Err(AnalysisError::Semantic(error))
-                        if error.kind == SemanticErrorKind::UnsupportedSemantic
-                        && error.reason == SemanticFailureReason::FlowRequired.into()),
-                        "{config}/{marker}/{expand}: {answer:?}"
-                    );
-                }
+                let Ok(TypeAnswer::Selected(result)) = answer else {
+                    panic!("{config}/{marker}/{expand}: {answer:?}");
+                };
+                assert_eq!(
+                    result.outcome,
+                    TypeOutcome::Found,
+                    "{config}/{marker}/{expand}: {result:?}"
+                );
+                assert_eq!(
+                    result.description.summary, expected,
+                    "{config}/{marker}/{expand}: {result:?}"
+                );
+                assert!(
+                    result.issues.is_empty(),
+                    "{config}/{marker}/{expand}: {result:?}"
+                );
             }
         }
     }

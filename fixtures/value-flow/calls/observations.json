@@ -1,0 +1,23 @@
+{
+  "basis": "ECMA-262 EvaluateCall and FunctionDeclarationInstantiation: argument i initializes parameter i, and a missing argument leaves its parameter undefined; === produces a boolean; return passes its operand to the call. The return slot is observed on the operand of its only return statement.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "input", "file": "main.ts", "line": "  input: object,", "binding": "input",
+     "observe": [{"after": ") {", "value": "input"}], "tags": ["request"]},
+    {"name": "spare", "file": "main.ts", "line": "  spare: object,", "binding": "spare",
+     "observe": [{"after": ") {", "value": "spare"}], "tags": ["backup"]},
+    {"name": "absent", "file": "main.ts", "line": "  absent?: object,", "binding": "absent",
+     "observe": [{"after": ") {", "value": "absent"}], "untagged": ["undefined"]},
+    {"name": "kept", "file": "main.ts", "line": "  const kept = input;", "binding": "kept",
+     "observe": [{"after": "  const kept = input;", "value": "kept"}], "tags": ["request"]},
+    {"name": "same", "file": "main.ts", "line": "  const same = input === spare;", "binding": "same",
+     "observe": [{"after": "  const same = input === spare;", "value": "same"}], "untagged": ["boolean"]},
+    {"name": "relay.returns", "file": "main.ts", "line": "function relay(", "binding": "relay", "returns": true,
+     "observe": [{"before": "  return kept;", "value": "kept"}], "tags": ["request"]},
+    {"name": "relayed", "file": "main.ts", "line": "const relayed = relay(request, backup);", "binding": "relayed",
+     "observe": [{"after": "const relayed = relay(request, backup);", "value": "relayed"}], "tags": ["request"]}
+  ]
+}

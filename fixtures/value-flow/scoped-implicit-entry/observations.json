@@ -1,0 +1,66 @@
+{
+  "basis": "Assumption control (V4a2, uncertainty design R5, R6, R7): install() replaces Array.prototype's iterator and gives Array.prototype a Proxy prototype, changes to built-in objects that unmodified_builtins excludes, so the callback write the replaced iterator causes is credited to that assumption. retain() keeps a callback that the later invoke() calls: the callback escaped at retain(...), whose unknown reaches its captured write.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [],
+  "runtime": [
+    "outside.js"
+  ],
+  "slots": [
+    {
+      "name": "observed",
+      "file": "main.ts",
+      "line": "const observed = captured;",
+      "binding": "observed",
+      "observe": [
+        {
+          "after": "const observed = captured;",
+          "value": "observed"
+        }
+      ],
+      "tags": [
+        "payload"
+      ],
+      "assumption": "unmodified_builtins"
+    },
+    {
+      "name": "savedObserved",
+      "file": "main.ts",
+      "line": "const savedObserved = saved;",
+      "binding": "savedObserved",
+      "observe": [
+        {
+          "after": "const savedObserved = saved;",
+          "value": "savedObserved"
+        }
+      ],
+      "tags": [
+        "saved"
+      ],
+      "unknown": {
+        "reason": "external_code",
+        "site": [
+          "main.ts",
+          "retain({savedCallback, savedPayload})"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "retain({savedCallback, savedPayload})"
+          ],
+          [
+            "assign",
+            "main.ts",
+            "saved = input"
+          ],
+          [
+            "initialize",
+            "main.ts",
+            "savedObserved = saved"
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -109,8 +109,8 @@ pub(super) struct Options {
     pub(super) jsx_preserve: bool,
     /// `jsx: react-jsx` or `react-jsxdev`.
     pub(super) jsx_automatic: bool,
-    /// `jsx: react-jsxdev`, whose runtime module is `jsx-dev-runtime`.
-    pub(super) jsx_dev: bool,
+    /// The `jsx` value, which the JSX transform owner reads (`jsx.rs`).
+    pub(super) jsx_emit: super::jsx::JsxEmit,
     /// `jsxImportSource`, the package providing an automatic JSX runtime.
     pub(super) jsx_import_source: Option<String>,
     pub(super) paths: Option<Paths>,
@@ -207,6 +207,11 @@ pub(crate) struct SemanticOptions {
 }
 
 impl SemanticOptions {
+    /// TypeScript classfields.shouldTransformAutoAccessors: ESNext retains
+    /// native syntax unless this class must hoist its initializers.
+    pub(crate) fn target_retains_auto_accessors(&self) -> bool {
+        self.target.supports_class_element_decorators()
+    }
     /// Ask the retained effective ScriptTarget; no consumer reinterprets the
     /// configured target string or independently supplies its default.
     pub(crate) fn target_supports_iterables(&self) -> bool {
@@ -352,7 +357,7 @@ impl Options {
             jsx: false,
             jsx_preserve: false,
             jsx_automatic: false,
-            jsx_dev: false,
+            jsx_emit: super::jsx::JsxEmit::None,
             jsx_import_source: None,
             paths: None,
             root_dirs: Vec::new(),
@@ -1602,9 +1607,6 @@ fn convert<'a>(
     ];
     let jsx = read.choice("jsx", &JSX, &quoted(&JSX))?;
     let jsx_set = jsx.is_some();
-    let jsx_dev = jsx
-        .as_ref()
-        .is_some_and(|(value, _)| value == "react-jsxdev");
     let jsx_automatic = jsx
         .as_ref()
         .is_some_and(|(value, _)| matches!(value.as_str(), "react-jsx" | "react-jsxdev"));
@@ -1693,7 +1695,12 @@ fn convert<'a>(
         resolution,
         detection,
         jsx_automatic,
-        jsx_dev,
+        jsx_emit: jsx
+            .as_ref()
+            .map_or(super::jsx::JsxEmit::None, |(value, _)| {
+                super::jsx::JsxEmit::from_key(value)
+                    .expect("`choice` accepts only the option's keys")
+            }),
         jsx: jsx_set,
         jsx_preserve: jsx.as_ref().is_some_and(|(value, _)| value == "preserve"),
         jsx_import_source: read

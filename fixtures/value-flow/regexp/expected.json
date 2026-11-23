@@ -1,0 +1,146 @@
+{
+  "basis": "RegExpAlloc initial lastIndex is computed; prototype source remains external beside own definition.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "named",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "numeric",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "index",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ],
+        [
+          "main.ts",
+          "computed",
+          "/x/g"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "privateValue",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "ownSource",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "movedSource",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"continuation\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "classFlags",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"continuation\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "movedContinuation",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"continuation\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "classContinuation",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"continuation\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "setterContinuation",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"continuation\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ],
+      "outcome": "complete"
+    }
+  ]
+}

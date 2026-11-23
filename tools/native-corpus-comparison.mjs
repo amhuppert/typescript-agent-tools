@@ -9,7 +9,7 @@ export function assertMemberJourney(answer, native, exitCode) {
   const gaps = answer.coverage.gaps;
   const candidates = new Set(native.candidateLedger.map(candidate => JSON.stringify(candidate.location)));
   assert.ok(gaps.every(gap => candidates.has(JSON.stringify(gap.location)) && !gap.omittedCauses), 'unobserved candidate or omitted cause');
-  const excluded = reason => ['flow_required', 'jsx_typing_required'].includes(reason);
+  const excluded = reason => reason === 'jsx_typing_required';
   assert.ok(gaps.every(gap => excluded(gap.reason) && (gap.causes ?? []).every(cause => excluded(cause.reason))), 'unexpected semantic coverage gap');
   assert.equal(answer.outcome,gaps.length?'partial':'complete');
   const omitted = new Set(gaps.map(gap=>JSON.stringify(gap.location)));

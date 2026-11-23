@@ -426,6 +426,10 @@ struct CollectedFacts {
     /// The existing lexical traversal's exact lookup location, for checker
     /// resolveName questions whose text is synthesized instead of in source.
     pub(super) lookup_scopes: super::site_map::SiteMap<ScopeId>,
+    /// The lookup scopes of the file's JSX opening elements, self-closing
+    /// elements and opening fragments, sorted and distinct: where the JSX
+    /// transform reads the classic factory (`program::jsx`).
+    pub(super) jsx_scopes: Vec<ScopeId>,
     /// Native ConditionalType.Locals, retained separately from source names.
     pub(super) conditional_scopes: HashMap<Span, ScopeId>,
     pub(super) flow: Option<super::flow::Graph>,
@@ -729,6 +733,8 @@ impl<'a, 's> Collector<'a, 's> {
         }
         self.facts.flow = Some(capture.graph);
         self.facts.lookup_scopes = self.scope_sites.finish();
+        self.facts.jsx_scopes.sort_unstable();
+        self.facts.jsx_scopes.dedup();
         Ok((self.facts.into(), self.requests))
     }
 
@@ -975,6 +981,17 @@ impl<'a, 's> Collector<'a, 's> {
             ) {
                 self.name(id, NameTarget::NotReference(why), 0, false);
             }
+        }
+    }
+
+    /// The lexical scope at which the JSX transform reads its classic
+    /// factory for this opening element or fragment: a `resolveName`
+    /// question whose text the transform synthesizes (`lookup_scopes`).
+    fn jsx_site(&mut self, node: &Node<'s>, scope: ScopeId) {
+        self.scope_sites
+            .insert((node.syntax_kind, node.span), scope);
+        if self.facts.jsx_scopes.last() != Some(&scope) {
+            self.facts.jsx_scopes.push(scope);
         }
     }
 
@@ -1436,9 +1453,8 @@ impl<'a, 's> Collector<'a, 's> {
                     self.capture_member_kind(member, inner, DeclKind::EnumMember);
                     let member = ast.node(member);
                     match child(ast, member, "name").map(|name| name.syntax_kind) {
-                        Some(SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier) => {
-                            self.not_reference(field(member, "name"), "enum member")
-                        }
+                        Some(SyntaxKind::Identifier | SyntaxKind::PrivateIdentifier) => self
+                            .not_reference(field(member, "name"), super::resolution::ENUM_MEMBER),
                         Some(SyntaxKind::ComputedPropertyName) => {
                             self.push_field(member, "name", inner)
                         }
@@ -1692,10 +1708,18 @@ impl<'a, 's> Collector<'a, 's> {
                 self.push_list(node, "children", cx);
                 self.push_field(node, "closingElement", cx);
             }
-            SyntaxKind::JsxFragment => self.push_list(node, "children", cx),
+            SyntaxKind::JsxFragment => {
+                if let Some(opening) = field(node, "openingFragment") {
+                    self.jsx_site(self.ast.node(opening), cx.scope);
+                }
+                self.push_list(node, "children", cx);
+            }
             SyntaxKind::JsxSelfClosingElement
             | SyntaxKind::JsxOpeningElement
             | SyntaxKind::JsxClosingElement => {
+                if node.syntax_kind != SyntaxKind::JsxClosingElement {
+                    self.jsx_site(node, cx.scope);
+                }
                 self.jsx_tag(node, cx);
                 self.push_list(node, "typeArguments", cx.types());
                 self.push_field(node, "attributes", cx);
@@ -2300,10 +2324,10 @@ impl<'a, 's> Collector<'a, 's> {
         let tag_node = self.ast.node(tag);
         match tag_node.syntax_kind {
             SyntaxKind::Identifier => {
+                // The JSX transform's owner decides: an intrinsic name is
+                // the string the emit passes, not a reference.
                 let name = self.decoded(tag);
-                let intrinsic =
-                    name.starts_with(|c: char| c.is_ascii_lowercase()) || name.contains('-');
-                if intrinsic {
+                if crate::project::program::jsx::intrinsic_name(&name) {
                     self.not_reference(Some(tag), "intrinsic element");
                 } else {
                     self.reference(tag, RefBase::Lexical(cx.scope), meaning::VALUE, cx, USE);
@@ -3005,7 +3029,9 @@ fn entity_parts<'s>(ast: &Ast<'s>, id: NodeId) -> (NodeId, Vec<(NodeId, bool)>) 
 }
 
 /// An identifier or a property-access chain of identifiers.
-fn is_entity<'s>(ast: &Ast<'s>, id: NodeId) -> bool {
+/// TypeScript's `isEntityNameExpression`: an identifier, or a property
+/// access chain of identifiers.
+pub(in crate::project) fn is_entity<'s>(ast: &Ast<'s>, id: NodeId) -> bool {
     let identifier = |id: NodeId| ast.node(id).syntax_kind == SyntaxKind::Identifier;
     let (first, parts) = entity_parts(ast, id);
     identifier(first)
@@ -3016,7 +3042,7 @@ fn is_entity<'s>(ast: &Ast<'s>, id: NodeId) -> bool {
 
 /// The anchor of an anonymous export: the `default` keyword, or the `=` of
 /// `export =`.
-fn default_keyword<'s>(ast: &Ast<'s>, node: &Node<'s>) -> Span {
+pub(in crate::project) fn default_keyword<'s>(ast: &Ast<'s>, node: &Node<'s>) -> Span {
     if let Some(&modifier) = ids(node, "modifiers")
         .iter()
         .find(|&&id| ast.node(id).syntax_kind == SyntaxKind::DefaultKeyword)

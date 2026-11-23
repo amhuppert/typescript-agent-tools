@@ -42,6 +42,7 @@ type oracleInput struct {
 	CompilerOptions     map[string]any
 	InspectArrayElement bool
 	NoTruncation bool
+	NoTypeReduction bool
 	InspectSummaryBytes bool
 	InspectDiagnosticCache bool
 	InspectExpressionAcquisitions bool
@@ -492,8 +493,16 @@ func TestAgentTypeOracle(t *testing.T) {
 			output["arrayElement"] = map[string]any{"errorType": c.AgentOracleIsErrorType(element), "constituents": count}
 		}
         var summary string
-        if input.NoTruncation {
-            summary = c.TypeToStringEx(typ, nil, checker.TypeFormatFlagsAllowUniqueESSymbolType|checker.TypeFormatFlagsUseAliasDefinedOutsideCurrentScope|checker.TypeFormatFlagsNoTruncation, nil)
+        if input.NoTruncation || input.NoTypeReduction {
+            // TypeToString's flags, plus the requested display options.
+            flags := checker.TypeFormatFlagsAllowUniqueESSymbolType|checker.TypeFormatFlagsUseAliasDefinedOutsideCurrentScope
+            if input.NoTruncation {
+                flags |= checker.TypeFormatFlagsNoTruncation
+            }
+            if input.NoTypeReduction {
+                flags |= checker.TypeFormatFlagsNoTypeReduction
+            }
+            summary = c.TypeToStringEx(typ, nil, flags, nil)
         } else {
             summary = c.TypeToString(typ)
         }

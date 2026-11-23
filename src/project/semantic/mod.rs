@@ -13,6 +13,8 @@ mod reference_imports;
 mod reference_search;
 mod selection;
 mod source;
+mod value_flow;
+use source::Source;
 
 pub(in crate::project) use evaluation::initialization::{
     Observer as InitializationObserver, Step as InitializationStep,
@@ -45,6 +47,7 @@ use crate::analysis::{
 };
 use crate::references::Location;
 use crate::references::{ReferenceAnswer, ReferenceRequest};
+use crate::source::SourcePosition;
 use crate::types::{
     SelectionFailure, TypeAnswer, TypeOperation, TypeOutcome, TypeRequest, TypeResult,
     TypeSelection,
@@ -100,8 +103,8 @@ pub(super) fn constructs(
 /// (`Project::execute_unless`).
 pub(super) type Superseded = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
-/// Shared execution boundary for type inspection and member search. The
-/// request creates one checker inside this worker, including candidate work.
+/// Shared request execution boundary. Type operations create their checker
+/// here; runtime value flow needs only a request-local Source and parser.
 fn worker<T: Send>(
     project: &Project,
     superseded: Option<&Superseded>,
@@ -214,15 +217,25 @@ fn type_of_here(
 /// Copy the captured exact filename under this view's existing request
 /// capability. SourceText owns line/UTF-16 rules; loading has no request guard.
 fn location(inputs: CheckerInputs<'_>, file: FileId, span: Span) -> Location {
-    let source = inputs.sources.get(file);
-
+    let (display, start, end) = location_parts(inputs, file, span);
     let mut file = String::new();
-    file.push_str(&source.display);
-    Location {
-        file,
-        start: source.text.position(span.start),
-        end: source.text.position(span.end),
-    }
+    file.push_str(display);
+    Location { file, start, end }
+}
+
+/// The parts of `location` without copying the file's display text, for a
+/// caller that only borrows them (value-flow steps).
+fn location_parts<'a>(
+    inputs: CheckerInputs<'a>,
+    file: FileId,
+    span: Span,
+) -> (&'a str, SourcePosition, SourcePosition) {
+    let source = inputs.sources.get(file);
+    (
+        &source.display,
+        source.text.position(span.start),
+        source.text.position(span.end),
+    )
 }
 
 fn failure(
@@ -521,3 +534,15 @@ mod resources_tests;
 
 #[cfg(test)]
 mod evidence_tests;
+
+/// Runtime value queries share request admission and interruption, without a checker.
+pub(super) fn value_flow(
+    project: &Project,
+    request: crate::value_flow::ValueFlowRequest,
+    superseded: Option<&Superseded>,
+) -> Result<crate::value_flow::ValueFlowAnswer, AnalysisError> {
+    worker(project, superseded, |parser, control| {
+        let mut source = Source::new(CheckerInputs::from_project(project, Some(&control)), parser);
+        value_flow::search(project, request, &mut source, &control)
+    })
+}

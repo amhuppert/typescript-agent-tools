@@ -10,6 +10,11 @@ license = "MIT"
 [lib]
 name = "typescript_parser"
 
+# `clippy.toml` lists hash-order methods; value-flow denies the lint
+# (docs/value-flow-determinism-evidence.md), every other module allows it.
+[lints.clippy]
+disallowed_methods = "allow"
+
 [[bin]]
 name = "tsparse"
 path = "src/main.rs"

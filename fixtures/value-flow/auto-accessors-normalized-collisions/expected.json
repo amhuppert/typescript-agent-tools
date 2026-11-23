@@ -1,0 +1,110 @@
+{
+  "basis": "Authored TypeScript 7.0.2 payload expectations for V3r blocker corrections. Static projections follow the bounded flow-insensitive graph; unsupported descriptor changes require the located whole-universe effect.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "got0",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "written0",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "got1",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "written1",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "got2",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "written2",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "got3",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "written3",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    }
+  ]
+}

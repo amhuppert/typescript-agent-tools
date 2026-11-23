@@ -1,0 +1,6004 @@
+//! Inclusion constraints and runtime dispatch, independent of syntax and search.
+//! One FIFO worklist with difference propagation: each (slot, origin) arrival
+//! transfers along the slot's edges and adds the dynamic constraints it enables:
+//! calls dispatch to arriving functions, property operations address the
+//! storage that the arriving receiver's kind gives the key: its `(origin,
+//! key)` field or an array's elements, and iterations yield an arriving
+//! array's elements.
+use super::graph::Key;
+use super::graph::{
+    Access, Allocation, Argument, Call, Definition, Filter, Graph, HubKey, Id, KEY_CONSTRUCTOR,
+    KEY_ITERATOR, KEY_PROTO, KEY_THEN, Member, Reason, Report, Resolve, StepAt, StepKey, StepName,
+    StepSpec, constructor_key, field_step, node_step, proto_key, prototype_key, site, step,
+};
+use crate::analysis::AnalysisError;
+use crate::hash::{FastMap, FastSet};
+use crate::resources::Control;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use watches::{Reads, Watches};
+
+mod watches;
+
+pub(super) fn solve(graph: &mut Graph, control: &Control) -> Result<(), AnalysisError> {
+    solve_with(graph, control).map(drop)
+}
+fn solve_with(graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
+    let mut solver = Solver::new(graph, control)?;
+    for (slot, owner) in graph.prototype_initializers.clone() {
+        solver.watch_prototype(graph, slot, owner, true);
+    }
+    solver.propagate(graph, control)?;
+    // Classify uncalled exports only after the in-project dispatch fixpoint.
+    // External code may call an exported function, one returned by an
+    // export-reachable function, or one held in a field or the elements of an
+    // export-reachable object or array, nested containers included.
+    let mut exported = BTreeSet::new();
+    // Every export-reachable slot holding each origin (row 21: an external
+    // construction's `new.target` arrives from each of them).
+    let mut holders: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    for &slot in &graph.exports {
+        for &value in &graph.values[slot] {
+            exported.insert(value);
+            holders.entry(value).or_default().push(slot);
+        }
+    }
+    let mut queue: Vec<_> = exported.iter().copied().collect();
+    while let Some(origin) = queue.pop() {
+        solver.tick(control)?;
+        let mut held: Vec<Id> = graph.storage_of(origin).to_vec();
+        if let Some(class) = graph.classes.get(&origin) {
+            held.push(class.results);
+        }
+        if let Some(&function) = solver.functions.get(&origin) {
+            held.push(graph.functions[function].call_value());
+        }
+        for slot in held {
+            for &value in &graph.values[slot] {
+                if graph.node_unknown(value).is_some() {
+                    continue;
+                }
+                holders.entry(value).or_default().push(slot);
+                if exported.insert(value) {
+                    queue.push(value);
+                }
+            }
+        }
+    }
+    for index in 0..graph.functions.len() {
+        let function = &graph.functions[index];
+        if !exported.contains(&function.origin) || solver.called.contains(&index) {
+            continue;
+        }
+        let location = graph.location(function.origin);
+        let unknown = graph.unknown(location.clone(), "external_code", "exported and not called inside the project; callers outside the project are not examined");
+        let held = holders
+            .get(&graph.functions[index].origin)
+            .cloned()
+            .unwrap_or_default();
+        solver.external_entry(graph, unknown, index, StepName::Argument, &held);
+    }
+    solver.propagate(graph, control)?;
+    solver.finish_keys(graph, control)?;
+    solver.finish_descriptors(graph, control)?;
+    while solver.finish_references(graph, control)? {
+        solver.propagate(graph, control)?;
+        solver.finish_descriptors(graph, control)?;
+    }
+    Ok(solver)
+}
+
+/// What a prototype value slot may hold besides objects: `null` (an empty
+/// chain), or another primitive (no change), as bits.
+const PROTOTYPE_NULL: u8 = 1;
+const PROTOTYPE_OTHER: u8 = 2;
+/// What one conversion receiver holds: one real origin, or every unknown
+/// and marker of one reason.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Candidate {
+    Origin(Id),
+    Reason(Reason),
+}
+impl Candidate {
+    fn of(graph: &Graph, origin: Id) -> Self {
+        match graph.node_unknown(origin) {
+            Some(unknown) => Self::Reason(Reason::of(&unknown.reason)),
+            None => Self::Origin(origin),
+        }
+    }
+    fn filter(self) -> Filter {
+        match self {
+            Self::Origin(origin) => Filter::Origin(origin),
+            Self::Reason(reason) => Filter::Reason(reason),
+        }
+    }
+}
+/// Who reads the possible keys (design Part V, row 38) of one slot.
+#[derive(Clone, Copy)]
+enum KeyReader {
+    /// A dynamic read or store: whether it takes the standard `__proto__`
+    /// getter or setter branch.
+    Property(usize),
+    /// The keys slot of an origin: whether a dynamic store may have
+    /// installed its iterator, or the `then` or `constructor` that a
+    /// resolution reads (V4c).
+    Keys(Id),
+}
+/// What one DefineField or generated-backing initialization installs. Its
+/// place names the initialization or the property operation it came from,
+/// which also holds its key.
+struct Installed {
+    value: Id,
+    backing: Option<Id>,
+    definition: Definition,
+    key_operand: Option<Id>,
+}
+struct Solver {
+    functions: FastMap<Id, usize>,
+    /// Derived classes of each base slot, inherited in ascending origin order.
+    heritage: FastMap<Id, BTreeSet<Id>>,
+    heritage_prototypes: FastMap<Id, Vec<Id>>,
+    heritage_unknowns: FastMap<Id, Id>,
+    /// Allocations whose chain may still end at a built-in prototype beside
+    /// their links: links a `__proto__` store created (the prototype was a
+    /// built-in before it), or a `__proto__` literal whose value may be a
+    /// non-object (`proto_getter`, `access`).
+    builtin_prototypes: BTreeSet<Id>,
+    /// Row 24: per class, the external `super(…)` unknowns its constructor
+    /// chain reaches; its dispatched constructions; and the classes whose
+    /// `super(…)` dispatched to it.
+    external_supers: FastMap<Id, BTreeSet<Id>>,
+    new_calls: FastMap<Id, Vec<usize>>,
+    derived_of: FastMap<Id, BTreeSet<Id>>,
+    /// Allocations whose prototype may be `null`: their chain may be empty.
+    empty_chains: BTreeSet<Id>,
+    /// Per value slot stored as a prototype, its owners and whether by a
+    /// literal (`watch_prototype`); the pairs watched.
+    prototype_values: FastMap<Id, Vec<(Id, bool)>>,
+    prototype_watched: FastSet<(Id, Id)>,
+    /// Per prototype owner, the slot of the `null` values stored as its
+    /// prototype; per prototype value slot, the null slots it feeds; per
+    /// receiver, the getter reads of its prototype.
+    null_slots: FastMap<Id, Id>,
+    prototype_reads: FastMap<Id, Vec<usize>>,
+    prototype_read_set: FastSet<(Id, usize)>,
+    /// Per watched prototype value slot, the kinds of value it holds
+    /// (`PROTOTYPE_*`) and the view of its `null` values.
+    slot_kinds: FastMap<Id, u8>,
+    slot_nulls: FastMap<Id, Id>,
+    #[cfg(test)]
+    prototype_work: usize,
+    /// Test-visible: outgoing edges examined for arriving values.
+    #[cfg(test)]
+    edges_examined: usize,
+    /// Implicit derived constructors' `super(…)` calls, whose external
+    /// construction is located at the class declaration (row 24).
+    implicit_supers: FastSet<usize>,
+    /// Per field initializer and receiver reason, its unknown (row 29).
+    /// Per initializer location, its unknown of each reason (`Reason as
+    /// usize`), looked up with the record's own location.
+    initializer_unknowns: HashMap<crate::references::Location, [Option<Id>; 3]>,
+    forwarded: HashSet<(Id, Vec<(Id, bool)>)>,
+    calls: FastMap<Id, Vec<usize>>,
+    receivers: FastMap<Id, Vec<usize>>,
+    receiver_targets: FastMap<usize, Vec<Id>>,
+    receiver_unknowns: FastMap<usize, Id>,
+    properties: FastMap<Id, Vec<usize>>,
+    keys: FastMap<Id, Vec<usize>>,
+    ready_keys: FastSet<usize>,
+    resolved_keys: FastMap<usize, usize>,
+    widened_keys: FastSet<usize>,
+    conversions: FastMap<Id, Vec<(usize, bool)>>,
+    enabled_conversions: FastSet<usize>,
+    /// Per conversion, the receiver of each real origin, and one receiver
+    /// per unknown reason.
+    conversion_receivers: FastMap<(usize, Candidate), Id>,
+    conversion_hints: FastMap<usize, Id>,
+    registered_conversions: usize,
+    /// Row 16: each generator call's deferral unknown.
+    generator_calls: FastMap<usize, Id>,
+    /// Row 21: the functions whose origin is in their `new.target` slot.
+    new_targets: FastSet<(Id, usize)>,
+    /// Row 21: the functions whose origin is in their `new.target` slot.
+    new_target_origins: FastSet<usize>,
+    keyed_operations: HashMap<(usize, Key), usize>,
+    /// Per exact operation of a runtime key, the operation as written.
+    written: FastMap<usize, usize>,
+    initializations: FastMap<Id, Vec<usize>>,
+    initialized: FastSet<(usize, Id)>,
+    /// Actual generated-backing initialization, independent of slot creation.
+    initialized_backing: FastSet<(Id, Id)>,
+    pending_backing: BTreeMap<(Id, Id), BTreeSet<usize>>,
+    missing_backing: FastSet<(usize, Id, Id)>,
+    pending_private: BTreeSet<(usize, Id)>,
+    missing_private: FastSet<(usize, Id)>,
+    empty_private: FastSet<usize>,
+    external_deletions: FastSet<usize>,
+    iterations: FastMap<Id, Vec<usize>>,
+    dispatched: FastSet<(usize, usize)>,
+    implicit: FastSet<(usize, Id, Id)>,
+    /// Lookup watches internal links with the original receiver, including
+    /// candidates that arrive after the operation was first dispatched.
+    prototypes: FastMap<Id, BTreeSet<(usize, Id)>>,
+    lookups: VecDeque<(usize, Id, Id)>,
+    watches: Watches,
+    called: FastSet<usize>,
+    entered: FastSet<usize>,
+    external: FastMap<usize, Id>,
+    /// Escaped functions entered through their own hubs.
+    hub_entered: FastSet<usize>,
+    /// The outbound hubs a function reached through a holder. Each exit
+    /// such a hub reaches is registered as a boundary once.
+    held: FastSet<Id>,
+
+    /// Per property operation, its built-in member read, its computed own
+    /// value, its deferred special writes and its deferred receiver
+    /// read; per store and receiver reason, its unmodeled-receiver effect.
+    terminus: FastMap<usize, Id>,
+    /// One language-created value per producing read site, across key candidates.
+    computed: HashMap<crate::references::Location, Id>,
+    special_writes: HashSet<(usize, &'static str)>,
+    /// Ordered: `finish_descriptors` creates one effect per entry in this
+    /// order, and same-site effects are reported by creation order.
+    pending_writes: BTreeSet<(usize, Id)>,
+    deferred: FastMap<usize, Id>,
+    stores: FastMap<(usize, Reason), Id>,
+    /// Per iteration and operand reason, its unmodeled-iteration effect.
+    iterated: HashMap<(usize, String), Id>,
+    into_unknowns: usize,
+    work: usize,
+    /// Per slot whose possible keys a decision reads, the `KEY_*` bits of
+    /// its values so far, and its readers.
+    possible: FastMap<Id, u8>,
+    key_readers: FastMap<Id, Vec<KeyReader>>,
+    /// Per conversion-hook callee of a key operand, its key-values slot and
+    /// the hook call's value.
+    key_hooks: FastMap<Id, Vec<(Id, Id)>>,
+    /// Per key-values slot, the value standing for any string, which a
+    /// built-in hook returns.
+    any_strings: FastMap<Id, Id>,
+    /// The built-in member reads' unknowns, by node.
+    terminus_nodes: FastSet<Id>,
+    /// Per property operation (before key resolution) and reason, the
+    /// unknown where its lookup may reach external code: R8a and row 36.
+    lookup_unknowns: FastMap<(usize, Reason), Id>,
+    /// Deletions by receiver slot and by key operand slot (guaranteed
+    /// presence, P37).
+    deletion_receivers: FastMap<Id, Vec<usize>>,
+    deletion_keys: FastMap<Id, Vec<usize>>,
+    /// The iteration protocol (rows 6 and 8): each iteration's
+    /// `Symbol.iterator` lookup and its numeric read, by operation, and the
+    /// iteration of each lookup's value slot.
+    protocols: FastMap<usize, usize>,
+    protocol_values: FastMap<Id, usize>,
+    iteration_reads: FastMap<usize, usize>,
+    /// Per iteration and reason, its deferral unknown.
+    deferred_iterations: FastMap<(usize, Reason), Id>,
+    /// The resolution row (V4c): resolution sites by operand slot; the
+    /// (resolution, origin) pairs already resolved or probed.
+    resolution_operands: FastMap<Id, Vec<usize>>,
+    resolved: FastSet<(usize, Id)>,
+    /// The watched `then` and `constructor` lookups: per probe operation, its
+    /// resolution and the possible-key bit of its name; per probe value slot,
+    /// the (resolution, origin) pair whose lookup found its values.
+    probe_reads: FastMap<usize, (usize, u8)>,
+    probes: FastMap<Id, (usize, Id)>,
+    /// Probed pairs awaiting their decision, in arrival order. They are
+    /// decided together once nothing else is pending, so that every
+    /// candidate the program defines has been found first.
+    undecided: Vec<(usize, Id)>,
+    /// Per resolution and reason, its deferral unknown; the pairs whose origin
+    /// made its site a deferral.
+    deferred_resolutions: FastMap<(usize, Reason), Id>,
+    deferred_pairs: FastSet<(usize, Id)>,
+    /// The probed pairs already decided.
+    decided: FastSet<(usize, Id)>,
+    #[cfg(test)]
+    finish_counts: FinishCounts,
+}
+/// Test-visible work of the finishing passes, which classify pending state
+/// after propagation settles.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct FinishCounts {
+    /// Passes of `finish_descriptors`'s loop.
+    descriptor_rounds: usize,
+    /// Pending writes, properties, pending private reads and pending backing
+    /// accesses examined, over all passes.
+    descriptor_examined: usize,
+    /// References and deletions examined by `finish_references`.
+    reference_examined: usize,
+}
+impl Solver {
+    fn new(graph: &mut Graph, control: &Control) -> Result<Self, AnalysisError> {
+        // ECMA-262 GetIterator over each spread argument's operand: one full
+        // `Symbol.iterator` lookup, then the standard array iterator's
+        // `Get(O, index)`, a numeric known-key read (rows 6 and 8).
+        let (mut protocols, mut protocol_values, mut iteration_reads) =
+            (FastMap::default(), FastMap::default(), FastMap::default());
+        for iteration in 0..graph.iterations.len() {
+            let (operand, yielded, location) = (
+                graph.iterations[iteration].operand,
+                graph.iterations[iteration].yielded,
+                graph.iterations[iteration].location.clone(),
+            );
+            let found = graph.node(
+                site("expression", None, None, location.clone()),
+                Report::Internal,
+            );
+            let field = Member::Field { terminus: false };
+            protocols.insert(graph.properties.len(), iteration);
+            protocol_values.insert(found, iteration);
+            graph.properties.push(super::graph::Property {
+                receiver: operand,
+                key: Some(Key::Symbol("iterator")),
+                value: found,
+                access: Access::Load,
+                location: location.clone(),
+                object: field,
+                array: field,
+                function: field,
+                class: field,
+            });
+            let (object, array, function, class) =
+                super::facts::lookup(&Key::from("0"), Access::Load, false);
+            iteration_reads.insert(graph.properties.len(), iteration);
+            graph.properties.push(super::graph::Property {
+                receiver: operand,
+                key: Some(Key::from("0")),
+                value: yielded,
+                access: Access::Load,
+                location,
+                object,
+                array,
+                function,
+                class,
+            });
+        }
+        let mut properties: FastMap<Id, Vec<usize>> = FastMap::default();
+        for (index, property) in graph.properties.iter().enumerate() {
+            properties.entry(property.receiver).or_default().push(index);
+        }
+        let mut initializations: FastMap<Id, Vec<usize>> = FastMap::default();
+        for (index, initialization) in graph.initializations.iter().enumerate() {
+            initializations
+                .entry(initialization.receiver)
+                .or_default()
+                .push(index);
+        }
+        let mut iterations: FastMap<Id, Vec<usize>> = FastMap::default();
+        for (index, iteration) in graph.iterations.iter().enumerate() {
+            iterations.entry(iteration.operand).or_default().push(index);
+        }
+        let mut resolution_operands: FastMap<Id, Vec<usize>> = FastMap::default();
+        for (index, resolution) in graph.resolutions.iter().enumerate() {
+            resolution_operands
+                .entry(resolution.operand)
+                .or_default()
+                .push(index);
+        }
+        let mut solver = Self {
+            functions: graph
+                .functions
+                .iter()
+                .enumerate()
+                .map(|(index, function)| (function.origin, index))
+                .collect(),
+            heritage: FastMap::default(),
+            heritage_prototypes: FastMap::default(),
+            heritage_unknowns: FastMap::default(),
+            initializer_unknowns: HashMap::new(),
+            builtin_prototypes: BTreeSet::new(),
+            external_supers: FastMap::default(),
+            new_calls: FastMap::default(),
+            derived_of: FastMap::default(),
+            empty_chains: BTreeSet::new(),
+            prototype_values: FastMap::default(),
+            prototype_watched: FastSet::default(),
+            null_slots: FastMap::default(),
+            prototype_reads: FastMap::default(),
+            prototype_read_set: FastSet::default(),
+            slot_kinds: FastMap::default(),
+            slot_nulls: FastMap::default(),
+            #[cfg(test)]
+            prototype_work: 0,
+            #[cfg(test)]
+            edges_examined: 0,
+            implicit_supers: FastSet::default(),
+            forwarded: HashSet::new(),
+            calls: FastMap::default(),
+            receivers: FastMap::default(),
+            receiver_targets: FastMap::default(),
+            receiver_unknowns: FastMap::default(),
+            properties,
+            keys: FastMap::default(),
+            ready_keys: FastSet::default(),
+            resolved_keys: FastMap::default(),
+            widened_keys: FastSet::default(),
+            conversions: FastMap::default(),
+            enabled_conversions: FastSet::default(),
+            conversion_receivers: FastMap::default(),
+            conversion_hints: FastMap::default(),
+            registered_conversions: 0,
+            generator_calls: FastMap::default(),
+            new_targets: FastSet::default(),
+            new_target_origins: FastSet::default(),
+            keyed_operations: HashMap::new(),
+            written: FastMap::default(),
+            initializations,
+            initialized: FastSet::default(),
+            initialized_backing: FastSet::default(),
+            pending_backing: BTreeMap::new(),
+            missing_backing: FastSet::default(),
+            pending_private: BTreeSet::new(),
+            missing_private: FastSet::default(),
+            empty_private: FastSet::default(),
+            external_deletions: FastSet::default(),
+            iterations,
+            dispatched: FastSet::default(),
+            implicit: FastSet::default(),
+            prototypes: FastMap::default(),
+            lookups: VecDeque::new(),
+            watches: Watches::new(graph.runtime_keys.keys().copied()),
+            called: FastSet::default(),
+            entered: FastSet::default(),
+            external: FastMap::default(),
+            hub_entered: FastSet::default(),
+            held: FastSet::default(),
+
+            terminus: FastMap::default(),
+            computed: HashMap::new(),
+            special_writes: HashSet::new(),
+            pending_writes: BTreeSet::new(),
+            deferred: FastMap::default(),
+            stores: FastMap::default(),
+            iterated: HashMap::new(),
+            into_unknowns: 0,
+            work: 0,
+            possible: FastMap::default(),
+            key_readers: FastMap::default(),
+            key_hooks: FastMap::default(),
+            any_strings: FastMap::default(),
+            terminus_nodes: FastSet::default(),
+            lookup_unknowns: FastMap::default(),
+            deletion_receivers: FastMap::default(),
+            deletion_keys: FastMap::default(),
+            protocols,
+            protocol_values,
+            iteration_reads,
+            deferred_iterations: FastMap::default(),
+            resolution_operands,
+            resolved: FastSet::default(),
+            probe_reads: FastMap::default(),
+            probes: FastMap::default(),
+            undecided: Vec::new(),
+            deferred_resolutions: FastMap::default(),
+            deferred_pairs: FastSet::default(),
+            decided: FastSet::default(),
+            #[cfg(test)]
+            finish_counts: FinishCounts::default(),
+        };
+        for (&property, &(slot, _, _)) in &graph.runtime_keys {
+            solver.keys.entry(slot).or_default().push(property);
+        }
+        // Possible keys (row 38): what each key operand may pass on, read by
+        // its operation's `__proto__` branch and the keys slots it reaches.
+        let runtime: Vec<_> = graph
+            .runtime_keys
+            .iter()
+            .map(|(&property, &(slot, _, _))| (property, slot))
+            .collect();
+        for (property, slot) in runtime {
+            let values = graph.key_value_slot(slot);
+            solver
+                .key_readers
+                .entry(values)
+                .or_default()
+                .push(KeyReader::Property(property));
+        }
+        let memberships: Vec<_> = graph.memberships.values().copied().collect();
+        for slot in memberships {
+            graph.key_value_slot(slot);
+        }
+        for index in 0..graph.deletions.len() {
+            let (receiver, key) = (graph.deletions[index].receiver, graph.deletions[index].key);
+            solver
+                .deletion_receivers
+                .entry(receiver)
+                .or_default()
+                .push(index);
+            if let Some(key) = key {
+                graph.key_value_slot(key);
+                solver.deletion_keys.entry(key).or_default().push(index);
+            }
+        }
+        for property in graph.runtime_keys.keys().copied().collect::<Vec<_>>() {
+            solver.resolve_key(graph, property, None, control)?;
+        }
+        #[allow(
+            clippy::iter_over_hash_type,
+            reason = "set inserts; `heritage` orders each base's classes"
+        )]
+        for (&origin, class) in &graph.classes {
+            if let Some(base) = class.base {
+                solver.heritage.entry(base).or_default().insert(origin);
+            }
+        }
+        // Install known static definitions before any dispatch can observe
+        // their shape. Instance definitions use the same operation at entry.
+        let receivers: BTreeSet<_> = graph
+            .initializations
+            .iter()
+            .map(|initialization| initialization.receiver)
+            .collect();
+        for receiver in receivers {
+            for origin in graph.values[receiver].clone() {
+                solver.initialize(graph, receiver, origin, control)?;
+            }
+        }
+        for call in 0..graph.calls.len() {
+            solver.register_call(graph, call, control)?;
+        }
+        Ok(solver)
+    }
+    /// Complete call registration, shared by initial and implicit calls:
+    /// watch later arrivals and dispatch values already present. Dispatch's
+    /// (call, function) identity makes queued arrivals harmless duplicates.
+    fn register_call(
+        &mut self,
+        graph: &mut Graph,
+        call: usize,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        let callee = graph.calls[call].callee;
+        self.calls.entry(callee).or_default().push(call);
+        if let Some(receiver) = graph.calls[call].receiver {
+            self.receivers.entry(receiver).or_default().push(call);
+        }
+        for origin in graph.values[callee].clone() {
+            self.dispatch(graph, call, origin, control)?;
+        }
+        Ok(())
+    }
+    fn entry_entered(&self, graph: &Graph, entry: Option<&super::graph::RuntimeEntry>) -> bool {
+        match entry {
+            Some(super::graph::RuntimeEntry::Function(function)) => self.entered.contains(function),
+            Some(super::graph::RuntimeEntry::Initialization(receiver)) => {
+                !graph.values[*receiver].is_empty()
+            }
+            None => true,
+        }
+    }
+    /// ECMA-262 ChainEvaluation: only earlier guards can bypass this access.
+    fn reference_required(
+        &self,
+        graph: &Graph,
+        reference: &super::graph::ReferenceEvaluation,
+    ) -> bool {
+        !reference.optional
+            && reference.guards.iter().all(|guard| {
+                graph.values[*guard]
+                    .iter()
+                    .any(|origin| !graph.nullish_origins.contains(origin))
+            })
+    }
+    /// [[Delete]] / DeleteExpression: ordinary objects (including
+    /// non-configurable own names) and boxed primitives transfer no payload;
+    /// the result is the `computed` boolean. A receiver that may hold an
+    /// unknown may be a Proxy, whose `deleteProperty` trap receives the target
+    /// and the key (P9, P17): the key's string and symbol values, with its
+    /// conversion hooks' returns, escape at the `delete` (rows 12 and 36).
+    /// A nullish base throws a runtime-created TypeError, which is no project
+    /// value (row 9, P11), so a nullish reference adds nothing.
+    fn finish_references(
+        &mut self,
+        graph: &mut Graph,
+        control: &Control,
+    ) -> Result<bool, AnalysisError> {
+        let mut added = false;
+        for index in 0..graph.deletions.len() {
+            let (receiver, key) = (graph.deletions[index].receiver, graph.deletions[index].key);
+            self.tick(control)?;
+            #[cfg(test)]
+            {
+                self.finish_counts.reference_examined += 1;
+            }
+            let Some(key) = key else {
+                continue;
+            };
+            let external = graph.values[receiver]
+                .iter()
+                .any(|&origin| graph.node_unknown(origin).is_some());
+            if external && self.external_deletions.insert(index) {
+                added = true;
+                let unknown = graph.unknown(
+                    graph.deletions[index].location.clone(),
+                    "external_code",
+                    "delete may reach an external Proxy deleteProperty trap, which receives the key",
+                );
+                let values = graph.key_value_slot(key);
+                graph.edge(values, unknown, Some(node_step(StepName::Escape, unknown)));
+            }
+        }
+        Ok(added)
+    }
+    fn tick(&mut self, control: &Control) -> Result<(), AnalysisError> {
+        if self.work % 65_536 == 0 {
+            control.check().map_err(super::super::resource_failure)?;
+        }
+        self.work += 1;
+        Ok(())
+    }
+    fn propagate(&mut self, graph: &mut Graph, control: &Control) -> Result<(), AnalysisError> {
+        loop {
+            // A new link out of an outbound hub carries what already reached
+            // that hub through holders, however the link was made: a direct
+            // escape or a held pair.
+            for (from, to) in std::mem::take(&mut graph.outbound_links) {
+                if !self.held.contains(&from) {
+                    continue;
+                }
+                if graph.outbound_owner(to).is_some() {
+                    self.hold(graph, to);
+                } else if graph.node_unknown(to).is_some() {
+                    self.register(graph, to);
+                }
+            }
+            // An origin that escaped changes every lookup that visited it.
+            for owner in std::mem::take(&mut graph.escapes) {
+                for (property, receiver) in self.watches.escaped(owner) {
+                    self.lookups.push_back((property, receiver, owner));
+                }
+            }
+            // Property admission and initialization can request conversion after
+            // solver startup. Register watches and replay already arrived values.
+            if self.registered_conversions < graph.conversions.len() {
+                let index = self.registered_conversions;
+                self.registered_conversions += 1;
+                self.tick(control)?;
+                let conversion = &graph.conversions[index];
+                let (operand, opposite) = (conversion.operand, conversion.opposite);
+                self.conversions
+                    .entry(operand)
+                    .or_default()
+                    .push((index, false));
+                if let Some(opposite) = opposite {
+                    self.conversions
+                        .entry(opposite)
+                        .or_default()
+                        .push((index, true));
+                }
+                if opposite.is_none_or(|slot| {
+                    graph.values[slot]
+                        .iter()
+                        .any(|origin| graph.permits_equality_conversion(*origin))
+                }) {
+                    self.enabled_conversions.insert(index);
+                    for origin in graph.values[operand].clone() {
+                        self.convert(graph, index, origin, control)?;
+                    }
+                }
+            } else if let Some((property, receiver, owner)) = self.lookups.pop_front() {
+                self.tick(control)?;
+                self.access(graph, property, receiver, owner, control)?;
+            } else if let Some((slot, origin)) = graph.pending.pop_front() {
+                self.tick(control)?;
+                // A store or return can expose a function or an object even
+                // without an explicit external call. Unknown destinations are
+                // terminals for real origins, so their incoming edges carry
+                // the escape rather than mixing those identities into
+                // pseudo-origins.
+                #[cfg(test)]
+                {
+                    self.edges_examined += graph.outgoing[slot].len();
+                }
+                for edge in graph.outgoing[slot].clone() {
+                    if !graph.transfers(edge, origin) {
+                        continue;
+                    }
+                    let to = graph.edges[edge].to();
+                    if graph.terminal(to) {
+                        self.cross(graph, edge, origin);
+                    } else {
+                        graph.include(to, origin);
+                    }
+                }
+                for class in self.heritage.get(&slot).cloned().unwrap_or_default() {
+                    self.inherit(graph, class, origin);
+                }
+                for class in self
+                    .heritage_prototypes
+                    .get(&slot)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    self.inherit_prototype(graph, class, origin);
+                }
+                for call in self.calls.get(&slot).cloned().unwrap_or_default() {
+                    self.dispatch(graph, call, origin, control)?;
+                }
+                for call in self.receivers.get(&slot).cloned().unwrap_or_default() {
+                    if graph.super_calls.contains_key(&call) {
+                        // SuperCall becomes reachable only after construction
+                        // supplies an incoming receiver. Callee and receiver
+                        // arrivals may occur in either order.
+                        for candidate in graph.values[graph.calls[call].callee].clone() {
+                            self.dispatch(graph, call, candidate, control)?;
+                        }
+                    } else if !graph.receiver_identity(origin) {
+                        self.deferred_receiver(graph, call);
+                    }
+                }
+                for (conversion, gate) in self.conversions.get(&slot).cloned().unwrap_or_default() {
+                    if gate {
+                        // IsLooselyEqual: known null/undefined cannot
+                        // enable object conversion. An empty slot represents
+                        // implicit undefined; unknowns may hold other primitives.
+                        if graph.permits_equality_conversion(origin)
+                            && self.enabled_conversions.insert(conversion)
+                        {
+                            let operand = graph.conversions[conversion].operand;
+                            for candidate in graph.values[operand].clone() {
+                                self.convert(graph, conversion, candidate, control)?;
+                            }
+                        }
+                    } else if self.enabled_conversions.contains(&conversion) {
+                        self.convert(graph, conversion, origin, control)?;
+                    }
+                }
+                self.initialize(graph, slot, origin, control)?;
+                for property in self.keys.get(&slot).cloned().unwrap_or_default() {
+                    self.resolve_key(graph, property, Some(origin), control)?;
+                }
+                for property in self.properties.get(&slot).cloned().unwrap_or_default() {
+                    if let Some(&base) = graph.super_lookups.get(&slot) {
+                        self.prototypes
+                            .entry(base)
+                            .or_default()
+                            .insert((property, origin));
+                        for &candidate in &graph.values[base] {
+                            self.lookups.push_back((property, origin, candidate));
+                        }
+                    } else {
+                        self.lookups.push_back((property, origin, origin));
+                    }
+                }
+                for (property, receiver) in self.prototypes.get(&slot).cloned().unwrap_or_default()
+                {
+                    self.lookups.push_back((property, receiver, origin));
+                }
+                for iteration in self.iterations.get(&slot).cloned().unwrap_or_default() {
+                    self.iterate(graph, iteration, origin);
+                }
+                for resolution in self
+                    .resolution_operands
+                    .get(&slot)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    self.resolve(graph, resolution, origin);
+                }
+                self.arrived(graph, slot, origin);
+            } else if let Some((owner, key, redefined)) = graph.next_public_change() {
+                self.tick(control)?;
+                for (property, receiver) in self.watches.replay(owner, key.as_ref(), redefined) {
+                    self.lookups.push_back((property, receiver, owner));
+                }
+            } else if self.into_unknowns < graph.into_unknowns.len() {
+                // An edge into an unknown created after its source already held
+                // origins: those functions and objects escape there too.
+                self.tick(control)?;
+                let edge = graph.into_unknowns[self.into_unknowns];
+                self.into_unknowns += 1;
+                for origin in graph.values[graph.edges[edge].from()].clone() {
+                    if graph.transfers(edge, origin) {
+                        self.cross(graph, edge, origin);
+                    }
+                }
+            } else if !self.undecided.is_empty() {
+                // The resolution row (V4c): every lookup has settled, so each
+                // probe holds every candidate found so far.
+                for (resolution, origin) in std::mem::take(&mut self.undecided) {
+                    self.tick(control)?;
+                    self.decide(graph, resolution, origin);
+                }
+            } else {
+                return Ok(());
+            }
+        }
+    }
+    /// The V4a relations an arrival at `slot` feeds: possible keys, key
+    /// conversion hooks, deletions and the iteration protocol.
+    fn arrived(&mut self, graph: &mut Graph, slot: Id, origin: Id) {
+        if self.key_readers.contains_key(&slot) {
+            let bits = graph.possible_key(origin);
+            let known = self.possible.entry(slot).or_default();
+            let new = bits & !*known;
+            *known |= new;
+            if new != 0 {
+                for reader in self.key_readers[&slot].clone() {
+                    match reader {
+                        KeyReader::Property(property) if new & KEY_PROTO != 0 => {
+                            self.replay_property(graph, property);
+                        }
+                        KeyReader::Keys(owner) => {
+                            if new & KEY_ITERATOR != 0 {
+                                graph.key_may_be(owner, &Key::Symbol("iterator"));
+                            }
+                            // The resolution lookups' names (V4c).
+                            if new & KEY_THEN != 0 {
+                                graph.key_may_be(owner, &Key::from("then"));
+                            }
+                            if new & KEY_CONSTRUCTOR != 0 {
+                                graph.key_may_be(owner, constructor_key());
+                            }
+                        }
+                        KeyReader::Property(_) => {}
+                    }
+                }
+            }
+        }
+        for (values, call) in self.key_hooks.get(&slot).cloned().unwrap_or_default() {
+            // ToPropertyKey passes on a hook's primitive return. A project
+            // hook's returns are its function's; a built-in one returns any
+            // string; any other unknown hook, any key.
+            if let Some(&function) = self.functions.get(&origin) {
+                let returns = graph.functions[function].call_value();
+                graph.transfer(returns, values, None, Filter::Primitives);
+            } else if self.terminus_nodes.contains(&origin) {
+                let location = graph.location(values);
+                let any = *self.any_strings.entry(values).or_insert_with(|| {
+                    let any = graph.node(site("computed", None, None, location), Report::Internal);
+                    graph.include(any, any);
+                    any
+                });
+                graph.edge(any, values, None);
+            } else if graph.node_unknown(origin).is_some() {
+                graph.transfer(call, values, None, Filter::Unknowns);
+            }
+        }
+        for deletion in self
+            .deletion_receivers
+            .get(&slot)
+            .cloned()
+            .unwrap_or_default()
+        {
+            self.delete_from(graph, deletion, origin);
+        }
+        for deletion in self.deletion_keys.get(&slot).cloned().unwrap_or_default() {
+            let receiver = graph.deletions[deletion].receiver;
+            for owner in graph.values[receiver].clone() {
+                self.delete_from(graph, deletion, owner);
+            }
+        }
+        // A JSON value is never callable (ECMA-262 `ParseJSONModule` makes
+        // only objects, arrays and primitives), so as an iterator or `then`
+        // it runs no code: GetIterator throws, and thenable resolution
+        // fulfills with the value itself (V4d).
+        let json = graph.allocations.get(&origin) == Some(&Allocation::Json);
+        if !json && let Some(&iteration) = self.protocol_values.get(&slot) {
+            self.defer_iteration(graph, iteration, origin);
+        }
+        if !json && let Some(&(resolution, resolved)) = self.probes.get(&slot) {
+            // A `then` or `constructor` candidate other than the built-in.
+            let reason = graph
+                .node_unknown(origin)
+                .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
+            self.defer_resolution(graph, resolution, resolved, reason);
+        }
+        if self.prototype_values.contains_key(&slot) {
+            self.prototype_value(graph, slot, origin);
+        }
+    }
+    /// ECMA-262 DeleteExpression on `owner`: the keys it may remove, by its
+    /// name or key operand. A key without an exact property key may be any.
+    fn delete_from(&mut self, graph: &mut Graph, deletion: usize, owner: Id) {
+        if !graph.allocations.contains_key(&owner) {
+            return;
+        }
+        let (key, name) = (
+            graph.deletions[deletion].key,
+            graph.deletions[deletion].name.clone(),
+        );
+        let Some(slot) = key else {
+            graph.delete_key(owner, name.as_ref());
+            return;
+        };
+        for value in graph.values[slot].clone() {
+            let exact = (graph.node_unknown(value).is_none())
+                .then(|| graph.literal_keys.get(&value).cloned())
+                .flatten();
+            graph.delete_key(owner, exact.as_ref());
+        }
+    }
+    /// The keys slot of `owner`, whose possible keys decide whether a
+    /// dynamic store may have installed its iterator.
+    fn keys_slot(&mut self, graph: &mut Graph, owner: Id) -> Id {
+        let keys = graph.keys(owner);
+        let readers = self.key_readers.entry(keys).or_default();
+        if readers.is_empty() {
+            readers.push(KeyReader::Keys(owner));
+            for value in graph.values[keys].clone() {
+                self.arrived(graph, keys, value);
+            }
+        }
+        keys
+    }
+    /// The unknown where operation `property`'s lookup may reach external
+    /// code: a candidate other than the receiver that escaped or is unknown
+    /// (R8a), or a key handed to a possible trap (row 36). One per operation
+    /// and reason; an escaped candidate's is external code.
+    fn lookup_unknown(&mut self, graph: &mut Graph, property: usize, reason: Reason) -> Id {
+        // A resolution's own lookup reaches external code at its deferral.
+        if let Some(&(resolution, _)) = self.probe_reads.get(&property) {
+            return self.resolution_unknown(graph, resolution, reason);
+        }
+        let message = "property lookup may reach external code: an escaped or external object, or a Proxy, may receive the receiver, a stored value and the key here";
+        *self
+            .lookup_unknowns
+            .entry((property, reason))
+            .or_insert_with(|| match reason {
+                // The operation's external boundary, which a read of an
+                // external receiver shares.
+                Reason::ExternalCode => graph.boundary_at(StepAt::Property(property), message),
+                _ => graph.unknown(
+                    graph.located(StepAt::Property(property)),
+                    reason.as_str(),
+                    message,
+                ),
+            })
+    }
+    /// Rows 6 and 8: a value the `Symbol.iterator` lookup of an iteration
+    /// found makes the iteration a deferral at its site. The operand escapes
+    /// there and the yields take its unknown, beside the elements the
+    /// standard iterator may still yield.
+    fn defer_iteration(&mut self, graph: &mut Graph, iteration: usize, found: Id) {
+        let reason = graph
+            .node_unknown(found)
+            .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
+        if self.deferred_iterations.contains_key(&(iteration, reason)) {
+            return;
+        }
+        let (operand, yielded, location) = (
+            graph.iterations[iteration].operand,
+            graph.iterations[iteration].yielded,
+            graph.iterations[iteration].location.clone(),
+        );
+        let unknown = graph.unknown(
+            location.clone(),
+            reason.as_str(),
+            "the iterated array's own or inherited iterator may be project or external code, which this analysis does not run; its yields are unknown",
+        );
+        self.deferred_iterations
+            .insert((iteration, reason), unknown);
+        graph.edge(operand, unknown, Some(step(StepName::Escape, &location)));
+        graph.edge(unknown, yielded, Some(step(StepName::Spread, &location)));
+    }
+    /// ECMA-262 ToPrimitive / OrdinaryToPrimitive, shared by ToNumeric,
+    /// ArraySetLength's ToNumber, template ToString and ToPropertyKey. Conservatively call all three
+    /// hooks, ignoring early stopping and order. Results never feed the
+    /// operator or key identity. Ordinary lookup/call owners retain getters,
+    /// prototype candidates, built-in termini, external calls and escapes.
+    fn convert(
+        &mut self,
+        graph: &mut Graph,
+        conversion: usize,
+        origin: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        self.tick(control)?;
+        let candidate = Candidate::of(graph, origin);
+        if graph.primitive(origin)
+            || self
+                .conversion_receivers
+                .contains_key(&(conversion, candidate))
+        {
+            return Ok(());
+        }
+        let operand = graph.conversions[conversion].operand;
+        let location = graph.conversions[conversion].location.clone();
+        let receiver = graph.node(
+            site("expression", None, None, location.clone()),
+            Report::Internal,
+        );
+        self.conversion_receivers
+            .insert((conversion, candidate), receiver);
+        for key in [
+            Key::Symbol("toPrimitive"),
+            Key::from("valueOf"),
+            Key::from("toString"),
+        ] {
+            let callee = graph.node(
+                site("callee", None, None, location.clone()),
+                Report::Internal,
+            );
+            let result = graph.node(
+                site("expression", None, None, location.clone()),
+                Report::Internal,
+            );
+            // Conversion creates a fresh computed value, but retains unknown
+            // dependencies from the invoked hook in both propagation and search.
+            if let Some(output) = graph.conversions[conversion].result {
+                graph.transfer(result, output, None, Filter::Unknowns);
+            }
+            let invoked = graph.node(
+                site("invoked", None, None, location.clone()),
+                Report::Destination,
+            );
+            let arguments = if key == Key::Symbol("toPrimitive") {
+                let hint = *self.conversion_hints.entry(conversion).or_insert_with(|| {
+                    graph.node(
+                        site("computed", None, None, location.clone()),
+                        Report::Origin,
+                    )
+                });
+                vec![Argument {
+                    value: hint,
+                    spread: false,
+                }]
+            } else {
+                Vec::new()
+            };
+            let (object, array, function, class) = super::facts::lookup(&key, Access::Load, false);
+            let property = graph.properties.len();
+            graph.properties.push(super::graph::Property {
+                receiver,
+                key: Some(key),
+                value: callee,
+                access: Access::Load,
+                location: location.clone(),
+                object,
+                array,
+                function,
+                class,
+            });
+            self.properties.entry(receiver).or_default().push(property);
+            if let Some(&values) = graph.key_values.get(&operand) {
+                self.key_hooks
+                    .entry(callee)
+                    .or_default()
+                    .push((values, result));
+            }
+            let call = graph.calls.len();
+            graph.calls.push(Call {
+                callee,
+                instance: None,
+                receiver: Some(receiver),
+                arguments,
+                value: result,
+                invoked,
+                location: location.clone(),
+            });
+            self.register_call(graph, call, control)?;
+        }
+        // Like accessor entry, preserve the authored operand witness while
+        // selecting the candidate that supplied these hooks. Distinct hook
+        // bodies must not receive another candidate's receiver.
+        graph.transfer(operand, receiver, None, candidate.filter());
+        Ok(())
+    }
+    /// Part V's singleton entity rule. No expression evaluation: the only
+    /// exact candidates are Source-spelled string/number origins and canonical
+    /// well-known symbol origins.
+    /// Once widened, an operation never becomes exact again.
+    fn resolve_key(
+        &mut self,
+        graph: &mut Graph,
+        property: usize,
+        arrived: Option<Id>,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        let (slot, singleton) = (
+            graph.runtime_keys[&property].0,
+            graph.runtime_keys[&property].1,
+        );
+        let values = &graph.values[slot];
+        if values.is_empty() {
+            return Ok(());
+        }
+        let exact = if singleton && values.len() == 1 && !self.widened_keys.contains(&property) {
+            graph.literal_keys.get(values.first().unwrap()).cloned()
+        } else {
+            None
+        };
+        // Retained origins are inspected once at registration, then only the
+        // arriving difference. A wide key must not rescan its entire value set
+        // on every arrival, and this work shares the request check cadence.
+        let arrivals = match arrived {
+            Some(origin) => vec![origin],
+            None => values.iter().copied().collect(),
+        };
+        for origin in arrivals {
+            self.tick(control)?;
+            // Row 27: the key is dynamic, and one unknown at the operation's
+            // key exchanges with its value (load) or stored value (store).
+            if graph.unrepresentable_keys.contains(&origin)
+                && graph.unrepresentable_operations.insert(property)
+            {
+                let location = graph.runtime_keys[&property].2.clone();
+                let unknown = graph.unknown(
+                    location,
+                    "unrepresentable_identity",
+                    "property name has no exact scalar spelling",
+                );
+                let (access, value) = (
+                    graph.properties[property].access,
+                    graph.properties[property].value,
+                );
+                match access {
+                    Access::Load => graph.edge(unknown, value, None),
+                    Access::Store => graph.edge(value, unknown, None),
+                }
+            }
+        }
+        if exact.is_none() {
+            self.widened_keys.insert(property);
+        }
+        let previous = self
+            .resolved_keys
+            .get(&property)
+            .and_then(|&child| graph.properties[child].key.as_ref());
+        let changed = self.ready_keys.insert(property) || previous != exact.as_ref();
+        if changed {
+            graph.resolved_key_names.insert(property, exact.clone());
+            if let Some(super::facts::Operation::Auto {
+                identity,
+                owner,
+                fixed,
+            }) = graph.member_operations.get(&property).copied()
+            {
+                graph.define_auto_key(owner, exact.as_ref(), identity, fixed);
+            }
+            if let Some(key) = exact {
+                let child = self.exact_property(graph, property, key);
+                self.resolved_keys.insert(property, child);
+            } else {
+                self.resolved_keys.remove(&property);
+            }
+            self.replay_property(graph, property);
+        }
+        Ok(())
+    }
+    /// Exact operations have immutable keys: pending generated-backing watches
+    /// must retain their original key when a runtime parent later widens.
+    /// Dynamic descriptor candidates use these same operations.
+    fn exact_property(&mut self, graph: &mut Graph, property: usize, key: Key) -> usize {
+        let written = &mut self.written;
+        *self
+            .keyed_operations
+            .entry((property, key.clone()))
+            .or_insert_with(|| {
+                written.insert(graph.properties.len(), property);
+                let operation = graph.properties[property].clone();
+                let (object, array, function, class) =
+                    super::facts::lookup(&key, operation.access, false);
+                let index = graph.properties.len();
+                if let Some(&definition) = graph.member_operations.get(&property) {
+                    graph.member_operations.insert(index, definition);
+                }
+                graph.properties.push(super::graph::Property {
+                    key: Some(key),
+                    object,
+                    array,
+                    function,
+                    class,
+                    ..operation
+                });
+                index
+            })
+    }
+    fn replay_property(&mut self, graph: &Graph, property: usize) {
+        self.watches.forget(property);
+        let slot = graph.properties[property].receiver;
+        for &receiver in &graph.values[slot] {
+            if let Some(&base) = graph.super_lookups.get(&slot) {
+                for &owner in &graph.values[base] {
+                    self.lookups.push_back((property, receiver, owner));
+                }
+            } else {
+                self.lookups.push_back((property, receiver, receiver));
+            }
+        }
+    }
+    /// Empty key, receiver and super base slots are implicit undefined (row
+    /// 10). An empty receiver or base throws, as a nullish one does (row 9),
+    /// and adds nothing. An empty key converts to a key that no exact
+    /// operation names, so the operation becomes dynamic: a superset that
+    /// keeps the dynamic read's own built-in member unknown.
+    fn finish_keys(&mut self, graph: &mut Graph, control: &Control) -> Result<(), AnalysisError> {
+        let properties: Vec<_> = graph.runtime_keys.keys().copied().collect();
+        for property in properties {
+            self.tick(control)?;
+            let empty_key = !self.ready_keys.contains(&property);
+            let receiver = graph.properties[property].receiver;
+            // An unused class has no construction receiver. Definitions and
+            // projections do not invent construction merely to obtain one.
+            let empty_receiver = graph.values[receiver].is_empty()
+                && !graph.member_operations.contains_key(&property)
+                && graph
+                    .references
+                    .get(&graph.properties[property].value)
+                    .is_none_or(|reference| {
+                        self.entry_entered(graph, reference.entry.as_ref())
+                            && self.reference_required(graph, reference)
+                    });
+            let empty_base = graph
+                .super_lookups
+                .get(&receiver)
+                .is_some_and(|base| graph.values[*base].is_empty());
+            if empty_key || empty_receiver || empty_base {
+                if empty_key {
+                    self.ready_keys.insert(property);
+                    self.widened_keys.insert(property);
+                    graph.resolved_key_names.insert(property, None);
+                    if let Some(super::facts::Operation::Auto {
+                        identity,
+                        owner,
+                        fixed,
+                    }) = graph.member_operations.get(&property).copied()
+                    {
+                        graph.define_auto_key(owner, None, identity, fixed);
+                    }
+                }
+                self.replay_property(graph, property);
+            }
+        }
+        // Row 15: `{ __proto__: e }` whose `e` is implicit undefined keeps
+        // Object.prototype.
+        for (slot, owner) in graph.prototype_initializers.clone() {
+            if graph.values[slot].is_empty() && self.builtin_prototypes.insert(owner) {
+                self.relink(owner);
+            }
+        }
+        self.propagate(graph, control)
+    }
+    /// OrdinaryGet on an unknown receiver: the read yields what external
+    /// code holds, which arrived through the receiver slot under the
+    /// receiver's reason. An unknown candidate other than the receiver is
+    /// R8a's (`Solver::access`).
+    fn unknown_read(graph: &mut Graph, property: usize, owner: Id, witness: StepSpec<'_>) {
+        let operation = &graph.properties[property];
+        let reason = Reason::of(&graph.node_unknown(owner).expect("unknown owner").reason);
+        graph.transfer(
+            operation.receiver,
+            operation.value,
+            Some(witness),
+            Filter::Reason(reason),
+        );
+    }
+
+    /// Arbitrary OrdinaryGet/OrdinarySet uses the same descriptor calls and
+    /// exact member classification. Only public storage is enumerated; internal
+    /// prototype links and generated backing remain behind their owners.
+    fn dynamic_access(
+        &mut self,
+        graph: &mut Graph,
+        property: usize,
+        receiver: Id,
+        owner: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        let (value, access) = (
+            graph.properties[property].value,
+            graph.properties[property].access,
+        );
+        let at = StepAt::Property(property);
+        if !graph.allocations.contains_key(&owner) {
+            if receiver != owner && graph.node_unknown(owner).is_some() {
+                // R8a: `Solver::access` sent the receiver out here.
+            } else if access == Access::Store {
+                self.unknown_store(graph, property, owner);
+            } else if graph.node_unknown(owner).is_some() {
+                Self::unknown_read(graph, property, owner, step(StepName::UnknownKeyLoad, at));
+            } else {
+                let unknown = *self.deferred.entry(property).or_insert_with(|| graph.unknown(graph.located(at), "unsupported_semantic_form", "property read of a value without modeled own storage; its built-in lookup is not modeled yet"));
+                graph.edge(unknown, value, None);
+            }
+            return Ok(());
+        }
+        if access == Access::Load {
+            graph.read_unknown_key(owner, value, at, Filter::All);
+            if graph.allocations[&owner] == Allocation::Array {
+                let elements = graph.elements(owner);
+                graph.edge(elements, value, Some(step(StepName::ElementsLoad, at)));
+            }
+            // An enum object's reverse mappings (`transformEnumMember`).
+            if graph.allocations[&owner] == Allocation::Enum {
+                let computed = self.computed_read(graph, property);
+                graph.edge(computed, value, None);
+            }
+            let builtin = *self.terminus.entry(property).or_insert_with(|| graph.unknown(graph.located(at), "external_code", "dynamic property read may reach a built-in prototype member; external code is not examined"));
+            self.terminus_nodes.insert(builtin);
+            graph.edge(builtin, value, None);
+            // Row 14 (P32): a key that may be `__proto__` also takes the
+            // standard getter, which reads the receiver's prototype links.
+            if self.may_be_proto(graph, property) {
+                if let Some(links) = graph.prototype_of(receiver) {
+                    graph.transfer(
+                        links,
+                        value,
+                        Some(field_step(StepName::FieldLoad, proto_key(), at)),
+                        Filter::All,
+                    );
+                }
+                self.read_null_prototypes(graph, property, receiver);
+            }
+        } else if graph.allocations.contains_key(&receiver) {
+            self.own_key(graph, property, receiver);
+            let stored = graph.unknown_key(receiver);
+            graph.edge(value, stored, Some(step(StepName::UnknownKeyStore, at)));
+            if graph.allocations[&receiver] == Allocation::Array {
+                let elements = graph.elements(receiver);
+                graph.edge(value, elements, Some(step(StepName::ElementsStore, at)));
+            }
+        } else {
+            self.unknown_store(graph, property, receiver);
+        }
+        let mut keys = graph.public_keys(owner);
+        if access == Access::Store
+            && let Some(&kind) = graph.allocations.get(&receiver)
+        {
+            for key in super::facts::dynamic_keys(kind, access) {
+                keys.insert(Key::from(key));
+            }
+        }
+        for key in super::facts::dynamic_keys(graph.allocations[&owner], access) {
+            keys.insert(Key::from(key));
+        }
+        // The `__proto__` setter branch only for a key that may spell it.
+        if !self.may_be_proto(graph, property) {
+            keys.remove(&Key::from("__proto__"));
+        }
+        for key in keys {
+            self.tick(control)?;
+            let descriptor = graph.descriptor(owner, &key).is_some();
+            let child = self.exact_property(graph, property, key);
+            if access == Access::Store
+                && !descriptor
+                && !graph.allocations.get(&receiver).is_some_and(|_| {
+                    graph.properties[child].own_store_member(graph, receiver) == Member::ArrayLength
+                })
+                && matches!(
+                    graph.properties[child].member(graph, owner),
+                    Member::Field { .. } | Member::Elements
+                )
+            {
+                continue;
+            }
+            self.access(graph, child, receiver, owner, control)?;
+        }
+        Ok(())
+    }
+    /// Whether the dynamic operation `property`'s key may be `__proto__`
+    /// (design Part V, "Possible keys").
+    fn may_be_proto(&self, graph: &Graph, property: usize) -> bool {
+        graph
+            .runtime_keys
+            .get(&property)
+            .and_then(|&(slot, _, _)| graph.key_values.get(&slot))
+            .is_some_and(|values| self.possible.get(values).copied().unwrap_or(0) & KEY_PROTO != 0)
+    }
+    /// ClassDefinitionEvaluation connects constructor and prototype chains
+    /// independently, using only runtime IsConstructor candidates.
+    fn inherit(&mut self, graph: &mut Graph, class: Id, base: Id) {
+        let prototype = graph.classes[&class].prototype;
+        let class_links = graph.prototype_links(class);
+        let prototype_links = graph.prototype_links(prototype);
+        if graph.constructors.contains(&base) {
+            // Keep the extends expression on witness paths from aliases and
+            // class declaration roots, not just the selected origin's identity.
+            graph.transfer(
+                graph.classes[&class].base.expect("derived heritage"),
+                class_links,
+                None,
+                Filter::Origin(base),
+            );
+            for inherited in graph.read_field(
+                base,
+                prototype_key(),
+                prototype_links,
+                StepAt::Node(class),
+                Filter::Objects,
+            ) {
+                self.heritage_prototypes
+                    .entry(inherited)
+                    .or_default()
+                    .push(class);
+                for candidate in graph.values[inherited].clone() {
+                    self.inherit_prototype(graph, class, candidate);
+                }
+            }
+        } else if graph.node_unknown(base).is_some() {
+            // An unknown base: lookups through the class reach what it holds.
+            let slot = graph.classes[&class].base.expect("derived heritage");
+            let reason = Reason::of(&graph.node_unknown(base).expect("unknown base").reason);
+            graph.transfer(slot, class_links, None, Filter::Reason(reason));
+            graph.transfer(slot, prototype_links, None, Filter::Reason(reason));
+        } else {
+            // Row 31: the heritage value escapes into the class's deferral.
+            let unknown = self.heritage_boundary(graph, class);
+            let slot = graph.classes[&class].base.expect("derived heritage");
+            graph.transfer(
+                slot,
+                unknown,
+                Some(node_step(StepName::Escape, class)),
+                Filter::Origin(base),
+            );
+            graph.edge(unknown, class_links, None);
+            graph.edge(unknown, prototype_links, None);
+        }
+    }
+    /// ClassDefinitionEvaluation reads superclass.prototype once per possible
+    /// base value. Late stores remain candidates in the flow-insensitive graph.
+    /// Null prototype chains are not in this slice; other primitives are invalid.
+    fn inherit_prototype(&mut self, graph: &mut Graph, class: Id, candidate: Id) {
+        let links = graph.prototype_links(graph.classes[&class].prototype);
+        if !graph.accepts(Filter::Objects, candidate) {
+            let unknown = self.heritage_boundary(graph, class);
+            graph.edge(unknown, links, None);
+        }
+    }
+
+    /// Row 31: heritage the model does not admit is a deferral at the class,
+    /// which its prototype links receive, so only lookups through the class
+    /// reach it.
+    fn heritage_boundary(&mut self, graph: &mut Graph, class: Id) -> Id {
+        *self.heritage_unknowns.entry(class).or_insert_with(|| graph.unknown(
+            graph.location(class), "unsupported_semantic_form",
+            "heritage requires an admitted constructor and object prototype; null heritage/prototype chains and invalid values are deferred",
+        ))
+    }
+    fn dispatch(
+        &mut self,
+        graph: &mut Graph,
+        call: usize,
+        origin: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        // ECMA-262 OptionalExpression: a nullish optional callee short-circuits
+        // before EvaluateCall, including when this call is a delete's base.
+        if graph
+            .optional_evaluations
+            .contains(&graph.calls[call].value)
+            && graph.nullish_origins.contains(&origin)
+        {
+            return Ok(());
+        }
+        let instance = graph.calls[call].instance;
+        let super_call = graph.super_calls.contains_key(&call);
+        if super_call
+            && graph.calls[call]
+                .receiver
+                .is_none_or(|receiver| graph.values[receiver].is_empty())
+        {
+            // An unused constructor's replacement return must not initialize
+            // another class. No entry exists before a construction arrives.
+            return Ok(());
+        }
+        let construction = instance.is_some() || super_call;
+        if construction && !graph.constructors.contains(&origin) {
+            // IsConstructor: known nonconstructors throw without entering a
+            // body or producing a value, even after an own prototype store.
+            if graph.node_unknown(origin).is_some() {
+                self.enter_external(graph, call);
+            }
+            return Ok(());
+        }
+        if !construction && graph.classes.contains_key(&origin) {
+            // MakeClassConstructor: [[Call]] throws before parameter/body entry.
+            return Ok(());
+        }
+        let Some(&function) = self.functions.get(&origin) else {
+            self.enter_external(graph, call);
+            return Ok(());
+        };
+        if !self.dispatched.insert((call, function)) {
+            return Ok(());
+        }
+        // Row 24: a construction of `origin` gives it as `newTarget` to every
+        // external `super(…)` its constructor chain reaches.
+        if instance.is_some() {
+            self.new_calls.entry(origin).or_default().push(call);
+            for unknown in self
+                .external_supers
+                .get(&origin)
+                .cloned()
+                .unwrap_or_default()
+            {
+                self.new_target_escape(graph, call, origin, unknown);
+            }
+        } else if let Some(&derived) = graph.super_calls.get(&call) {
+            self.derived_of.entry(origin).or_default().insert(derived);
+            for unknown in self
+                .external_supers
+                .get(&origin)
+                .cloned()
+                .unwrap_or_default()
+            {
+                self.external_super(graph, derived, unknown);
+            }
+        }
+        self.called.insert(function);
+        self.entered.insert(function);
+        if let Some(instance) = instance {
+            // OrdinaryConstruct: one allocation per expression, independent
+            // of the number of possible constructors and runtime executions.
+            graph.nodes[instance].report = Report::Origin;
+            graph.allocations.insert(instance, Allocation::Object);
+            let links = graph.prototype_links(instance);
+            graph.read_field(
+                origin,
+                prototype_key(),
+                links,
+                StepAt::Call(call),
+                Filter::Objects,
+            );
+            graph.include(instance, instance);
+
+            if let Some(class) = graph.classes.get_mut(&origin) {
+                let value = graph.calls[call].value;
+                class.sites.insert(value);
+                let results = class.results;
+                graph.edge(value, results, None);
+            }
+        }
+        let returns = if graph.functions[function].generator {
+            // Row 16: a generator call's value is a generator object whose
+            // iteration is deferred, one unknown at the call.
+            *self.generator_calls.entry(call).or_insert_with(|| {
+                graph.unknown(
+                    graph.calls[call].location.clone(),
+                    "unsupported_semantic_form",
+                    "a generator call returns a generator object whose iteration is deferred; its yields are unknown",
+                )
+            })
+        } else {
+            graph.functions[function].call_value()
+        };
+        let at = StepAt::Call(call);
+        // Row 21: construction stores the constructed callee in `new.target`
+        // and `super(…)` forwards the incoming one; a call stores nothing.
+        if let Some(new_target) = graph.functions[function].new_target {
+            if instance.is_some() {
+                let callee = graph.calls[call].callee;
+                self.store_new_target(graph, function, callee, at);
+            } else if let Some(incoming) = graph
+                .super_calls
+                .get(&call)
+                .and_then(|derived| self.functions.get(derived))
+                .and_then(|&derived| graph.functions[derived].new_target)
+            {
+                graph.edge(incoming, new_target, Some(step(StepName::NewTarget, at)));
+            }
+        }
+        let derived = construction && graph.classes.get(&origin).is_some_and(|c| c.base.is_some());
+        let target = if derived {
+            Some(graph.classes[&origin].input)
+        } else {
+            graph.functions[function].receiver
+        };
+        if let Some(target) = target {
+            self.receiver_targets.entry(call).or_default().push(target);
+            if let Some(receiver) = graph.calls[call].receiver {
+                // Definitions must exist before queued lookup sees the receiver.
+                if construction && !derived {
+                    for value in graph.values[receiver].clone() {
+                        self.initialize(graph, target, value, control)?;
+                    }
+                }
+                graph.receiver_edge(receiver, target, step(StepName::Receiver, at));
+                if graph.values[receiver]
+                    .iter()
+                    .any(|&origin| !graph.receiver_identity(origin))
+                {
+                    self.deferred_receiver(graph, call);
+                }
+            } else {
+                self.deferred_receiver(graph, call);
+            }
+        }
+        if construction {
+            let receiver = if derived {
+                graph.classes[&origin].receiver
+            } else {
+                graph.calls[call].receiver.unwrap()
+            };
+            // [[Construct]] preserves object identity even when property storage
+            // on that object (for example a regexp) is not modeled.
+            graph.transfer(
+                receiver,
+                graph.calls[call].value,
+                Some(step(StepName::Receiver, at)),
+                Filter::Objects,
+            );
+            if derived && graph.classes[&origin].implicit {
+                let arguments = graph.calls[call].arguments.clone();
+                let key = (
+                    origin,
+                    arguments.iter().map(|a| (a.value, a.spread)).collect(),
+                );
+                if self.forwarded.insert(key) {
+                    let callee = graph.prototype_links(origin);
+                    let entry = &graph.classes[&origin];
+                    let (input, value) = (entry.input, entry.receiver);
+                    let location = graph.located(at);
+                    let invoked = graph.node(
+                        site("constructed", None, None, location.clone()),
+                        Report::Destination,
+                    );
+                    let next = graph.calls.len();
+                    graph.calls.push(Call {
+                        callee,
+                        instance: None,
+                        receiver: Some(input),
+                        arguments,
+                        value,
+                        invoked,
+                        location,
+                    });
+                    graph.super_calls.insert(next, origin);
+                    self.implicit_supers.insert(next);
+                    self.register_call(graph, next, control)?;
+                }
+            }
+        }
+        #[allow(clippy::disallowed_methods, reason = "a target vector")]
+        let bound: Vec<_> = graph.calls[call]
+            .positions()
+            .flat_map(|(argument, position)| {
+                graph.functions[function]
+                    .targets(position)
+                    .into_iter()
+                    .map(move |target| (argument, position, target))
+            })
+            .collect();
+        for (argument, position, target) in bound {
+            let edge = step(StepName::Argument, at).with_index(position.index());
+            graph.edge(argument, target, Some(edge));
+        }
+        // Row 20: the all-arguments target receives every argument.
+        if let Some(all) = graph.functions[function].arguments {
+            for (argument, position) in graph.calls[call].positions().collect::<Vec<_>>() {
+                let edge = step(StepName::Argument, at).with_index(position.index());
+                graph.edge(argument, all, Some(edge));
+            }
+        }
+        graph.transfer(
+            returns,
+            graph.calls[call].value,
+            None,
+            if construction {
+                Filter::Objects
+            } else {
+                Filter::All
+            },
+        );
+        graph.transfer(
+            graph.calls[call].callee,
+            graph.calls[call].invoked,
+            None,
+            if construction {
+                Filter::Constructors
+            } else {
+                Filter::Callables
+            },
+        );
+        Ok(())
+    }
+    /// InitializeInstanceElements / DefineField on actual arriving receivers.
+    /// Preinstallation at construction entry makes own definitions available
+    /// before any read/store dispatch; the worklist also handles external and
+    /// late receiver arrivals. Value edges remain live for late initializers.
+    fn initialize(
+        &mut self,
+        graph: &mut Graph,
+        receiver: Id,
+        origin: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        for index in self
+            .initializations
+            .get(&receiver)
+            .cloned()
+            .unwrap_or_default()
+        {
+            self.tick(control)?;
+            if !self.initialized.insert((index, origin)) {
+                continue;
+            }
+            let initialization = &graph.initializations[index];
+            let installed = Installed {
+                value: initialization.value,
+                backing: initialization.backing,
+                definition: initialization.definition,
+                key_operand: initialization.key_operand,
+            };
+            let at = StepAt::Initialization(index);
+            self.initialize_value(graph, origin, installed, at, control)?;
+        }
+        Ok(())
+    }
+    /// DefineField and generated backing initialization share actual receiver
+    /// admission; neither operation searches for or invokes an inherited setter.
+    fn initialize_value(
+        &mut self,
+        graph: &mut Graph,
+        origin: Id,
+        installed: Installed,
+        at: StepAt<'_>,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        let Installed {
+            value,
+            backing,
+            definition,
+            key_operand,
+        } = installed;
+        // The record's key, which a step names without copying it.
+        let (keyed, key_step) = match at {
+            StepAt::Initialization(index) => (
+                graph.initializations[index].key.is_some(),
+                StepKey::Initialization(index),
+            ),
+            StepAt::Property(property) => (
+                graph.properties[property].key.is_some(),
+                StepKey::Property(property),
+            ),
+            _ => unreachable!("an initialization or a property operation"),
+        };
+        // Row 37: a computed field name's evaluated key is one of the
+        // receiver's keys.
+        if let Some(slot) = key_operand
+            && graph.allocations.contains_key(&origin)
+        {
+            let values = graph.key_value_slot(slot);
+            let keys = self.keys_slot(graph, origin);
+            graph.edge(values, keys, None);
+        }
+        if graph.allocations.contains_key(&origin) {
+            if let Some(identity) = backing {
+                // A private key's definition and a new backing slot look the
+                // key up; the step names the record's own.
+                if graph.record_key(at).is_some_and(Key::is_private) {
+                    let key = graph.record_key(at).cloned();
+                    graph.define_auto_key(origin, key.as_ref(), identity, None);
+                }
+                let slot = match graph.backing_slot(origin, identity) {
+                    Some(slot) => slot,
+                    None => {
+                        let key = graph.record_key(at).cloned();
+                        graph.backing_key(origin, identity, key.as_ref())
+                    }
+                };
+                graph.edge(
+                    value,
+                    slot,
+                    Some(if keyed {
+                        field_step(StepName::FieldStore, key_step, at)
+                    } else {
+                        step(StepName::UnknownKeyStore, at)
+                    }),
+                );
+                self.initialized_backing.insert((origin, identity));
+                if let Some(properties) = self.pending_backing.remove(&(origin, identity)) {
+                    for property in properties {
+                        self.tick(control)?;
+                        self.auto_access(graph, property, origin, identity);
+                    }
+                }
+            } else {
+                // Definitions look the key up.
+                let key = graph.record_key(at).cloned();
+                graph.define_key(origin, key.as_ref(), value, definition, at);
+            }
+        } else {
+            // Row 29: a store into an external or unmodeled value. The value
+            // escapes at the initializer, one unknown per initializer and
+            // receiver reason.
+            let reason = graph
+                .node_unknown(origin)
+                .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
+            let unknown = self.initializer_unknown(graph, at, reason);
+            // Row 36: a definition on an unknown receiver may reach a
+            // Proxy's defineProperty trap, which receives the key.
+            if let Some(slot) = key_operand {
+                let values = graph.key_value_slot(slot);
+                graph.edge(values, unknown, Some(step(StepName::Escape, at)));
+            }
+            graph.edge(
+                value,
+                unknown,
+                Some(if keyed {
+                    field_step(StepName::FieldStore, key_step, at)
+                } else {
+                    step(StepName::UnknownKeyStore, at)
+                }),
+            );
+        }
+        Ok(())
+    }
+    /// Row 29's unknown of `reason` at an initializer, one per location and
+    /// reason. The table is looked up with the record's own location.
+    fn initializer_unknown(&mut self, graph: &mut Graph, at: StepAt<'_>, reason: Reason) -> Id {
+        let index = reason as usize;
+        if let Some(location) = graph.record_location(at)
+            && let Some(Some(unknown)) = self
+                .initializer_unknowns
+                .get(location)
+                .map(|ids| ids[index])
+        {
+            return unknown;
+        }
+        let location = graph.located(at);
+        let unknown = graph.unknown(
+            location.clone(),
+            reason.as_str(),
+            "field initialization on an unexamined receiver: the initial value escapes here",
+        );
+        self.initializer_unknowns.entry(location).or_default()[index] = Some(unknown);
+        unknown
+    }
+    /// The `computed` origin of the read `property`, one per location. The
+    /// table is looked up with the operation's own location.
+    fn computed_read(&mut self, graph: &mut Graph, property: usize) -> Id {
+        if let Some(&computed) = self.computed.get(&graph.properties[property].location) {
+            return computed;
+        }
+        let location = graph.properties[property].location.clone();
+        let computed = graph.node(
+            site("computed", None, None, location.clone()),
+            Report::Origin,
+        );
+        self.computed.insert(location, computed);
+        computed
+    }
+    /// TypeScript's generated private-field redirectors use only storage
+    /// installed by initialization. Accesses wait for actual receiver/backing
+    /// arrivals; reserving a slot never establishes an initialized identity.
+    fn auto_access(&mut self, graph: &mut Graph, property: usize, receiver: Id, identity: Id) {
+        let operation = &graph.properties[property];
+        let (keyed, value, access) = (operation.key.is_some(), operation.value, operation.access);
+        let at = StepAt::Property(property);
+        if self.initialized_backing.contains(&(receiver, identity)) {
+            // Only creating the backing slot needs a key of its own.
+            let backing = match graph.backing_slot(receiver, identity) {
+                Some(backing) => backing,
+                None => {
+                    let key = graph.properties[property].key.clone();
+                    graph.backing_key(receiver, identity, key.as_ref())
+                }
+            };
+            let key = StepKey::Property(property);
+            match access {
+                Access::Load => graph.edge(
+                    backing,
+                    value,
+                    Some(if keyed {
+                        field_step(StepName::FieldLoad, key, at)
+                    } else {
+                        step(StepName::UnknownKeyLoad, at)
+                    }),
+                ),
+                Access::Store => graph.edge(
+                    value,
+                    backing,
+                    Some(if keyed {
+                        field_step(StepName::FieldStore, key, at)
+                    } else {
+                        step(StepName::UnknownKeyStore, at)
+                    }),
+                ),
+            }
+        } else {
+            self.pending_backing
+                .entry((receiver, identity))
+                .or_default()
+                .insert(property);
+        }
+    }
+    /// Classify missing descriptors/backing and special writes only after
+    /// both in-project and export-entry propagation settle. A boundary can
+    /// expose further calls/receivers, so propagate and classify again until
+    /// every unresolved access is reported.
+    /// Watches remain live: initialization exposed by that propagation still
+    /// replays the concrete transfer, without treating a reserved slot as a brand.
+    fn finish_descriptors(
+        &mut self,
+        graph: &mut Graph,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        loop {
+            #[cfg(test)]
+            {
+                self.finish_counts.descriptor_rounds += 1;
+                self.finish_counts.descriptor_examined += self.pending_writes.len()
+                    + graph.properties.len()
+                    + self.pending_private.len()
+                    + self
+                        .pending_backing
+                        .values()
+                        .map(BTreeSet::len)
+                        .sum::<usize>();
+            }
+            let mut added = false;
+            for (property, owner) in self.pending_writes.clone() {
+                self.tick(control)?;
+                let operation = &graph.properties[property];
+                let key = operation.key.as_ref().expect("exact property");
+                // Data existence is not storage admission: function metadata
+                // writes retain their descriptor boundary even after DefineField.
+                let admitted = graph.has_own_data(owner, key)
+                    && graph.descriptor(owner, key).is_none()
+                    && matches!(
+                        operation.own_store_member(graph, owner),
+                        Member::Field { .. } | Member::Elements | Member::PrototypeSetter
+                    );
+                if let Member::DeferredWrite(message) = operation.member(graph, owner)
+                    && !admitted
+                    && self.special_writes.insert((property, message))
+                {
+                    // A write the model does not admit is a deferral at the
+                    // store: the stored value escapes into it.
+                    let (location, value) = (operation.location.clone(), operation.value);
+                    let unknown =
+                        graph.unknown(location.clone(), "unsupported_semantic_form", message);
+                    graph.edge(value, unknown, Some(step(StepName::Escape, &location)));
+                    added = true;
+                }
+            }
+            for property in 0..graph.properties.len() {
+                self.tick(control)?;
+                let operation = &graph.properties[property];
+                if !operation.key.as_ref().is_some_and(Key::is_private)
+                    || !graph.values[operation.receiver].is_empty()
+                    || self.empty_private.contains(&property)
+                {
+                    continue;
+                }
+                let entered = self.entry_entered(graph, graph.private_entries.get(&property));
+                if !entered {
+                    continue;
+                }
+                self.empty_private.insert(property);
+                self.private_failure(
+                    graph,
+                    property,
+                    "private receiver is implicit undefined; runtime throwing is not modeled",
+                );
+                added = true;
+            }
+            for (property, receiver) in self.pending_private.clone() {
+                let operation = &graph.properties[property];
+                if graph.defined(receiver, operation.key.as_ref().expect("private key"))
+                    || !self.missing_private.insert((property, receiver))
+                {
+                    continue;
+                }
+                self.tick(control)?;
+                added |= self.private_failure(graph, property, "private receiver lacks the declaring class's initialized private member; runtime throwing is not modeled");
+            }
+            for ((receiver, identity), properties) in self.pending_backing.clone() {
+                for property in properties {
+                    self.tick(control)?;
+                    if !self.missing_backing.insert((property, receiver, identity)) {
+                        continue;
+                    }
+                    added |= self.private_failure(graph, property, "auto-accessor receiver has no initialized backing storage; brand/storage behavior is outside the bounded model");
+                }
+            }
+            if !added {
+                return Ok(());
+            }
+            self.propagate(graph, control)?;
+        }
+    }
+    /// OrdinaryCallBindThis's staged free/global/boxed cases. Supplying a
+    /// receiver is not itself a code-execution effect, and an arrow has no
+    /// dynamic destination to supply. One located unknown per call reaches
+    /// all its non-arrow entries, including targets discovered later.
+    fn deferred_receiver(&mut self, graph: &mut Graph, call: usize) {
+        let Some(targets) = self.receiver_targets.get(&call) else {
+            return;
+        };
+        let at = StepAt::Call(call);
+        let unknown = *self.receiver_unknowns.entry(call).or_insert_with(|| {
+            graph.unknown(
+                graph.located(at),
+                "unsupported_semantic_form",
+                "free-call this or receiver coercion is not modeled",
+            )
+        });
+        for &target in targets {
+            graph.edge(unknown, target, Some(step(StepName::Receiver, at)));
+        }
+    }
+    /// ECMA-262 `[[Get]]`/`[[Set]]` on one receiver origin, by its kind
+    /// (`Property::member`). A field read also reads the kind's built-in
+    /// terminus when it has the key (an own field may not have been written
+    /// yet when the read runs); an array's numeric keys load and store its
+    /// elements; its `length` read computes a number, and a `length` write
+    /// (ArraySetLength) requests shared numeric conversion on the admitted
+    /// actual receiver, retaining elements monotonically. An unknown or external
+    /// receiver carries its uncertainty, and any other receiver's lookup is not modeled yet: a
+    /// read yields that uncertainty locally. A store to either may call a
+    /// setter or define the key on a shared object, such as a built-in
+    /// prototype that later reads reach, whatever value it stores or whether
+    /// one has arrived: it is a located effect at the store, one per store
+    /// and receiver reason, and the stored value escapes into the unknown
+    /// receiver or that effect. A candidate other than the receiver that
+    /// escaped or is unknown sends the receiver out at the operation (R8a);
+    /// any such candidate hands the key to a possible trap (row 36).
+    fn access(
+        &mut self,
+        graph: &mut Graph,
+        property: usize,
+        receiver: Id,
+        origin: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        // ECMA-262 OptionalExpression: only this access's own ?. token
+        // guards its receiver. Later chain members still perform ordinary Get.
+        if graph.properties[property].access == Access::Load
+            && graph
+                .optional_evaluations
+                .contains(&graph.properties[property].value)
+            && graph.nullish_origins.contains(&receiver)
+        {
+            return Ok(());
+        }
+        // Row 9 (P11): Get or Set on a null or undefined receiver throws a
+        // runtime-created TypeError, which is no project value.
+        if origin == receiver && graph.nullish_origins.contains(&receiver) {
+            return Ok(());
+        }
+        if graph.runtime_keys.contains_key(&property) && !self.ready_keys.contains(&property) {
+            return Ok(());
+        }
+        // The iteration protocol runs on the arrays and JSON values an
+        // iteration may yield the elements of; `iterate` handles every other
+        // operand.
+        let iteration =
+            self.protocols.contains_key(&property) || self.iteration_reads.contains_key(&property);
+        if iteration
+            && !matches!(
+                graph.allocations.get(&receiver),
+                Some(Allocation::Array | Allocation::Json)
+            )
+        {
+            return Ok(());
+        }
+        // The operation as written: its key operand, whose values a trap may
+        // receive, and its unknown where its lookup reaches external code.
+        let written = self.written.get(&property).copied().unwrap_or(property);
+        let key_slot = self.key_operand(graph, property);
+        let property = self
+            .resolved_keys
+            .get(&property)
+            .copied()
+            .unwrap_or(property);
+        if !self.watches.first(property, receiver, origin) {
+            return Ok(());
+        }
+        let external = graph.node_unknown(origin).is_some() || graph.escaped(origin);
+        let reason = graph
+            .node_unknown(origin)
+            .map_or(Reason::ExternalCode, |u| Reason::of(&u.reason));
+        if let Some(&operation) = graph
+            .member_operations
+            .get(&property)
+            .filter(|operation| !matches!(operation, super::facts::Operation::Access(_)))
+        {
+            let value = graph.properties[property].value;
+            let at = StepAt::Property(property);
+            // Row 37: a computed or dynamic key defined on an allocation is
+            // one of its keys.
+            if let Some(slot) = key_slot
+                && graph.allocations.contains_key(&origin)
+            {
+                let values = graph.key_value_slot(slot);
+                let keys = self.keys_slot(graph, origin);
+                graph.edge(values, keys, None);
+            }
+            // Row 36: a definition on a possibly unknown receiver may reach
+            // a Proxy's defineProperty trap.
+            if graph.node_unknown(origin).is_some() {
+                self.key_escape(graph, property);
+            }
+            match operation {
+                super::facts::Operation::Define(definition) => {
+                    let key = graph.properties[property].key.clone();
+                    graph.define_key(origin, key.as_ref(), value, definition, at);
+                    // An object literal's own member, or a class method or
+                    // accessor, exists before any code reaches its owner.
+                    if let Some(key) = key.as_ref()
+                        && graph.allocations.contains_key(&origin)
+                    {
+                        graph.definite(origin, key);
+                    }
+                }
+                super::facts::Operation::Initialize => {
+                    let installed = Installed {
+                        value,
+                        backing: None,
+                        definition: Definition::Data,
+                        key_operand: None,
+                    };
+                    self.initialize_value(graph, origin, installed, at, control)?;
+                }
+                super::facts::Operation::Auto { identity, .. } => {
+                    let installed = Installed {
+                        value,
+                        backing: Some(identity),
+                        definition: Definition::Data,
+                        key_operand: None,
+                    };
+                    self.initialize_value(graph, origin, installed, at, control)?;
+                }
+                super::facts::Operation::Project => {}
+                // Row 31: a rejected accessor under a runtime key.
+                super::facts::Operation::Deferred => {
+                    let key = graph.properties[property].key.clone();
+                    let unknown = graph.collision(
+                        origin,
+                        key.as_ref(),
+                        graph.located(at),
+                        super::facts::REJECTED_ACCESSOR,
+                    );
+                    graph.edge(value, unknown, Some(step(StepName::Escape, at)));
+                }
+                super::facts::Operation::Access(_) => unreachable!(),
+            }
+            return Ok(());
+        }
+        if graph.properties[property]
+            .key
+            .as_ref()
+            .is_some_and(Key::is_private)
+        {
+            return self.private_access(graph, property, receiver, control);
+        }
+        let at = StepAt::Property(property);
+        if external {
+            // Row 36 (P17): a lookup that visits an unknown or escaped origin
+            // may reach a Proxy trap, which receives the key.
+            self.key_escape(graph, property);
+            // R8a (P5): through an escaped or unknown candidate other than
+            // the receiver, external code may run with the receiver, and a
+            // store's value, at one `external_code` unknown; a load yields
+            // what the candidate gives, under the candidate's reason. A
+            // HasProperty traversal hands a trap only its target and the key
+            // (R7), never the original receiver.
+            if origin != receiver && !graph.memberships.contains_key(&written) {
+                let unknown = self.lookup_unknown(graph, written, Reason::ExternalCode);
+                let yielded = self.lookup_unknown(graph, written, reason);
+                let operation = &graph.properties[property];
+                let (slot, value, access) = (operation.receiver, operation.value, operation.access);
+                if graph.node_unknown(receiver).is_none() {
+                    graph.transfer(
+                        slot,
+                        unknown,
+                        Some(step(StepName::Escape, at)),
+                        Filter::Origin(receiver),
+                    );
+                }
+                match access {
+                    Access::Load => {
+                        let witness = if graph.properties[property].key.is_some() {
+                            field_step(StepName::FieldLoad, StepKey::Property(property), at)
+                        } else {
+                            step(StepName::UnknownKeyLoad, at)
+                        };
+                        graph.edge(yielded, value, Some(witness));
+                    }
+                    Access::Store => {
+                        graph.edge(value, unknown, Some(step(StepName::Escape, at)));
+                    }
+                }
+            }
+        }
+        if graph.memberships.contains_key(&written) {
+            // HasProperty reads no property: only its traversal, for the
+            // key above, follows the prototype links.
+            if graph.allocations.contains_key(&origin) {
+                self.watches
+                    .watch(origin, property, receiver, Reads::Escape);
+                if let Some(links) = graph.prototype_of(origin) {
+                    self.prototypes
+                        .entry(links)
+                        .or_default()
+                        .insert((property, receiver));
+                    for &candidate in &graph.values[links] {
+                        self.lookups.push_back((property, receiver, candidate));
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if graph.properties[property].access == Access::Load
+            && origin == receiver
+            && graph
+                .node_unknown(origin)
+                .is_some_and(|unknown| unknown.reason == "external_code")
+        {
+            let unknown = graph.boundary_at(at, "property read of an external value may enter external code; its value and mutations are unknown");
+            graph.exchange(unknown, graph.properties[property].value);
+        }
+        // Row 25: a JSON value's own reads and stores. A resolution's or the
+        // iteration protocol's lookup reads its own field below.
+        if graph.allocations.get(&origin) == Some(&Allocation::Json)
+            && !iteration
+            && !self.probe_reads.contains_key(&property)
+        {
+            self.json_access(graph, property, receiver, origin);
+            return Ok(());
+        }
+        let operation = &graph.properties[property];
+        if operation.access == Access::Load
+            && let Some((own, external)) = super::facts::primitive_read(graph, origin, property)
+        {
+            let value = operation.value;
+            if own {
+                let computed = self.computed_read(graph, property);
+                graph.edge(computed, value, None);
+            }
+            if external {
+                let builtin = *self.terminus.entry(property).or_insert_with(|| {
+                    graph.unknown(
+                        graph.located(at),
+                        "external_code",
+                        "built-in prototype member; external code is not examined",
+                    )
+                });
+                self.terminus_nodes.insert(builtin);
+                graph.edge(builtin, value, None);
+            }
+            return Ok(());
+        }
+        let protocol = self.protocols.contains_key(&property);
+        // The possible-key bit of a protocol lookup's name: the iteration
+        // protocol's `Symbol.iterator`, or a resolution's `then` or
+        // `constructor` (V4c).
+        let protocol_key = if protocol {
+            Some(KEY_ITERATOR)
+        } else {
+            self.probe_reads.get(&property).map(|&(_, bit)| bit)
+        };
+        // Unknown-key descriptors may match any read or write. They remain
+        // separate from the unknown data slot and use the actual receiver.
+        if graph.allocations.contains_key(&origin) {
+            // Later definitions, data stores and descriptors on this
+            // allocation, such as DefineField on an actual constructor
+            // replacement, run the lookup again if it reads their name
+            // (`Reads`). Ordinary arriving field values still use edges.
+            let operation = &graph.properties[property];
+            let reads = match operation.key.clone() {
+                None => Reads::Any,
+                Some(key) if operation.access == Access::Store && receiver != origin => {
+                    Reads::NameAndReceiver(key)
+                }
+                Some(key) => Reads::Name(key),
+            };
+            self.watches.watch(origin, property, receiver, reads);
+            if let Some(descriptor) = graph.unknown_descriptor(origin) {
+                self.tick(control)?;
+                for (identity, fixed) in descriptor.backing {
+                    self.auto_access(graph, property, fixed.unwrap_or(receiver), identity);
+                }
+                let callee = match graph.properties[property].access {
+                    Access::Load => descriptor.getter,
+                    Access::Store => descriptor.setter,
+                };
+                if let Some(callee) = callee {
+                    self.accessor_call(graph, property, receiver, callee, control)?;
+                }
+            }
+        }
+        // ECMA-262 OrdinaryGet may reach the prototype before an own
+        // definition executes. Definitions here are flow-insensitive, so
+        // reads retain both branches. OrdinarySet stops at an own
+        // definition only when it is guaranteed present (P37): inherited
+        // setters must not receive that store.
+        let prototype = if graph.properties[property].access == Access::Store
+            && graph.properties[property]
+                .key
+                .as_ref()
+                .is_some_and(|key| graph.guaranteed(origin, key))
+        {
+            None
+        } else {
+            graph.prototype_of(origin)
+        };
+        if let Some(links) = prototype {
+            self.prototypes
+                .entry(links)
+                .or_default()
+                .insert((property, receiver));
+            for &candidate in &graph.values[links] {
+                self.lookups.push_back((property, receiver, candidate));
+            }
+        }
+        // Rows 14 and 15: the chain may end here at a built-in prototype (no
+        // links, or links beside a prototype the receiver may still have) or
+        // be empty (`null`); a store at either end creates on the receiver.
+        let ends_builtin = prototype.is_none() || self.builtin_prototypes.contains(&origin);
+        let ends_empty = prototype.is_some() && self.empty_chains.contains(&origin);
+        if graph.properties[property].key.is_none() {
+            return self.dynamic_access(graph, property, receiver, origin, control);
+        }
+        // The standard array iterator's own elements are `iterate`'s; its
+        // numeric read here follows the operand's prototype chain only.
+        if self.iteration_reads.contains_key(&property) && origin == receiver {
+            return Ok(());
+        }
+        let operation = &graph.properties[property];
+        let (access, value) = (operation.access, operation.value);
+        // A resolution's lookup counts every candidate but the built-in
+        // terminus (V4c): `Promise.prototype` is the one built-in with `then`,
+        // and its `constructor` is the standard one.
+        let member = graph.allocations.contains_key(&origin).then(|| {
+            if self.probe_reads.contains_key(&property) {
+                Member::Field { terminus: false }
+            } else {
+                operation.member(graph, origin)
+            }
+        });
+        // A protocol lookup counts an unknown-key store only on an escaped
+        // origin, or one that a dynamic store whose possible keys include the
+        // looked-up name reached (rows 2, 3 and 8).
+        let unknown_keys = if let Some(bit) = protocol_key
+            && graph.allocations.contains_key(&origin)
+        {
+            let keys = self.keys_slot(graph, origin);
+            graph.escaped(origin)
+                || self.possible.get(&keys).copied().unwrap_or(0) & bit != 0
+                || (self.probe_reads.contains_key(&property)
+                    && graph.any_key_literals.contains(&origin))
+        } else {
+            true
+        };
+        // Rows 2 and 3 (V4c): an `async_result` is standard only while its
+        // lookup of the name reaches nothing before `Promise.prototype`.
+        // Presence decides, not arriving values: implicit undefined has no
+        // origin, and an own `constructor` holding it already fails
+        // PromiseResolve's comparison.
+        // `decide` checks it once every value has arrived; a definition, or a
+        // prototype, that appears after the decision is seen here, when its
+        // watch replays or the new prototype candidate is visited.
+        if let Some(&(resolution, bit)) = self.probe_reads.get(&property)
+            && self.decided.contains(&(resolution, receiver))
+            && graph.allocations.get(&receiver) == Some(&Allocation::AsyncResult)
+        {
+            let key = graph.properties[property].key.clone().expect("probe key");
+            if origin != receiver || self.nonstandard_promise(graph, origin, &key, bit) {
+                self.defer_resolution(graph, resolution, receiver, Reason::UnsupportedSemanticForm);
+            }
+        }
+        // A module namespace object rejects every write (ECMA-262 module
+        // namespace exotic objects), so a resolution's lookup finds only an
+        // export of the name, whatever external code holding it does (V4d).
+        if self.probe_reads.contains_key(&property) && graph.module_namespaces.contains(&origin) {
+            let key = graph.properties[property].key.clone().expect("probe key");
+            if graph.defined(origin, &key) {
+                let field = graph.field(origin, &key);
+                graph.transfer(
+                    field,
+                    value,
+                    Some(field_step(
+                        StepName::FieldLoad,
+                        StepKey::Property(property),
+                        at,
+                    )),
+                    Filter::All,
+                );
+            }
+            return Ok(());
+        }
+        if let Some(member) = member {
+            // Lookups, reads and definitions under the key need their own.
+            let key = graph.properties[property]
+                .key
+                .clone()
+                .expect("exact property");
+            let descriptor = graph.descriptor(origin, &key);
+            let own_data = graph.has_own_data(origin, &key);
+            // An ordinary store establishes only a possible own data branch.
+            // Transfer it without discarding the other prototype candidates.
+            if access == Access::Store && own_data && descriptor.is_none() {
+                self.store_data(graph, property, receiver);
+            }
+            if access == Access::Load
+                && unknown_keys
+                && !(graph.allocations[&origin] == Allocation::Array && member == Member::Computed)
+                && (!matches!(member, Member::Field { .. }) || descriptor.is_some())
+            {
+                graph.read_unknown_key(origin, value, at, Filter::All);
+            }
+            match (member, access) {
+                (Member::Field { terminus }, Access::Load) => {
+                    if let Some(descriptor) = graph.descriptor(origin, &key) {
+                        for (identity, fixed) in descriptor.backing {
+                            self.auto_access(graph, property, fixed.unwrap_or(receiver), identity);
+                        }
+                        if let Some(getter) = descriptor.getter {
+                            self.accessor_call(graph, property, receiver, getter, control)?;
+                        }
+                        // A colliding definition's unknown is in the data
+                        // field beside the accessors (row 28).
+                        if graph
+                            .data_definitions
+                            .contains(&(origin, Some(key.clone())))
+                            || graph.collided(origin, &key)
+                        {
+                            self.read_field(graph, origin, &key, value, at, unknown_keys);
+                        }
+                        // A setter-only read is implicit undefined, no origin.
+                    } else {
+                        self.read_field(graph, origin, &key, value, at, unknown_keys);
+                    }
+                    if terminus && key.is_text("__proto__") {
+                        // Rows 14 and 35: the standard getter reads the
+                        // receiver's prototype.
+                        self.proto_getter(graph, property, receiver);
+                    } else if terminus {
+                        // One read site has one built-in read, whichever kinds
+                        // reach it.
+                        let builtin = *self.terminus.entry(property).or_insert_with(|| {
+                            graph.unknown(
+                                graph.located(at),
+                                "external_code",
+                                "built-in prototype member; external code is not examined",
+                            )
+                        });
+                        self.terminus_nodes.insert(builtin);
+                        graph.edge(builtin, value, None);
+                    }
+                }
+                (Member::Field { .. }, Access::Store) => {
+                    if let Some(descriptor) = graph.descriptor(origin, &key) {
+                        for (identity, fixed) in descriptor.backing {
+                            self.auto_access(graph, property, fixed.unwrap_or(receiver), identity);
+                        }
+                        if let Some(setter) = descriptor.setter {
+                            self.accessor_call(graph, property, receiver, setter, control)?;
+                        }
+                        // A getter-only write cannot create a data property,
+                        // but a colliding data candidate may be the one
+                        // present (row 28): the store writes that field.
+                        if graph.collided(origin, &key) {
+                            self.store_collided(graph, property, receiver);
+                        }
+                    } else if (ends_builtin || ends_empty) && !own_data {
+                        // OrdinarySetWithOwnDescriptor creates on the actual
+                        // receiver, never the visited prototype. Instances
+                        // defer to their candidate branches; accessors on each
+                        // branch handle (or reject) its store independently.
+                        self.store_data(graph, property, receiver);
+                    }
+                }
+                (Member::Elements, Access::Load) => {
+                    let elements = graph.elements(origin);
+                    graph.edge(elements, value, Some(step(StepName::ElementsLoad, at)));
+                }
+                (Member::Elements | Member::ArrayLength, Access::Store) => {
+                    self.store_data(graph, property, receiver);
+                }
+                (Member::Computed, Access::Load) => {
+                    let computed = self.computed_read(graph, property);
+                    graph.edge(computed, value, None);
+                }
+                (Member::PrototypeSetter, Access::Store) => {
+                    if ends_builtin {
+                        self.proto_setter(graph, property, receiver);
+                    }
+                    // Without Object.prototype there is no setter: the
+                    // store defines an own `__proto__` data property.
+                    if ends_empty {
+                        self.store_data(graph, property, receiver);
+                    }
+                }
+                (Member::DeferredWrite(_), Access::Store) => {
+                    if !own_data {
+                        self.pending_writes.insert((property, origin));
+                    }
+                }
+                (Member::DefinedOrComputed | Member::DefinedOrDeferred(_), _)
+                | (Member::Computed, Access::Store)
+                | (Member::DeferredWrite(_) | Member::ArrayLength, Access::Load)
+                | (Member::PrototypeSetter, Access::Load) => {
+                    unreachable!("property classification disagrees with its access")
+                }
+            }
+            // `runtimesyntax.go` `transformEnumMember`: a numeric key of an
+            // enum object may hold a reverse mapping, a member's name.
+            if access == Access::Load
+                && graph.allocations[&origin] == Allocation::Enum
+                && !self.probe_reads.contains_key(&property)
+                && matches!(&key, Key::Text(name) if crate::numbers::is_numeric_literal_name(name))
+            {
+                let computed = self.computed_read(graph, property);
+                graph.edge(computed, value, None);
+            }
+        } else if origin == receiver {
+            // An unknown receiver's own reason. A candidate other than the
+            // receiver was handled above (R8a).
+            let receiver_reason = graph.node_unknown(origin).map(|u| u.reason.clone());
+            match (access, receiver_reason) {
+                (Access::Load, Some(_)) => Self::unknown_read(
+                    graph,
+                    property,
+                    origin,
+                    field_step(StepName::FieldLoad, StepKey::Property(property), at),
+                ),
+                (Access::Load, None) => {
+                    let unknown = *self.deferred.entry(property).or_insert_with(|| {
+                        graph.unknown(
+                            graph.located(at),
+                            "unsupported_semantic_form",
+                            "property read of a value without modeled own storage; its built-in lookup is not modeled yet",
+                        )
+                    });
+                    graph.edge(unknown, value, None);
+                }
+                (Access::Store, _) => self.unknown_store(graph, property, origin),
+            }
+        } else if graph.node_unknown(origin).is_none() {
+            // A primitive or other unmodeled candidate on the chain: its
+            // lookup is not modeled.
+            match access {
+                Access::Load => {
+                    let unknown = *self.deferred.entry(property).or_insert_with(|| {
+                        graph.unknown(
+                            graph.located(at),
+                            "unsupported_semantic_form",
+                            "property read of a value without modeled own storage; its built-in lookup is not modeled yet",
+                        )
+                    });
+                    graph.edge(unknown, value, None);
+                }
+                Access::Store => self.unknown_store(graph, property, origin),
+            }
+        }
+        Ok(())
+    }
+    /// Row 25: a property read or store on a JSON value (`json_module`),
+    /// which stands for every value of its file. A read under any key yields
+    /// the value itself, its field under an exact key and its unknown-key
+    /// field, and, under a key of a built-in prototype it may reach
+    /// (`facts::json_terminus`) or any dynamic key, that built-in. A store
+    /// reaches the unknown-key field, and under an exact key its field too,
+    /// which a resolution's `then` lookup and the iteration protocol read.
+    /// On another receiver whose chain reaches the value, a store creates the
+    /// receiver's own data, as JSON values have no accessors.
+    ///
+    /// The value's prototype is the ordinary rows' (Part V property-write
+    /// and lookup rows): a store under `__proto__`, or under a dynamic key
+    /// that may spell it, also runs the standard setter, which links the
+    /// stored object as its prototype (an own `"__proto__"` key of the file
+    /// would take the store instead, so both are kept), on the actual
+    /// receiver, whose chain the value may only be part of. The lookup is
+    /// watched and visits the linked prototypes, as `access` does for any
+    /// allocation, so their fields, getters and setters, and a later link,
+    /// are seen; a `__proto__` read takes the standard getter.
+    fn json_access(&mut self, graph: &mut Graph, property: usize, receiver: Id, origin: Id) {
+        let (slot, key, value, access) = (
+            graph.properties[property].receiver,
+            graph.properties[property].key.clone(),
+            graph.properties[property].value,
+            graph.properties[property].access,
+        );
+        let at = StepAt::Property(property);
+        let reads = match key.clone() {
+            None => Reads::Any,
+            Some(key) if access == Access::Store && receiver != origin => {
+                Reads::NameAndReceiver(key)
+            }
+            Some(key) => Reads::Name(key),
+        };
+        self.watches.watch(origin, property, receiver, reads);
+        let proto = match key.as_ref() {
+            Some(key) => key.is_text("__proto__"),
+            None => self.may_be_proto(graph, property),
+        };
+        if let Some(links) = graph.prototype_of(origin) {
+            self.prototypes
+                .entry(links)
+                .or_default()
+                .insert((property, receiver));
+            for &candidate in &graph.values[links] {
+                self.lookups.push_back((property, receiver, candidate));
+            }
+        }
+        // The standard accessor runs on the actual receiver, also when the
+        // value is only on its chain (`{ __proto__: data }`).
+        if proto {
+            match access {
+                Access::Load => self.proto_getter(graph, property, receiver),
+                Access::Store => self.proto_setter(graph, property, receiver),
+            }
+        }
+        match access {
+            Access::Load => {
+                let witness = if key.is_some() {
+                    field_step(StepName::FieldLoad, StepKey::Property(property), at)
+                } else {
+                    step(StepName::UnknownKeyLoad, at)
+                };
+                if receiver == origin {
+                    graph.transfer(slot, value, Some(witness), Filter::Origin(origin));
+                } else {
+                    graph.edge(origin, value, Some(witness));
+                }
+                match key.as_ref() {
+                    Some(key) => {
+                        graph.read_field(origin, key, value, at, Filter::All);
+                    }
+                    None => {
+                        graph.read_unknown_key(origin, value, at, Filter::All);
+                    }
+                }
+                if key.as_ref().is_none_or(super::facts::json_terminus) {
+                    let builtin = *self.terminus.entry(property).or_insert_with(|| {
+                        graph.unknown(
+                            graph.located(at),
+                            "external_code",
+                            "built-in prototype member; external code is not examined",
+                        )
+                    });
+                    self.terminus_nodes.insert(builtin);
+                    graph.edge(builtin, value, None);
+                }
+            }
+            Access::Store if receiver != origin => match key {
+                Some(_) => self.store_data(graph, property, receiver),
+                None if graph.allocations.contains_key(&receiver) => {
+                    self.own_key(graph, property, receiver);
+                    let stored = graph.unknown_key(receiver);
+                    graph.edge(value, stored, Some(step(StepName::UnknownKeyStore, at)));
+                }
+                None => self.unknown_store(graph, property, receiver),
+            },
+            Access::Store => {
+                if key.is_none() {
+                    self.own_key(graph, property, origin);
+                }
+                let stored = graph.unknown_key(origin);
+                graph.edge(value, stored, Some(step(StepName::UnknownKeyStore, at)));
+                if let Some(key) = key.as_ref() {
+                    let field = graph.store_field(origin, key);
+                    graph.edge(
+                        value,
+                        field,
+                        Some(field_step(StepName::FieldStore, key, at)),
+                    );
+                }
+            }
+        }
+    }
+    /// A data field read: the field, and unless the iteration protocol
+    /// excludes it, the unknown-key field (`Graph::read_field`).
+    fn read_field(
+        &mut self,
+        graph: &mut Graph,
+        origin: Id,
+        key: &Key,
+        value: Id,
+        at: StepAt<'_>,
+        unknown_keys: bool,
+    ) {
+        if unknown_keys {
+            graph.read_field(origin, key, value, at, Filter::All);
+        } else {
+            let field = graph.field(origin, key);
+            graph.transfer(
+                field,
+                value,
+                Some(field_step(StepName::FieldLoad, key, at)),
+                Filter::All,
+            );
+        }
+    }
+    /// The standard `Object.prototype.__proto__` getter (Annex B, rows 14
+    /// and 35) on `receiver`: its prototype links, or for an allocation whose
+    /// prototype is a built-in, an external value at the read.
+    fn proto_getter(&mut self, graph: &mut Graph, property: usize, receiver: Id) {
+        let operation = &graph.properties[property];
+        let value = operation.value;
+        let at = StepAt::Property(property);
+        let links = graph.prototype_of(receiver);
+        if let Some(links) = links {
+            graph.transfer(
+                links,
+                value,
+                Some(field_step(StepName::FieldLoad, proto_key(), at)),
+                Filter::All,
+            );
+        }
+        self.read_null_prototypes(graph, property, receiver);
+        match links {
+            Some(_) if !self.builtin_prototypes.contains(&receiver) => {}
+            _ => {
+                let builtin = *self.terminus.entry(property).or_insert_with(|| {
+                    graph.unknown(
+                        graph.located(at),
+                        "external_code",
+                        "built-in prototype member; external code is not examined",
+                    )
+                });
+                self.terminus_nodes.insert(builtin);
+                graph.edge(builtin, value, None);
+            }
+        }
+    }
+    /// The standard `Object.prototype.__proto__` setter (Annex B, row 14,
+    /// P15) on `receiver`: its prototype links receive the stored object
+    /// values; `null` adds the empty chain and other primitives change
+    /// nothing, and no project-visible code runs. Lookups that visited the
+    /// receiver before it had links run again. On an external or unmodeled
+    /// receiver the store escapes its value there (row 13).
+    fn proto_setter(&mut self, graph: &mut Graph, property: usize, receiver: Id) {
+        if !graph.allocations.contains_key(&receiver) {
+            self.unknown_store(graph, property, receiver);
+            return;
+        }
+        let operation = &graph.properties[property];
+        let value = operation.value;
+        let at = StepAt::Property(property);
+        let linked = graph.prototype_of(receiver).is_some();
+        if !linked {
+            // Its prototype was a built-in until this store ran, and the
+            // analysis is flow-insensitive: the getter still yields that.
+            self.builtin_prototypes.insert(receiver);
+        }
+        let links = graph.prototype_links(receiver);
+        graph.transfer(
+            value,
+            links,
+            Some(field_step(StepName::FieldStore, proto_key(), at)),
+            Filter::Objects,
+        );
+        if !linked {
+            self.relink(receiver);
+        }
+        self.watch_prototype(graph, value, receiver, false);
+    }
+    /// ECMA-262 PrivateGet/PrivateSet: only the actual receiver's installed
+    /// private element participates. No prototype or arbitrary public storage
+    /// is consulted. Existing exact-name watches replay late initialization.
+    fn private_access(
+        &mut self,
+        graph: &mut Graph,
+        property: usize,
+        receiver: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        let (access, value) = (
+            graph.properties[property].access,
+            graph.properties[property].value,
+        );
+        let at = StepAt::Property(property);
+        if graph.node_unknown(receiver).is_some() {
+            // What external code holds in its private state arrived through
+            // the receiver slot, under the receiver's reason.
+            match access {
+                Access::Load => Self::unknown_read(
+                    graph,
+                    property,
+                    receiver,
+                    field_step(StepName::FieldLoad, StepKey::Property(property), at),
+                ),
+                Access::Store => self.unknown_store(graph, property, receiver),
+            }
+            return Ok(());
+        }
+        // Watches, definitions and descriptors look the key up.
+        let key = &graph.properties[property].key.clone().expect("private key");
+        self.watches
+            .watch(receiver, property, receiver, Reads::Name(key.clone()));
+        if !graph.defined(receiver, key) {
+            self.pending_private.insert((property, receiver));
+            return Ok(());
+        }
+        if let Some(descriptor) = graph.descriptor(receiver, key) {
+            for &(identity, fixed) in &descriptor.backing {
+                self.auto_access(graph, property, fixed.unwrap_or(receiver), identity);
+            }
+            let callee = match access {
+                Access::Load => descriptor.getter,
+                Access::Store => descriptor.setter,
+            };
+            if let Some(callee) = callee {
+                self.accessor_call(graph, property, receiver, callee, control)?;
+            } else if descriptor.backing.is_empty() {
+                // PrivateGet/PrivateSet throw for an absent accessor half;
+                // declaration projection is a separate, side-effect-free read.
+                let message = match access {
+                    Access::Load => {
+                        "private accessor has no getter; runtime throwing is not modeled"
+                    }
+                    Access::Store => {
+                        "private accessor has no setter; runtime throwing is not modeled"
+                    }
+                };
+                self.private_failure(graph, property, message);
+            }
+        } else if access == Access::Load {
+            graph.read_field(receiver, key, value, at, Filter::All);
+        } else if graph.private_methods.contains(key) {
+            self.private_failure(
+                graph,
+                property,
+                "private method is not writable; runtime throwing is not modeled",
+            );
+        } else {
+            self.store_data(graph, property, receiver);
+        }
+        Ok(())
+    }
+    /// Row 28: a store onto a key whose definitions collided writes the
+    /// receiver's data field, which is exchanged with the collision's
+    /// unknown, beside whatever accessor candidate it also calls.
+    fn store_collided(&mut self, graph: &mut Graph, property: usize, receiver: Id) {
+        if !graph.allocations.contains_key(&receiver) {
+            return;
+        }
+        let operation = &graph.properties[property];
+        let (key, value) = (
+            operation.key.clone().expect("exact property"),
+            operation.value,
+        );
+        let at = StepAt::Property(property);
+        self.own_key(graph, property, receiver);
+        let field = graph.store_field(receiver, &key);
+        graph.edge(
+            value,
+            field,
+            Some(field_step(StepName::FieldStore, &key, at)),
+        );
+    }
+    /// Rows 14 and 15: watch the values stored as `owner`'s prototype, by
+    /// `{ __proto__: v }` (`literal`) or the standard setter.
+    fn watch_prototype(&mut self, graph: &mut Graph, slot: Id, owner: Id, literal: bool) {
+        if !self.prototype_watched.insert((slot, owner)) {
+            return;
+        }
+        self.count_prototype_work();
+        // The slot's kinds of value and its `null` values are found once per
+        // slot; each owner then takes them in constant work.
+        if !self.prototype_values.contains_key(&slot) {
+            let location = graph.location(slot);
+            let nulls = graph.node(
+                site("prototype_link", Some("null"), None, location),
+                Report::Internal,
+            );
+            self.slot_nulls.insert(slot, nulls);
+            // One edge selects every `null` literal the slot holds, now or
+            // later, never one edge per origin.
+            graph.transfer(
+                slot,
+                nulls,
+                Some(field_step(
+                    StepName::FieldStore,
+                    proto_key(),
+                    StepAt::Node(slot),
+                )),
+                Filter::Nulls,
+            );
+            self.prototype_values.insert(slot, Vec::new());
+            for value in graph.values[slot].clone() {
+                self.count_prototype_work();
+                self.prototype_value(graph, slot, value);
+            }
+        }
+        self.prototype_values
+            .get_mut(&slot)
+            .expect("watched slot")
+            .push((owner, literal));
+        let kinds = self.slot_kinds.get(&slot).copied().unwrap_or(0);
+        self.prototype_kinds(owner, literal, kinds);
+        // `null` is a primitive, which prototype links never hold: the
+        // standard getter yields it from `owner`'s null-prototype slot.
+        let owner_nulls = self.null_prototypes(graph, owner);
+        let nulls = self.slot_nulls[&slot];
+        graph.edge(nulls, owner_nulls, None);
+    }
+    /// The slot of the `null` values stored as `owner`'s prototype, created
+    /// on first use; getter reads of `owner` made before it read it too.
+    fn null_prototypes(&mut self, graph: &mut Graph, owner: Id) -> Id {
+        if let Some(&slot) = self.null_slots.get(&owner) {
+            return slot;
+        }
+        let slot = graph.null_prototype(owner);
+        self.null_slots.insert(owner, slot);
+        for property in self
+            .prototype_reads
+            .get(&owner)
+            .cloned()
+            .unwrap_or_default()
+        {
+            self.count_prototype_work();
+            let operation = &graph.properties[property];
+            let value = operation.value;
+            let at = StepAt::Property(property);
+            graph.edge(
+                slot,
+                value,
+                Some(field_step(StepName::FieldLoad, proto_key(), at)),
+            );
+        }
+        slot
+    }
+    /// The standard getter on `receiver` also yields the `null` its
+    /// prototype may have been set to. Each read registers once.
+    fn read_null_prototypes(&mut self, graph: &mut Graph, property: usize, receiver: Id) {
+        if !self.prototype_read_set.insert((receiver, property)) {
+            return;
+        }
+        self.count_prototype_work();
+        self.prototype_reads
+            .entry(receiver)
+            .or_default()
+            .push(property);
+        if let Some(&slot) = self.null_slots.get(&receiver) {
+            let operation = &graph.properties[property];
+            let value = operation.value;
+            let at = StepAt::Property(property);
+            graph.edge(
+                slot,
+                value,
+                Some(field_step(StepName::FieldLoad, proto_key(), at)),
+            );
+        }
+    }
+    /// A value arriving at a watched prototype value slot; its `null`
+    /// literals reach the slot's null view over one `Filter::Nulls` edge,
+    /// which feeds every owner's null slot. A kind the slot did not hold
+    /// before (`null`, possibly through an unknown; another primitive)
+    /// reaches its owners once.
+    fn prototype_value(&mut self, graph: &mut Graph, slot: Id, value: Id) {
+        let unknown = graph.node_unknown(value).is_some();
+        let null_literal = graph.accepts(Filter::Nulls, value);
+        let mut kinds = 0;
+        if unknown || null_literal {
+            kinds |= PROTOTYPE_NULL;
+        }
+        if unknown || !null_literal && !graph.accepts(Filter::Objects, value) {
+            kinds |= PROTOTYPE_OTHER;
+        }
+        let known = self.slot_kinds.entry(slot).or_default();
+        let new = kinds & !*known;
+        if new == 0 {
+            return;
+        }
+        *known |= new;
+        for (owner, literal) in self
+            .prototype_values
+            .get(&slot)
+            .cloned()
+            .unwrap_or_default()
+        {
+            self.count_prototype_work();
+            self.prototype_kinds(owner, literal, new);
+        }
+    }
+    /// `null` leaves `owner`'s chain empty; any other primitive changes
+    /// nothing, so a literal keeps Object.prototype; an unknown may be either,
+    /// or an object (a candidate through the links). Lookups that visited
+    /// `owner` run again.
+    fn prototype_kinds(&mut self, owner: Id, literal: bool, kinds: u8) {
+        let mut changed = kinds & PROTOTYPE_NULL != 0 && self.empty_chains.insert(owner);
+        changed |= literal && kinds & PROTOTYPE_OTHER != 0 && self.builtin_prototypes.insert(owner);
+        if changed {
+            self.relink(owner);
+        }
+    }
+    /// Test-visible work of the prototype-value bookkeeping, which the
+    /// worklist does not count.
+    fn count_prototype_work(&mut self) {
+        #[cfg(test)]
+        {
+            self.prototype_work += 1;
+        }
+    }
+    /// Run again every lookup that visited `owner`: its chain changed.
+    fn relink(&mut self, owner: Id) {
+        for (property, receiver) in self.watches.relinked(owner) {
+            self.lookups.push_back((property, receiver, owner));
+        }
+    }
+    /// Row 30: a private operation that throws is a deferral at the
+    /// operation, once per operation and message. A load's value takes it;
+    /// a stored value escapes into it.
+    fn private_failure(
+        &mut self,
+        graph: &mut Graph,
+        property: usize,
+        message: &'static str,
+    ) -> bool {
+        if !self.special_writes.insert((property, message)) {
+            return false;
+        }
+        let operation = &graph.properties[property];
+        let (location, access, value) = (
+            operation.location.clone(),
+            operation.access,
+            operation.value,
+        );
+        let unknown = graph.unknown(location, "unsupported_semantic_form", message);
+        match access {
+            Access::Load => graph.edge(unknown, value, None),
+            Access::Store => graph.edge(value, unknown, None),
+        }
+        true
+    }
+    /// [[Set]] on an unknown or unmodeled receiver, for direct stores and for
+    /// super stores whose lexical lookup is known but whose actual receiver
+    /// is not (row 13, R13): the stored value escapes at the store, to one
+    /// unknown per store and receiver reason, and the store relates to no
+    /// other read. A store into a built-in object is excluded by
+    /// `unmodified_builtins`; a project object that escaped and came back has
+    /// its storage exchanged at its own escape sites.
+    fn unknown_store(&mut self, graph: &mut Graph, property: usize, receiver: Id) {
+        let operation = &graph.properties[property];
+        let (value, keyed) = (operation.value, operation.key.is_some());
+        let at = StepAt::Property(property);
+        let receiver_reason = graph.node_unknown(receiver).map(|u| Reason::of(&u.reason));
+        // Row 36: OrdinarySet defines the property on the actual receiver,
+        // whichever origin the lookup started from (a super store starts at
+        // the home object's prototype), and a Proxy receiver's
+        // defineProperty trap receives the key.
+        if receiver_reason.is_some() {
+            self.key_escape(graph, property);
+        }
+        let reason = receiver_reason.unwrap_or(Reason::UnsupportedSemanticForm);
+        let unknown = *self.stores.entry((property, reason)).or_insert_with(|| {
+            let message = "property write to an unknown value or one without modeled own storage: the stored value escapes here";
+            match reason {
+                Reason::ExternalCode => graph.boundary_at(at, message),
+                _ => graph.unknown(graph.located(at), reason.as_str(), message),
+            }
+        });
+        let witness = Some(if keyed {
+            field_step(StepName::FieldStore, StepKey::Property(property), at)
+        } else {
+            step(StepName::UnknownKeyStore, at)
+        });
+        graph.edge(value, unknown, witness);
+    }
+    /// Store into the actual receiver's own storage after a data branch of
+    /// chain lookup, without repeating lookup on the receiver's prototype.
+    /// The key operand slot of the operation as written, for a computed or
+    /// dynamic key, an `in` test or an element access; `None` for a dot name.
+    fn key_operand(&self, graph: &Graph, property: usize) -> Option<Id> {
+        let written = self.written.get(&property).copied().unwrap_or(property);
+        graph
+            .runtime_keys
+            .get(&written)
+            .map(|&(slot, _, _)| slot)
+            .or_else(|| graph.memberships.get(&written).copied())
+            .or_else(|| graph.key_operands.get(&written).copied())
+    }
+    /// Row 36: the operation's evaluated key, with its conversion hooks'
+    /// returns, escapes at the operation as written, whose external
+    /// boundary a Proxy trap reached there shares.
+    fn key_escape(&mut self, graph: &mut Graph, property: usize) {
+        let Some(slot) = self.key_operand(graph, property) else {
+            return;
+        };
+        let written = self.written.get(&property).copied().unwrap_or(property);
+        let values = graph.key_value_slot(slot);
+        let unknown = self.lookup_unknown(graph, written, Reason::ExternalCode);
+        graph.edge(
+            values,
+            unknown,
+            Some(step(StepName::Escape, StepAt::Property(property))),
+        );
+    }
+    /// Row 37: a store that creates or writes a data property on the actual
+    /// receiver (OrdinarySetWithOwnDescriptor), whichever origin its lookup
+    /// started from, makes its evaluated key one of the receiver's keys.
+    fn own_key(&mut self, graph: &mut Graph, property: usize, receiver: Id) {
+        if let Some(slot) = self.key_operand(graph, property) {
+            let values = graph.key_value_slot(slot);
+            let keys = self.keys_slot(graph, receiver);
+            graph.edge(values, keys, None);
+        }
+    }
+    fn store_data(&mut self, graph: &mut Graph, property: usize, receiver: Id) {
+        if !graph.allocations.contains_key(&receiver) {
+            self.unknown_store(graph, property, receiver);
+            return;
+        }
+        let operation = &graph.properties[property];
+        let (key, value) = (
+            operation.key.clone().expect("exact property"),
+            operation.value,
+        );
+        let at = StepAt::Property(property);
+        // OrdinarySetWithOwnDescriptor refuses a data write when the actual
+        // receiver already owns an accessor. Inherited setter calls were
+        // handled by access; this branch never invokes the receiver's setter.
+        if graph.descriptor(receiver, &key).is_some() {
+            return;
+        }
+        match operation.own_store_member(graph, receiver) {
+            Member::Elements => {
+                self.own_key(graph, property, receiver);
+                let elements = graph.elements(receiver);
+                graph.edge(value, elements, Some(step(StepName::ElementsStore, at)));
+            }
+            Member::Field { .. } | Member::PrototypeSetter => {
+                self.own_key(graph, property, receiver);
+                // A data descriptor found on the chain shadows the built-in
+                // __proto__ setter. OrdinarySet creates on the real receiver.
+                let field = graph.store_field(receiver, &key);
+                graph.edge(
+                    value,
+                    field,
+                    Some(field_step(StepName::FieldStore, &key, at)),
+                );
+            }
+            Member::ArrayLength => {
+                // ArraySetLength performs ToUint32 then ToNumber. Both may
+                // invoke the same hooks; the shared may-call abstraction does
+                // not count repetitions or model early stopping/order. Neither
+                // the RHS nor hook results become the computed length value.
+                graph.convert(value, None, graph.located(at), None);
+            }
+            Member::DeferredWrite(_) => {
+                self.pending_writes.insert((property, receiver));
+            }
+            Member::Computed | Member::DefinedOrComputed | Member::DefinedOrDeferred(_) => {
+                unreachable!("a computed read is not a store")
+            }
+        }
+    }
+    /// OrdinaryGet/OrdinarySetWithOwnDescriptor calls the accessor with the
+    /// original receiver, independently of descriptor owner. Distinct candidate
+    /// callables each register once; later callable arrivals use shared dispatch.
+    /// Setter results stay private; assignment keeps its RHS edge.
+    fn accessor_call(
+        &mut self,
+        graph: &mut Graph,
+        property: usize,
+        receiver: Id,
+        callee: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        if !self.implicit.insert((property, receiver, callee)) {
+            return Ok(());
+        }
+        let operation = &graph.properties[property];
+        let (access, value, source) = (operation.access, operation.value, operation.receiver);
+        let location = operation.location.clone();
+        let receiver_slot = graph.node(
+            site("expression", None, None, location.clone()),
+            Report::Internal,
+        );
+        // Keep a path from the authored receiver while selecting only the
+        // identity whose chain supplied this accessor. A direct origin edge
+        // would lose sinks from bindings; the full slot would mix receivers.
+        let filter = graph.origin_filter(receiver);
+        graph.transfer(source, receiver_slot, None, filter);
+        let result = graph.node(
+            site("expression", None, None, location.clone()),
+            Report::Internal,
+        );
+        let invoked = graph.node(
+            site("invoked", None, None, location.clone()),
+            Report::Destination,
+        );
+        let mut arguments = Vec::new();
+        match access {
+            Access::Load => graph.edge(result, value, Some(step(StepName::Getter, &location))),
+            Access::Store => {
+                let argument = graph.node(
+                    site("expression", None, None, location.clone()),
+                    Report::Internal,
+                );
+                graph.edge(value, argument, Some(step(StepName::Setter, &location)));
+                arguments.push(Argument {
+                    value: argument,
+                    spread: false,
+                });
+            }
+        }
+        let call = graph.calls.len();
+        graph.calls.push(Call {
+            callee,
+            instance: None,
+            receiver: Some(receiver_slot),
+            arguments,
+            value: result,
+            invoked,
+            location,
+        });
+        self.register_call(graph, call, control)?;
+        Ok(())
+    }
+    /// ECMA-262 GetIterator and IteratorStepValue over one operand origin.
+    /// A built-in array (an array literal or a rest array) yields its
+    /// elements, never itself, through a `spread` step at the iteration;
+    /// later stores reach it along that edge. Iterating any other value may
+    /// call code, a string's included in this slice: one located effect
+    /// per iteration and operand reason (an unknown operand's own, else
+    /// `unsupported_semantic_form`), whatever the iteration's consumer, and
+    /// its yields are that effect. An operand that may also hold an array
+    /// keeps the array's elements.
+    fn iterate(&mut self, graph: &mut Graph, iteration: usize, origin: Id) {
+        let yielded = graph.iterations[iteration].yielded;
+        let at = StepAt::Iteration(iteration);
+        // Row 25 and the iteration row: a JSON value yields itself and its
+        // unknown-key field, which every store into it reaches (P39).
+        if graph.allocations.get(&origin) == Some(&Allocation::Json) {
+            let operand = graph.iterations[iteration].operand;
+            graph.transfer(
+                operand,
+                yielded,
+                Some(step(StepName::Spread, at)),
+                Filter::Origin(origin),
+            );
+            let stored = graph.unknown_key(origin);
+            graph.edge(stored, yielded, Some(step(StepName::Spread, at)));
+            return;
+        }
+        let source = if graph.allocations.get(&origin) == Some(&Allocation::Array) {
+            graph.elements(origin)
+        } else {
+            let reason = graph.node_unknown(origin).map_or_else(
+                || "unsupported_semantic_form".to_owned(),
+                |u| u.reason.clone(),
+            );
+            // Row 8 (interim, until V4e): a deferral at the iteration. The
+            // operand escapes into its unknown, which the yields receive.
+            if let Some(&unknown) = self.iterated.get(&(iteration, reason.clone())) {
+                unknown
+            } else {
+                let unknown = graph.unknown(
+                    graph.located(at),
+                    &reason,
+                    "iteration of a value other than an array literal or rest array is not modeled; its iterator may run code, so the values it yields are unknown",
+                );
+                self.iterated.insert((iteration, reason), unknown);
+                let operand = graph.iterations[iteration].operand;
+                graph.edge(operand, unknown, Some(step(StepName::Escape, at)));
+                unknown
+            }
+        };
+        graph.edge(source, yielded, Some(step(StepName::Spread, at)));
+    }
+    /// Whether the `async_result` `owner`'s own lookup of `key` may stop
+    /// before `Promise.prototype`: a definition, data or descriptor of the
+    /// name (also one holding only implicit undefined), an unknown
+    /// descriptor, a dynamic store whose possible keys include the name
+    /// (`bit`), or a prototype that a `__proto__` store replaced with an
+    /// object or `null` (the new chain has `Object.prototype`'s
+    /// `constructor`, or none). The lookup's watches replay it when any of
+    /// these appears.
+    fn nonstandard_promise(&mut self, graph: &mut Graph, owner: Id, key: &Key, bit: u8) -> bool {
+        // A `__proto__` store changes the prototype only to an object or to
+        // `null`; another primitive leaves the links empty and changes nothing
+        // (Part V property-write row).
+        let replaced = graph
+            .prototype_of(owner)
+            .is_some_and(|links| !graph.values[links].is_empty())
+            || self.empty_chains.contains(&owner);
+        if replaced
+            || graph.defined(owner, key)
+            || graph.has_own_data(owner, key)
+            || graph.descriptor(owner, key).is_some()
+            || graph.collided(owner, key)
+            || graph.unknown_descriptor(owner).is_some()
+        {
+            return true;
+        }
+        let keys = self.keys_slot(graph, owner);
+        self.possible.get(&keys).copied().unwrap_or(0) & bit != 0
+    }
+    /// The Part V resolution row (V4c): `origin` arrives at the operand of
+    /// `resolution`. An unknown makes the site a deferral. A primitive has no
+    /// `then` (`unmodified_builtins`: only `Promise.prototype` has one) and
+    /// resolves to itself. Any other object gets watched full reads, getters
+    /// invoked, of the names its resolution consults: `then`, except for an
+    /// `async_result` under PromiseResolve, and an `async_result`'s
+    /// `constructor`. A candidate either finds is a deferral
+    /// (`defer_resolution`); otherwise the pair is decided once the solver is
+    /// otherwise idle (`decide`).
+    fn resolve(&mut self, graph: &mut Graph, resolution: usize, origin: Id) {
+        if !self.resolved.insert((resolution, origin)) {
+            return;
+        }
+        if let Some(unknown) = graph.node_unknown(origin) {
+            let reason = Reason::of(&unknown.reason);
+            self.defer_resolution(graph, resolution, origin, reason);
+            return;
+        }
+        let Some(&kind) = graph.allocations.get(&origin) else {
+            self.contribute(graph, resolution, origin);
+            return;
+        };
+        let promise = kind == Allocation::AsyncResult;
+        let mut names = Vec::with_capacity(2);
+        // PromiseResolve takes a standard promise's own resolution and never
+        // reads its `then` (P19); thenable resolution always does.
+        if !promise || graph.resolutions[resolution].resolve != Resolve::Await {
+            names.push((Key::from("then"), KEY_THEN));
+        }
+        // An `async_result` is standard only if its `constructor` is the
+        // built-in: PromiseResolve compares it, and the built-in `then` reads
+        // it and its `Symbol.species` (P31).
+        if promise {
+            names.push((constructor_key().clone(), KEY_CONSTRUCTOR));
+        }
+        // The operand slot is each probe's receiver, so search follows the
+        // operand into a getter's `this` and into R8a's escape. The probe is
+        // not registered under the shared slot: it looks up `origin` only,
+        // and its watches replay it.
+        let (operand, location) = (
+            graph.resolutions[resolution].operand,
+            graph.resolutions[resolution].location.clone(),
+        );
+        let field = Member::Field { terminus: false };
+        for (key, bit) in names {
+            let found = graph.node(
+                site("expression", None, None, location.clone()),
+                Report::Internal,
+            );
+            let property = graph.properties.len();
+            graph.properties.push(super::graph::Property {
+                receiver: operand,
+                key: Some(key),
+                value: found,
+                access: Access::Load,
+                location: location.clone(),
+                object: field,
+                array: field,
+                function: field,
+                class: field,
+            });
+            self.probe_reads.insert(property, (resolution, bit));
+            self.probes.insert(found, (resolution, origin));
+            self.lookups.push_back((property, origin, origin));
+        }
+        self.undecided.push((resolution, origin));
+    }
+    /// A probed pair whose lookups found nothing but the built-ins resolves:
+    /// a standard `async_result` to its resolution slot, any other value to
+    /// itself. A candidate that arrives later still makes the site a
+    /// deferral, beside this contribution.
+    /// An `async_result` with a definition of a consulted name, even one
+    /// whose value is implicit undefined, or with a prototype link, is a
+    /// deferral without arriving values (`nonstandard_promise`).
+    fn decide(&mut self, graph: &mut Graph, resolution: usize, origin: Id) {
+        self.decided.insert((resolution, origin));
+        if self.deferred_pairs.contains(&(resolution, origin)) {
+            return;
+        }
+        if graph.resolution_slots.contains_key(&origin) {
+            let mut names = vec![(constructor_key().clone(), KEY_CONSTRUCTOR)];
+            if graph.resolutions[resolution].resolve != Resolve::Await {
+                names.push((Key::from("then"), KEY_THEN));
+            }
+            for (key, bit) in names {
+                if self.nonstandard_promise(graph, origin, &key, bit) {
+                    self.defer_resolution(
+                        graph,
+                        resolution,
+                        origin,
+                        Reason::UnsupportedSemanticForm,
+                    );
+                    return;
+                }
+            }
+        }
+        self.contribute(graph, resolution, origin);
+    }
+    fn contribute(&mut self, graph: &mut Graph, resolution: usize, origin: Id) {
+        let (operand, value, resolve) = (
+            graph.resolutions[resolution].operand,
+            graph.resolutions[resolution].value,
+            graph.resolutions[resolution].resolve,
+        );
+        let name = match resolve {
+            Resolve::Await => StepName::Await,
+            Resolve::Return => StepName::Return,
+            Resolve::Import => StepName::Import,
+        };
+        let at = StepAt::Resolution(resolution);
+        if let Some(&slot) = graph.resolution_slots.get(&origin) {
+            graph.edge(slot, value, Some(step(name, at)));
+        } else {
+            graph.transfer(operand, value, Some(step(name, at)), Filter::Origin(origin));
+        }
+    }
+    /// `origin` makes `resolution` a deferral at its site: it escapes there,
+    /// and the resolved value receives the site's unknown of `reason`.
+    fn defer_resolution(
+        &mut self,
+        graph: &mut Graph,
+        resolution: usize,
+        origin: Id,
+        reason: Reason,
+    ) {
+        let unknown = self.resolution_unknown(graph, resolution, reason);
+        if self.deferred_pairs.insert((resolution, origin)) {
+            // An unknown operand value is selected by its reason, never its
+            // identity; its pairs share one edge.
+            let filter = match graph.node_unknown(origin) {
+                Some(found) => Filter::Reason(Reason::of(&found.reason)),
+                None => Filter::Origin(origin),
+            };
+            let operand = graph.resolutions[resolution].operand;
+            graph.transfer(
+                operand,
+                unknown,
+                Some(step(StepName::Escape, StepAt::Resolution(resolution))),
+                filter,
+            );
+        }
+    }
+    /// One deferral unknown per resolution site and reason, which the
+    /// resolved value receives.
+    fn resolution_unknown(&mut self, graph: &mut Graph, resolution: usize, reason: Reason) -> Id {
+        if let Some(&unknown) = self.deferred_resolutions.get(&(resolution, reason)) {
+            return unknown;
+        }
+        let message = match graph.resolutions[resolution].resolve {
+            Resolve::Await => {
+                "await may run code here: the awaited value may be a thenable, or a promise whose constructor may not be the built-in, which this analysis does not run; the value escapes here and its resolution is unknown"
+            }
+            Resolve::Return => {
+                "an async return may run code here: the returned value may be a thenable, or a promise whose then or constructor may not be the built-in, which this analysis does not run; the value escapes here and its resolution is unknown"
+            }
+            Resolve::Import => {
+                "a dynamic import resolves the module's namespace through its then export, which may run code here that this analysis does not run; the namespace escapes here and the import's resolution is unknown"
+            }
+        };
+        let location = graph.resolutions[resolution].location.clone();
+        let unknown = graph.unknown(location, reason.as_str(), message);
+        self.deferred_resolutions
+            .insert((resolution, reason), unknown);
+        let value = graph.resolutions[resolution].value;
+        graph.edge(unknown, value, None);
+        unknown
+    }
+    /// ECMA-262 EvaluateCall: opaque synchronous code can supply the result,
+    /// retain arguments/actual receiver, and mutate shared external state.
+    /// An external construction (row 24) has the same bounded domain, and
+    /// a `super(…)` to an external base also hands out the derived class as
+    /// `newTarget`, so its prototype's methods are entered by external code.
+    fn enter_external(&mut self, graph: &mut Graph, call: usize) {
+        if self.external.contains_key(&call) {
+            return;
+        }
+        // Row 24: an implicit constructor's `super(…)` is the class
+        // declaration's. One call per argument list forwards constructions,
+        // and all share the declaration's one unknown (canonical by location).
+        let at = match graph.super_calls.get(&call) {
+            Some(&class) if self.implicit_supers.contains(&call) => StepAt::Node(class),
+            _ => StepAt::Call(call),
+        };
+        let unknown = graph.boundary_at(at, "call may enter external or deferred runtime code; values, writes and callback effects are unknown");
+        self.external.insert(call, unknown);
+        if let Some(&class) = graph.super_calls.get(&call) {
+            self.external_super(graph, class, unknown);
+        }
+        // The call's value is an entry only: a slot holding it is no exit.
+        let value = graph.calls[call].value;
+        graph.edge(unknown, value, Some(node_step(StepName::Escape, unknown)));
+        let arguments = graph.calls[call].arguments.clone();
+        for argument in arguments {
+            graph.edge(
+                argument.value,
+                unknown,
+                Some(node_step(StepName::Escape, unknown)),
+            );
+        }
+        if let Some(receiver) = graph.calls[call].receiver {
+            graph.edge(
+                receiver,
+                unknown,
+                Some(node_step(StepName::Escape, unknown)),
+            );
+        }
+    }
+    /// Row 24: `class`'s constructor chain reaches the external `super(…)`
+    /// whose unknown is `unknown`, so `class`, and each class deriving from
+    /// it, is `newTarget` there: it escapes, and so does every construction
+    /// callee that may hold it, so that its selections' `--sinks` report it.
+    fn external_super(&mut self, graph: &mut Graph, class: Id, unknown: Id) {
+        if !self
+            .external_supers
+            .entry(class)
+            .or_default()
+            .insert(unknown)
+        {
+            return;
+        }
+        graph.edge(class, unknown, Some(node_step(StepName::Escape, unknown)));
+        for call in self.new_calls.get(&class).cloned().unwrap_or_default() {
+            self.new_target_escape(graph, call, class, unknown);
+        }
+        for derived in self.derived_of.get(&class).cloned().unwrap_or_default() {
+            self.external_super(graph, derived, unknown);
+        }
+    }
+    /// The callee of construction `call` sends `class` out at `unknown`.
+    fn new_target_escape(&mut self, graph: &mut Graph, call: usize, class: Id, unknown: Id) {
+        let callee = graph.calls[call].callee;
+        graph.transfer(
+            callee,
+            unknown,
+            Some(node_step(StepName::Escape, unknown)),
+            Filter::Origin(class),
+        );
+    }
+    /// Escape closes over callable entry and owned storage independently,
+    /// through chained hubs (uncertainty design, section 6). An origin
+    /// arriving at an exit unknown is linked to it directly; one arriving at
+    /// an escaped origin's outbound hub is linked to that holder once.
+    /// Graph links storage created later; new values replay through the
+    /// worklist.
+    fn cross(&mut self, graph: &mut Graph, edge: usize, origin: Id) {
+        // Pseudo-origins carry uncertainty, never an examined callable or
+        // allocation to enter/escape. They remain terminal in Graph::include.
+        if graph.node_unknown(origin).is_some() {
+            return;
+        }
+        // Row 21: external code may construct an escaped constructor, which
+        // then is its own `new.target`.
+        if let Some(&function) = self.functions.get(&origin) {
+            let (from, exit) = (graph.edges[edge].from(), graph.edges[edge].to());
+            self.store_new_target(graph, function, from, StepAt::Node(exit));
+        }
+        let to = graph.edges[edge].to();
+        if let Some(holder) = graph.outbound_owner(to) {
+            self.escape_held(graph, holder, origin);
+        } else if graph.node_unknown(to).is_some() {
+            self.escape_direct(graph, edge, origin);
+        }
+    }
+    fn escape_direct(&mut self, graph: &mut Graph, edge: usize, origin: Id) {
+        let unknown = graph.edges[edge].to();
+        if let Some(&function) = self.functions.get(&origin) {
+            // A function entered at an external exit makes it a boundary.
+            self.register(graph, unknown);
+            self.link_direct(graph, origin, unknown);
+            self.enter_hub(graph, function);
+        }
+        if graph.allocations.contains_key(&origin) {
+            // R15: an object reaching any unknown escapes by the ordinary
+            // rule, its storage exchanged with that unknown.
+            self.link_direct(graph, origin, unknown);
+            graph.escape_storage(origin);
+        }
+    }
+    /// Link `origin` to the exit `unknown` directly. Whatever already reached
+    /// the origin's outbound hub through holders reaches the exit too.
+    fn link_direct(&mut self, graph: &mut Graph, origin: Id, unknown: Id) {
+        graph.escape_direct(origin, unknown);
+        let (_, outbound) = graph.hub(origin);
+        if self.held.contains(&outbound) {
+            self.register(graph, unknown);
+        }
+    }
+    /// Register an external exit as a boundary, as entering a function there
+    /// does: later boundaries at its location are this unknown.
+    fn register(&mut self, graph: &mut Graph, unknown: Id) {
+        if !graph.is_boundary(unknown) {
+            graph.register_boundary(unknown);
+        }
+    }
+    /// `origin` arrived in storage, a return or a capture of the escaped
+    /// holder, so it reaches every exit of the holder's chain, and its
+    /// storage is linked.
+    fn escape_held(&mut self, graph: &mut Graph, holder: HubKey, origin: Id) {
+        let function = self.functions.get(&origin).copied();
+        let allocation = graph.allocations.contains_key(&origin);
+        if function.is_none() && !allocation {
+            return;
+        }
+        graph.escape_held(holder, origin);
+        if let Some(function) = function {
+            self.enter_hub(graph, function);
+        }
+        if allocation {
+            graph.escape_storage(origin);
+        }
+        let (_, outbound) = graph.hub(origin);
+        if function.is_some() || self.held.contains(&outbound) {
+            let (_, holder_outbound) = graph.hub(holder);
+            self.hold(graph, holder_outbound);
+        }
+    }
+    /// Mark an outbound hub, and every hub it reaches, as reached by a
+    /// function through holders, and register each exit it reaches as a
+    /// boundary. Each hub is marked once.
+    fn hold(&mut self, graph: &mut Graph, outbound: Id) {
+        let mut pending = vec![outbound];
+        while let Some(hub) = pending.pop() {
+            if !self.held.insert(hub) {
+                continue;
+            }
+            for index in 0..graph.outgoing[hub].len() {
+                let to = graph.edges[graph.outgoing[hub][index]].to();
+                if graph.outbound_owner(to).is_some() {
+                    pending.push(to);
+                } else if graph.node_unknown(to).is_some() {
+                    self.register(graph, to);
+                }
+            }
+        }
+    }
+    /// An escaped function is entered once, through its own hubs:
+    /// its parameters, receiver and class results receive the inbound hub,
+    /// and its return and class results feed the outbound hub. Its captured
+    /// bindings are reached through its body's edges only (R9).
+    fn enter_hub(&mut self, graph: &mut Graph, function: usize) {
+        if !self.hub_entered.insert(function) {
+            return;
+        }
+        self.entered.insert(function);
+        let key = graph.functions[function].origin;
+        let targets = graph.functions[function].external_targets();
+        // An async function's caller receives its `async_result` (V4c).
+        let returns = graph.functions[function].call_value();
+        if let Some(class) = graph.classes.get(&key) {
+            let results = class.results;
+            graph.enter_hub(key, results);
+            graph.leave_hub(key, results);
+        }
+        for (target, _) in targets {
+            graph.enter_hub(key, target);
+        }
+        graph.leave_hub(key, returns);
+        // Row 21: external code may construct an escaped constructor.
+        // The function itself arrives from each slot it escapes through
+        // (`Solver::cross`).
+        if let Some(new_target) = graph.functions[function].new_target
+            && graph.constructors.contains(&key)
+        {
+            graph.enter_hub(key, new_target);
+        }
+    }
+    /// Uncalled exports enter every runtime parameter and the non-arrow
+    /// receiver through Function's single entry contract. Captured bindings
+    /// are reached through the body's edges only (R9).
+    fn external_entry(
+        &mut self,
+        graph: &mut Graph,
+        unknown: Id,
+        function: usize,
+        argument_step: StepName,
+        holders: &[Id],
+    ) {
+        self.entered.insert(function);
+        graph.register_boundary(unknown);
+        let targets = graph.functions[function].external_targets();
+        let returns = graph.functions[function].call_value();
+        if let Some(class) = graph.classes.get(&graph.functions[function].origin) {
+            let results = class.results;
+            graph.edge(unknown, results, None);
+            graph.edge(results, unknown, None);
+        }
+        for (target, kind) in targets {
+            let name = if kind == StepName::Argument {
+                argument_step
+            } else {
+                kind
+            };
+            graph.edge(unknown, target, Some(node_step(name, unknown)));
+        }
+        graph.edge(returns, unknown, Some(node_step(StepName::Escape, unknown)));
+        // Row 21: an uncalled export may be constructed outside.
+        let origin = graph.functions[function].origin;
+        if let Some(new_target) = graph.functions[function].new_target
+            && graph.constructors.contains(&origin)
+        {
+            for &holder in holders {
+                self.store_new_target(graph, function, holder, StepAt::Node(unknown));
+            }
+            graph.edge(
+                unknown,
+                new_target,
+                Some(node_step(StepName::NewTarget, unknown)),
+            );
+        }
+    }
+    /// Row 21: a construction of `function`'s origin, in the project or
+    /// outside it, gives that origin as `new.target`: one edge per function.
+    /// Row 21: a construction of `function`'s origin, in the project or
+    /// outside it, whose callee or escape or export holder is `from`. The
+    /// solver stores the origin once, from its own origin node; `from` gets a
+    /// search-only edge so that `--sinks` from it reaches the slot. Work is
+    /// one entry per (holder, function) pair, never a per-origin transfer on
+    /// a shared slot.
+    fn store_new_target(&mut self, graph: &mut Graph, function: usize, from: Id, at: StepAt<'_>) {
+        let origin = graph.functions[function].origin;
+        let Some(new_target) = graph.functions[function].new_target else {
+            return;
+        };
+        if !graph.constructors.contains(&origin) {
+            return;
+        }
+        if self.new_target_origins.insert(function) {
+            graph.transfer(
+                origin,
+                new_target,
+                Some(step(StepName::NewTarget, at)),
+                Filter::Origin(origin),
+            );
+        }
+        if self.new_targets.insert((from, function)) {
+            let witness = graph.step_id(step(StepName::NewTarget, at));
+            graph
+                .report_edges
+                .entry(from)
+                .or_default()
+                .push((origin, new_target, witness));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test assertions build no answer")]
+mod tests {
+    use super::super::graph::Property;
+    use super::*;
+    use crate::references::Location;
+    use crate::resources::Limits;
+    use crate::source::SourcePosition;
+
+    fn at(line: usize) -> Location {
+        let position = SourcePosition { line, column: 1 };
+        Location {
+            file: "app.ts".into(),
+            start: position,
+            end: position,
+        }
+    }
+
+    #[test]
+    fn a_store_has_one_unknown_per_receiver_reason_however_many_receivers_arrive() {
+        // The search dedups unknowns by site and reason, so only the graph
+        // shows how many unknowns the solver made. V4b (row 13): they are
+        // located at the store.
+        let mut graph = Graph::default();
+        let receiver = graph.node(site("expression", None, None, at(1)), Report::Internal);
+        for reason in [
+            "external_code",
+            "external_code",
+            "unsupported_semantic_form",
+        ] {
+            let unknown = graph.unknown(at(1), reason, "receiver");
+            graph.edge(unknown, receiver, None);
+        }
+        // Deferred receivers share the unknown deferred receiver's key.
+        for kind in ["computed", "literal"] {
+            let deferred = graph.node(site(kind, None, None, at(1)), Report::Origin);
+            graph.edge(deferred, receiver, None);
+        }
+        let value = graph.node(site("expression", None, None, at(2)), Report::Internal);
+        graph.properties.push(Property {
+            receiver,
+            key: Some("x".into()),
+            value,
+            access: Access::Store,
+            location: at(2),
+            object: Member::Field { terminus: false },
+            array: Member::Field { terminus: false },
+            function: Member::Field { terminus: false },
+            class: Member::Field { terminus: false },
+        });
+        solve(&mut graph, &Control::new(Limits::default(), None)).unwrap();
+        let mut stores: Vec<_> = (0..graph.nodes.len())
+            .filter_map(|node| graph.node_unknown(node))
+            .filter(|unknown| unknown.location.start.line == 2)
+            .map(|unknown| unknown.reason.clone())
+            .collect();
+        stores.sort();
+        assert_eq!(stores, ["external_code", "unsupported_semantic_form"]);
+    }
+
+    /// Solve one generated noLib file and return its counted watch work. No
+    /// generated input calls external code, so boundary work stays out of
+    /// these counts.
+    fn counted(name: &str, size: usize, main: &str) -> watches::Counts {
+        solved(name, size, main, true).0.watches.counts
+    }
+
+    /// Solve one generated noLib file; return the solver and a fingerprint
+    /// of the solved graph. With `boundary_free`, solving makes no boundary.
+    fn solved(name: &str, size: usize, main: &str, boundary_free: bool) -> (Solver, String) {
+        // A module: a script's global bindings are shared with external
+        // scripts (R4), which these inputs do not exercise.
+        let main = format!("export {{}};\n{main}");
+        generated(name, size, &main, |solver, graph| {
+            assert!(
+                !boundary_free || graph.boundaries.is_empty(),
+                "{name}: solving made a boundary"
+            );
+            (solver, fingerprint(graph))
+        })
+    }
+
+    /// Collect facts for one generated noLib project whose only file is
+    /// `main`, solve them, and pass `inspect` the solver and the solved graph.
+    fn generated<R: Send>(
+        name: &str,
+        size: usize,
+        main: &str,
+        inspect: impl FnOnce(Solver, &Graph) -> R + Send,
+    ) -> R {
+        generated_files(
+            name,
+            size,
+            r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true},"files":["main.ts"]}"#,
+            &[("main.ts", main)],
+            inspect,
+        )
+    }
+    /// The same for a project of `files` under `config`.
+    /// The program whose producers `producer_bytes` runs again: an exact
+    /// read and store under two receivers, `__proto__` stores and reads,
+    /// class heritage, construction, a dynamic read, an auto-accessor, and a
+    /// store, a read, a private read and a field initialization on external
+    /// values, all under the key `KEY`.
+    const PRODUCERS: &str = r#"
+function clear(o: any) { o.__proto__ = null; return o.__proto__; }
+clear({}); clear({});
+const a = { x: 1 }; const b = { x: 2 }; let o = a; o = b;
+const r = o.x;
+o.x = 3;
+class B {}
+class D extends B {}
+const d = new D();
+declare const k: string;
+const dynamic = o[k];
+class A { accessor y = 1; }
+const i = new A();
+const w = i.y;
+declare const e1: any;
+declare const e2: any;
+let ext = e1;
+ext = e2;
+ext.KEY = 1;
+const got = ext.KEY;
+class P { #KEY = 1; static read(p: any) { return p.#KEY; } }
+P.read(e1);
+class Q { KEY = 2; }
+const q = new Q();
+"#;
+
+    /// Run each step producer once to make its steps exist, then again,
+    /// measuring the bytes the second run allocates. A producer that copied a
+    /// location or a key to describe a step would allocate the file's name
+    /// or the key's text again.
+    fn producer_bytes(file: &str, key: &str) -> Vec<(&'static str, usize)> {
+        let program = PRODUCERS.replace("KEY", key);
+        let config = format!(
+            r#"{{"compilerOptions":{{"noLib":true,"target":"ESNext","module":"ESNext","strict":true}},"files":["{file}"]}}"#
+        );
+        generated_files_mut(
+            "producer-bytes",
+            file.len(),
+            &config,
+            &[(file, &program)],
+            |mut solver, graph| {
+                let control = Control::new(Limits::default(), None);
+                let operation = |graph: &Graph, key: &str, access: Access| {
+                    (0..graph.properties.len())
+                        .find(|&p| {
+                            graph.properties[p].access == access
+                                && graph.properties[p]
+                                    .key
+                                    .as_ref()
+                                    .is_some_and(|k| k.is_text(key))
+                        })
+                        .unwrap_or_else(|| panic!("an operation on {key}"))
+                };
+                let dynamic = (0..graph.properties.len())
+                    .find(|&p| graph.runtime_keys.contains_key(&p))
+                    .expect("a dynamic read");
+                let allocation = |graph: &Graph, property: usize| {
+                    graph.values[graph.properties[property].receiver]
+                        .iter()
+                        .copied()
+                        .filter(|origin| graph.allocations.contains_key(origin))
+                        .max()
+                        .expect("an allocated receiver")
+                };
+                let read = operation(graph, "x", Access::Load);
+                let store = operation(graph, "x", Access::Store);
+                let set_proto = operation(graph, "__proto__", Access::Store);
+                let get_proto = operation(graph, "__proto__", Access::Load);
+                let auto = operation(graph, "y", Access::Load);
+                let value = graph.properties[read].value;
+                let reader = allocation(graph, read);
+                let holder = allocation(graph, store);
+                let cleared = allocation(graph, set_proto);
+                let instance = allocation(graph, auto);
+                let identity = graph
+                    .allocations
+                    .keys()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .find_map(|owner| {
+                        graph
+                            .descriptor(owner, &Key::from("y"))
+                            .and_then(|d| d.backing.first().map(|&(identity, _)| identity))
+                    })
+                    .expect("the auto-accessor's backing");
+                let derived = graph
+                    .classes
+                    .keys()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .find(|class| graph.classes[class].base.is_some())
+                    .expect("a derived class");
+                let base = *graph.values[graph.classes[&derived].base.unwrap()]
+                    .first()
+                    .expect("its base");
+                let call = (0..graph.calls.len())
+                    .find(|&call| graph.calls[call].instance.is_some())
+                    .expect("a construction");
+                let (callee, links) = (graph.calls[call].callee, graph.calls[call].value);
+                // The operations on external values, by the key under test.
+                let external = |graph: &Graph, access: Access| {
+                    (0..graph.properties.len())
+                        .find(|&p| {
+                            graph.properties[p].access == access
+                                && !graph.member_operations.contains_key(&p)
+                                && graph.properties[p]
+                                    .key
+                                    .as_ref()
+                                    .is_some_and(|k| k.is_text(key))
+                        })
+                        .expect("an operation on an external value")
+                };
+                let unknown_of = |graph: &Graph, property: usize| {
+                    graph.values[graph.properties[property].receiver]
+                        .iter()
+                        .copied()
+                        .filter(|&origin| {
+                            graph.node_unknown(origin).is_some() && !graph.is_marker(origin)
+                        })
+                        .max()
+                        .expect("an external receiver")
+                };
+                let (ext_store, ext_read) = (
+                    external(graph, Access::Store),
+                    external(graph, Access::Load),
+                );
+                let private_name = format!("#{key}");
+                let private_read = (0..graph.properties.len())
+                    .find(|&p| {
+                        graph.properties[p].access == Access::Load
+                            && matches!(&graph.properties[p].key,
+                                Some(Key::Private { name, .. }) if *name == private_name)
+                    })
+                    .expect("a private read");
+                let outside = unknown_of(graph, ext_store);
+                let reader_outside = unknown_of(graph, ext_read);
+                let private_outside = unknown_of(graph, private_read);
+                let field = (0..graph.initializations.len())
+                    .find(|&i| {
+                        graph.initializations[i]
+                            .key
+                            .as_ref()
+                            .is_some_and(|k| k.is_text(key))
+                    })
+                    .expect("a field initialization");
+                type Run = Box<dyn Fn(&mut Solver, &mut Graph, &Control)>;
+                let runs: Vec<(&'static str, Run)> = vec![
+                    (
+                        "Solver::read_field",
+                        Box::new(move |s, g, _| {
+                            s.read_field(
+                                g,
+                                reader,
+                                &Key::from("x"),
+                                value,
+                                StepAt::Property(read),
+                                true,
+                            )
+                        }),
+                    ),
+                    (
+                        "Graph::read_field",
+                        Box::new(move |_, g, _| {
+                            g.read_field(
+                                reader,
+                                &Key::from("x"),
+                                value,
+                                StepAt::Property(read),
+                                Filter::All,
+                            );
+                        }),
+                    ),
+                    (
+                        "Graph::read_field at a call",
+                        Box::new(move |_, g, _| {
+                            g.read_field(
+                                callee,
+                                prototype_key(),
+                                links,
+                                StepAt::Call(call),
+                                Filter::Objects,
+                            );
+                        }),
+                    ),
+                    (
+                        "Graph::read_unknown_key",
+                        Box::new(move |_, g, _| {
+                            g.read_unknown_key(reader, value, StepAt::Property(read), Filter::All);
+                        }),
+                    ),
+                    (
+                        "store_data",
+                        Box::new(move |s, g, _| s.store_data(g, store, holder)),
+                    ),
+                    (
+                        "store_collided",
+                        Box::new(move |s, g, _| s.store_collided(g, store, holder)),
+                    ),
+                    (
+                        "proto_setter",
+                        Box::new(move |s, g, _| s.proto_setter(g, set_proto, cleared)),
+                    ),
+                    (
+                        "proto_getter",
+                        Box::new(move |s, g, _| s.proto_getter(g, get_proto, cleared)),
+                    ),
+                    (
+                        "read_null_prototypes",
+                        Box::new(move |s, g, _| s.read_null_prototypes(g, get_proto, cleared)),
+                    ),
+                    (
+                        "null_prototypes",
+                        Box::new(move |s, g, _| {
+                            s.null_slots.remove(&cleared);
+                            s.null_prototypes(g, cleared);
+                        }),
+                    ),
+                    (
+                        "inherit",
+                        Box::new(move |s, g, _| s.inherit(g, derived, base)),
+                    ),
+                    (
+                        "dynamic_access",
+                        Box::new(move |s, g, c| {
+                            let receiver = allocation(g, dynamic);
+                            s.dynamic_access(g, dynamic, receiver, receiver, c).unwrap()
+                        }),
+                    ),
+                    (
+                        "auto_access",
+                        Box::new(move |s, g, _| s.auto_access(g, auto, instance, identity)),
+                    ),
+                    (
+                        "unknown_store",
+                        Box::new(move |s, g, _| s.unknown_store(g, ext_store, outside)),
+                    ),
+                    (
+                        "access on an external receiver",
+                        Box::new(move |s, g, c| {
+                            s.watches.unsee(ext_read, reader_outside, reader_outside);
+                            s.access(g, ext_read, reader_outside, reader_outside, c)
+                                .unwrap()
+                        }),
+                    ),
+                    (
+                        "private_access on an external receiver",
+                        Box::new(move |s, g, c| {
+                            s.private_access(g, private_read, private_outside, c)
+                                .unwrap()
+                        }),
+                    ),
+                    (
+                        "auto_access before its backing",
+                        Box::new(move |s, g, _| s.auto_access(g, auto, outside, identity)),
+                    ),
+                    (
+                        "initialize_value on an external receiver",
+                        Box::new(move |s, g, c| {
+                            let record = &g.initializations[field];
+                            let installed = Installed {
+                                value: record.value,
+                                backing: record.backing,
+                                definition: record.definition,
+                                key_operand: record.key_operand,
+                            };
+                            let at = StepAt::Initialization(field);
+                            s.initialize_value(g, outside, installed, at, c).unwrap()
+                        }),
+                    ),
+                ];
+                runs.into_iter()
+                    .map(|(label, run)| {
+                        run(&mut solver, graph, &control);
+                        let ((), bytes) = crate::test_allocations::counted_bytes(|| {
+                            run(&mut solver, graph, &control)
+                        });
+                        (label, bytes)
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    #[test]
+    fn producers_run_again_copy_no_location_or_key_to_describe_an_existing_step() {
+        // The same program three times: with short names, under a file name
+        // over 300 characters long (five directories), and with a key over
+        // 300 characters long. The second run of each producer allocates the
+        // same bytes in all three.
+        let short = producer_bytes("m.ts", "member");
+        let long_file = producer_bytes(
+            &format!("{0}/{0}/{0}/{0}/{0}/m.ts", "n".repeat(60)),
+            "member",
+        );
+        let long_key = producer_bytes("m.ts", &format!("m{}", "e".repeat(300)));
+        assert_eq!(short.len(), 18);
+        assert_eq!(short, long_file);
+        assert_eq!(short, long_key);
+    }
+
+    fn generated_files<R: Send>(
+        name: &str,
+        size: usize,
+        config: &str,
+        files: &[(&str, &str)],
+        inspect: impl FnOnce(Solver, &Graph) -> R + Send,
+    ) -> R {
+        generated_files_mut(name, size, config, files, |solver, graph| {
+            inspect(solver, graph)
+        })
+    }
+    /// `generated_files`, for an inspection that runs producers again.
+    fn generated_files_mut<R: Send>(
+        name: &str,
+        size: usize,
+        config: &str,
+        files: &[(&str, &str)],
+        inspect: impl FnOnce(Solver, &mut Graph) -> R + Send,
+    ) -> R {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "tsparse-solver-{name}-{size}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("tsconfig.json"), config).unwrap();
+        for (file, text) in files {
+            let path = directory.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let project = crate::project::Project::load(&directory.join("tsconfig.json")).unwrap();
+        let result = crate::project::semantic::worker(&project, None, |parser, control| {
+            let file = project
+                .sources
+                .ids()
+                .find(|&file| project.bindings.reference_file_is_searched(file))
+                .unwrap();
+            let mut source = crate::project::semantic::Source::new(
+                crate::project::semantic::CheckerInputs::from_project(&project, Some(&control)),
+                parser,
+            );
+            let mut facts = super::super::facts::Facts::collect(
+                &project,
+                &mut source,
+                &control,
+                (file, crate::Span { start: 0, end: 0 }),
+                false,
+            )?;
+            let solver = solve_with(&mut facts.graph, &control)?;
+            Ok(inspect(solver, &mut facts.graph))
+        })
+        .unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        result
+    }
+
+    /// Owner ruling 4: runtime syntax that reaches the walker with no row
+    /// fails the request with `Internal`, naming its kind and location,
+    /// never a generic deferral. No source the inventory knows reaches it, so
+    /// the facts' test-only registry routes one kind of one project there.
+    #[test]
+    fn syntax_without_a_row_fails_the_request_with_internal() {
+        use crate::analysis::AnalysisError;
+        use crate::syntax_kind::SyntaxKind as K;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "tsparse-solver-no-row-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("tsconfig.json"),
+            r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true},"files":["main.ts"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("main.ts"),
+            "export {};\nconst payload = { p: 1 };\nconst wrapped = (payload);\n",
+        )
+        .unwrap();
+        let project = crate::project::Project::load(&directory.join("tsconfig.json")).unwrap();
+        let request = |name: &str| crate::value_flow::ValueFlowRequest {
+            query: crate::types::TypeQuery::Name {
+                name: name.into(),
+                file: None,
+            },
+            direction: crate::value_flow::Direction::Sources,
+            returns: false,
+        };
+        // Unforced, the program answers.
+        assert!(project.value_flow(request("wrapped")).is_ok());
+        super::super::facts::FORCED_NO_ROW
+            .lock()
+            .unwrap()
+            .push((project.config.clone(), K::ParenthesizedExpression));
+        let failure = project.value_flow(request("wrapped"));
+        super::super::facts::FORCED_NO_ROW
+            .lock()
+            .unwrap()
+            .retain(|(config, _)| *config != project.config);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let Err(AnalysisError::Semantic(error)) = failure else {
+            panic!("expected an Internal failure, got {failure:?}");
+        };
+        assert_eq!(
+            error.kind,
+            crate::analysis::SemanticErrorKind::Internal,
+            "{error:?}"
+        );
+        assert_eq!(
+            error.message,
+            "runtime syntax ParenthesizedExpression at main.ts:3:17 has no value-flow row; every runtime form needs one"
+        );
+    }
+
+    /// Counted solver work of one generated input that calls external code:
+    /// edges made by escape linking, value inclusions, total edges, worklist steps and lookups
+    /// scheduled again by watches.
+    fn escape_work(name: &str, size: usize, main: &str) -> EscapeWork {
+        escape_work_files(
+            name,
+            size,
+            r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true},"files":["main.ts"]}"#,
+            &[("main.ts", main)],
+        )
+    }
+    /// The same for a project of `files` under `config`.
+    fn escape_work_files(
+        name: &str,
+        size: usize,
+        config: &str,
+        files: &[(&str, &str)],
+    ) -> EscapeWork {
+        generated_files(name, size, config, files, |solver, graph| {
+            assert!(!graph.boundaries.is_empty(), "{name}: no external code");
+            EscapeWork {
+                links: graph.escape_counts.links,
+                inclusions: graph.values.iter().map(BTreeSet::len).sum(),
+                edges: graph.edges.len(),
+                steps: solver.work,
+                replayed: solver.watches.counts.replayed,
+            }
+        })
+    }
+    struct EscapeWork {
+        links: usize,
+        inclusions: usize,
+        edges: usize,
+        steps: usize,
+        replayed: usize,
+    }
+
+    /// Assert linear growth of escape links, value inclusions, total edges,
+    /// worklist steps and watch replays (design section 6).
+    fn assert_linear_escape(name: &str, input: impl Fn(usize) -> String) {
+        assert_linear_escape_work(name, input, true);
+    }
+    /// The same; with `steps` false, worklist steps are printed only.
+    fn assert_linear_escape_work(name: &str, input: impl Fn(usize) -> String, steps: bool) {
+        let counts: Vec<_> = SIZES
+            .iter()
+            .map(|&size| escape_work(name, size, &input(size)))
+            .collect();
+        assert_linear_counts(name, &counts, steps);
+    }
+    /// Linear growth of each count across `SIZES`, printed first.
+    fn assert_linear_counts(name: &str, counts: &[EscapeWork], steps: bool) {
+        for (size, count) in SIZES.iter().zip(counts) {
+            eprintln!(
+                "{name} at {size}: escape links {}, value inclusions {}, total edges {}, \
+                 worklist steps {}, watch replays {}",
+                count.links, count.inclusions, count.edges, count.steps, count.replayed
+            );
+        }
+        let measure = |label: &str, of: fn(&EscapeWork) -> usize, required: bool| {
+            let values: Vec<_> = counts.iter().map(of).collect();
+            if required || values[0] > 0 {
+                assert_linear(&format!("{name} {label}"), &SIZES, &values);
+            } else {
+                assert!(values.iter().all(|&v| v == 0), "{name} {label}: {values:?}");
+            }
+        };
+        measure("escape links", |count| count.links, false);
+        measure("value inclusions", |count| count.inclusions, true);
+        measure("total edges", |count| count.edges, true);
+        if steps {
+            measure("worklist steps", |count| count.steps, true);
+        }
+        measure("watch replays", |count| count.replayed, false);
+    }
+
+    /// Every node in creation order with its site, report and unknown; every
+    /// edge in creation order; every value set; the boundaries in
+    /// admission order. Equal fingerprints mean the same work in the same
+    /// order created the same graph.
+    fn fingerprint(graph: &Graph) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for node in 0..graph.nodes.len() {
+            writeln!(
+                text,
+                "node {node} {:?} {:?} {:?}",
+                graph.site(node),
+                graph.nodes[node].report,
+                graph.node_unknown(node)
+            )
+            .unwrap();
+        }
+        for edge in &graph.edges {
+            writeln!(
+                text,
+                "edge {} {} {:?} {:?}",
+                edge.from(),
+                edge.to(),
+                edge.step().map(|step| graph.public_step(step)),
+                edge.filter
+            )
+            .unwrap();
+        }
+        for (slot, values) in graph.values.iter().enumerate() {
+            writeln!(text, "values {slot} {values:?}").unwrap();
+        }
+        writeln!(text, "boundaries {:?}", graph.boundaries).unwrap();
+        text
+    }
+
+    /// Each doubling of the input may multiply counted work by at most 2.25:
+    /// linear work doubles it, quadratic work quadruples it.
+    fn assert_linear(name: &str, sizes: &[usize], counts: &[usize]) {
+        eprintln!("{name}: sizes {sizes:?}, counts {counts:?}");
+        assert!(
+            counts[0] > 0,
+            "{name}: the generated input does not exercise the work"
+        );
+        for step in 1..sizes.len() {
+            assert_eq!(sizes[step], 2 * sizes[step - 1]);
+            assert!(
+                counts[step] * 4 <= counts[step - 1] * 9,
+                "{name}: work grew faster than linearly: sizes {sizes:?}, counts {counts:?}"
+            );
+        }
+    }
+
+    const SIZES: [usize; 3] = [64, 128, 256];
+
+    #[test]
+    fn an_unknown_key_change_finds_its_owners_exact_watchers_in_linear_work() {
+        // Every object has an exact watcher and gains unknown-key storage, a
+        // public change without a key. A dynamic store would reach the
+        // `__proto__` setter, an effect; a dynamic read creates the storage.
+        let input = |size| {
+            let mut main = String::from("let key = \"a\";\nkey = \"b\";\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "const o{index}: any = {{x: {index}}};\nconst r{index} = o{index}.x;\nconst d{index} = o{index}[key];\n"
+                ));
+            }
+            main
+        };
+        let counts: Vec<_> = SIZES
+            .iter()
+            .map(|&size| counted("unknown-key", size, &input(size)).replay_examined)
+            .collect();
+        assert_linear("unknown-key change", &SIZES, &counts);
+    }
+
+    #[test]
+    fn a_new_field_replays_only_watchers_that_can_observe_it_in_linear_work() {
+        // One object gains many fields; each field has a store and a read.
+        let input = |size| {
+            let mut main = String::from("const o: any = {};\n");
+            for index in 0..size {
+                main.push_str(&format!("o.f{index} = {index};\n"));
+            }
+            for index in 0..size {
+                main.push_str(&format!("const r{index} = o.f{index};\n"));
+            }
+            main
+        };
+        let counts: Vec<_> = SIZES
+            .iter()
+            .map(|&size| counted("fields", size, &input(size)).replayed)
+            .collect();
+        assert_linear("keyed public change", &SIZES, &counts);
+    }
+
+    #[test]
+    fn resolving_a_runtime_key_forgets_its_lookups_in_linear_work() {
+        // Each element access's key arrives during propagation, after other
+        // lookups have run, and resolves to one literal.
+        let input = |size| {
+            let mut main = String::from("const o: any = {};\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "function k{index}() {{ return \"a{index}\"; }}\nconst v{index} = o[k{index}()];\n"
+                ));
+            }
+            main
+        };
+        let counts: Vec<_> = SIZES
+            .iter()
+            .map(|&size| counted("runtime-keys", size, &input(size)).forget_examined)
+            .collect();
+        assert_linear("runtime key resolution", &SIZES, &counts);
+    }
+
+    #[test]
+    fn finishing_pending_writes_private_reads_backing_and_references_is_linear_work() {
+        // Per index: a widened-key store on a class (three deferred special
+        // writes: `length`, `name`, `prototype`) and a `name` store, a private
+        // read on an object without the member, a private read on an
+        // undefined receiver, an auto-accessor read on a prototype without
+        // backing, and a `delete` on an external receiver. Each makes its
+        // located unknown only in the finishing passes (V4b: none is an
+        // effect).
+        let input = |size| {
+            let mut main =
+                String::from("declare const ext: any;\nlet kw = \"name\";\nkw = \"length\";\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "class C{index} {{}}\n(C{index} as any)[kw] = {index};\n(C{index} as any).name = \"c{index}\";\n\
+                     class P{index} {{ #x = {index}; static read(o: any) {{ return o.#x; }} }}\nP{index}.read({{}});\n\
+                     class Q{index} {{ #x = {index}; static read(o?: any) {{ return o.#x; }} }}\nQ{index}.read();\n\
+                     class B{index} {{ accessor a = {index}; }}\nconst b{index} = (B{index}.prototype as any).a;\n\
+                     const k{index} = 'k{index}';\ndelete ext[k{index}];\n"
+                ));
+            }
+            main
+        };
+        let expected = [
+            "writes to function name/length or legacy caller/arguments have special descriptor semantics; their effects are deferred",
+            "a class prototype property is non-writable; stores are deferred",
+            "private receiver lacks the declaring class's initialized private member; runtime throwing is not modeled",
+            "private receiver is implicit undefined; runtime throwing is not modeled",
+            "auto-accessor receiver has no initialized backing storage; brand/storage behavior is outside the bounded model",
+            "delete may reach an external Proxy deleteProperty trap, which receives the key",
+        ];
+        let (mut rounds, mut descriptors, mut references, mut work) =
+            (vec![], vec![], vec![], vec![]);
+        for size in SIZES {
+            let main = format!("export {{}};\n{}", input(size));
+            let (solver, unknowns) = generated("finishing", size, &main, |solver, graph| {
+                let unknowns: Vec<_> = (0..graph.nodes.len())
+                    .filter_map(|node| graph.node_unknown(node))
+                    .map(|unknown| unknown.message.clone())
+                    .collect();
+                (solver, unknowns)
+            });
+            for message in expected {
+                let made = unknowns
+                    .iter()
+                    .filter(|unknown| *unknown == message)
+                    .count();
+                assert!(
+                    made >= size,
+                    "{size}: {made} unknowns {message:?}: {unknowns:?}"
+                );
+            }
+            let counts = solver.finish_counts;
+            rounds.push(counts.descriptor_rounds);
+            descriptors.push(counts.descriptor_examined);
+            references.push(counts.reference_examined);
+            work.push(solver.work);
+        }
+        eprintln!("finishing: sizes {SIZES:?}, rounds {rounds:?}, solver work {work:?}");
+        assert!(
+            rounds.iter().all(|&count| count == rounds[0]),
+            "finish_descriptors passes grew with the input: {rounds:?}"
+        );
+        assert_linear("finish_descriptors examined", &SIZES, &descriptors);
+        assert_linear("finish_references examined", &SIZES, &references);
+    }
+
+    #[test]
+    fn derived_classes_of_one_base_inherit_in_linear_work() {
+        // `heritage` holds every derived class of the base slot.
+        let input = |size| {
+            let mut main = String::from("class Base { static s = {}; }\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "class D{index} extends Base {{}}\nconst d{index} = D{index}.s;\n"
+                ));
+            }
+            main
+        };
+        let work: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                let (solver, _) = solved("heritage", size, &input(size), true);
+                assert_eq!(
+                    solver.heritage.values().map(BTreeSet::len).sum::<usize>(),
+                    size
+                );
+                solver.work
+            })
+            .collect();
+        assert_linear("derived class heritage", &SIZES, &work);
+    }
+
+    /// L1 (design section 6): `size` calls of a declared external function
+    /// and `size` reads `o.a` of an object literal never passed anywhere,
+    /// with no deferred form. Joining every boundary to every read (R8) or
+    /// replaying retained values at every boundary (R5) is quadratic.
+    fn unrelated_calls_and_reads(size: usize) -> String {
+        let mut main = String::from(
+            "declare function ext(x: unknown): unknown;\nexport const o = { a: 1, b: 2 };\nexport const root = o;\n",
+        );
+        for index in 0..size {
+            main.push_str(&format!("ext({index});\n"));
+        }
+        for index in 0..size {
+            main.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        main
+    }
+
+    #[test]
+    fn external_calls_beside_unrelated_reads_are_linear_work() {
+        assert_linear_escape("unrelated calls and reads", unrelated_calls_and_reads);
+    }
+
+    /// L1 with the families V4b-1 moves (design section 6): `size` sites of
+    /// each solver-side family that used to start the effect envelope (V4b
+    /// deleted it), a
+    /// nullish read, an uninitialized key, a `delete` on an external
+    /// receiver, a store on a primitive, a `__proto__` store, an external
+    /// construction and one deriving from an external base, invalid
+    /// heritage, a colliding definition, a private read without the brand,
+    /// a `__proto__` literal and a store through an escaped callback's
+    /// parameter (the marker receivers whose store hubs were removed),
+    /// beside `size` unrelated reads `o.a`.
+    fn moved_families_beside_unrelated_reads(size: usize) -> String {
+        let mut main = String::from(
+            "declare const ext: any;\ndeclare class Ext { constructor(a?: unknown); }\nexport const o = { a: 1, b: 2 };\nconst s = 'text';\nclass P { #x = 1; static read(v: any) { return v.#x; } }\n",
+        );
+        for index in 0..size {
+            main.push_str(&format!(
+                "const n{index} = null as any; export const r{index} = n{index}.x;\n\
+                 let k{index}!: string; export const u{index} = (o as any)[k{index}];\n\
+                 const key{index} = 'k{index}'; delete ext[key{index}];\n\
+                 (s as any).f{index} = {{ i: {index} }};\n\
+                 const p{index} = {{ t: {index} }}; const h{index}: any = {{}}; h{index}.__proto__ = p{index};\n\
+                 export const e{index} = new Ext({{ i: {index} }});\n\
+                 class D{index} extends Ext {{ f = {{ d: {index} }}; }} export const d{index} = new D{index}();\n\
+                 class H{index} extends null {{}}\n\
+                 const c{index} = 'c'; export const dup{index} = {{ [c{index}]: 1, get [c{index}]() {{ return 2; }} }};\n\
+                 export const pr{index} = P.read({{}});\n\
+                 export const lit{index}: any = {{ __proto__: {{ l: {index} }} }};\n\
+                 ext.on((param{index}: any) => {{ param{index}.slot = {{ m: {index} }}; }});\n"
+            ));
+        }
+        for index in 0..size {
+            main.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        main
+    }
+
+    #[test]
+    fn moved_families_beside_unrelated_reads_are_linear_work_and_leave_reads_complete() {
+        assert_linear_escape("moved families", moved_families_beside_unrelated_reads);
+        // The stated answer at one size: an unrelated read is the literal,
+        // complete.
+        let main = moved_families_beside_unrelated_reads(SIZES[0]);
+        generated("moved-families-answer", SIZES[0], &main, |_, graph| {
+            let root = (0..graph.nodes.len())
+                .find(|&node| {
+                    let site = graph.site(node);
+                    site.kind == "variable" && site.name.as_deref() == Some("v0")
+                })
+                .expect("binding slot");
+            let (results, unknowns) = super::super::search::search(
+                graph,
+                root,
+                crate::value_flow::Direction::Sources,
+                &Control::new(Limits::default(), None),
+            )
+            .unwrap();
+            assert!(unknowns.is_empty(), "{unknowns:?}");
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].site.kind, "literal");
+        });
+    }
+
+    /// L1 with the facts-side families V4b-2 moves (design section 6):
+    /// `size` sites each of `await` and an async call, a declaration,
+    /// parameter and assignment pattern, an array and an object spread, a
+    /// `for … of` and a `for … in`, the spread of a value other than an
+    /// array, `throw` and `catch`, `using`, a read of `undefined`, a
+    /// generator call and its `yield`, `arguments`, `new.target`,
+    /// `import.meta`, an unrepresentable name and a rejected rest parameter,
+    /// beside `size` unrelated reads `o.a`.
+    fn facts_families_beside_unrelated_reads(size: usize) -> String {
+        let mut main = String::from("export const o = { a: 1, b: 2 };\n");
+        for index in 0..size {
+            main.push_str(&format!(
+                "async function af{index}(x: any) {{ const w = await x; return w; }} af{index}({{ a: {index} }});\n\
+                 const {{ pa{index} }} = {{ pa{index}: {{ p: {index} }} }} as any;\n\
+                 function pp{index}({{ q }}: any) {{ return q; }} pp{index}({{ q: {index} }});\n\
+                 let t{index}: any; ({{ t: t{index} }} = {{ t: {{ t: {index} }} }} as any);\n\
+                 const sp{index} = [...[{{ s: {index} }}]]; const os{index} = {{ ...{{ k: {index} }} }};\n\
+                 for (const it of [{{ f: {index} }}]) {{}} for (const key in {{ z: {index} }}) {{}}\n\
+                 function col{index}(...vs: any[]) {{ return vs; }} col{index}(...({{ m: {index} }} as any));\n\
+                 try {{ throw {{ e: {index} }}; }} catch (error) {{ const caught = error; }}\n\
+                 {{ using res{index} = {{ r: {index} }} as any; }}\n\
+                 const un{index} = undefined;\n\
+                 function* gen{index}(g: any) {{ const y = yield g; return y; }} gen{index}({{ g: {index} }});\n\
+                 function args{index}() {{ return arguments; }} args{index}({{ u: {index} }});\n\
+                 function Nt{index}(this: any) {{ this.t = new.target; }} new (Nt{index} as any)();\n\
+                 const meta{index} = import.meta;\n\
+                 const uo{index}: any = {{}}; uo{index}[\"\\uD800\"] = {{ n: {index} }};\n\
+                 function bad{index}(...r: any[], last: any) {{ return r; }} bad{index}({{ b: {index} }}, 2);\n"
+            ));
+        }
+        for index in 0..size {
+            main.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        main
+    }
+
+    #[test]
+    fn facts_families_beside_unrelated_reads_are_linear_work_and_leave_reads_complete() {
+        assert_linear_escape("facts families", facts_families_beside_unrelated_reads);
+        let main = facts_families_beside_unrelated_reads(SIZES[0]);
+        generated("facts-families-answer", SIZES[0], &main, |_, graph| {
+            let root = (0..graph.nodes.len())
+                .find(|&node| {
+                    let site = graph.site(node);
+                    site.kind == "variable" && site.name.as_deref() == Some("v0")
+                })
+                .expect("binding slot");
+            let (results, unknowns) = super::super::search::search(
+                graph,
+                root,
+                crate::value_flow::Direction::Sources,
+                &Control::new(Limits::default(), None),
+            )
+            .unwrap();
+            assert!(unknowns.is_empty(), "{unknowns:?}");
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].site.kind, "literal");
+        });
+    }
+
+    /// L5, the deferred constructs V4b-2 moves (design section 6): `size`
+    /// generator and async calls, each with its own argument, beside `size`
+    /// unrelated reads. JSX and decorated classes stay for later candidates.
+    fn deferred_calls_beside_unrelated_reads(size: usize) -> String {
+        let mut main =
+            String::from("export const o = { a: 1, b: 2 };\nconst outside = undefined;\n");
+        for index in 0..size {
+            main.push_str(&format!(
+                "function* g{index}(x: any) {{ yield x; }} export const gv{index} = g{index}({{ g: {index} }});\n\
+                 async function a{index}(x: any) {{ return x; }} export const av{index} = a{index}({{ a: {index} }});\n"
+            ));
+        }
+        for index in 0..size {
+            main.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        main
+    }
+
+    /// Search `v0`'s sources in a generated input; assert it is the literal,
+    /// `complete`.
+    fn assert_unrelated_read_complete(name: &str, main: &str) {
+        generated(name, SIZES[0], main, |_, graph| {
+            let root = (0..graph.nodes.len())
+                .find(|&node| {
+                    let site = graph.site(node);
+                    site.kind == "variable" && site.name.as_deref() == Some("v0")
+                })
+                .expect("binding slot");
+            let (results, unknowns) = super::super::search::search(
+                graph,
+                root,
+                crate::value_flow::Direction::Sources,
+                &Control::new(Limits::default(), None),
+            )
+            .unwrap();
+            assert!(unknowns.is_empty(), "{unknowns:?}");
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].site.kind, "literal");
+        });
+    }
+
+    /// L13 and L5's JSX elements (design section 6): `size` elements under
+    /// an in-universe classic factory (`@jsxRuntime classic`, `@jsx h`) and
+    /// `size` under an external automatic runtime, each with two attributes
+    /// and two children, beside `size` unrelated reads. Each element adds
+    /// one call, one props origin with one edge per attribute, and one edge
+    /// per child.
+    fn jsx_elements_beside_unrelated_reads(size: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from("export const o = { a: 1, b: 2 };\n");
+        let mut classic = String::from(
+            "/**\n * @jsxRuntime classic\n * @jsx h\n */\nimport { h } from \"./h\";\nconst Panel = (p: unknown) => null;\n",
+        );
+        let mut automatic = String::from("const Panel = (p: unknown) => null;\n");
+        for index in 0..size {
+            for text in [&mut classic, &mut automatic] {
+                text.push_str(&format!(
+                    "export const e{index} = <Panel a={{{{ a: {index} }}}} b=\"s\">{{{{ c: {index} }}}}<span /></Panel>;\n"
+                ));
+            }
+        }
+        for index in 0..size {
+            main.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true,"jsx":"react-jsx","jsxImportSource":"ext"},"files":["main.ts","classic.tsx","automatic.tsx","h.ts"]}"#.to_string(),
+            ),
+            ("main.ts", main),
+            ("classic.tsx", classic),
+            ("automatic.tsx", automatic),
+            (
+                "h.ts",
+                "export function h(type: unknown, props: unknown, ...children: unknown[]) { const seen = props; return children; }\n".to_string(),
+            ),
+            (
+                "node_modules/ext/jsx-runtime.d.ts",
+                "export declare function jsx(type: unknown, props: unknown, key?: unknown): unknown;\nexport declare function jsxs(type: unknown, props: unknown, key?: unknown): unknown;\n".to_string(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn jsx_elements_beside_unrelated_reads_are_linear_work_and_leave_reads_complete() {
+        let run =
+            |name: &str, size: usize, inspect: &(dyn Fn(Solver, &Graph) -> EscapeWork + Sync)| {
+                let files = jsx_elements_beside_unrelated_reads(size);
+                let (config, files) = files.split_first().unwrap();
+                let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+                generated_files(name, size, &config.1, &files, |solver, graph| {
+                    inspect(solver, graph)
+                })
+            };
+        let counts: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                run("jsx elements", size, &|solver, graph| {
+                    assert!(!graph.boundaries.is_empty(), "no external code");
+                    EscapeWork {
+                        links: graph.escape_counts.links,
+                        inclusions: graph.values.iter().map(BTreeSet::len).sum(),
+                        edges: graph.edges.len(),
+                        steps: solver.work,
+                        replayed: solver.watches.counts.replayed,
+                    }
+                })
+            })
+            .collect();
+        assert_linear_counts("jsx elements", &counts, true);
+        // The stated answer at one size: `v0` is the literal, `complete`, and
+        // the classic factory's props parameter reports each classic
+        // element's props origin, `complete`.
+        run("jsx-elements-answer", SIZES[0], &|_, graph| {
+            let search = |name: &str| {
+                let root = (0..graph.nodes.len())
+                    .find(|&node| {
+                        let site = graph.site(node);
+                        site.kind == "variable" && site.name.as_deref() == Some(name)
+                    })
+                    .expect("binding slot");
+                super::super::search::search(
+                    graph,
+                    root,
+                    crate::value_flow::Direction::Sources,
+                    &Control::new(Limits::default(), None),
+                )
+                .unwrap()
+            };
+            let (results, unknowns) = search("v0");
+            assert!(unknowns.is_empty(), "{unknowns:?}");
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].site.kind, "literal");
+            // Each `<Panel …>`'s props object, and each `<span />`'s `null`.
+            let (results, unknowns) = search("seen");
+            assert!(unknowns.is_empty(), "{unknowns:?}");
+            let kinds = |kind: &str| {
+                results
+                    .iter()
+                    .filter(|result| result.site.kind == kind)
+                    .count()
+            };
+            assert_eq!(kinds("object_literal"), SIZES[0]);
+            assert_eq!(kinds("literal"), SIZES[0]);
+            assert_eq!(results.len(), 2 * SIZES[0]);
+            EscapeWork {
+                links: 0,
+                inclusions: 0,
+                edges: 0,
+                steps: 0,
+                replayed: 0,
+            }
+        });
+    }
+
+    #[test]
+    fn generator_and_async_calls_beside_unrelated_reads_are_linear_work() {
+        assert_linear_escape("deferred calls", deferred_calls_beside_unrelated_reads);
+        // L5's stated answer at one size: the unrelated reads are complete.
+        assert_unrelated_read_complete(
+            "deferred-calls-answer",
+            &deferred_calls_beside_unrelated_reads(SIZES[0]),
+        );
+    }
+
+    /// V4c (rows 2 and 3): a chain of `size` async functions, each awaiting
+    /// the next, beside one external call. Each `await` is PromiseResolve of
+    /// the next function's standard promise and each `return` thenable
+    /// resolution of the leaf object, which has no `then`.
+    fn async_chain(size: usize) -> String {
+        let mut main = String::from(
+            "export {};\ndeclare function ext(x: unknown): void;\next(0);\nasync function a0() { return { leaf: 1 }; }\n",
+        );
+        for index in 1..size {
+            main.push_str(&format!(
+                "async function a{index}() {{ return await a{}(); }}\n",
+                index - 1
+            ));
+        }
+        main.push_str(&format!(
+            "async function top() {{ const v0 = await a{}(); return v0; }}\ntop();\n",
+            size - 1
+        ));
+        main
+    }
+
+    #[test]
+    fn a_chain_of_async_functions_each_awaiting_the_next_is_linear_work() {
+        assert_linear_escape("async chain", async_chain);
+        // The stated answer at one size: the top of the chain resolves to the
+        // leaf literal, `complete`.
+        generated(
+            "async-chain-answer",
+            SIZES[0],
+            &async_chain(SIZES[0]),
+            |_, graph| {
+                let root = (0..graph.nodes.len())
+                    .find(|&node| {
+                        let site = graph.site(node);
+                        site.kind == "variable" && site.name.as_deref() == Some("v0")
+                    })
+                    .expect("binding slot");
+                let (results, unknowns) = super::super::search::search(
+                    graph,
+                    root,
+                    crate::value_flow::Direction::Sources,
+                    &Control::new(Limits::default(), None),
+                )
+                .unwrap();
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].site.kind, "object_literal");
+            },
+        );
+    }
+
+    /// Row 16: one generator with `size` returns of distinct objects, beside
+    /// `size` unrelated reads. Each returned object escapes at its own
+    /// `return`, never at the others.
+    fn generator_returns_beside_unrelated_reads(size: usize) -> String {
+        let mut main = String::from(
+            "declare function ext(x: unknown): void;\next(0);\nexport const o = { a: 1, b: 2 };\nfunction* g(c: number) {\n",
+        );
+        for index in 0..size {
+            main.push_str(&format!("  if (c === {index}) return {{ r: {index} }};\n"));
+        }
+        main.push_str("}\ng(0);\n");
+        for index in 0..size {
+            main.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        main
+    }
+
+    #[test]
+    fn many_returns_of_one_generator_are_linear_work() {
+        assert_linear_escape(
+            "generator returns",
+            generator_returns_beside_unrelated_reads,
+        );
+        assert_unrelated_read_complete(
+            "generator-returns-answer",
+            &generator_returns_beside_unrelated_reads(SIZES[0]),
+        );
+    }
+
+    /// Row 21: `size` classes constructed through one `new K()` site and
+    /// escaping through one external call, in a program that reads
+    /// `new.target`, beside `size` unrelated reads.
+    fn shared_constructions_beside_a_new_target_read(size: usize) -> String {
+        let mut main = String::from(
+            "declare function ext(x: unknown): void;\nexport const o = { a: 1, b: 2 };\nfunction Probe(this: any) { this.t = new.target; }\nnew (Probe as any)();\nfunction make(K: any) { return new K(); }\nfunction reg(K: any) { ext(K); }\n",
+        );
+        for index in 0..size {
+            main.push_str(&format!(
+                "class C{index} {{ f = {{ c: {index} }}; }}\nmake(C{index});\nreg(C{index});\n"
+            ));
+        }
+        for index in 0..size {
+            main.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        main
+    }
+
+    #[test]
+    fn shared_constructions_beside_a_new_target_read_are_linear_work() {
+        assert_linear_escape(
+            "shared constructions",
+            shared_constructions_beside_a_new_target_read,
+        );
+        // A per-origin transfer on the shared callee or escape slot would
+        // examine each of its edges for each arriving class.
+        let examined: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                let input = shared_constructions_beside_a_new_target_read(size);
+                generated("shared-constructions", size, &input, |solver, _| {
+                    solver.edges_examined
+                })
+            })
+            .collect();
+        assert_linear("shared constructions edges examined", &SIZES, &examined);
+        assert_unrelated_read_complete(
+            "shared-constructions-answer",
+            &shared_constructions_beside_a_new_target_read(SIZES[0]),
+        );
+    }
+
+    #[test]
+    fn constructions_of_one_class_with_an_external_base_are_linear_work() {
+        // Row 24: `size` constructions of one implicit-constructor class whose
+        // base is external, each with its own argument. Every construction's
+        // implicit `super(…)` shares the class declaration's one unknown, so
+        // neither the shared receiver nor the callees join an unknown per
+        // construction.
+        assert_linear_escape("constructions through an external base", |size| {
+            let mut main = String::from(
+                "declare class Ext { constructor(a?: unknown); }\nclass Handler extends Ext {}\nexport const o = { a: 1 };\n",
+            );
+            for index in 0..size {
+                main.push_str(&format!(
+                    "const a{index} = {{ i: {index} }};\nexport const h{index} = new Handler(a{index});\n"
+                ));
+            }
+            main.push_str("export const unrelated = o.a;\n");
+            main
+        });
+    }
+
+    #[test]
+    fn null_prototype_stores_and_reads_are_linear_work() {
+        // Rows 14 and 15: `size` receivers given a `null` prototype by one
+        // setter store, `size` getter reads of one object whose prototype is
+        // `null`, `size` dynamic reads whose key may be `__proto__`, and `size`
+        // distinct `null` origins stored into one prototype slot. Each
+        // registration and each read costs constant bookkeeping work, which
+        // the worklist does not count, so it is counted here, with the
+        // graph's edges, inclusions and worklist steps.
+        let input = |size: usize| {
+            let mut main = String::from(
+                "export {};\ndeclare const k: string;\nfunction clear(o: any) { o.__proto__ = null; }\nconst table: any = { __proto__: null };\nconst box: any = {};\nfunction setPrototype(value: any) { box.__proto__ = value; }\n",
+            );
+            for index in 0..size {
+                main.push_str(&format!(
+                    "clear({{ c: {index} }});\nexport const p{index} = table.__proto__;\nexport const d{index} = table[k];\nsetPrototype(null);\n"
+                ));
+            }
+            main.push_str("export const unrelated = 1;\n");
+            main
+        };
+        let counts: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                generated("null-prototypes", size, &input(size), |solver, graph| {
+                    [
+                        solver.prototype_work,
+                        graph.edges.len(),
+                        graph.values.iter().map(BTreeSet::len).sum(),
+                        solver.work,
+                        graph.escape_counts.transfer_examined,
+                        solver.edges_examined,
+                    ]
+                })
+            })
+            .collect();
+        for (index, label) in [
+            "prototype bookkeeping",
+            "total edges",
+            "value inclusions",
+            "worklist steps",
+            "transfer edges and values examined",
+            "propagation edges examined",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let values: Vec<_> = counts.iter().map(|count| count[index]).collect();
+            assert_linear(&format!("null prototypes {label}"), &SIZES, &values);
+        }
+    }
+
+    #[test]
+    fn one_object_escaping_at_many_calls_with_many_field_reads_is_linear_work() {
+        // L2: one object with `size` fields escapes at `size` calls, and
+        // each field is read once in the project.
+        assert_linear_escape("escaping object fields", |size| {
+            let mut main = external_functions(size);
+            main.push_str("const o = {\n");
+            for index in 0..size {
+                main.push_str(&format!("  f{index}: {index},\n"));
+            }
+            main.push_str("};\n");
+            for index in 0..size {
+                main.push_str(&format!("x{index}(o);\nconst r{index} = o.f{index};\n"));
+            }
+            main
+        });
+    }
+
+    #[test]
+    fn callbacks_retained_at_their_own_calls_beside_later_calls_are_linear_work() {
+        // L3: `size` callbacks, each retained at its own external call, then
+        // `size` later external calls. Replaying each retained callback at
+        // every later call is quadratic (R5).
+        assert_linear_escape("retained callbacks", |size| {
+            let mut main = external_functions(2 * size);
+            for index in 0..size {
+                main.push_str(&format!("x{index}((p{index}: unknown) => p{index});\n"));
+            }
+            for index in size..2 * size {
+                main.push_str(&format!("x{index}(0);\n"));
+            }
+            main
+        });
+    }
+
+    #[test]
+    fn script_global_bindings_beside_many_external_calls_are_linear_work() {
+        // L4: a script with `size` global bindings and `size` external
+        // calls. Exchanging every binding with every call is quadratic (R4).
+        assert_linear_escape("script globals", |size| {
+            let mut main = String::from("declare function ext(x: unknown): void;\n");
+            for index in 0..size {
+                main.push_str(&format!("var g{index} = {{ v: {index} }};\n"));
+            }
+            for index in 0..size {
+                main.push_str(&format!("ext({index});\nvar r{index} = g{index};\n"));
+            }
+            main
+        });
+    }
+
+    #[test]
+    fn array_iterations_beside_many_external_calls_are_linear_work() {
+        // L7: `size` array iterations (argument spreads) and `size` external
+        // calls. Joining every call to every iteration is quadratic (R6).
+        assert_linear_escape("iterations", |size| {
+            let mut main = external_functions(size);
+            main.push_str("function take(...xs: unknown[]) { return xs; }\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "const a{index} = [{{ e: {index} }}];\nconst t{index} = take(...a{index});\nx{index}(0);\n"
+                ));
+            }
+            main
+        });
+    }
+
+    #[test]
+    fn reads_on_fresh_instances_of_an_escaped_prototype_are_linear_work() {
+        // L8: `size` reads on `size` fresh instances of a class whose
+        // prototype escaped once. Each read sends its receiver out once
+        // (R8a), and each receiver links to the prototype's hubs once.
+        assert_linear_escape("escaped prototype reads", |size| {
+            let mut main = String::from(
+                "export {};\ndeclare function inspect(v: unknown): void;\nclass Shape { area() { return 1; } }\ninspect(Shape.prototype);\n",
+            );
+            for index in 0..size {
+                main.push_str(&format!(
+                    "const i{index} = new Shape();\nconst r{index} = i{index}.area;\n"
+                ));
+            }
+            main
+        });
+    }
+
+    /// The declarations of `count` distinct external functions `x0`, `x1`,
+    /// …, each called once by the shapes below. A module, so no binding is
+    /// script-global; one use per declaration, so no use's unknown reaches
+    /// another use.
+    fn external_functions(count: usize) -> String {
+        let mut main = String::from("export {};\n");
+        for index in 0..count {
+            main.push_str(&format!(
+                "declare function x{index}(value: unknown): void;\n"
+            ));
+        }
+        main
+    }
+
+    #[test]
+    fn a_chain_escaping_at_many_calls_links_each_holder_once_in_linear_work() {
+        // Shape L10 (docs/value-flow-uncertainty-design.md, section 6): a
+        // chain of `size` objects linked by `next`, whose root is passed to
+        // `size` external calls. Linking every object of the chain to every
+        // call's unknown is quadratic; chained hubs link each (holder, held)
+        // pair once.
+        let input = |size| {
+            let mut main = external_functions(size);
+            main.push_str(&format!("const o{size} = {{ leaf: 0 }};\n"));
+            for index in (0..size).rev() {
+                main.push_str(&format!("const o{index} = {{ next: o{} }};\n", index + 1));
+            }
+            for index in 0..size {
+                main.push_str(&format!("x{index}(o0);\n"));
+            }
+            main
+        };
+        assert_linear_escape("escaping chain", input);
+    }
+
+    #[test]
+    fn a_container_of_methods_escaping_at_many_calls_enters_each_method_once_in_linear_work() {
+        // Shape L11: one container with `size` object-valued fields, each
+        // holding a method, passed to `size` external calls. Entering every
+        // method at every call is quadratic; each method is entered once,
+        // through its own hubs.
+        let input = |size| {
+            let mut main = external_functions(size);
+            main.push_str("const container = {\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "  f{index}: {{ m(p{index}: unknown) {{ return p{index}; }} }},\n"
+                ));
+            }
+            main.push_str("};\n");
+            for index in 0..size {
+                main.push_str(&format!("x{index}(container);\n"));
+            }
+            main
+        };
+        assert_linear_escape("escaping methods", input);
+    }
+
+    /// `count` objects whose built-in `toString` reads are exits that are not
+    /// boundaries, each stored into once with `argument`.
+    fn builtin_exits(count: usize, argument: &str) -> (String, String) {
+        let (mut objects, mut stores) = (String::from("export {};\n"), String::new());
+        for index in 0..count {
+            objects.push_str(&format!("const b{index} = {{ a: {index} }};\n"));
+            stores.push_str(&format!("(b{index}.toString as any).keep = {argument};\n"));
+        }
+        (objects, stores)
+    }
+
+    #[test]
+    fn a_chain_escaping_at_many_builtin_reads_links_each_holder_once_in_linear_work() {
+        // L10 over exits that are not boundaries: the chain's root is stored
+        // into `size` built-in member reads. Exchanging every object of the
+        // chain with every read is quadratic; the hubs link each pair once.
+        // Before V4a2, R8 also joined each store's boundary to every public
+        // property read.
+        let input = |size| {
+            let (mut main, stores) = builtin_exits(size, "o0");
+            main.push_str(&format!("const o{size} = {{ leaf: 0 }};\n"));
+            for index in (0..size).rev() {
+                main.push_str(&format!("const o{index} = {{ next: o{} }};\n", index + 1));
+            }
+            main.push_str(&stores);
+            main
+        };
+        assert_linear_escape("chain at built-in reads", input);
+    }
+
+    #[test]
+    fn methods_escaping_at_many_builtin_reads_enter_each_method_once_in_linear_work() {
+        // L11 over exits that are not boundaries: each method's entry makes
+        // the reads boundaries, and each method is entered once.
+        let input = |size| {
+            let (mut main, stores) = builtin_exits(size, "container");
+            main.push_str("const container = {\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "  f{index}: {{ m(p{index}: unknown) {{ return p{index}; }} }},\n"
+                ));
+            }
+            main.push_str("};\n");
+            main.push_str(&stores);
+            main
+        };
+        assert_linear_escape("methods at built-in reads", input);
+    }
+
+    #[test]
+    fn an_alias_of_many_escaped_routes_handlers_links_each_handler_once_in_linear_work() {
+        // `routes` escapes at one call; `routes[name].handler` reads every
+        // route's handler, and the read's slot holds the marker. Linking
+        // every handler in that slot as held by every route is routes ×
+        // handlers; each route links its own handler once.
+        let input = |size| {
+            let mut main = String::from(
+                "export {};\ndeclare function register(v: unknown): void;\nconst routes: any = {\n",
+            );
+            for index in 0..size {
+                main.push_str(&format!(
+                    "  r{index}: {{ handler() {{ return {index}; }} }},\n"
+                ));
+            }
+            main.push_str(
+                "};\nregister(routes);\nfunction dispatch(name: string) { const route = routes[name]; return route.handler; }\nconst v = dispatch(\"r0\");\nconst w = dispatch(\"r1\");\n",
+            );
+            main
+        };
+        // Its worklist steps grow quadratically before V4a1 as well: the
+        // dynamic read's term, not escape work (V4a1 evidence).
+        assert_linear_escape_work("alias of routes", input, false);
+    }
+
+    /// Search work for `--sources` of the binding `name` in a generated
+    /// input: nodes taken from the queue and edges examined.
+    fn search_work(label: &str, size: usize, main: &str, name: &str) -> usize {
+        generated(label, size, main, |_, graph| {
+            let root = (0..graph.nodes.len())
+                .find(|&node| {
+                    let site = graph.site(node);
+                    site.kind == "variable" && site.name.as_deref() == Some(name)
+                })
+                .expect("binding slot");
+            let mut work = 0;
+            super::super::search::search_counted(
+                graph,
+                root,
+                crate::value_flow::Direction::Sources,
+                &Control::new(Limits::default(), None),
+                &mut work,
+            )
+            .unwrap();
+            work
+        })
+    }
+
+    /// A chain of `size` objects escaping at one call, which `cur` walks: it
+    /// holds every object and every object's marker.
+    fn traversed_chain(size: usize) -> String {
+        {
+            let mut main = String::from("export {};\ndeclare function ext(v: unknown): void;\n");
+            main.push_str(&format!("const o{size} = {{ leaf: 0 }};\n"));
+            for index in (0..size).rev() {
+                main.push_str(&format!("const o{index} = {{ next: o{} }};\n", index + 1));
+            }
+            main.push_str("ext(o0);\nlet cur: any = o0;\ncur = cur.next;\nconst v = cur;\n");
+            main
+        }
+    }
+
+    #[test]
+    fn a_traversed_escaped_chain_is_linked_in_linear_work() {
+        assert_linear_escape("traversed chain", traversed_chain);
+    }
+
+    #[test]
+    fn a_traversed_escaped_chain_is_searched_in_linear_work() {
+        // `--sources` of `v` reaches every field through hub chains: each
+        // hub must be expanded once per search, not once per node beside it.
+        let work: Vec<_> = SIZES
+            .iter()
+            .map(|&size| search_work("traversed-search", size, &traversed_chain(size), "v"))
+            .collect();
+        assert_linear("traversed chain search", &SIZES, &work);
+    }
+
+    /// One value is held by `size` escaped routes, so a read of it through
+    /// any route held `size` markers keyed by (hub, reason), and so did each
+    /// of `size` aliases it passes through: inclusions grew as aliases ×
+    /// routes (docs/value-flow-v4a1-evidence.md, "Markers keyed by hub and
+    /// reason"). One marker per reason per slot (V4b) makes them linear.
+    #[test]
+    fn a_value_shared_by_many_escaped_routes_through_many_aliases_is_linear_work() {
+        let input = |size| {
+            let mut main = String::from(
+                "export {};\ndeclare function register(v: unknown): void;\nconst shared = { s: 1 };\nconst routes: any = {\n",
+            );
+            for index in 0..size {
+                main.push_str(&format!("  r{index}: {{ v: shared }},\n"));
+            }
+            main.push_str(
+                "};\nregister(routes);\nlet key = \"r0\";\nkey = \"r1\";\nconst a0 = routes[key].v;\n",
+            );
+            for index in 1..size {
+                main.push_str(&format!("const a{index} = a{};\n", index - 1));
+            }
+            main
+        };
+        // Worklist steps are printed only: the dynamic read's term, as in the
+        // alias-of-routes shape.
+        assert_linear_escape_work("shared value through aliases", input, false);
+    }
+
+    #[test]
+    fn repeated_solves_create_the_same_graph_in_the_same_order() {
+        // Three or more entries for each ordered container whose order once
+        // followed hash order: pending writes (a widened key on classes),
+        // pending private reads, implicit-undefined private receivers,
+        // pending auto-accessor backing, nullish references and the derived
+        // classes of one base. Every collection and solve draws new hash keys,
+        // so with three entries an unordered site agrees by chance on all 16
+        // runs with probability about (1/6)^15.
+        let mut main =
+            String::from("let kw = \"name\";\nkw = \"length\";\nclass Base { static s = {}; }\n");
+        for index in 0..3 {
+            main.push_str(&format!(
+                "class C{index} {{}}\n(C{index} as any)[kw] = {index};\n\
+                 class P{index} {{ #x = {index}; static read(o: any) {{ return o.#x; }} }}\nP{index}.read({{}});\n\
+                 class Q{index} {{ #x = {index}; static read(o?: any) {{ return o.#x; }} }}\nQ{index}.read();\n\
+                 class B{index} {{ accessor a = {index}; }}\nconst b{index} = (B{index}.prototype as any).a;\n\
+                 const n{index}: any = null;\nconst r{index} = n{index}.x;\n\
+                 class D{index} extends Base {{}}\nconst d{index} = D{index}.s;\n"
+            ));
+        }
+        let (_, first) = solved("repeated", 0, &main, false);
+        for run in 1..16 {
+            let (_, again) = solved("repeated", run, &main, false);
+            if again != first {
+                let line = first
+                    .lines()
+                    .zip(again.lines())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0);
+                panic!(
+                    "run {run} differs from run 0 at fingerprint line {line}:\n{}\n{}",
+                    first.lines().nth(line).unwrap_or(""),
+                    again.lines().nth(line).unwrap_or("")
+                );
+            }
+        }
+    }
+
+    /// Finding, not fixed (docs/value-flow-determinism-evidence.md): each
+    /// `finish_descriptors` pass rescans every pending entry and property, and
+    /// a chain of private stores to an undefined receiver adds one pass per
+    /// link. `P{i}.f` stores `P{i+1}.f` into the effect of its own store, so
+    /// `P{i+1}.f` is entered only by the propagation after that pass. Run with
+    /// `--ignored` to reproduce the counts.
+    #[test]
+    #[ignore = "finding: finish_descriptors passes grow with a chain of private stores"]
+    fn chained_private_stores_finish_in_linear_work() {
+        let input = |size: usize| {
+            let mut main = String::new();
+            for index in 0..size {
+                let next = if index + 1 < size {
+                    format!("P{}.f", index + 1)
+                } else {
+                    "0".to_string()
+                };
+                main.push_str(&format!(
+                    "class P{index} {{ #x: any; static f() {{ let u: any; u.#x = {next}; }} }}\n"
+                ));
+            }
+            main.push_str("P0.f();\n");
+            main
+        };
+        let (mut rounds, mut examined) = (vec![], vec![]);
+        for size in SIZES {
+            let (solver, made) = generated("chained", size, &input(size), |solver, graph| {
+                let made = (0..graph.nodes.len())
+                    .filter_map(|node| graph.node_unknown(node))
+                    .filter(|unknown| {
+                        unknown.message
+                            == "private receiver is implicit undefined; runtime throwing is not modeled"
+                    })
+                    .count();
+                (solver, made)
+            });
+            assert_eq!(made, size, "every link is entered");
+            rounds.push(solver.finish_counts.descriptor_rounds);
+            examined.push(solver.finish_counts.descriptor_examined);
+        }
+        eprintln!("chained private stores: sizes {SIZES:?}, passes {rounds:?}");
+        assert_linear("chained finish_descriptors examined", &SIZES, &examined);
+    }
+
+    /// Run a generated multi-file input at each of `SIZES` and return its
+    /// counted work. `answer` reports the stated answer term of each graph.
+    fn files_work(
+        name: &str,
+        input: impl Fn(usize) -> Vec<(&'static str, String)>,
+        answer: impl Fn(&Graph) -> usize + Sync,
+    ) -> Vec<(EscapeWork, usize)> {
+        SIZES
+            .iter()
+            .map(|&size| {
+                let files = input(size);
+                let (config, files) = files.split_first().unwrap();
+                let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+                generated_files(name, size, &config.1, &files, |solver, graph| {
+                    assert!(!graph.boundaries.is_empty(), "{name}: no external code");
+                    (
+                        EscapeWork {
+                            links: graph.escape_counts.links,
+                            inclusions: graph.values.iter().map(BTreeSet::len).sum::<usize>(),
+                            edges: graph.edges.len(),
+                            steps: solver.work,
+                            replayed: solver.watches.counts.replayed,
+                        },
+                        answer(graph),
+                    )
+                })
+            })
+            .collect()
+    }
+    /// Linear counted work of a generated multi-file input.
+    fn assert_linear_files(name: &str, input: impl Fn(usize) -> Vec<(&'static str, String)>) {
+        let counts: Vec<_> = files_work(name, input, |_| 0)
+            .into_iter()
+            .map(|(work, _)| work)
+            .collect();
+        assert_linear_counts(name, &counts, true);
+    }
+    /// Sources or sinks of the binding `name` in a solved graph.
+    fn search_binding(
+        graph: &Graph,
+        name: &str,
+        direction: crate::value_flow::Direction,
+    ) -> (
+        Vec<crate::value_flow::Relationship>,
+        Vec<crate::value_flow::Unknown>,
+    ) {
+        let root = (0..graph.nodes.len())
+            .find(|&node| {
+                let site = graph.site(node);
+                site.kind == "variable" && site.name.as_deref() == Some(name)
+            })
+            .unwrap_or_else(|| panic!("binding slot {name}"));
+        super::super::search::search(
+            graph,
+            root,
+            direction,
+            &Control::new(Limits::default(), None),
+        )
+        .unwrap()
+    }
+    /// The answer of a generated multi-file input at the first size.
+    fn answer_files<R: Send>(
+        name: &str,
+        files: Vec<(&'static str, String)>,
+        inspect: impl FnOnce(&Graph) -> R + Send,
+    ) -> R {
+        let (config, files) = files.split_first().unwrap();
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        generated_files(name, SIZES[0], &config.1, &files, |_, graph| inspect(graph))
+    }
+    /// `v0` of the unrelated reads module is the literal, `complete`.
+    fn assert_reads_complete(graph: &Graph) {
+        let (results, unknowns) =
+            search_binding(graph, "v0", crate::value_flow::Direction::Sources);
+        assert!(unknowns.is_empty(), "{unknowns:?}");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].site.kind, "literal");
+    }
+    const NO_LIB_MODULES: &str = r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true}}"#;
+    /// `size` unrelated reads `o.a` of an object no other file reaches, in a
+    /// module of their own.
+    fn unrelated_reads(size: usize) -> (&'static str, String) {
+        let mut reads = String::from("const o = { a: 1, b: 2 };\n");
+        for index in 0..size {
+            reads.push_str(&format!("export const v{index} = o.a;\n"));
+        }
+        ("reads.ts", reads)
+    }
+
+    /// L5 with decorated classes (design section 6): `size` decorated classes,
+    /// each constructed and its method called, beside `size` unrelated reads.
+    /// Each class is one domain at its decorator: a constant number of
+    /// escapes per class.
+    fn decorated_classes_beside_unrelated_reads(size: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from(
+            "declare function ext(x: unknown): void;\next({ e: 1 });\nfunction track(_v: unknown, _c: unknown) {}\n",
+        );
+        for index in 0..size {
+            main.push_str(&format!(
+                "class W{index} {{ @track field = {{ f: {index} }}; m(x: any) {{ return x; }} }}\nexport const w{index} = new W{index}();\nw{index}.m({{ m: {index} }});\n"
+            ));
+        }
+        vec![
+            ("tsconfig.json", NO_LIB_MODULES.to_string()),
+            ("main.ts", main),
+            unrelated_reads(size),
+        ]
+    }
+
+    #[test]
+    fn decorated_classes_beside_unrelated_reads_are_linear_work_and_leave_reads_complete() {
+        assert_linear_files(
+            "decorated classes",
+            decorated_classes_beside_unrelated_reads,
+        );
+        answer_files(
+            "decorated-classes-answer",
+            decorated_classes_beside_unrelated_reads(SIZES[0]),
+            assert_reads_complete,
+        );
+    }
+
+    /// L9 (design section 6): `size` non-literal imports and `size` modules
+    /// exporting distinct names, each import's result read for one name.
+    /// With `shared`, every module exports the same name `k` and every read
+    /// takes it: the answer term *A* = Σ_k M_k · r_k is then `size` × `size`.
+    fn non_literal_imports(size: usize, shared: bool) -> Vec<(&'static str, String)> {
+        let mut files = vec![("tsconfig.json", NO_LIB_MODULES.to_string())];
+        let mut main = String::from("declare const spec: string;\n");
+        for index in 0..size {
+            let name = if shared {
+                "k".to_string()
+            } else {
+                format!("k{index}")
+            };
+            main.push_str(&format!(
+                "export const r{index} = (await import(spec)).{name};\n"
+            ));
+        }
+        files.push(("main.ts", main));
+        files.push(unrelated_reads(size));
+        for index in 0..size {
+            let name = if shared {
+                "k".to_string()
+            } else {
+                format!("k{index}")
+            };
+            let file: &'static str = Box::leak(format!("m{index}.ts").into_boxed_str());
+            files.push((file, format!("export const {name} = {{ k: {index} }};\n")));
+        }
+        files
+    }
+    /// The answer term *A*: the summed answer sizes of the reads of `k`, the
+    /// modules' exports each read's value holds.
+    fn shared_answer_term(graph: &Graph) -> usize {
+        graph
+            .properties
+            .iter()
+            .filter(|property| property.key.as_ref().is_some_and(|key| key.is_text("k")))
+            .map(|property| {
+                graph.values[property.value]
+                    .iter()
+                    .filter(|&&origin| graph.node_unknown(origin).is_none())
+                    .count()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn non_literal_imports_of_distinct_names_are_linear_work() {
+        assert_linear_files("non-literal imports", |size| {
+            non_literal_imports(size, false)
+        });
+        // A read of one name reports the one module exporting it, beside the
+        // import's own unknown and the read's (a read of an external value);
+        // unrelated reads stay complete.
+        answer_files(
+            "non-literal-imports-answer",
+            non_literal_imports(SIZES[0], false),
+            |graph| {
+                let (results, unknowns) =
+                    search_binding(graph, "r0", crate::value_flow::Direction::Sources);
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.location.file, "m0.ts");
+                assert_eq!(unknowns.len(), 2, "{unknowns:?}");
+                assert!(
+                    unknowns
+                        .iter()
+                        .all(|unknown| unknown.reason == "external_code")
+                );
+                assert!(
+                    unknowns
+                        .iter()
+                        .any(|unknown| unknown.message.starts_with("a non-literal dynamic import")),
+                    "{unknowns:?}"
+                );
+                assert_reads_complete(graph);
+            },
+        );
+    }
+
+    #[test]
+    fn non_literal_imports_of_one_shared_name_cost_their_answer_term() {
+        // The design's stated exception (section 6, L9): *M* modules sharing
+        // a name read *m* times cost the answers' size *A* = *M* · *m*: each
+        // read's value holds every module's export (and, as a read of an
+        // external value, hands each to its own unknown). Every count is
+        // O(*A* + *n*): its ratio to *A* + *n* does not grow with the size.
+        let work = files_work(
+            "shared-name imports",
+            |size| non_literal_imports(size, true),
+            shared_answer_term,
+        );
+        for ((_, answer), &size) in work.iter().zip(&SIZES) {
+            assert_eq!(*answer, size * size, "A = M · m");
+        }
+        type Measure = (&'static str, fn(&EscapeWork) -> usize);
+        let measures: [Measure; 5] = [
+            ("escape links", |w| w.links),
+            ("value inclusions", |w| w.inclusions),
+            ("total edges", |w| w.edges),
+            ("worklist steps", |w| w.steps),
+            ("watch replays", |w| w.replayed),
+        ];
+        for (label, of) in measures {
+            let ratios: Vec<f64> = work
+                .iter()
+                .zip(&SIZES)
+                .map(|((w, answer), &size)| of(w) as f64 / (answer + size) as f64)
+                .collect();
+            eprintln!("shared-name imports {label}: per (A + n) {ratios:?}");
+            for step in 1..ratios.len() {
+                assert!(
+                    ratios[step] <= ratios[step - 1] * 1.125,
+                    "shared-name imports {label}: work grew faster than A + n: {ratios:?}"
+                );
+            }
+        }
+        answer_files(
+            "shared-name-imports-answer",
+            non_literal_imports(SIZES[0], true),
+            |graph| {
+                let (results, _) =
+                    search_binding(graph, "r0", crate::value_flow::Direction::Sources);
+                assert_eq!(results.len(), SIZES[0]);
+            },
+        );
+    }
+
+    /// L9 again with literal imports (V4d, design section 6): `size`
+    /// literal `import()` calls, each of its own module exporting a distinct
+    /// name, each awaited and read for that name. Each import is one
+    /// `async_result` with one resolution site, and each namespace one field.
+    fn literal_imports(size: usize) -> Vec<(&'static str, String)> {
+        let mut files = vec![("tsconfig.json", NO_LIB_MODULES.to_string())];
+        let mut main = String::from("declare function ext(x: unknown): void;\next(0);\n");
+        for index in 0..size {
+            main.push_str(&format!(
+                "export const r{index} = (await import(\"./m{index}\")).k{index};\n"
+            ));
+        }
+        files.push(("main.ts", main));
+        files.push(unrelated_reads(size));
+        for index in 0..size {
+            let file: &'static str = Box::leak(format!("m{index}.ts").into_boxed_str());
+            files.push((file, format!("export const k{index} = {{ k: {index} }};\n")));
+        }
+        files
+    }
+
+    #[test]
+    fn literal_imports_of_distinct_modules_are_linear_work() {
+        assert_linear_files("literal imports", literal_imports);
+        // The stated answer at one size: a read of one import's name is that
+        // module's export, `complete`; unrelated reads stay complete.
+        answer_files(
+            "literal-imports-answer",
+            literal_imports(SIZES[0]),
+            |graph| {
+                let (results, unknowns) =
+                    search_binding(graph, "r0", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "object_literal");
+                assert_eq!(results[0].site.location.file, "m0.ts");
+                assert_reads_complete(graph);
+            },
+        );
+    }
+
+    /// *M* modules re-exporting a chain (V4d, design section 6): module
+    /// `m{i}` re-exports every name of `m{i+1}` (`export *`) and exports one
+    /// of its own; the last exports `leaf`. `main` reads `leaf` through a
+    /// namespace import and a named import of `m0`, whose namespace object
+    /// has one field per name of the chain.
+    fn re_export_chain(size: usize) -> Vec<(&'static str, String)> {
+        let mut files = vec![("tsconfig.json", NO_LIB_MODULES.to_string())];
+        files.push((
+            "main.ts",
+            "import * as ns from \"./m0\";\nimport { leaf } from \"./m0\";\ndeclare function ext(x: unknown): void;\next(0);\nexport const viaNamespace = ns.leaf;\nexport const viaName = leaf;\n"
+                .to_string(),
+        ));
+        files.push(unrelated_reads(size));
+        for index in 0..size {
+            let file: &'static str = Box::leak(format!("m{index}.ts").into_boxed_str());
+            let text = if index + 1 < size {
+                format!(
+                    "export * from \"./m{}\";\nexport const own{index} = {{ o: {index} }};\n",
+                    index + 1
+                )
+            } else {
+                "export const leaf = { leaf: 1 };\n".to_string()
+            };
+            files.push((file, text));
+        }
+        files
+    }
+
+    #[test]
+    fn a_chain_of_re_exporting_modules_is_linear_work() {
+        assert_linear_files("re-export chain", re_export_chain);
+        // The stated answer at one size: both reads are the leaf literal of
+        // the last module, `complete`.
+        answer_files(
+            "re-export-chain-answer",
+            re_export_chain(SIZES[0]),
+            |graph| {
+                let last = format!("m{}.ts", SIZES[0] - 1);
+                for name in ["viaNamespace", "viaName"] {
+                    let (results, unknowns) =
+                        search_binding(graph, name, crate::value_flow::Direction::Sources);
+                    assert!(unknowns.is_empty(), "{name}: {unknowns:?}");
+                    assert_eq!(results.len(), 1, "{name}: {results:?}");
+                    assert_eq!(results[0].site.kind, "object_literal", "{name}");
+                    assert_eq!(results[0].site.location.file, last, "{name}");
+                }
+                assert_reads_complete(graph);
+            },
+        );
+    }
+
+    /// L12 (design section 6): one function with `size` local bindings and
+    /// `size` direct eval sites, and `size` nested blocks each holding a
+    /// binding and an eval.
+    fn eval_environments(size: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from("export function host(x: any) {\n");
+        for index in 0..size {
+            main.push_str(&format!("  let l{index} = {{ l: {index} }};\n"));
+        }
+        for index in 0..size {
+            main.push_str(&format!("  eval(\"e{index}\");\n"));
+        }
+        for index in 0..size {
+            main.push_str(&format!(
+                "  {{ const inner{index} = {{ i: {index} }}; eval(\"in{index}\"); }}\n"
+            ));
+        }
+        main.push_str("  return x;\n}\nhost({ h: 1 });\n");
+        vec![
+            ("tsconfig.json", NO_LIB_MODULES.to_string()),
+            ("main.ts", main),
+            unrelated_reads(size),
+        ]
+    }
+
+    #[test]
+    fn eval_environments_are_linear_work_and_stay_in_their_scopes() {
+        assert_linear_files("eval environments", eval_environments);
+        answer_files(
+            "eval-environments-answer",
+            eval_environments(SIZES[0]),
+            |graph| {
+                // A nested block's binding reaches its own block's eval only.
+                let (_, unknowns) =
+                    search_binding(graph, "inner0", crate::value_flow::Direction::Sinks);
+                let evals: Vec<_> = unknowns
+                    .iter()
+                    .filter(|unknown| unknown.reason == "unsupported_semantic_form")
+                    .collect();
+                assert_eq!(evals.len(), 1, "{unknowns:?}");
+                assert_reads_complete(graph);
+            },
+        );
+    }
+
+    /// L12's implicit bindings: one function with `size` direct eval sites,
+    /// called with `size` distinct objects. Its `this`, all-arguments and
+    /// `new.target` slots join the environment hubs once (row 19), so each
+    /// argument escapes once, not at each eval.
+    fn eval_implicit_bindings(size: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from("export const holder = {\n  host(...rest: any[]) {\n");
+        for index in 0..size {
+            main.push_str(&format!("    eval(\"e{index}\");\n"));
+        }
+        main.push_str("    return rest;\n  },\n};\n");
+        for index in 0..size {
+            main.push_str(&format!("holder.host({{ h: {index} }});\n"));
+        }
+        vec![
+            ("tsconfig.json", NO_LIB_MODULES.to_string()),
+            ("main.ts", main),
+            unrelated_reads(size),
+        ]
+    }
+
+    #[test]
+    fn eval_implicit_bindings_are_linear_work() {
+        assert_linear_files("eval implicit bindings", eval_implicit_bindings);
+        answer_files(
+            "eval-implicit-bindings-answer",
+            eval_implicit_bindings(SIZES[0]),
+            assert_reads_complete,
+        );
+    }
+
+    /// L1 with every deferred family present (design section 6), each family
+    /// `size` times in a module of its own beside `size` unrelated reads:
+    /// V4b-1's solver-side families, V4b-2's facts-side families, JSX under a
+    /// project factory, decorated classes, direct `eval`, literal and
+    /// non-literal `import()`, namespace imports, `export default`, enums,
+    /// instantiated namespaces, import attributes and rejected accessors.
+    fn every_deferred_family(size: usize) -> Vec<(&'static str, String)> {
+        let mut jsx = String::from(
+            "/** @jsx h */\nimport { h } from \"./h\";\nconst Panel = (p: unknown) => null;\n",
+        );
+        let mut decorated = String::from("function track(_v: unknown, _c: unknown) {}\n");
+        let mut eval = String::from("export function host(x: any) {\n");
+        let mut modules = String::from(
+            "import * as all from \"./target\";\nimport attributed from \"./target\" with { type: \"json\" };\ndeclare const spec: string;\nexport const whole = all;\nexport const viaAttributed = attributed;\n",
+        );
+        let mut files = Vec::new();
+        for index in 0..size {
+            jsx.push_str(&format!(
+                "export const e{index} = <Panel a={{{{ a: {index} }}}}>{{{{ c: {index} }}}}</Panel>;\n"
+            ));
+            decorated.push_str(&format!(
+                "class W{index} {{ @track field = {{ f: {index} }}; m(x: any) {{ return x; }} }}\nexport const w{index} = new W{index}();\nw{index}.m({{ m: {index} }});\n"
+            ));
+            eval.push_str(&format!(
+                "  let l{index} = {{ l: {index} }};\n  eval(\"e{index}\");\n"
+            ));
+            modules.push_str(&format!(
+                "export const dyn{index} = (await import(spec)).k{index};\n\
+                 export const lit{index} = import(\"./target\");\n\
+                 export const via{index} = all.t;\n\
+                 export enum En{index} {{ A = {index}, B }}\n\
+                 export namespace Ns{index} {{ export const n = {{ n: {index} }}; }}\n\
+                 export const acc{index} = {{ get g(x: any) {{ return x; }} }};\n"
+            ));
+            // Row 25: each import of a JSON module binds its `json_module`
+            // value (V4d). Imports are prepended.
+            modules.insert_str(
+                0,
+                &format!("import json{index} from \"./data{index}.json\";\n"),
+            );
+            modules.push_str(&format!("export const jr{index} = json{index}.d;\n"));
+            let file: &'static str = Box::leak(format!("data{index}.json").into_boxed_str());
+            files.push((file, format!("{{ \"d\": {index} }}\n")));
+        }
+        eval.push_str("  return x;\n}\nhost({ h: 1 });\n");
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true,"jsx":"react","resolveJsonModule":true}}"#.to_string(),
+            ),
+            ("moved.ts", moved_families_beside_unrelated_reads(size)),
+            ("facts.ts", facts_families_beside_unrelated_reads(size)),
+            ("jsx.tsx", jsx),
+            (
+                "h.ts",
+                "export function h(type: unknown, props: unknown, ...children: unknown[]) { const seen = props; return children; }\n".to_string(),
+            ),
+            ("decorated.ts", decorated),
+            ("eval.ts", eval),
+            ("modules.ts", modules),
+            (
+                "target.ts",
+                "export const t = { t: 1 };\nexport default { d: 1 };\n".to_string(),
+            ),
+            unrelated_reads(size),
+        ]
+        .into_iter()
+        .chain(files)
+        .collect()
+    }
+
+    #[test]
+    fn every_deferred_family_beside_unrelated_reads_is_linear_work_and_leaves_reads_complete() {
+        assert_linear_files("every deferred family", every_deferred_family);
+        answer_files(
+            "every-deferred-family-answer",
+            every_deferred_family(SIZES[0]),
+            |graph| {
+                // `v0` of each module of unrelated reads is its literal.
+                assert_reads_complete(graph);
+                let reads = (0..graph.nodes.len())
+                    .filter(|&node| {
+                        let site = graph.site(node);
+                        site.kind == "variable" && site.name.as_deref() == Some("v0")
+                    })
+                    .count();
+                assert_eq!(reads, 3, "moved.ts, facts.ts and reads.ts");
+                // Row 25 (V4d): a JSON module's read is its `json_module`
+                // value, `complete`.
+                let (results, unknowns) =
+                    search_binding(graph, "jr0", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "json_module");
+                assert_eq!(results[0].site.location.file, "data0.json");
+                for node in (0..graph.nodes.len()).filter(|&node| {
+                    let site = graph.site(node);
+                    site.kind == "variable" && site.name.as_deref() == Some("v0")
+                }) {
+                    let (results, unknowns) = super::super::search::search(
+                        graph,
+                        node,
+                        crate::value_flow::Direction::Sources,
+                        &Control::new(Limits::default(), None),
+                    )
+                    .unwrap();
+                    assert!(unknowns.is_empty(), "{unknowns:?}");
+                    assert_eq!(results.len(), 1);
+                    assert_eq!(results[0].site.kind, "literal");
+                }
+            },
+        );
+    }
+
+    /// L13 with the factories that emit other constructs: `size` elements
+    /// each under a bare `eval`, `import` and `return` factory, beside `size`
+    /// unrelated reads.
+    fn construct_factories(size: usize) -> Vec<(&'static str, String)> {
+        let mut eval = String::from("/** @jsx eval */\nconst Code: any = \"1\";\n");
+        let mut import = String::from("/** @jsx import */\nconst Mod: any = \"./m.js\";\n");
+        let mut ret = String::from("/** @jsx return */\nconst Panel = (p: unknown) => null;\n");
+        for index in 0..size {
+            eval.push_str(&format!(
+                "export function e{index}() {{ <Code a={{{{ a: {index} }}}} />; }}\n"
+            ));
+            import.push_str(&format!(
+                "export const i{index} = <Mod a={{{{ a: {index} }}}} />;\n"
+            ));
+            ret.push_str(&format!(
+                "export function r{index}(): any {{ <Panel a={{{{ a: {index} }}}} />; }}\nr{index}();\n"
+            ));
+        }
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true,"jsx":"react"}}"#.to_string(),
+            ),
+            ("eval.tsx", eval),
+            ("import.tsx", import),
+            ("return.tsx", ret),
+            unrelated_reads(size),
+        ]
+    }
+
+    #[test]
+    fn construct_factories_beside_unrelated_reads_are_linear_work_and_leave_reads_complete() {
+        assert_linear_files("construct factories", construct_factories);
+        answer_files(
+            "construct-factories-answer",
+            construct_factories(SIZES[0]),
+            assert_reads_complete,
+        );
+    }
+}

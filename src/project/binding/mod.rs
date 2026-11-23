@@ -5,13 +5,54 @@
 //! and occurrence resolution, then freezes the index served to queries.
 
 mod collect;
+pub(in crate::project) mod environments;
 pub(super) mod flow;
 mod ids;
 mod index;
 pub(super) mod inputs;
 mod instances;
 mod json;
+pub(in crate::project) mod jsx_names;
 mod link;
+pub(in crate::project) mod module_namespaces;
+pub(in crate::project) use collect::{default_keyword, is_entity};
+
+/// What a lexical value reference denotes when value flow reads no
+/// declaration's binding for it, as linking resolves it
+/// (`Bindings::value_denotation`, `Linker::denotation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::project) enum ValueDenotation {
+    /// The property `name` of the object the canonical symbol `owner`
+    /// declares: an enum's member, a class's static member, or a namespace's
+    /// export that the emit reads as `N.x` (`GetReferencedExportContainer`).
+    /// With `qualified`, the emit writes the name as that object's member
+    /// (`N.x`, `E.A`), so a call of it passes the object as its receiver.
+    Field {
+        owner: ids::SymbolId,
+        name: Box<str>,
+        qualified: bool,
+    },
+    /// The variable an `import x = A.b` alias emits (`var x = A.b`), by the
+    /// alias's file and name span: a read of the name reads it.
+    Alias {
+        file: crate::project::sources::FileId,
+        span: crate::Span,
+        name: Box<str>,
+    },
+    /// A JSON file's value (`JsonFacts::ROOT`) or a value inside it.
+    Json {
+        file: crate::project::sources::FileId,
+        value: JsonValueId,
+    },
+    /// A value an alias resolves to that linking does not identify: a
+    /// library interface's member, a property of another value, or a member
+    /// an enum or namespace lacks.
+    Undecided,
+}
+/// Each lexical reference's `ValueDenotation`, by its file and name token's
+/// start. Lookup only.
+pub(super) type ValueDenotations =
+    crate::hash::FastMap<(crate::project::sources::FileId, usize), ValueDenotation>;
 pub(super) use link::{LinkState, NativeLinkOutput, ProjectionObserver};
 mod member;
 pub(in crate::project) mod native_inputs;
@@ -35,7 +76,7 @@ mod site_map;
 mod store;
 mod targets;
 mod text;
-pub(super) use instances::{Instance as ModuleInstanceState, module_instance_state};
+pub(in crate::project) use instances::{Instance as ModuleInstanceState, module_instance_state};
 pub(super) use json::{JsonDeclaration, JsonPropertyId};
 pub(super) use member::{declaration_anchor, declaration_anchor_controlled};
 pub(super) use ordering::{
@@ -198,8 +239,8 @@ pub(super) enum ModuleResolution {
     NotAdmitted(String),
 }
 
-pub(super) use ids::SymbolId;
-pub(super) use index::{Index, Occurrence, OccurrenceTarget};
+pub(super) use ids::{ScopeId, SymbolId};
+pub(super) use index::{Index, Occurrence, OccurrenceTarget, Site};
 pub(super) use retained::Bindings;
 pub(super) use semantic::{
     BoundClassKind, BoundClassOrInterface, BoundDeclaration, BoundDeclaredType, BoundJson,

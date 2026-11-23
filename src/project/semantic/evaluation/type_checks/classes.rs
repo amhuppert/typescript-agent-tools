@@ -6,7 +6,11 @@ use super::super::super::model::{
 use super::super::super::source::{
     DeclarationIdentity, ExpressionRoot, class_checks::ClassCheckRecipe,
 };
-use super::super::{Evaluator, emit_helpers::ExternalEmitHelpers, reads::FlowReferenceQuestion};
+use super::super::{
+    Evaluator,
+    emit_helpers::ExternalEmitHelpers,
+    reads::{FlowAttachment, FlowReferenceQuestion},
+};
 use crate::analysis::SemanticFailureReason;
 use crate::references::Location;
 use crate::syntax_kind::SyntaxKind as K;
@@ -301,9 +305,8 @@ impl Evaluator<'_, '_> {
                     reference,
                     declared: ty,
                     initial,
-                    admitted: initial,
                     container: None,
-                    flow: None,
+                    flow: FlowAttachment::Lookup,
                 },
                 consumer,
             ))?;

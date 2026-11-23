@@ -1,0 +1,155 @@
+{
+ "basis": "Row 1 with the emitted heads: this.h is a method call on the element's this; super.h reads h from the home's base with that this; a __proto__ attribute is the props object's prototype initializer (row 15); a bare @ does not hide the @jsx pragma. Hand authored from the emit. A bare super factory is the base construction; new.target.h reads the constructed class's h; an import.meta fragment tag is a host value passed to the project factory; a pragma name is lowercased as Go lowercases it.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "got",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"rows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viewed",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"fromThis\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotSuper",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"superRows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromSuper",
+   "origins": [
+    [
+     "base.ts",
+     "object_literal",
+     "{tag: \"fromSuper\"}"
+    ]
+   ]
+  },
+  {
+   "name": "inherited",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"protoPayload\"}"
+    ],
+    [
+     "h.ts",
+     "computed",
+     "void 0"
+    ]
+   ]
+  },
+  {
+   "name": "fromProto",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"protoPayload\"}"
+    ],
+    [
+     "h.ts",
+     "computed",
+     "void 0"
+    ]
+   ]
+  },
+  {
+   "name": "fromBare",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"protoPayload\"}"
+    ],
+    [
+     "h.ts",
+     "computed",
+     "void 0"
+    ]
+   ]
+  },
+  {
+   "name": "gotBase",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"superCallRows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromTarget",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"ntRows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "metaChild",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"metaKid\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMeta",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"metaKid\"}"
+    ]
+   ]
+  },
+  {
+   "name": "dottedData",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"dottedRows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromDotted",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"dottedRows\"}"
+    ]
+   ]
+  }
+ ]
+}

@@ -1,4 +1,4 @@
-//! Actual assignment producers continue through recovery before final admission.
+//! Actual assignment producers continue through recovery to the completed read.
 //! The maintained native observer proves the within-query reduction cache hit.
 mod support;
 
@@ -77,27 +77,8 @@ fn native_assignment_identity_and_refinement_controls_remain_distinct() {
         ] {
             let row = native.iter().find(|row| row["name"] == name).unwrap();
             assert_eq!(row["errorType"], false);
-            let changes_read = matches!(
-                name,
-                "assignedNever" | "freshBoolean" | "regularBoolean" | "forInAssignment"
-            );
             for expand in [false, true] {
                 let answer = project.type_of(request(&fixture, name, expand));
-                if changes_read {
-                    let error = semantic(answer, &format!("{profile}/{name}/{expand}"));
-                    assert_eq!(
-                        error.kind,
-                        SemanticErrorKind::UnsupportedSemantic,
-                        "{profile}/{name}: {error:?}"
-                    );
-                    assert_eq!(
-                        error.reason,
-                        SemanticFailureReason::FlowRequired.into(),
-                        "{profile}/{name}: {error:?}"
-                    );
-                    assert!(error.causes.is_empty(), "{profile}/{name}: {error:?}");
-                    continue;
-                }
                 let Ok(TypeAnswer::Selected(result)) = answer else {
                     panic!("{profile}/{name}/{expand}: {answer:?}");
                 };

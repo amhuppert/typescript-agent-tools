@@ -1,7 +1,8 @@
 //! Shared native signature source checks, independent of function bodies.
-use super::super::super::model::{NativeResult, NativeSequence, TypeId};
-use super::super::super::source::{ExpressionRoot, SignatureRoot};
+use super::super::super::model::{NativeResult, NativeSequence, SpecialName, TypeId};
+use super::super::super::source::{ExpressionRoot, SignatureReturnRecipe, SignatureRoot};
 use super::super::Evaluator;
+use super::super::globals::GlobalTypeLookup;
 use super::super::relations::RelationKind;
 use crate::analysis::SemanticFailureReason;
 
@@ -97,19 +98,64 @@ impl Evaluator<'_, '_> {
                         .read(self.check_rest_parameter_type_completion(raw, &recipe.location))?;
                 }
             }
-            if let Some(root) = facts.annotation_node {
-                sequence.read(self.check_type_source_element_completion(root))?;
-                if (!facts.flags.is_invalid() && facts.flags.is_generator())
-                    || (!facts.flags.is_generator() && facts.flags.is_async())
-                {
+            if let Some(annotation) = facts.annotation_node {
+                sequence.read(self.check_type_source_element_completion(annotation))?;
+                if !facts.flags.is_invalid() && facts.flags.is_generator() {
                     return Err(super::super::super::unsupported_demand_at_location(
                         self.inputs,
                         consumer,
                         SemanticFailureReason::UnsupportedSemanticForm,
                         "native async/generator signature annotation checks are pending",
                     ));
+                } else if !facts.flags.is_generator() && facts.flags.is_async() {
+                    sequence
+                        .read(self.check_async_function_return_type_completion(root, consumer))?;
                 }
             }
+            Ok(())
+        })();
+        sequence.finish(result)
+    }
+
+    /// `checkAsyncFunctionReturnType`: after the annotation's source-child
+    /// check, acquire its actual type, then the checked global Promise. A
+    /// different reference target demands quiet awaiting and diagnostic
+    /// TypeToString; other completed global results demand checked awaiting.
+    /// Diagnostics alone create no recovery, and acquired recovery continues
+    /// through the remaining native sequence without being admitted here.
+    fn check_async_function_return_type_completion(
+        &mut self,
+        root: SignatureRoot,
+        consumer: &crate::references::Location,
+    ) -> NativeResult<()> {
+        let mut sequence = NativeSequence::new();
+        let result = (|| {
+            let recipe = self.source.signature_from_root(root)?;
+            let SignatureReturnRecipe::Annotation(annotation) = &recipe.return_type else {
+                return Err(super::super::super::internal(
+                    "async annotation check requires an explicit return type",
+                )
+                .into());
+            };
+            let returned = sequence.read(self.check_type_completion(annotation))?;
+            if self.model.is_error_type(returned) {
+                return Ok(());
+            }
+            let global = sequence.read(self.global_promise_type_checked_completion(consumer))?;
+            if let GlobalTypeLookup::Target { ty: target, .. } = global
+                && !self.model.is_reference_to_type(returned, target)?
+            {
+                let awaited =
+                    sequence.read(self.awaited_type_no_alias_completion(returned, consumer))?;
+                let displayed = match awaited {
+                    Some(ty) => ty,
+                    None => self.model.special(SpecialName::Void),
+                };
+                sequence
+                    .read(self.check_diagnostic_type_display_completion(displayed, consumer))?;
+                return Ok(());
+            }
+            sequence.read(self.check_awaited_type_completion(returned, false, consumer))?;
             Ok(())
         })();
         sequence.finish(result)

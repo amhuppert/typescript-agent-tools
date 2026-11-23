@@ -1,0 +1,161 @@
+{
+  "basis": "Actual payload identity through RegExp storage and initialized replacement receiver; built-ins never receive credit. Prototype source reads are partial; no slot declares an unknown allowance, so every observed tag still requires origin credit.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "named",
+      "file": "main.ts",
+      "line": "const named = re.item;",
+      "binding": "named",
+      "observe": [
+        {
+          "after": "const named = re.item;",
+          "value": "named"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "numeric",
+      "file": "main.ts",
+      "line": "const numeric = re[1];",
+      "binding": "numeric",
+      "observe": [
+        {
+          "after": "const numeric = re[1];",
+          "value": "numeric"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "index",
+      "file": "main.ts",
+      "line": "const index = re.lastIndex;",
+      "binding": "index",
+      "observe": [
+        {
+          "after": "const index = re.lastIndex;",
+          "value": "index"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "privateValue",
+      "file": "main.ts",
+      "line": "const privateValue = Derived.read(re);",
+      "binding": "privateValue",
+      "observe": [
+        {
+          "after": "const privateValue = Derived.read(re);",
+          "value": "privateValue"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "ownSource",
+      "file": "main.ts",
+      "line": "const ownSource = re.source;",
+      "binding": "ownSource",
+      "observe": [
+        {
+          "after": "const ownSource = re.source;",
+          "value": "ownSource"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "movedSource",
+      "file": "main.ts",
+      "line": "const movedSource = movedRe.source;",
+      "binding": "movedSource",
+      "observe": [
+        {
+          "after": "const movedSource = movedRe.source;",
+          "value": "movedSource"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "classFlags",
+      "file": "main.ts",
+      "line": "const classFlags = classRe.flags;",
+      "binding": "classFlags",
+      "observe": [
+        {
+          "after": "const classFlags = classRe.flags;",
+          "value": "classFlags"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "movedContinuation",
+      "file": "main.ts",
+      "line": "const movedContinuation = movedRe.source;",
+      "binding": "movedContinuation",
+      "observe": [
+        {
+          "after": "const movedContinuation = movedRe.source;",
+          "value": "movedContinuation"
+        }
+      ],
+      "tags": [
+        "continuation"
+      ]
+    },
+    {
+      "name": "classContinuation",
+      "file": "main.ts",
+      "line": "const classContinuation = classRe.flags;",
+      "binding": "classContinuation",
+      "observe": [
+        {
+          "after": "const classContinuation = classRe.flags;",
+          "value": "classContinuation"
+        }
+      ],
+      "tags": [
+        "continuation"
+      ]
+    },
+    {
+      "name": "setterContinuation",
+      "file": "main.ts",
+      "line": "const setterContinuation = box.seen;",
+      "binding": "setterContinuation",
+      "observe": [
+        {
+          "after": "const setterContinuation = box.seen;",
+          "value": "setterContinuation"
+        }
+      ],
+      "tags": [
+        "continuation"
+      ]
+    }
+  ]
+}

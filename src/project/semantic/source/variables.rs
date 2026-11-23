@@ -19,9 +19,17 @@ pub(in crate::project::semantic) enum VariableEarly {
     },
 }
 
+/// The source `getTypeForVariableLikeDeclaration` reads for an unannotated
+/// property without initializer under `noImplicitAny`.
 pub(in crate::project::semantic) enum PropertyInference {
-    None,
-    AutomaticFlow,
+    /// An instance property's class constructor with a body
+    /// (`getFlowTypeInConstructor`).
+    Constructor(ExpressionRoot),
+    /// A static property's class static blocks, in member order
+    /// (`getFlowTypeInStaticBlocks`).
+    StaticBlocks(Vec<ExpressionRoot>),
+    /// Neither, on a property with its own Ambient modifier
+    /// (`getTypeOfPropertyInBaseClass`).
     BaseClass,
 }
 
@@ -211,13 +219,7 @@ impl Source<'_, '_> {
         root: ExpressionRoot,
     ) -> Result<bool, DemandError> {
         let captured = self.syntax(root.file)?;
-        let id =
-            syntax::skip_outer_expressions_ex(&captured.ast, captured.node_at(root.site)?, false);
-        let node = captured.ast.node(id);
-        Ok(matches!(
-            node.syntax_kind,
-            K::Identifier | K::PropertyAccessExpression | K::ElementAccessExpression
-        ) && node.flags & crate::compiler::node::OPTIONAL_CHAIN == 0)
+        Ok(syntax::assignment_reference(&captured.ast, captured.node_at(root.site)?).is_some())
     }
 
     pub(in crate::project::semantic) fn initializer_declaration(
@@ -238,13 +240,14 @@ impl Source<'_, '_> {
     }
 
     /// `getTypeForVariableLikeDeclaration` selects actual constructor bodies
-    /// or static blocks before the own Ambient modifier's base-class fallback.
-    /// A bodyless signature supplies no flow producer. Enclosing ambient context
-    /// does not substitute for this property's syntactic ModifierFlags().
+    /// or static blocks before the own Ambient modifier's base-class fallback;
+    /// None is no source at all. A bodyless signature supplies no flow
+    /// producer (`FindConstructorDeclaration`). Enclosing ambient context does
+    /// not substitute for this property's syntactic ModifierFlags().
     pub(in crate::project::semantic) fn property_inference(
         &mut self,
         declaration: DeclarationIdentity,
-    ) -> Result<PropertyInference, DemandError> {
+    ) -> Result<Option<PropertyInference>, DemandError> {
         let captured = self.syntax(declaration.file)?;
         let ast = &captured.ast;
         let node = ast.node(declaration.node);
@@ -252,20 +255,24 @@ impl Source<'_, '_> {
         let Some(parent) = captured.parents[declaration.node.index()] else {
             return Err(super::super::internal("property inference lacks its class parent").into());
         };
-        let automatic = if flags & syntax::modifiers::STATIC != 0 {
-            syntax::ids(ast.node(parent), "members")
-                .iter()
-                .any(|&member| ast.node(member).syntax_kind == K::ClassStaticBlockDeclaration)
-        } else {
-            syntax::find_constructor_declaration(ast, parent).is_some()
+        let root = |node| ExpressionRoot {
+            file: declaration.file,
+            site: crate::project::binding::flow::Site::new(ast, node),
         };
-        Ok(if automatic {
-            PropertyInference::AutomaticFlow
-        } else if flags & syntax::modifiers::AMBIENT != 0 {
-            PropertyInference::BaseClass
+        let automatic = if flags & syntax::modifiers::STATIC != 0 {
+            let blocks: Vec<ExpressionRoot> = syntax::ids(ast.node(parent), "members")
+                .iter()
+                .filter(|&&member| ast.node(member).syntax_kind == K::ClassStaticBlockDeclaration)
+                .map(|&member| root(member))
+                .collect();
+            (!blocks.is_empty()).then_some(PropertyInference::StaticBlocks(blocks))
         } else {
-            PropertyInference::None
-        })
+            syntax::find_constructor_declaration(ast, parent)
+                .map(|constructor| PropertyInference::Constructor(root(constructor)))
+        };
+        Ok(automatic.or_else(|| {
+            (flags & syntax::modifiers::AMBIENT != 0).then_some(PropertyInference::BaseClass)
+        }))
     }
     pub(in crate::project::semantic) fn destructuring_expression_is_left_hand_side(
         &mut self,
@@ -535,10 +542,8 @@ impl Source<'_, '_> {
                 && pattern.is_none()
                 && modifiers & syntax::modifiers::EXPORT == 0
                 && node.flags & crate::compiler::node::AMBIENT == 0,
-            empty_array: initializer.is_some_and(|initializer| {
-                ast.node(initializer).syntax_kind == K::ArrayLiteralExpression
-                    && syntax::ids(ast.node(initializer), "elements").is_empty()
-            }),
+            empty_array: initializer
+                .is_some_and(|initializer| syntax::is_empty_array_literal(ast, initializer)),
             rest: syntax::id(node, "dotDotDotToken").is_some(),
             root_parameter: ast.node(outer).syntax_kind == K::Parameter,
             parent: parent.map(|parent| DeclarationIdentity::new(declaration.file, parent)),

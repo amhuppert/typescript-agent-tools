@@ -218,7 +218,12 @@ pub(super) struct ReferenceSymbolsState {
     /// Actual symbolNodeLinks.resolvedSymbol on access expressions. This is
     /// populated by the native access owner, before its value-type demand.
     accesses: HashMap<ExpressionRoot, PropertySymbolId>,
-    identifiers: HashMap<ExpressionRoot, NativeCompletion<ReferenceSymbol>>,
+    /// Actual symbolNodeLinks.resolvedSymbol on identifiers and private
+    /// identifiers. Each native producer owns its installation policy:
+    /// `getResolvedSymbol` installs every completed answer (unknownSymbol
+    /// included), `getSymbolForPrivateIdentifierExpression` (`access/private.rs`)
+    /// only a found symbol.
+    pub(super) identifiers: HashMap<ExpressionRoot, NativeCompletion<ReferenceSymbol>>,
     immediate_aliases: HashMap<NativeSymbolIdentity, NativeResult<Option<ReferenceSymbol>>>,
 }
 
@@ -1733,25 +1738,8 @@ impl Evaluator<'_, '_> {
                         EntitySymbolMissing::Quiet | EntitySymbolMissing::Report => Ok(symbol),
                     }
                 }
-                ReferenceSymbolRecipe::Private { root, description } => {
-                    if let Some(symbol) = self.reference_symbols.identifiers.get(&root) {
-                        return sequence.read(Ok(symbol.clone())).map(Some);
-                    }
-                    let declaration = self.source.declaration_from_expression_root(root)?;
-                    let symbol = self.lookup_private_identifier_declaration(
-                        &description,
-                        declaration,
-                        consumer,
-                    )?;
-                    // getSymbolForPrivateIdentifierExpression installs only
-                    // a non-nil raw symbol; native nil is retried next time.
-                    if let Some(symbol) = symbol {
-                        self.reference_symbols
-                            .identifiers
-                            .insert(root, NativeCompletion::clean(symbol));
-                    }
-                    Ok(symbol)
-                }
+                ReferenceSymbolRecipe::Private(root) => sequence
+                    .read(self.private_identifier_expression_symbol_completion(root, consumer)),
                 ReferenceSymbolRecipe::ImmediateAlias(declaration) => {
                     let symbol = sequence
                         .read(self.reference_symbol_of_declaration_completion(declaration))?;

@@ -689,7 +689,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `checkNonNullTypeWithReporter` first rejects strict Unknown, then asks
-    /// the shared full TypeFacts owner. A consumed nullable result requires
+    /// `IsNullableType`'s facts question. A consumed nullable result requires
     /// native GetNonNullableType; no unchanged type substitutes for that owner.
     pub(super) fn check_non_null_type(
         &mut self,
@@ -718,8 +718,8 @@ impl Evaluator<'_, '_> {
                 .into(),
             );
         }
-        self.type_facts_completion(ty, TypeFacts::IS_UNDEFINED_OR_NULL, consumer)?.and_then(|facts| {
-            if facts.contains(TypeFacts::IS_UNDEFINED_OR_NULL) {
+        self.is_nullable_type_completion(ty, consumer)?.and_then(|nullable| {
+            if nullable {
                 self.non_nullable_type_completion(ty, consumer)?.and_then(|non_nullable| {
                     if self.model.has_type_flags(non_nullable, TypeFlags::NULL | TypeFlags::UNDEFINED | TypeFlags::NEVER) {
                         NativeCompletion::recovered(self.model.native_error_type(), super::super::invalid_at_location(
@@ -803,10 +803,7 @@ impl Evaluator<'_, '_> {
     ) -> NativeResult<TypeId> {
         let mut sequence = NativeSequence::new();
         let result = (|| -> Result<TypeId, DemandError> {
-            if sequence
-                .read(self.type_facts_completion(ty, TypeFacts::IS_UNDEFINED_OR_NULL, consumer))?
-                .contains(TypeFacts::IS_UNDEFINED_OR_NULL)
-            {
+            if sequence.read(self.is_nullable_type_completion(ty, consumer))? {
                 sequence.read(self.non_nullable_type_completion(ty, consumer))
             } else {
                 Ok(ty)

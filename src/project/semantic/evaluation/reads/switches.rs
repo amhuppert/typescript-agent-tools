@@ -1,4 +1,4 @@
-//! Native switch admission and exhaustive-state ownership are one operation.
+//! Native switch narrowing and exhaustive-state ownership are one operation.
 //! Read traversal and end reachability keep their separate scheduling policies.
 
 use super::super::super::model::{
@@ -62,7 +62,7 @@ impl Evaluator<'_, '_> {
     /// `getTypeAtSwitchClause`: antecedent typing belongs to its caller's
     /// child invocation. Native matching and branch order decide exactly which
     /// syntax/type questions are consumed. Intermediate native types remain
-    /// available to joins; the complete reference read owns F admission.
+    /// available to joins.
     pub(super) fn read_switch_clause_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -113,6 +113,7 @@ impl Evaluator<'_, '_> {
                     state.location,
                 ))?
             } else if syntax.kind == SyntaxKind::TrueKeyword {
+                // `narrowTypeBySwitchOnTrue`.
                 let syntax = self.source.switch_syntax(state.file, statement)?;
                 let mut ty = ty;
                 let default = syntax
@@ -180,18 +181,19 @@ impl Evaluator<'_, '_> {
                                 site: required(syntax.expression, "typeof switch has no operand")?,
                             },
                         ))?;
-                    if optional || optional_typeof {
+                    // `narrowTypeBySwitchOptionalChainContainment`: an empty
+                    // clause range (the bypass) asks for no case types.
+                    if (optional || optional_typeof) && start != end {
                         let types = sequence
                             .read(self.switch_clause_types_completion(state.file, statement))?;
-                        let checks = start != end
-                            && types[start..end].iter().all(|&ty| {
-                                !self.model.has_type_flags(ty, TypeFlags::NEVER)
-                                    && if optional {
-                                        !self.model.has_type_flags(ty, TypeFlags::UNDEFINED)
-                                    } else {
-                                        !self.model.is_string_literal_value(ty, "undefined")
-                                    }
-                            });
+                        let checks = types[start..end].iter().all(|&ty| {
+                            !self.model.has_type_flags(ty, TypeFlags::NEVER)
+                                && if optional {
+                                    !self.model.has_type_flags(ty, TypeFlags::UNDEFINED)
+                                } else {
+                                    !self.model.is_string_literal_value(ty, "undefined")
+                                }
+                        });
                         if checks {
                             result = sequence.read(self.type_with_facts_completion(
                                 result,
@@ -403,6 +405,8 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
+    /// `narrowTypeByTypeFacts`: a strict-subtype implied type, then a facts
+    /// filter, then the intersection; never otherwise.
     fn narrow_type_facts_completion(
         &mut self,
         ty: TypeId,
@@ -454,7 +458,7 @@ impl Evaluator<'_, '_> {
     /// `narrowTypeBySwitchOnDiscriminantProperty`: the nonempty accessed name
     /// precedes the union key map and whole clause vector. An Unknown candidate
     /// takes the ordinary property callback, including its second clause-cache
-    /// acquisition; only the completed reference read decides F admission.
+    /// acquisition.
     fn switch_discriminant_property_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -666,7 +670,8 @@ impl Evaluator<'_, '_> {
     /// `isExhaustiveSwitchStatement`: reentry installs clean native False.
     /// A completed outer invocation returns its own acquired evidence but does
     /// not retroactively attach it to that reentrant installation. An interrupted
-    /// suffix likewise preserves a value already installed by reentry.
+    /// suffix likewise preserves a value already installed by reentry, but
+    /// installs nothing itself: a later question computes again.
     pub(super) fn exhaustive_switch_completion(
         &mut self,
         file: FileId,
@@ -703,10 +708,19 @@ impl Evaluator<'_, '_> {
                     .insert(key, Exhaustive::Ready(completed.clone()));
                 Ok(completed)
             }
-            // An interruption returns no native boolean and ends this query.
-            // Leave Computing or a reentrant False exactly as already written;
-            // it neither installs a product-only failure slot nor resets state.
-            Err(error) => Err(error),
+            // An interruption returns no native boolean. Presentation keeps
+            // asking other questions of the same checker, so its Computing
+            // slot must not become the circular False of a later question.
+            // A reentrant False is already the native answer and stays.
+            Err(error) => {
+                if matches!(
+                    self.reads.switches.exhaustive.get(&key),
+                    Some(Exhaustive::Computing)
+                ) {
+                    self.reads.switches.exhaustive.remove(&key);
+                }
+                Err(error)
+            }
         }
     }
 
@@ -775,6 +789,7 @@ impl Evaluator<'_, '_> {
             let ty = sequence.read(self.map_type_completion(ty, location, |checker, ty| {
                 Ok(NativeCompletion::clean(checker.model.regular_literal(ty)))
             }))?;
+            // `eachTypeContainedIn`.
             let subjects = self.model.union_constituents(ty);
             Ok(subjects
                 .as_deref()
@@ -785,6 +800,7 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
+    /// `getUnionType` with the default Literal reduction.
     fn switch_union_completion(
         &mut self,
         types: Vec<TypeId>,

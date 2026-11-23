@@ -1,0 +1,43 @@
+{
+  "basis": "Part V / C-V0l: outside.js returns its argument, but its body is outside the analyzed universe. returned therefore retains external_code at echo(sent), followed by its initialization. kept/local never escape or participate in a runtime property consumer, so local remains complete with its authored origin. Historical V1 envelope expectations remain in value-flow-v2-evidence.md and the C-V0l historical receipts.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "returned",
+      "outcome": "partial",
+      "origins": [],
+      "unknowns": [
+        {
+          "reason": "external_code",
+          "site": [
+            "main.ts",
+            "echo(sent)"
+          ],
+          "path": [
+            [
+              "escape",
+              "main.ts",
+              "echo(sent)"
+            ],
+            [
+              "initialize",
+              "main.ts",
+              "returned = echo(sent)"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "local",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"kept\"}"
+        ]
+      ]
+    }
+  ]
+}

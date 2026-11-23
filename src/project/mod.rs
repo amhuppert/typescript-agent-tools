@@ -35,6 +35,7 @@ use crate::constructs::{ConstructsAnswer, ConstructsRequest};
 use crate::navigation::{Outline, Show, ShowQuery};
 use crate::references::{ReferenceAnswer, ReferenceQuery, ReferenceRequest, ReferenceResult};
 use crate::types::{TypeAnswer, TypeQuery, TypeRequest};
+use crate::value_flow::{ValueFlowAnswer, ValueFlowRequest};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -199,6 +200,9 @@ impl Project {
             ProjectRequest::Outline { file } => ProjectResponse::Outline(self.outline(&file)?),
             ProjectRequest::Show(query) => ProjectResponse::Show(Box::new(self.show(query)?)),
             ProjectRequest::Edit(request) => ProjectResponse::Edit(Box::new(self.edit(request)?)),
+            ProjectRequest::ValueFlow(request) => {
+                ProjectResponse::ValueFlow(Box::new(self.value_flow_unless(request, superseded)?))
+            }
             ProjectRequest::Type(request) => {
                 ProjectResponse::Type(Box::new(self.type_of_unless(request, superseded)?))
             }
@@ -266,6 +270,19 @@ impl Project {
         semantic::constructs(self, request, superseded)
     }
 
+    /// Runtime identity relationships over the searched files of this snapshot.
+    pub fn value_flow(&self, request: ValueFlowRequest) -> Result<ValueFlowAnswer, AnalysisError> {
+        self.value_flow_unless(request, None)
+    }
+
+    fn value_flow_unless(
+        &self,
+        request: ValueFlowRequest,
+        superseded: Option<&semantic::Superseded>,
+    ) -> Result<ValueFlowAnswer, AnalysisError> {
+        semantic::value_flow(self, request, superseded)
+    }
+
     /// Effective inputs captured with this generation, resolved only by the
     /// configuration owner (`GetStrictOptionValue`). Semantic evaluation reads
     /// this snapshot rather than reopening or converting configuration.
@@ -303,6 +320,7 @@ pub enum ProjectRequest {
     References(ReferenceQuery),
     ReferenceSearch(ReferenceRequest),
     Type(TypeRequest),
+    ValueFlow(ValueFlowRequest),
     Constructs(ConstructsRequest),
     /// The outline of one searched file (`Project::outline`).
     Outline {
@@ -360,7 +378,8 @@ impl ProjectRequest {
             .into_iter()
             .chain(request.filters.file.as_mut())
             .collect(),
-            Self::Type(request) => match &mut request.query {
+            Self::ValueFlow(ValueFlowRequest { query, .. })
+            | Self::Type(TypeRequest { query, .. }) => match query {
                 TypeQuery::At { file, .. }
                 | TypeQuery::Name {
                     file: Some(file), ..
@@ -418,6 +437,7 @@ pub enum ProjectResponse {
     References(ReferenceResult),
     ReferenceSearch(Box<ReferenceAnswer>),
     Type(Box<TypeAnswer>),
+    ValueFlow(Box<ValueFlowAnswer>),
     Constructs(Box<ConstructsAnswer>),
     Outline(Outline),
     /// Boxed: a found declaration is far larger than the other responses.

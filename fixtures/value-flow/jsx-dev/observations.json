@@ -1,0 +1,89 @@
+{
+ "basis": "Under jsx: react-jsxdev TypeScript 7.0.2 emits _jsxDEV(Panel, { data: rows }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 24 }, this) from projrt/jsx-dev-runtime (visitJsxOpeningLikeElementOrFragmentJSX).",
+ "entry": "app.tsx",
+ "complete": true,
+ "emitDiagnostics": [
+  "TS2318"
+ ],
+ "runtime": [
+  "node_modules/projrt/package.json",
+  "node_modules/projrt/jsx-dev-runtime.js"
+ ],
+ "slots": [
+  {
+   "name": "devData",
+   "file": "rt-jsx-dev-runtime.ts",
+   "line": "  const devData = props.data;",
+   "binding": "devData",
+   "observe": [
+    {
+     "after": "  const devData = props.data;",
+     "value": "devData"
+    }
+   ],
+   "tags": [
+    "rows"
+   ]
+  },
+  {
+   "name": "devKey",
+   "file": "rt-jsx-dev-runtime.ts",
+   "line": "  const devKey = key;",
+   "binding": "devKey",
+   "observe": [
+    {
+     "after": "  const devKey = key;",
+     "value": "devKey"
+    }
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "devStatic",
+   "file": "rt-jsx-dev-runtime.ts",
+   "line": "  const devStatic = isStatic;",
+   "binding": "devStatic",
+   "observe": [
+    {
+     "after": "  const devStatic = isStatic;",
+     "value": "devStatic"
+    }
+   ],
+   "untagged": [
+    "boolean"
+   ]
+  },
+  {
+   "name": "devLine",
+   "file": "rt-jsx-dev-runtime.ts",
+   "line": "  const devLine = source.lineNumber;",
+   "binding": "devLine",
+   "observe": [
+    {
+     "after": "  const devLine = source.lineNumber;",
+     "value": "devLine"
+    }
+   ],
+   "untagged": [
+    "number"
+   ]
+  },
+  {
+   "name": "element",
+   "file": "app.tsx",
+   "line": "export const element = <Panel data={rows} />;",
+   "binding": "element",
+   "observe": [
+    {
+     "after": "export const element = <Panel data={rows} />;",
+     "value": "element"
+    }
+   ],
+   "tags": [
+    "fromDev"
+   ]
+  }
+ ]
+}

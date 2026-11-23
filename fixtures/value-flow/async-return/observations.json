@@ -1,0 +1,234 @@
+{
+  "basis": "ECMA-262 thenable resolution (V4c, rows 2 and 3): an async return of p, whose own then the companion async-await fixture shows await never reads, calls that then and resolves to replacement (P19); await of an object literal with then calls it (value); an async return of a promise whose constructor is the project object ctor runs the Symbol.species getter on ctor's prototype with ctor as this (P31); external code that defines then on the escaped o makes both return o and await o resolve to the held secret (P39). Each observation is credited to the deferral at its return or await. A promise whose prototype a __proto__ store replaced no longer has %Promise% as its constructor, so await takes thenable resolution and calls the new prototype's then (swapped); an object spread copies thenable's own then, which await calls (value).",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [],
+  "runtime": [
+    "outside.js"
+  ],
+  "slots": [
+    {
+      "name": "fromReturn",
+      "file": "main.ts",
+      "line": "  const fromReturn = await viaReturn();",
+      "binding": "fromReturn",
+      "observe": [
+        {
+          "after": "  const fromReturn = await viaReturn();",
+          "value": "fromReturn"
+        }
+      ],
+      "tags": [
+        "replacement"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "return p;"
+        ],
+        "path": [
+          [
+            "await",
+            "main.ts",
+            "await viaReturn()"
+          ],
+          [
+            "initialize",
+            "main.ts",
+            "fromReturn = await viaReturn()"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fromThenable",
+      "file": "main.ts",
+      "line": "  const fromThenable = await thenable;",
+      "binding": "fromThenable",
+      "observe": [
+        {
+          "after": "  const fromThenable = await thenable;",
+          "value": "fromThenable"
+        }
+      ],
+      "tags": [
+        "value"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "await thenable"
+        ],
+        "path": [
+          [
+            "initialize",
+            "main.ts",
+            "fromThenable = await thenable"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "observedThis",
+      "file": "main.ts",
+      "line": "  const observedThis = seen;",
+      "binding": "observedThis",
+      "observe": [
+        {
+          "after": "  const observedThis = seen;",
+          "value": "observedThis"
+        }
+      ],
+      "tags": [
+        "ctor"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "return species;"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "return species;"
+          ],
+          [
+            "assign",
+            "main.ts",
+            "seen = this"
+          ],
+          [
+            "initialize",
+            "main.ts",
+            "observedThis = seen"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "viaReturnEscaped",
+      "file": "main.ts",
+      "line": "  const viaReturnEscaped = await get();",
+      "binding": "viaReturnEscaped",
+      "observe": [
+        {
+          "after": "  const viaReturnEscaped = await get();",
+          "value": "viaReturnEscaped"
+        }
+      ],
+      "tags": [
+        "secret"
+      ],
+      "unknown": {
+        "reason": "external_code",
+        "site": [
+          "main.ts",
+          "return o;"
+        ],
+        "path": [
+          [
+            "await",
+            "main.ts",
+            "await get()"
+          ],
+          [
+            "initialize",
+            "main.ts",
+            "viaReturnEscaped = await get()"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "viaAwaitEscaped",
+      "file": "main.ts",
+      "line": "  const viaAwaitEscaped = await o;",
+      "binding": "viaAwaitEscaped",
+      "observe": [
+        {
+          "after": "  const viaAwaitEscaped = await o;",
+          "value": "viaAwaitEscaped"
+        }
+      ],
+      "tags": [
+        "secret"
+      ],
+      "unknown": {
+        "reason": "external_code",
+        "site": [
+          "main.ts",
+          "await o"
+        ],
+        "path": [
+          [
+            "initialize",
+            "main.ts",
+            "viaAwaitEscaped = await o"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fromReplaced",
+      "file": "main.ts",
+      "line": "  const fromReplaced = await replaced;",
+      "binding": "fromReplaced",
+      "observe": [
+        {
+          "after": "  const fromReplaced = await replaced;",
+          "value": "fromReplaced"
+        }
+      ],
+      "tags": [
+        "swapped"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "await replaced"
+        ],
+        "path": [
+          [
+            "initialize",
+            "main.ts",
+            "fromReplaced = await replaced"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fromCopy",
+      "file": "main.ts",
+      "line": "  const fromCopy = await copy;",
+      "binding": "fromCopy",
+      "observe": [
+        {
+          "after": "  const fromCopy = await copy;",
+          "value": "fromCopy"
+        }
+      ],
+      "tags": [
+        "value"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "await copy"
+        ],
+        "path": [
+          [
+            "initialize",
+            "main.ts",
+            "fromCopy = await copy"
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -135,8 +135,8 @@ JSX body, for example, must not prevent reading a fully annotated interface.
 | Type algebra | Primitives and literals; `any`, `unknown`, `never`, nullability; objects, call/construct/index signatures, unions/intersections, arrays, optional/rest/variadic/readonly tuples, type parameters, constraints/defaults, `this` types, unique symbols and enum types. | An unsupported demanded type is a blocker, not an opaque stand-in assumed compatible with other types. |
 | Type operators | Alias substitution, `typeof`, `keyof`, indexed access, mapped types with modifiers/key remapping, conditional types with distribution and `infer`, template literal types, and compiler intrinsic/global alias hooks (four string mappings, `NoInfer`, `BuiltinIteratorReturn`, and `Awaited`). | Compiler-defined limits and product resource budgets have different outcomes, specified below. Deferred operators over still-free parameters remain symbolic as in TypeScript; they are not unsupported merely because they cannot reduce yet. |
 | Inference | Annotation and initializer types, literal freshness/widening, `as const`, assertions, `satisfies`, object/array literals and spreads, binding patterns, generic functions/classes, call/new/tagged-template signatures and overload choice. Contextual parameters, object members, arguments, and returns participate. | No guessed best candidate, union of failed overloads, ad hoc utility-name shortcuts, or execution of application functions. Compiler constant evaluation of syntax is included. Compiler-defined intrinsic/global-type hooks remain explicit, ported rules with one owner. |
-| Bodies | Expression typing, function-end reachability, and inferred returns whose dependencies pass admission. Annotated callable signatures can be read without validating their bodies, provided the annotations' own dependencies are supported. Async return/`await` types use declared Promise/thenable relationships. | Generator inference, inferred predicates, JSX expression/attribute typing, and decorator checking are deferred. Unsupported bodies affect queries only when their types are demanded. |
-| Flow | The binder flow graph, checker admission, and end reachability are required infrastructure; reads succeed through supported read setup and identity cases of the compiler flow operations. | Flow-sensitive reads, narrowing, assignment-based refinement, inferred predicates, definite-assignment analysis and interprocedural value-flow belong to F. A demand that would require them reports `flow_required`; it does not return the unnarrowed type as a use-site answer. |
+| Bodies | Expression typing, function-end reachability, and inferred returns whose dependencies pass admission. Annotated callable signatures can be read without validating their bodies, provided the annotations' own dependencies are supported. Async return/`await` types use declared Promise/thenable relationships. | Generator inference, JSX expression/attribute typing, and decorator checking are deferred; predicate inference is implemented through the flow owners. Unsupported bodies affect queries only when their types are demanded. |
+| Flow | Use-site reads follow the compiler's control-flow narrowing, assignment refinement, predicate inference and definite-assignment rules through the existing binder/checker owners. Member receivers and construction dependencies use those same owners. Declaration selection asks the declaration's type. | Unsupported and invalid/recovery dependencies retain their reasons; resource/internal failures remain whole failures. Interprocedural runtime value relationships (`--value-flow`, Part V) remain unimplemented. |
 | Inputs | The existing TypeScript/TSX, declaration-library, JSON-module, resolution, and searched-file profile. JSON retains value kinds, recursive array structure and every exact key occurrence; module types widen scalar literals. | Parsing TSX is not a claim of JSX typing. No project-reference traversal, new JavaScript support, or Q4 anchors inside JSON files. |
 
 This is deliberately substantial: standard libraries and real application types
@@ -144,6 +144,19 @@ use conditional/mapped types and contextual generics. Supporting only annotated
 properties and a few named utility types would not fulfill T. Support for these
 families is a delivery obligation, subject to their explicit exclusions and
 resource limits, rather than an invitation to silently ship an arbitrary subset.
+
+### Historical T implementation baseline: flow admission
+
+The following description preserves the pre-F restricted interpreter and its
+exclusions alongside rules that remain current. The Flow row above and
+[capability F](flow-design.md) supersede the admission restrictions and
+`flow_required` refusals; N9 retires that unused vocabulary. The depth-2000
+`error_type` boundary, `OutputLimit` precedence over unrepresentable cause
+counts, Shared caching schedule and function-end reachability operations below
+still apply, as do the no-demand rules, identity/display distinctions and other
+failure boundaries. The historical compiler observations and implementation
+rationale are preserved, not newly measured. See the
+[retirement evidence](flow-retirement-evidence.md) for bounded acceptance.
 
 **Flow admission uses the compiler's graph, not a second syntax screen.**
 Binding owns graph construction: `createFlowCondition`/`isNarrowingExpression`,
@@ -269,7 +282,7 @@ unset** (`GetStrictOptionValue`); explicit per-option values override it.
 | `strictBuiltinIteratorReturn` | Type operations' `BuiltinIteratorReturn` intrinsic (`undefined` versus `any`). |
 | `noImplicitAny`, `noImplicitThis`, `useUnknownInCatchVariables` | Evaluation's fallback, contextual `this`, and catch declaration types; diagnostic suppression does not authorize a recovery answer. |
 | `target`, `lib`, module/resolution settings and the resolver's per-file module format | Program owns their effective values; evaluator/alias typing consumes read-only resolution facts rather than redetecting file format. |
-| `strictPropertyInitialization` | `getFlowTypeOfAccessExpression` constructor read setup and recovery, as well as diagnostics. Excluded initialization refinement passes the same flow-admission boundary; it is not silently treated as diagnostic-only. |
+| `strictPropertyInitialization` | `getFlowTypeOfAccessExpression` constructor read setup and recovery, as well as diagnostics. Initialization refinement uses the implemented flow owner and preserves recovery dependencies; it is not silently treated as diagnostic-only. |
 | `noPropertyAccessFromIndexSignature`, `skipLibCheck`, `noCheck` and diagnostic directives | Diagnostic policy, not new read types or a project-check command. TS4111 alone does not invalidate the unchanged property type. |
 | `deduplicatePackages`, effective `allowJs`, `checkJs`, decorator/metadata flags, class-field policy and configured JSX names | Retained configuration inputs for their existing loader or demanded semantic operations. Retaining them does not implement the deferred features. `GetAllowJS` falls back to `checkJs` only when `allowJs` is unset. |
 | `noErrorTruncation` | Native diagnostic type serialization (`typeToStringEx`/node builder), whose bounded traversal can acquire otherwise-lazy semantic dependencies. Default false; retain inheritance, explicit overrides and null reset through configuration. This is separate from Q4 display budgets. |
@@ -851,9 +864,9 @@ this document and exits 1, even with no established call occurrences:
     "baseline": "member",
     "status": "partial",
     "gaps": [{
-      "reason": "flow_required",
+      "reason": "jsx_typing_required",
       "location": {"file": "use.ts", "start": {"line": 8, "column": 6}, "end": {"line": 8, "column": 13}},
-      "message": "Receiver typing requires an unsupported refinement"
+      "message": "Receiver typing requires JSX typing"
     }]
   }
 }
@@ -889,12 +902,13 @@ semantic error kinds are `UnsupportedSemantic`, `InvalidSemantic`,
 `operation`, `outcome: "error"`, `project`, and `error: {kind, reason, message,
 path, position, causes?, omittedCauses?}` through the shared error presenter.
 
-Closed semantic reason vocabulary for this delivery:
+Current closed semantic reason vocabulary (N9 retires `flow_required`; no
+replacement refusal is introduced):
 
 | Category | Reasons |
 | --- | --- |
-| Unsupported | `flow_required`, `jsx_typing_required`, `generator_inference_required`, `decorator_typing_required`, `javascript_semantics_required`, `expando_semantics_required`, `unsupported_semantic_form`, `unrepresentable_identity` |
-| Invalid | `unresolved_symbol`, `error_type`, `overload_recovery`, `circular_type`, `instantiation_limit`, `conditional_tail_limit`, `union_complexity_limit`, `subtype_complexity_limit`, `relation_depth_limit`, `relation_complexity_limit` |
+| Unsupported | `jsx_typing_required`, `generator_inference_required`, `decorator_typing_required`, `javascript_semantics_required`, `expando_semantics_required`, `unsupported_semantic_form`, `unrepresentable_identity` |
+| Invalid | `unresolved_symbol`, `error_type`, `overload_recovery`, `circular_type`, `instantiation_limit`, `conditional_tail_limit`, `union_complexity_limit`, `tuple_complexity_limit`, `subtype_complexity_limit`, `relation_depth_limit`, `relation_complexity_limit` |
 | Product resource / internal | `semantic_memory_limit`, `semantic_depth_limit`, `semantic_deadline`, `output_limit`, `internal_failure` |
 
 Unsupported forms not otherwise named use `unsupported_semantic_form` plus an
@@ -1534,7 +1548,7 @@ not a runtime heuristic that pretends to detect all history-sensitive programs.
 | Add inference from another supported argument form | Semantic-source description and expression/call checking; reference search keeps requesting established member origins. |
 | Correct generic union-member roots | Type operations' provenance and reference relation matching; no global symbol merges and no changes to literal name decoding. |
 | Fix a computed accessor or late/early member combination | Member-table resolution and its declaration-combination rules; the frozen lexical program and reference relationship owner keep their separate questions. |
-| Support a new flow construct later | Extend the same restricted flow interpreter with the compiler narrowing operation over Binding's existing graph; Q4 and Q3 retain the same exact/unsupported contracts. |
+| Support a new flow construct later | Extend the same flow interpreter with the compiler operation over Binding's existing graph; Q4 and Q3 retain the same exact/unsupported contracts. |
 | Change what counts as a test file | One product file filter and its tests; no tsconfig loader, checker or service changes. |
 | Change type printing or depth budget | Presenter and delivery assertions; type inference, relation keys and reference identity stay unchanged. |
 | Change semantic storage layout | Bound program/type model and their constructors/views; callers still ask complete semantic questions. |

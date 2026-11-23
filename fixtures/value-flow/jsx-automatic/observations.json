@@ -1,0 +1,189 @@
+{
+ "basis": "TypeScript 7.0.2's JSX transform under jsx: react-jsx with jsxImportSource projrt (visitJsxOpeningLikeElementOrFragmentJSX) emits _jsx(Panel, { data: rows }), _jsxs(Panel, { children: [a, b] }, keyValue), _jsx(_Fragment, { children: only }) from projrt/jsx-runtime, and for a key after a spread (shouldUseCreateElement) _createElement(Panel, { ...spread, key: \"k\" }, payload) from projrt itself. classic.tsx's @jsxRuntime classic with @jsx h emits h(Other, { data: classicRows }).",
+ "entry": "app.tsx",
+ "complete": true,
+ "emitDiagnostics": [
+  "TS2318"
+ ],
+ "runtime": [
+  "node_modules/projrt/package.json",
+  "node_modules/projrt/index.js",
+  "node_modules/projrt/jsx-runtime.js"
+ ],
+ "slots": [
+  {
+   "name": "runtimeData",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const runtimeData = props.data;",
+   "binding": "runtimeData",
+   "observe": [
+    {
+     "after": "  const runtimeData = props.data;",
+     "value": "runtimeData"
+    }
+   ],
+   "tags": [
+    "rows"
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "runtimeChild",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const runtimeChild = props.children;",
+   "binding": "runtimeChild",
+   "observe": [
+    {
+     "after": "  const runtimeChild = props.children;",
+     "value": "runtimeChild"
+    }
+   ],
+   "tags": [
+    "only"
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "runtimeType",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const runtimeType = typeof type === \"function\" ? void 0 : type;",
+   "binding": "runtimeType",
+   "observe": [
+    {
+     "after": "  const runtimeType = typeof type === \"function\" ? void 0 : type;",
+     "value": "runtimeType"
+    }
+   ],
+   "tags": [
+    "runtimeFragment"
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "staticFirst",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const staticFirst = props.children[0];",
+   "binding": "staticFirst",
+   "observe": [
+    {
+     "after": "  const staticFirst = props.children[0];",
+     "value": "staticFirst"
+    }
+   ],
+   "tags": [
+    "a"
+   ]
+  },
+  {
+   "name": "staticKey",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const staticKey = key;",
+   "binding": "staticKey",
+   "observe": [
+    {
+     "after": "  const staticKey = key;",
+     "value": "staticKey"
+    }
+   ],
+   "tags": [
+    "keyValue"
+   ]
+  },
+  {
+   "name": "third",
+   "file": "rt-index.ts",
+   "line": "  const third = child;",
+   "binding": "third",
+   "observe": [
+    {
+     "after": "  const third = child;",
+     "value": "third"
+    }
+   ],
+   "tags": [
+    "payload"
+   ]
+  },
+  {
+   "name": "hData",
+   "file": "h.ts",
+   "line": "  const hData = props === null ? void 0 : props.data;",
+   "binding": "hData",
+   "observe": [
+    {
+     "after": "  const hData = props === null ? void 0 : props.data;",
+     "value": "hData"
+    }
+   ],
+   "tags": [
+    "classicRows"
+   ]
+  },
+  {
+   "name": "element",
+   "file": "app.tsx",
+   "line": "export const element = <Panel data={rows} />;",
+   "binding": "element",
+   "observe": [
+    {
+     "after": "export const element = <Panel data={rows} />;",
+     "value": "element"
+    }
+   ],
+   "tags": [
+    "fromJsx"
+   ]
+  },
+  {
+   "name": "keyed",
+   "file": "app.tsx",
+   "line": "export const keyed = <Panel key={keyValue}>{a}{b}</Panel>;",
+   "binding": "keyed",
+   "observe": [
+    {
+     "after": "export const keyed = <Panel key={keyValue}>{a}{b}</Panel>;",
+     "value": "keyed"
+    }
+   ],
+   "tags": [
+    "fromJsxs"
+   ]
+  },
+  {
+   "name": "fallback",
+   "file": "app.tsx",
+   "line": "export const fallback = <Panel {...spread} key=\"k\">{payload}</Panel>;",
+   "binding": "fallback",
+   "observe": [
+    {
+     "after": "export const fallback = <Panel {...spread} key=\"k\">{payload}</Panel>;",
+     "value": "fallback"
+    }
+   ],
+   "tags": [
+    "fromCreate"
+   ]
+  },
+  {
+   "name": "fromClassic",
+   "file": "app.tsx",
+   "line": "export const fromClassic = viaClassic;",
+   "binding": "fromClassic",
+   "observe": [
+    {
+     "after": "export const fromClassic = viaClassic;",
+     "value": "fromClassic"
+    }
+   ],
+   "tags": [
+    "fromH"
+   ]
+  }
+ ]
+}

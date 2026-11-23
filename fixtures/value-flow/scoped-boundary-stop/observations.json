@@ -1,0 +1,29 @@
+{
+  "basis": "Assumption control (V4a2, uncertainty design R8): install() installs a getter on Object.prototype, a built-in object, which then receives box and calls its callback. That change is excluded by unmodified_builtins, so the static answer is complete with the initial value and the runtime payload is credited to the stated assumption. C-V0l's boundary-consumer expectations are retained in docs/value-flow-c-v0l-evidence.md.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [
+    "outside.js"
+  ],
+  "slots": [
+    {
+      "name": "observed",
+      "file": "main.ts",
+      "line": "const observed = captured;",
+      "binding": "observed",
+      "observe": [
+        {
+          "after": "const observed = captured;",
+          "value": "observed"
+        }
+      ],
+      "tags": [
+        "payload"
+      ],
+      "assumption": "unmodified_builtins"
+    }
+  ]
+}

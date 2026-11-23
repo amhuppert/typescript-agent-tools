@@ -281,31 +281,72 @@ pub(crate) struct JsxPragmas {
     pub(crate) import_source: Option<String>,
     /// `@jsxRuntime classic` or `automatic`.
     pub(crate) runtime: Option<String>,
+    /// `@jsx factory`, the classic factory entity (the checker's
+    /// `getLocalJsxNamespace`).
+    pub(crate) factory: Option<String>,
+    /// `@jsxFrag factory`, the classic fragment entity
+    /// (`getJsxFragmentFactoryEntity`).
+    pub(crate) fragment: Option<String>,
 }
 
-/// Each line of a leading block comment holds at most one pragma: its first
-/// `@`, a name up to the next space or tab, matched without case, then an
-/// argument after spaces or tabs, up to the next one.
+/// Go's `strings.ToLower`, which `extractPragmas` applies to a pragma's name:
+/// each character's simple lowercase mapping (`unicode.ToLower`), never a
+/// longer special casing. Rust's full mapping differs only where it gives
+/// several characters, whose first is the simple mapping: U+0130 (İ) lowers
+/// to `i` here, not `i` and U+0307.
+fn go_lowercase(text: &str) -> String {
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
+/// Port of TypeScript 7's multi-line pragma scan in `extractPragmas`
+/// (internal/parser/parser.go), over a file's leading block comments: from
+/// each `@`, a name is the run of characters up to a space, tab, CR or LF;
+/// an `@` with no name is skipped, and a named one consumes the rest of its
+/// line (to any line break), so an earlier `@token` hides a later pragma on
+/// that line. A JSX pragma's name is matched after Go's lowercasing
+/// (`go_lowercase`); its argument
+/// is the next such run after spaces or tabs, which may hold U+2028 or
+/// U+2029. The last of each kind wins.
 pub(crate) fn jsx_pragmas(text: &str) -> JsxPragmas {
+    // `skipNonBlanks`: only these end a name or an argument.
+    let blank = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
     let mut pragmas = JsxPragmas::default();
-    let bodies = leading_comments(text)
-        .filter_map(|comment| comment.text.strip_prefix("/*")?.strip_suffix("*/"));
-    for line in bodies.flat_map(|body| body.split(line_break)) {
-        let Some((_, pragma)) = line.split_once('@') else {
-            continue;
-        };
-        let (name, rest) = pragma.split_at(pragma.find(pragma_space).unwrap_or(pragma.len()));
-        let slot = if name.eq_ignore_ascii_case("jsxImportSource") {
-            &mut pragmas.import_source
-        } else if name.eq_ignore_ascii_case("jsxRuntime") {
-            &mut pragmas.runtime
-        } else {
-            continue;
-        };
-        let rest = rest.trim_start_matches(pragma_space);
-        let value = &rest[..rest.find(pragma_space).unwrap_or(rest.len())];
-        if !value.is_empty() {
-            *slot = Some(value.to_owned());
+    let bodies = leading_comments(text).filter_map(|comment| {
+        let body = comment.text.strip_prefix("/*")?;
+        Some(body.strip_suffix("*/").unwrap_or(body))
+    });
+    for body in bodies {
+        let mut pos = 0;
+        while let Some(found) = body[pos..].find('@') {
+            let at = pos + found;
+            let name_start = at + 1;
+            let name_end = body[name_start..]
+                .find(blank)
+                .map_or(body.len(), |end| name_start + end);
+            if name_end == name_start {
+                pos = name_start;
+                continue;
+            }
+            let line_end = body[at..]
+                .find(line_break)
+                .map_or(body.len(), |end| at + end);
+            let slot = match go_lowercase(&body[name_start..name_end]).as_str() {
+                "jsximportsource" => Some(&mut pragmas.import_source),
+                "jsxruntime" => Some(&mut pragmas.runtime),
+                "jsx" => Some(&mut pragmas.factory),
+                "jsxfrag" => Some(&mut pragmas.fragment),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                let rest = body[name_end..].trim_start_matches(pragma_space);
+                let value = &rest[..rest.find(blank).unwrap_or(rest.len())];
+                if !value.is_empty() {
+                    *slot = Some(value.to_owned());
+                }
+            }
+            pos = line_end;
         }
     }
     pragmas
@@ -539,7 +580,39 @@ mod tests {
         let pragmas = jsx_pragmas(
             "/* @jsxImportSource preact\u{2028} @jsxRuntime automatic */\n// @jsxRuntime classic\n",
         );
-        assert_eq!(pragmas.import_source.as_deref(), Some("preact"));
+        // The pinned compiler's argument runs to the next space, tab, CR or
+        // LF: it imports `preact\u{2028}/jsx-runtime`.
+        assert_eq!(pragmas.import_source.as_deref(), Some("preact\u{2028}"));
         assert_eq!(pragmas.runtime.as_deref(), Some("automatic"));
+        // `@jsx` is its own name, not a prefix of the others; the last wins.
+        let pragmas = jsx_pragmas("/** @jsx h */\n/**\n * @JSXFrag Frag\n * @jsx Preact.h\n */\n");
+        assert_eq!(pragmas.factory.as_deref(), Some("Preact.h"));
+        assert_eq!(pragmas.fragment.as_deref(), Some("Frag"));
+        assert_eq!(pragmas.import_source, None);
+        assert_eq!(jsx_pragmas("let a;\n/** @jsx h */\n").factory, None);
+        // As the pinned compiler: a bare `@` is skipped, an earlier named
+        // `@token` hides a later pragma on its line, and a tab separates.
+        assert_eq!(
+            jsx_pragmas("/** @ @jsx h */\n").factory.as_deref(),
+            Some("h")
+        );
+        assert_eq!(jsx_pragmas("/** x@y @jsx h */\n").factory, None);
+        // Go's simple lowercasing: `İ` (U+0130) lowers to `i`, so this is
+        // `@jsxImportSource`.
+        assert_eq!(
+            jsx_pragmas("/** @jsx\u{130}mportSource rt */\n")
+                .import_source
+                .as_deref(),
+            Some("rt")
+        );
+        assert_eq!(
+            jsx_pragmas("/** @JSX\u{130}MPORTSOURCE rt */\n")
+                .import_source
+                .as_deref(),
+            Some("rt")
+        );
+        let pragmas = jsx_pragmas("/** @jsx\th @jsxFrag F */\n");
+        assert_eq!(pragmas.factory.as_deref(), Some("h"));
+        assert_eq!(pragmas.fragment, None);
     }
 }

@@ -32,7 +32,6 @@ pub(super) struct ExpressionCache {
     normal: std::collections::HashMap<ExpressionKey, NativeResult<TypeId>>,
     context_free: std::collections::HashMap<ExpressionKey, NativeResult<TypeId>>,
     flow: FlowExpressionCache,
-    regular_reference: Option<(crate::project::sources::FileId, crate::Span)>,
 }
 
 fn expression_key(
@@ -55,8 +54,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `getRegularTypeOfExpression`: the public expression question applies
-    /// regular-literal normalization after the flow-only expression question.
-    /// Only its actual identifier root can use that normalization for admission;
+    /// regular-literal normalization after the flow-only expression question;
     /// nested value dependencies still ask their own raw type question.
     pub(super) fn regular_type_of_expression(
         &mut self,
@@ -70,22 +68,9 @@ impl Evaluator<'_, '_> {
         &mut self,
         expression: &Expression,
     ) -> NativeResult<TypeId> {
-        let reference = match expression.form {
-            ExpressionForm::Identifier { file, anchor } => Some((file, anchor)),
-            _ => None,
-        };
-        let saved = std::mem::replace(&mut self.expressions.regular_reference, reference);
-        let result = self.type_of_source_expression_completion(expression);
-        self.expressions.regular_reference = saved;
-        Ok(result?.map(|ty| self.model.regular_literal(ty)))
-    }
-
-    pub(super) fn is_regular_expression_reference(
-        &self,
-        file: crate::project::sources::FileId,
-        anchor: crate::Span,
-    ) -> bool {
-        self.expressions.regular_reference == Some((file, anchor))
+        Ok(self
+            .type_of_source_expression_completion(expression)?
+            .map(|ty| self.model.regular_literal(ty)))
     }
 
     /// Consume the exact Source expression attachment rather than recovering

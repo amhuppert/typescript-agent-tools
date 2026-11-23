@@ -1,0 +1,25 @@
+{
+  "basis": "ECMA-262 FunctionDeclarationInstantiation, EvaluateCall, [[Get]], assignment and return, executed in order: split(head, second, third) binds first to head and tail to [second, third], so tail[1] is third and all[0] second; split(head) binds tail to an empty array, whose element 1 is undefined; gather(one)[0] is one and gather(two)[0] two, each call with its own array; collect(other)[0] is other; withThis(given, spare) binds value to given and more to [spare], the erased this taking no argument; withDefault() binds value to fallback and more to an empty array, and withDefault(given, spare) value to given and more to [spare]; the arrow and the function expression return their first extra argument; swap replaces its array with [replaced] before reading it; wrap(wrap(nested))[0] is the inner call's array, whose element 0 is nested; invoke calls handle, its first extra argument, with argument, which it returns. Only the registered {tag} payloads are observed, never a rest array.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "fixed", "file": "main.ts", "line": "  const fixed = first;", "binding": "fixed", "observe": [{"after": "  const fixed = first;", "value": "fixed"}], "tags": ["head"]},
+    {"name": "extra", "file": "main.ts", "line": "  const extra = tail[1];", "binding": "extra", "observe": [{"after": "  const extra = tail[1];", "value": "extra"}], "tags": ["third"], "untagged": ["undefined"]},
+    {"name": "fromAll", "file": "main.ts", "line": "const fromAll = all[0];", "binding": "fromAll", "observe": [{"after": "const fromAll = all[0];", "value": "fromAll"}], "tags": ["second"]},
+    {"name": "fromOne", "file": "main.ts", "line": "const fromOne = gather(one)[0];", "binding": "fromOne", "observe": [{"after": "const fromOne = gather(one)[0];", "value": "fromOne"}], "tags": ["one"]},
+    {"name": "fromTwo", "file": "main.ts", "line": "const fromTwo = gather(two)[0];", "binding": "fromTwo", "observe": [{"after": "const fromTwo = gather(two)[0];", "value": "fromTwo"}], "tags": ["two"]},
+    {"name": "fromOther", "file": "main.ts", "line": "const fromOther = collect(other)[0];", "binding": "fromOther", "observe": [{"after": "const fromOther = collect(other)[0];", "value": "fromOther"}], "tags": ["other"]},
+    {"name": "thisValue", "file": "main.ts", "line": "  const thisValue = value;", "binding": "thisValue", "observe": [{"after": "  const thisValue = value;", "value": "thisValue"}], "tags": ["given"]},
+    {"name": "thisExtra", "file": "main.ts", "line": "  const thisExtra = more[0];", "binding": "thisExtra", "observe": [{"after": "  const thisExtra = more[0];", "value": "thisExtra"}], "tags": ["spare"]},
+    {"name": "chosen", "file": "main.ts", "line": "  const chosen = value;", "binding": "chosen", "observe": [{"after": "  const chosen = value;", "value": "chosen"}], "tags": ["fallback", "given"]},
+    {"name": "defaultExtra", "file": "main.ts", "line": "  const defaultExtra = more[0];", "binding": "defaultExtra", "observe": [{"after": "  const defaultExtra = more[0];", "value": "defaultExtra"}], "tags": ["spare"], "untagged": ["undefined"]},
+    {"name": "viaArrow", "file": "main.ts", "line": "const viaArrow = ((...arrowItems: any[]) => arrowItems)(arrowed)[0];", "binding": "viaArrow", "observe": [{"after": "const viaArrow = ((...arrowItems: any[]) => arrowItems)(arrowed)[0];", "value": "viaArrow"}], "tags": ["arrowed"]},
+    {"name": "viaExpression", "file": "main.ts", "line": "const viaExpression = (function (...expressionItems: any[]) {", "binding": "viaExpression", "observe": [{"after": "})(expressed);", "value": "viaExpression"}], "tags": ["expressed"]},
+    {"name": "swapped", "file": "main.ts", "line": "const swapped = swap(original);", "binding": "swapped", "observe": [{"after": "const swapped = swap(original);", "value": "swapped"}], "tags": ["replaced"]},
+    {"name": "deep", "file": "main.ts", "line": "const deep = wrap(wrap(nested))[0][0];", "binding": "deep", "observe": [{"after": "const deep = wrap(wrap(nested))[0][0];", "value": "deep"}], "tags": ["nested"]},
+    {"name": "handled", "file": "main.ts", "line": "  const handled = input;", "binding": "handled", "observe": [{"after": "  const handled = input;", "value": "handled"}], "tags": ["argument"]},
+    {"name": "invoked", "file": "main.ts", "line": "const invoked = invoke(handle);", "binding": "invoked", "observe": [{"after": "const invoked = invoke(handle);", "value": "invoked"}], "tags": ["argument"]}
+  ]
+}

@@ -7,7 +7,10 @@ use super::super::model::{
     TypeId, TypeView,
 };
 use super::super::source::{AccessRecipe, AliasRecipe, TypeExpression};
-use super::{Evaluator, reads::AssignmentKind};
+use super::{
+    Evaluator,
+    reads::{AssignmentKind, FlowAttachment, FlowReferenceQuestion},
+};
 use crate::project::binding::flow::Site;
 use crate::project::sources::FileId;
 use crate::references::Location;
@@ -534,10 +537,15 @@ impl Evaluator<'_, '_> {
                         AccessNode::Element(recipe, assignment)
                             if assignment != AssignmentKind::Definite =>
                         {
-                            ty = sequence.read(self.access_reference_flow_completion(
-                                recipe.root,
-                                ty,
-                                ty,
+                            ty = sequence.read(self.flow_type_of_reference_completion(
+                                FlowReferenceQuestion {
+                                    file: recipe.root.file,
+                                    reference: recipe.root.into(),
+                                    declared: ty,
+                                    initial: ty,
+                                    container: None,
+                                    flow: FlowAttachment::Lookup,
+                                },
                                 consumer,
                             ))?;
                         }

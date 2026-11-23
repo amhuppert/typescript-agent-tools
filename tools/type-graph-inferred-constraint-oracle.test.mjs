@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
-import {loadSemanticApi} from './semantic-oracle.mjs';
+import {loadSemanticApi, lineStarts, position} from './semantic-oracle.mjs';
+import {typeOracle} from './type-oracle.mjs';
 
 const root=fileURLToPath(new URL('../fixtures/types/graph-inferred-constraint/',import.meta.url));
 test('native inferred constraint consumes a getter after its parameter header',async()=>{
@@ -30,5 +31,16 @@ test('native inferred constraint consumes a getter after its parameter header',a
   assert.deepEqual(row.before,{summary:'U',errorType:false});
   assert.deepEqual(row.constraint,{summary:'string | 0',errorType:false});
   assert.deepEqual(row.after,row.before);
+ }
+});
+// The getter's narrowed `external` read, each profile in its own session: the
+// answer capability F's migration of tests/type_graph_inferred_constraint.rs cites.
+test('native narrowed getter read behind the constraint',async()=>{
+ const source=fs.readFileSync(path.join(root,'cases.ts'),'utf8');
+ const at={file:'cases.ts',...position(lineStarts(source),source.indexOf('return external')+'return '.length)};
+ for(const config of ['tsconfig.json','loose.json','exact.json']) {
+  const answer=await typeOracle(path.join(root,config),{at,properties:false});
+  assert.equal(answer.compiler,'7.0.2');
+  assert.deepEqual([answer.kind,answer.summary,answer.errorType],['expression','string',false],config);
  }
 });

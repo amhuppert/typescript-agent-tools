@@ -1,0 +1,13 @@
+{
+  "prefix": "export function flowDepth(x: string | number | boolean): void {\nlet other = 0;\n",
+  "suffix": "/*#query*/x;\n}\n",
+  "cases": [
+    {"name": "depthGuards1999", "line": "if (typeof x === \"boolean\") throw 0;\n", "count": 1999},
+    {"name": "depthGuards2000", "line": "if (typeof x === \"boolean\") throw 0;\n", "count": 2000},
+    {"name": "depthGuards2001", "line": "if (typeof x === \"boolean\") throw 0;\n", "count": 2001},
+    {"name": "depthFlat4000", "line": "x = \"a\";\n", "count": 4000},
+    {"name": "depthFlatUnrelated4000", "line": "other = 1;\n", "count": 4000},
+    {"name": "depthContinuation1998", "prefix": "type Callable = { (): void; x?: string | number | boolean };\nexport function flowDepth(): void {\ng.x = \"a\";\nconst g: Callable = function () {};\n", "line": "if (typeof g.x === \"boolean\") throw 0;\n", "count": 1998, "suffix": "g./*#query*/x;\n}\n"},
+    {"name": "depthContinuation1999", "prefix": "type Callable = { (): void; x?: string | number | boolean };\nexport function flowDepth(): void {\ng.x = \"a\";\nconst g: Callable = function () {};\n", "line": "if (typeof g.x === \"boolean\") throw 0;\n", "count": 1999, "suffix": "g./*#query*/x;\n}\n"}
+  ]
+}

@@ -341,10 +341,12 @@ rest reclaimable). Call arguments dominate: in the one-checker
 exhaustive profile 52,299 argument literals took 39.3 s of the query, array
 elements 5.6 s, forwarded contexts 5.4 s, returns 3.3 s, initializers 2.8 s,
 nested property values 1.4 s. Memory grows 35–58 KB per examined literal in
-the checker's append-only arenas. Gaps, about 13–15% of examined literals,
-are mostly `flow_required` (the checker has no flow narrowing),
+the checker's append-only arenas. In this historical pre-F measurement, gaps,
+about 13–15% of examined literals, were mostly `flow_required` (narrowing
+was then excluded),
 `unsupported_semantic_form` and `jsx_typing_required`, so a real project's
-answer is `partial`.
+answer was `partial`. These are baseline observations, not fresh post-N9
+measurements; narrowing is now implemented and C-N1 owns the next corpus check.
 
 Decisions. Exhaustive examination did not fit the deadline. The user first
 accepted 10–20 s per query as Q5's budget and asked for memory work first.
@@ -391,10 +393,14 @@ reviewer's concurrent `ApiError` run took 43.5 s with identical counts).
 
 Gaps are located at the literal with `Ledger::gap`'s rules, extracted: only
 unsupported/invalid semantic failures become gaps; resource, I/O and internal
-failures abort. Expected gap sources: `flow_required` reads in a call's other
-arguments or a spread literal's initializers, JSX attribute contexts,
+failures abort. Call-argument and spread-initializer dependencies now use
+the same implemented use-site narrowing owners as type queries and member
+receivers. Expected gap sources remain JSX attribute contexts,
 assignments to property targets, invalid spreads (`unknown`, `never`, falsy),
-and cross-product limits. Process limits are the existing ones.
+and cross-product limits. Deliberate no-demand paths stay unchanged; narrowing
+adds no demand on paths that deliberately skip typing. Process limits are the
+existing ones.
+This does not implement Part V's interprocedural runtime value relationships.
 
 ## Proof
 

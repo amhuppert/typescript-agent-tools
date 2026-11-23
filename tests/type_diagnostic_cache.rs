@@ -186,3 +186,80 @@ fn equal_byte_qualification_and_compatible_control_preserve_checked_result() {
         }
     }
 }
+
+#[test]
+fn completed_reduction_recovery_survives_same_evaluator_cache_replay() {
+    let source = include_str!("../fixtures/types/native-diagnostic-cache/reduction.ts");
+    let fixture = Fixture::new(&[
+        ("native-diagnostic-cache/reduction.ts", source),
+        (
+            "native-diagnostic-cache/reduction.json",
+            include_str!("../fixtures/types/native-diagnostic-cache/reduction.json"),
+        ),
+        (
+            "diagnostic-continuation/globals.d.ts",
+            include_str!("../fixtures/types/diagnostic-continuation/globals.d.ts"),
+        ),
+    ]);
+    let project = fixture.load_config("native-diagnostic-cache/reduction.json");
+    let first = source.find("take(reduced)").unwrap();
+    let second = source.rfind("take(reduced)").unwrap();
+    for (expand, depth) in [(false, 0), (true, 0), (true, 2)] {
+        let answer = project.type_of(TypeRequest {
+            query: TypeQuery::At {
+                file: fixture.path("native-diagnostic-cache/reduction.ts"),
+                position: position(
+                    source,
+                    source.find("/*#reductionWarm*/").unwrap() + "/*#reductionWarm*/".len(),
+                ),
+            },
+            expand,
+            depth,
+        });
+        let Err(AnalysisError::Semantic(error)) = answer else {
+            panic!("{expand}/{depth}: {answer:?}");
+        };
+        assert_eq!(error.kind, SemanticErrorKind::InvalidSemantic);
+        assert_eq!(error.reason, SemanticFailureReason::OverloadRecovery.into());
+        assert_eq!(error.position, Some(position(source, first)));
+        assert_eq!(error.causes.len(), 13, "{error:?}");
+        assert_eq!(error.omitted_causes, None);
+        // Four displays plus two failed-relation reads each carry the String
+        // pair. The second selection reads the first relation before its own
+        // overload marker; the reporting wrapper reads it again afterward.
+        for (index, cause) in error.causes.iter().enumerate() {
+            if index == 6 {
+                assert_eq!(cause.reason, SemanticFailureReason::OverloadRecovery.into());
+                let location = cause.location.as_ref().unwrap();
+                assert_eq!(location.file, "reduction.ts");
+                assert_eq!(location.start, position(source, second));
+                assert_eq!(
+                    location.end,
+                    position(source, second + "take(reduced)".len())
+                );
+            } else if (index - usize::from(index > 6)) % 2 == 1 {
+                assert_eq!(cause.reason, SemanticFailureReason::UnresolvedSymbol.into());
+                assert_eq!(cause.message, "Cannot find global type 'String'.");
+                assert_eq!(cause.location, None);
+            } else {
+                assert_eq!(cause.reason, SemanticFailureReason::ErrorType.into());
+                assert_eq!(
+                    cause.message,
+                    "global type 'String' dependency consumed compiler recovery"
+                );
+                let location = cause.location.as_ref().unwrap();
+                assert_eq!(location.file, "reduction.ts");
+                // The global owner attaches the actual argument consumer at
+                // acquisition. Cache replay preserves that concrete range;
+                // observe_recovery binds only unbound markers on returned copies.
+                let start = first + "take(".len();
+                assert_eq!(
+                    location.start,
+                    position(source, start),
+                    "cause {index}: {error:?}"
+                );
+                assert_eq!(location.end, position(source, start + "reduced".len()));
+            }
+        }
+    }
+}

@@ -1,0 +1,1 @@
+{"compilerOptions": {"strict": true, "jsx": "preserve", "types": [], "resolveJsonModule": true, "module": "esnext", "moduleResolution": "bundler", "target": "ESNext"}, "files": ["cases.tsx"]}

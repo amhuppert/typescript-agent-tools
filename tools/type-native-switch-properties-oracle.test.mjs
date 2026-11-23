@@ -32,7 +32,12 @@ for (const profile of ['tsconfig', 'loose', 'exact']) {
         const flow = flows.find(flow => flow.referenceEnd === dependency.end);
         return flow ? [{name: dependency.name, errorType: flow.errorType}] : [];
       });
-      rows.push({name: marker[1], summary: native.summary, errorType: native.errorType,
+      // The default display elides long unions (`{ ...; }`); the product's
+      // summary is the whole display, so such rows also record it.
+      const untruncated = (await compilerHookOracle(config, {at, noTruncation: true})).summary;
+      rows.push({name: marker[1], summary: native.summary,
+        ...(untruncated === native.summary ? {} : {untruncatedSummary: untruncated}),
+        errorType: native.errorType,
         sameDeclared: selected.sameDeclared, sameInitial: selected.sameInitial,
         acquired, codes: native.beforeSummary.diagnosticCodes,
         demandFailures: native.beforeSummary.demandFailures});

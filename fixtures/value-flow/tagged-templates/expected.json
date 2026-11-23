@@ -1,0 +1,22 @@
+{
+  "basis": "ECMA-262 EvaluateCall, ArgumentListEvaluation (a tagged template's arguments are its template object, then each substitution's value, unconverted), GetTemplateObject, FunctionDeclarationInstantiation, [[Get]], assignment and return; TypeScript 7.0.2 erases the annotations, which never decide runtime flow. Design Part V and plan V3i: each tagged-template site has one template_strings array and one distinct template_raw array, both at the template span and shared by every execution of the site; the strings array's own raw field holds the raw array; each literal piece is one computed origin at its token, an element of both arrays, except that an invalid escape leaves the cooked element undefined, which has no origin. So pair receives first and second as its second and third arguments and returns second; collect's extra substitutions are its rest elements, index-insensitive, and its returned rest array's element read yields both; handler holds onLeft and onRight (flow-insensitive), so both receive shared, and alias's call reaches onLeft; pieces is called at two sites, so its strings parameter, every value it returns (render's, rendered, renderedAgain and valid) and its raw read hold both sites' arrays, its raw element read both sites' pieces, and its cooked element read only the valid site's piece; spreading strings.raw passes spreadRaw's two pieces to receive. Nothing is exported, external or deferred, so every answer is complete. Hand authored from these rules before any product or oracle run on this fixture.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"name": "leftValue", "origins": [["main.ts", "object_literal", "{tag: \"first\"}"]]},
+    {"name": "rightValue", "origins": [["main.ts", "object_literal", "{tag: \"second\"}"]]},
+    {"name": "returned", "origins": [["main.ts", "object_literal", "{tag: \"second\"}"]]},
+    {"name": "collected", "origins": [["main.ts", "object_literal", "{tag: \"extraOne\"}"], ["main.ts", "object_literal", "{tag: \"extraTwo\"}"]]},
+    {"name": "gathered", "origins": [["main.ts", "object_literal", "{tag: \"extraOne\"}"], ["main.ts", "object_literal", "{tag: \"extraTwo\"}"]]},
+    {"name": "leftSeen", "origins": [["main.ts", "object_literal", "{tag: \"shared\"}"]]},
+    {"name": "rightSeen", "origins": [["main.ts", "object_literal", "{tag: \"shared\"}"]]},
+    {"name": "handled", "origins": [["main.ts", "object_literal", "{tag: \"shared\"}"]]},
+    {"name": "stringsArray", "origins": [["main.ts", "template_strings", "`one\\unicode`"], ["main.ts", "template_strings", "`two`"]]},
+    {"name": "rawArray", "origins": [["main.ts", "template_raw", "`one\\unicode`"], ["main.ts", "template_raw", "`two`"]]},
+    {"name": "cooked", "origins": [["main.ts", "computed", "`two`"]]},
+    {"name": "rawPiece", "origins": [["main.ts", "computed", "`one\\unicode`"], ["main.ts", "computed", "`two`"]]},
+    {"name": "rendered", "origins": [["main.ts", "template_strings", "`one\\unicode`"], ["main.ts", "template_strings", "`two`"]]},
+    {"name": "renderedAgain", "origins": [["main.ts", "template_strings", "`one\\unicode`"], ["main.ts", "template_strings", "`two`"]]},
+    {"name": "valid", "origins": [["main.ts", "template_strings", "`one\\unicode`"], ["main.ts", "template_strings", "`two`"]]},
+    {"name": "spreadPiece", "origins": [["main.ts", "computed", "`s${"], ["main.ts", "computed", "}t`"]]}
+  ]
+}

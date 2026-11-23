@@ -1,0 +1,69 @@
+{
+  "basis": "ECMA-262 InstanceofOperator/GetMethod/Call: inherited getter and returned hook receive Derived; argument zero is payload. Pinned TypeScript 7.0.2 emit; actual payload origins must explain observations. A static initializer calls the inherited hook before a distinct own hook field is defined.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "getterReceiver",
+      "file": "main.ts",
+      "line": "    const getterReceiver = this.item;",
+      "binding": "getterReceiver",
+      "observe": [
+        {
+          "after": "    const getterReceiver = this.item;",
+          "value": "getterReceiver"
+        }
+      ],
+      "tags": [
+        "receiver"
+      ]
+    },
+    {
+      "name": "argument",
+      "file": "main.ts",
+      "line": "      const argument = value;",
+      "binding": "argument",
+      "observe": [
+        {
+          "after": "      const argument = value;",
+          "value": "argument"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "receiver",
+      "file": "main.ts",
+      "line": "      const receiver = this.item;",
+      "binding": "receiver",
+      "observe": [
+        {
+          "after": "      const receiver = this.item;",
+          "value": "receiver"
+        }
+      ],
+      "tags": [
+        "receiver"
+      ]
+    },
+    {
+      "name": "inheritedBeforeOwn",
+      "file": "main.ts",
+      "line": "    const inheritedBeforeOwn = value;",
+      "binding": "inheritedBeforeOwn",
+      "observe": [
+        {
+          "after": "    const inheritedBeforeOwn = value;",
+          "value": "inheritedBeforeOwn"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

@@ -195,6 +195,10 @@ impl Target {
                 request: ProjectRequest::Constructs(_),
                 ..
             } => "constructs",
+            Self::Project {
+                request: ProjectRequest::ValueFlow(_),
+                ..
+            } => "value-flow",
         }
     }
 }
@@ -580,6 +584,7 @@ fn validate(flags: Flags) -> Result<Request, Refusal> {
         OperationId::Type => type_query(operation, flags),
         OperationId::References => references(operation, flags),
         OperationId::Constructs => constructs(operation, flags),
+        OperationId::ValueFlow => value_flow(operation, flags),
         OperationId::ReplaceBody => edit(operation, EditOperation::ReplaceBody, flags),
         OperationId::InsertAfter => edit(operation, EditOperation::InsertAfter, flags),
         OperationId::EditBatch => batch(operation, flags),
@@ -800,6 +805,55 @@ fn references(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
         // Answers are text unless `--json`, which also delivers analysis
         // failures as documents, or `--pretty`, which keeps the indented
         // document with failures as diagnostics (`super::references`).
+        format: flags.format(),
+        pretty: flags.has(FlagId::Pretty),
+        depth: Depth::default(),
+        output: flags.value(FlagId::Output),
+        display: flags.display(operation, false)?,
+    }))
+}
+
+fn value_flow(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
+    use typescript_parser::value_flow::{Direction, ValueFlowRequest};
+    let project = required_project(operation, &flags)?;
+    let direction = match (flags.has(FlagId::Sources), flags.has(FlagId::Sinks)) {
+        (true, false) => Direction::Sources,
+        (false, true) => Direction::Sinks,
+        _ => {
+            return Err(Failure::new(
+                Code::Selection,
+                "--value-flow requires exactly one of --sources and --sinks",
+            ));
+        }
+    };
+    let file = flags.files.first().cloned();
+    if file.as_deref() == Some("-") {
+        return Err(Failure::new(
+            Code::Operands,
+            "--value-flow reads project files, not stdin",
+        ));
+    }
+    let query = match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
+        (Some(at), None) => {
+            let (file, position) = location(&at, file, "--value-flow --at")?;
+            TypeQuery::At { file, position }
+        }
+        (None, Some(name)) => TypeQuery::Name {
+            name,
+            file: file.map(PathBuf::from),
+        },
+        _ => return Err(one_selection(operation)),
+    };
+    Ok(Request::Query(Query {
+        target: Target::Project {
+            config: project,
+            request: ProjectRequest::ValueFlow(ValueFlowRequest {
+                query,
+                direction,
+                returns: flags.has(FlagId::Returns),
+            }),
+            direct: flags.has(FlagId::Direct),
+        },
         format: flags.format(),
         pretty: flags.has(FlagId::Pretty),
         depth: Depth::default(),
@@ -1166,6 +1220,7 @@ mod tests {
                 "type" => OperationId::Type,
                 "references" => OperationId::References,
                 "constructs" => OperationId::Constructs,
+                "value-flow" => OperationId::ValueFlow,
                 other => panic!("a query for {other}"),
             },
             Request::Edit(command) => match &command.action {

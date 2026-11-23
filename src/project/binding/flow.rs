@@ -155,12 +155,6 @@ pub(in crate::project) enum Node {
         antecedents: Vec<FlowId>,
         antecedent: FlowId,
     },
-    /// A deferred native construction retains its actual cause site. It has
-    /// no successful graph interpretation or fabricated predecessor behavior.
-    Pending {
-        site: Site,
-        message: &'static str,
-    },
     SwitchClause {
         statement: Site,
         start: usize,
@@ -1059,6 +1053,9 @@ impl<'a, 's> Builder<'a, 's> {
     /// `bindBinaryExpressionFlow` / `bindLogicalLikeExpression`: short-circuit
     /// and nullish branches share the actual enclosing conditional targets.
     /// Top-level expressions retain a join only when traversal has effects.
+    /// Each parent `isTopLevelLogicalExpression` excludes binds a nested one,
+    /// through parentheses and `!`, inside `doWithConditionalBranches`
+    /// (`bindCondition` or `bindOptionalExpression`), so it has targets.
     fn bind_logical(&mut self, id: NodeId) {
         let (yes, no) = if self.facts.top_level_logical(self.ast, id) {
             let after = self.label(false);
@@ -1069,18 +1066,9 @@ impl<'a, 's> Builder<'a, 's> {
             });
             self.has_effects = false;
             (after, after)
-        } else if let Some(branches) = self.branches {
-            branches
         } else {
-            // An intermediate unsupported enclosing optional operation has
-            // not yet established its native branch targets. Keep that real
-            // construction obligation instead of inventing targets or flow.
-            self.mutation(Node::Pending {
-                site: Site::new(self.ast, id),
-                message: "native enclosing conditional branch targets are pending",
-            });
-            self.children(id);
-            return;
+            self.branches
+                .expect("a non-top-level logical expression has enclosing targets")
         };
         let node = self.ast.node(id);
         let left = fields::id(node, "left").expect("logical binary has its left operand");

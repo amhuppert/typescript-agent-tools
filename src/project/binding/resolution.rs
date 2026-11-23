@@ -10,8 +10,8 @@ use super::LookupFailure;
 use super::collect::{AliasBind, AliasKind, Host, RefBase, ScopeKind};
 use super::ids::{DeclId, ModuleId, RefId, RequestId, ScopeId, SymbolId, TableId};
 use super::link::{
-    Resolution, ResolutionFailure, ValueOrigin, ValueTarget, flags, mask_resolution, meanings,
-    no_property, restrict, selects_value,
+    FieldTarget, Resolution, ResolutionFailure, ValueOrigin, ValueTarget, flags, mask_resolution,
+    meanings, no_property, restrict, selects_value,
 };
 use super::meaning;
 use super::semantic::TypeBindingFailure;
@@ -32,6 +32,15 @@ pub(super) enum Task {
     Alias(AliasRef),
     Ref(RefRef),
 }
+
+/// Why a name that denotes an enum member is not a reference target: an
+/// identifier inside the enum, which TypeScript's `resolveName` looks up in
+/// the enum's exports, or an entity name's member of an enum.
+pub(super) const ENUM_MEMBER: &str = "enum member";
+
+/// The reason `resolveNameHelper` gives a name that is a function's implicit
+/// `arguments` object.
+pub(super) const IMPLICIT_ARGUMENTS: &str = "implicit arguments object";
 
 /// `resolveNameHelper`'s scope decisions, independent of the result domain.
 /// Native headers and navigation tables consume this same ordered recipe.
@@ -120,21 +129,35 @@ pub(super) enum Probe<T = Resolution> {
 #[derive(Clone)]
 pub(super) struct ExportLookup {
     pub(super) resolution: Resolution,
+    /// The alias whose value the export is, when an export table's alias
+    /// supplied it (an export specifier, a re-export, an `export import`):
+    /// a reference through it reads what that alias's emit reads
+    /// (`Linker::value_alias`).
+    pub(super) via: Option<AliasRef>,
 }
 
 impl ExportLookup {
     fn direct(resolution: Resolution) -> Self {
-        Self { resolution }
+        Self {
+            resolution,
+            via: None,
+        }
     }
 
     fn restrict(self, type_only: bool) -> Self {
-        Self::direct(restrict(self.resolution, type_only))
+        Self {
+            resolution: restrict(self.resolution, type_only),
+            via: self.via,
+        }
     }
 }
 
-struct LexicalLookup {
+pub(super) struct LexicalLookup {
     resolution: Resolution,
     value_origin: Option<ValueOrigin>,
+    /// The enum or namespace whose object the emit reads the name from
+    /// (`GetReferencedExportContainer`, `Resolver::export_container`).
+    container: Option<SymbolId>,
 }
 
 /// A lookup whose meaning includes Alias can select the raw symbol without
@@ -369,6 +392,12 @@ pub(super) enum States<'a> {
         aliases: &'a mut Vec<Vec<State>>,
         refs: &'a mut Vec<Vec<State>>,
         alias_origins: &'a mut Vec<Vec<Option<ValueOrigin>>>,
+        /// The enum or namespace whose object the emit reads each lexical
+        /// reference from (`LexicalLookup::container`).
+        ref_containers: &'a mut HashMap<RefRef, SymbolId>,
+        /// The alias each lexical reference's lookup selected for its value
+        /// (`ValueOrigin::Alias` of `resolveNameHelper`).
+        ref_aliases: &'a mut HashMap<RefRef, AliasRef>,
     },
 }
 impl States<'_> {
@@ -381,16 +410,51 @@ impl States<'_> {
         }
     }
     fn set_state(&mut self, task: Task, state: State) {
-        if !matches!(state, State::Done(_))
-            && let Task::Alias(alias) = task
-        {
-            self.set_origin(alias, None);
+        if !matches!(state, State::Done(_)) {
+            match task {
+                Task::Alias(alias) => self.set_origin(alias, None),
+                Task::Ref(reference) => {
+                    self.set_ref_container(reference, None);
+                    self.set_ref_alias(reference, None);
+                }
+            }
         }
         match self {
             Self::Loading { aliases, refs, .. } => match task {
                 Task::Alias(a) => aliases[a.file.index()][a.id.index()] = state,
                 Task::Ref(r) => refs[r.file.index()][r.id.index()] = state,
             },
+        }
+    }
+    fn set_ref_container(&mut self, reference: RefRef, container: Option<SymbolId>) {
+        match self {
+            Self::Loading { ref_containers, .. } => match container {
+                Some(container) => {
+                    ref_containers.insert(reference, container);
+                }
+                None => {
+                    ref_containers.remove(&reference);
+                }
+            },
+        }
+    }
+    fn set_ref_alias(&mut self, reference: RefRef, alias: Option<AliasRef>) {
+        match self {
+            Self::Loading { ref_aliases, .. } => match alias {
+                Some(alias) => {
+                    ref_aliases.insert(reference, alias);
+                }
+                None => {
+                    ref_aliases.remove(&reference);
+                }
+            },
+        }
+    }
+    fn origin(&self, alias: AliasRef) -> Option<ValueOrigin> {
+        match self {
+            Self::Loading { alias_origins, .. } => {
+                alias_origins[alias.file.index()][alias.id.index()]
+            }
         }
     }
     fn set_origin(&mut self, alias: AliasRef, origin: Option<ValueOrigin>) {
@@ -571,6 +635,7 @@ impl<'a> Resolver<'a> {
                     && resolved.is_some_and(|resolution| match resolution {
                         Resolution::Found(targets) => targets.targets().value().is_some(),
                         Resolution::Value { .. }
+                        | Resolution::Field(_)
                         | Resolution::NotReference(_)
                         | Resolution::Unresolved(_) => true,
                     })
@@ -600,6 +665,24 @@ impl<'a> Resolver<'a> {
                     // A value supplies no other meaning.
                     Some(Resolution::Value { type_only, .. })
                         if !selects_value(mask, *type_only, type_context) => {}
+                    // `getSymbol`: an alias is selected only when its
+                    // target's flags (`getSymbolFlags`) have a requested
+                    // meaning. A module's or namespace's exports are looked
+                    // up as `SymbolFlags.ModuleMember`, which an enum member
+                    // or a property (a JSON value, a library member, a
+                    // class's static) is not: an `export import x = E.A` or
+                    // `= barrel.cfg` is invisible to every reference in its
+                    // namespace, whose lookup continues outward (TS2304
+                    // without an outer `x`), while a local `import x = E.A`
+                    // is a value.
+                    Some(resolved)
+                        if found.is_empty() && !requested.accepts(target_flags(resolved)) =>
+                    {
+                        return EntryProbe {
+                            probe: Probe::Missing,
+                            value_origin: None,
+                        };
+                    }
                     Some(other) if found.is_empty() => {
                         // `getSymbolFlags` uses All after alias resolution
                         // failure to suppress cascading lookup errors.
@@ -620,6 +703,33 @@ impl<'a> Resolver<'a> {
             },
             value_origin,
         }
+    }
+
+    /// `GetReferencedExportContainer` for a name found among the exports of
+    /// the namespace declaration `decl`, an ancestor of the name: the
+    /// namespace (canonical), whose object the emit reads the name from
+    /// (`N.x`), or `None` when it reads the local. A name `resolveNameHelper`
+    /// finds as `local`, this scope's `ExportValue` local, keeps its local
+    /// name when the export is a function, class, enum or namespace
+    /// (`SymbolFlags.ExportHasLocal`) and no variable; a variable, an export
+    /// another declaration of a merged namespace declares, and an exported
+    /// alias are read from the namespace.
+    fn export_container(
+        &self,
+        file: FileId,
+        decl: DeclId,
+        local: Option<SymbolId>,
+    ) -> Option<SymbolId> {
+        const EXPORT_HAS_LOCAL: u32 =
+            flags::FUNCTION | flags::CLASS | flags::ENUM | flags::VALUE_MODULE;
+        const VARIABLE: u32 = flags::FUNCTION_SCOPED | flags::BLOCK_SCOPED;
+        if let Some(export) = local.and_then(|local| self.symbol(local).export_symbol) {
+            let flags = self.symbol(self.find(export)).flags;
+            if flags & EXPORT_HAS_LOCAL != 0 && flags & VARIABLE == 0 {
+                return None;
+            }
+        }
+        self.inputs.decl_symbols[file.index()][decl.index()].map(|symbol| self.find(symbol))
     }
 
     /// `getSymbol`'s direct/aliased target flag eligibility. Filtering happens
@@ -644,7 +754,13 @@ impl<'a> Resolver<'a> {
     fn probe_export_entry(&self, table: TableId, name: &str) -> Probe<ExportLookup> {
         let entry = self.probe_entry(table, name, meaning::ALL.into(), true, false);
         match entry.probe {
-            Probe::Found(resolution) => Probe::Found(ExportLookup::direct(resolution)),
+            Probe::Found(resolution) => Probe::Found(ExportLookup {
+                resolution,
+                via: match entry.value_origin {
+                    Some(ValueOrigin::Alias(alias)) => Some(alias),
+                    _ => None,
+                },
+            }),
             Probe::Need(need) => Probe::Need(need),
             Probe::Missing => Probe::Missing,
         }
@@ -775,6 +891,9 @@ impl<'a> Resolver<'a> {
         let mut value_origin = None;
         let found = self.walk_lookup_scopes(file, scope, |plan| {
             let index = plan.index;
+            // This scope's local of an exported value (`ExportValue`), which
+            // `resolveNameHelper` finds before the export.
+            let mut export_local = None;
             // An infer constraint sees only its own declaration's name.
             if let Some(decl) = plan.infer {
                 let own = &facts.decls()[decl.index()];
@@ -786,6 +905,7 @@ impl<'a> Resolver<'a> {
                                 self.find(symbol),
                             ))),
                             value_origin: None,
+                            container: None,
                         })));
                     }
                 }
@@ -793,9 +913,11 @@ impl<'a> Resolver<'a> {
             // Enum initializers see the enum's members, which are not targets.
             if mask != 0
                 && let Some(decl) = plan.enum_
+                && let Some(enumeration) = self.inputs.decl_symbols[file.index()][decl.index()]
             {
-                let member = self.inputs.decl_symbols[file.index()][decl.index()]
-                    .and_then(|symbol| self.symbol(symbol).exports)
+                let member = self
+                    .symbol(enumeration)
+                    .exports
                     .and_then(|table| self.inputs.store.entry(table, name))
                     .and_then(|entry| entry.member.or_else(|| entry.slots.symbols().next()));
                 if let Some(member) = member {
@@ -806,9 +928,18 @@ impl<'a> Resolver<'a> {
                         if raw_symbols {
                             return Some(Step::Done(NameLookup::Symbol(origin)));
                         }
+                        // The emit reads `E.A` from the enum's object
+                        // (`GetReferencedExportContainer`: the member's
+                        // parent is this enum, an ancestor of the name).
+                        let owner = self.find(enumeration);
                         return Some(Step::Done(NameLookup::Resolved(LexicalLookup {
-                            resolution: Resolution::NotReference("enum member"),
+                            resolution: Resolution::Field(Box::new(FieldTarget {
+                                owner,
+                                name: name.into(),
+                                flags: self.symbol(member).flags,
+                            })),
                             value_origin: Some(origin),
+                            container: Some(owner),
                         })));
                     }
                 }
@@ -860,6 +991,7 @@ impl<'a> Resolver<'a> {
                                     type_context,
                                 )),
                                 value_origin: value_origin.or(Some(origin)),
+                                container: None,
                             })));
                         }
                         Err(failure) => return Some(Step::Failed(failure)),
@@ -895,6 +1027,7 @@ impl<'a> Resolver<'a> {
                     let flags = self.symbol(local).flags;
                     if lookup_mask & meaning::VALUE != 0 && flags & flags::EXPORT_VALUE != 0 {
                         value_origin = value_origin.or(Some(ValueOrigin::Direct(local)));
+                        export_local = Some(local);
                     }
                 }
                 if include_alias {
@@ -930,9 +1063,17 @@ impl<'a> Resolver<'a> {
                 value_origin = value_origin.or(probed.value_origin);
                 match probed.probe {
                     Probe::Found(resolution) => {
+                        let container = match table_recipe {
+                            NameTable::Exports {
+                                host: Host::Namespace(decl),
+                                ..
+                            } => self.export_container(file, decl, export_local),
+                            _ => None,
+                        };
                         return Some(Step::Done(NameLookup::Resolved(LexicalLookup {
                             resolution,
                             value_origin,
+                            container,
                         })));
                     }
                     Probe::Need(mut need) => {
@@ -944,8 +1085,9 @@ impl<'a> Resolver<'a> {
             }
             if plan.arguments && name == "arguments" && requested.accepts(flags::FUNCTION_SCOPED) {
                 return Some(Step::Done(NameLookup::Resolved(LexicalLookup {
-                    resolution: Resolution::NotReference("implicit arguments object"),
+                    resolution: Resolution::NotReference(IMPLICIT_ARGUMENTS),
                     value_origin: None,
+                    container: None,
                 })));
             }
             None
@@ -955,6 +1097,7 @@ impl<'a> Resolver<'a> {
             None => Step::Done(NameLookup::Resolved(LexicalLookup {
                 resolution: Resolution::Unresolved(format!("cannot find `{name}`").into()),
                 value_origin,
+                container: None,
             })),
         }
     }
@@ -1111,9 +1254,14 @@ impl<'a> Resolver<'a> {
             .rev()
             .map(|&(star, star_type_only)| (star, type_only || star_type_only))
             .collect();
-        let mut found: Vec<Meanings> = Vec::new();
+        // Targets, each once with the alias every route to it went through,
+        // if one alias did (`ExportLookup::via`).
+        let mut found: Vec<(Meanings, Option<AliasRef>)> = Vec::new();
         // Values, each once with whether every route to it is type-only.
-        let mut values: Vec<(ValueTarget, bool)> = Vec::new();
+        let mut values: Vec<(ValueTarget, bool, Option<AliasRef>)> = Vec::new();
+        // Fields of one object (an enum member, a class's static), each once:
+        // routes to one are one export, as to one symbol.
+        let mut fields: Vec<(FieldTarget, Option<AliasRef>)> = Vec::new();
         // Routes whose export of `name` does not resolve. They still export
         // the name, as TypeScript counts them: alone, the failure is the
         // result; beside another route, the name is ambiguous (TS2308).
@@ -1132,28 +1280,45 @@ impl<'a> Resolver<'a> {
                 Probe::Need(task) => return Step::Need(task),
                 Probe::Found(ExportLookup {
                     resolution: Resolution::Found(targets),
+                    via,
                 }) => {
                     let targets = targets.restrict(route_type_only);
                     match found
                         .iter_mut()
-                        .find(|other| other.targets() == targets.targets())
+                        .find(|(other, _)| other.targets() == targets.targets())
                     {
-                        Some(existing) => existing.merge_routes(targets),
-                        None => found.push(targets),
+                        Some((existing, existing_via)) => {
+                            existing.merge_routes(targets);
+                            *existing_via = self.merged_via(*existing_via, via);
+                        }
+                        None => found.push((targets, via)),
                     }
                 }
                 Probe::Found(ExportLookup {
                     resolution: Resolution::Value { target, type_only },
+                    via,
                 }) => {
                     let type_only = type_only || route_type_only;
                     match values
                         .iter_mut()
-                        .find(|(other, _)| self.same_value(other, &target))
+                        .find(|(other, _, _)| self.same_value(other, &target))
                     {
-                        Some((_, existing)) => *existing &= type_only,
-                        None => values.push((target, type_only)),
+                        Some((_, existing, existing_via)) => {
+                            *existing &= type_only;
+                            *existing_via = self.merged_via(*existing_via, via);
+                        }
+                        None => values.push((target, type_only, via)),
                     }
                 }
+                Probe::Found(ExportLookup {
+                    resolution: Resolution::Field(field),
+                    via,
+                }) => match fields.iter_mut().find(|(other, _)| {
+                    self.find(other.owner) == self.find(field.owner) && other.name == field.name
+                }) {
+                    Some((_, existing_via)) => *existing_via = self.merged_via(*existing_via, via),
+                    None => fields.push((*field, via)),
+                },
                 Probe::Found(resolution) => {
                     if !failed.iter().any(|(module, _)| *module == star) {
                         failed.push((star, resolution));
@@ -1166,20 +1331,60 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        Step::Done(match (found.as_slice(), values.as_slice(), failed.len()) {
+        if let ([], [], [(field, via)], 0) = (
+            found.as_slice(),
+            values.as_slice(),
+            fields.as_slice(),
+            failed.len(),
+        ) {
+            return Step::Done(ExportLookup {
+                resolution: Resolution::Field(Box::new(field.clone())),
+                via: *via,
+            });
+        }
+        // A field beside another route's target is ambiguous, as two
+        // different targets are.
+        let failed_count = failed.len() + fields.len();
+        Step::Done(match (found.as_slice(), values.as_slice(), failed_count) {
             ([], [], 0) => ExportLookup::direct(Resolution::Unresolved(
                 format!("`{name}` is not exported").into(),
             )),
-            ([targets], [], 0) => ExportLookup::direct(Resolution::Found(*targets)),
-            ([], [(target, type_only)], 0) => ExportLookup::direct(Resolution::Value {
-                target: target.clone(),
-                type_only: *type_only,
-            }),
-            ([], [], 1) => failed.pop().unwrap().1,
+            ([(targets, via)], [], 0) => ExportLookup {
+                resolution: Resolution::Found(*targets),
+                via: *via,
+            },
+            ([], [(target, type_only, via)], 0) => ExportLookup {
+                resolution: Resolution::Value {
+                    target: target.clone(),
+                    type_only: *type_only,
+                },
+                via: *via,
+            },
+            ([], [], 1) if fields.is_empty() => failed.pop().unwrap().1,
             _ => ExportLookup::direct(Resolution::Unresolved(
                 format!("`{name}` is ambiguous among star exports").into(),
             )),
         })
+    }
+
+    /// The alias two star-export routes to one target share: either, when
+    /// both reach one snapshot alias (`snapshot_alias`), as two re-exports of
+    /// one `export import x` do; else none.
+    fn merged_via(&self, a: Option<AliasRef>, b: Option<AliasRef>) -> Option<AliasRef> {
+        let snapshot = |alias: Option<AliasRef>| {
+            alias.and_then(|alias| {
+                snapshot_alias(
+                    alias,
+                    |alias| &self.inputs.file(alias.file).aliases()[alias.id.index()],
+                    |alias| self.states.origin(alias),
+                )
+            })
+        };
+        if a == b || snapshot(a).is_some() && snapshot(a) == snapshot(b) {
+            a
+        } else {
+            None
+        }
     }
 
     /// Whether two values are one TypeScript symbol. A library member is one
@@ -1230,30 +1435,39 @@ impl<'a> Resolver<'a> {
         let symbol = self.symbol(container);
         if let Some(exports) = symbol.exports {
             let entry = self.probe_entry(exports, name, mask.into(), type_context, false);
+            let via = match entry.value_origin {
+                Some(ValueOrigin::Alias(alias)) => Some(alias),
+                _ => None,
+            };
             match entry.probe {
                 Probe::Found(resolution) => {
                     // `getExportsOfModule`/`getPropertyOfType` share native
                     // class-static and enum-member storage. The legacy lexical
                     // product excludes those selected members while admitting
                     // genuine namespace exports on a merged class or enum.
+                    // Such a member is a field of `container`'s object.
                     if let Resolution::Found(found) = &resolution
-                        && let Some(reason) = found.targets().symbols().find_map(|member| {
+                        && let Some(flags) = found.targets().symbols().find_map(|member| {
                             let flags = self.symbol(member).flags;
-                            if flags & flags::ENUM_MEMBER != 0 {
-                                Some("enum member")
-                            } else if flags
-                                & (flags::PROPERTY | flags::METHOD | flags::GETTER | flags::SETTER)
-                                != 0
-                            {
-                                Some("property")
-                            } else {
-                                None
-                            }
+                            (flags
+                                & (flags::ENUM_MEMBER
+                                    | flags::PROPERTY
+                                    | flags::METHOD
+                                    | flags::GETTER
+                                    | flags::SETTER)
+                                != 0)
+                                .then_some(flags)
                         })
                     {
-                        return Step::Done(ExportLookup::direct(Resolution::NotReference(reason)));
+                        return Step::Done(ExportLookup::direct(Resolution::Field(Box::new(
+                            FieldTarget {
+                                owner: self.find(container),
+                                name: name.into(),
+                                flags,
+                            },
+                        ))));
                     }
-                    return Step::Done(ExportLookup::direct(resolution));
+                    return Step::Done(ExportLookup { resolution, via });
                 }
                 Probe::Need(task) => return Step::Need(task),
                 Probe::Missing => {}
@@ -1262,7 +1476,7 @@ impl<'a> Resolver<'a> {
         let member_kinds =
             flags::CLASS | flags::FUNCTION | flags::FUNCTION_SCOPED | flags::BLOCK_SCOPED;
         Step::Done(ExportLookup::direct(if symbol.flags & flags::ENUM != 0 {
-            Resolution::NotReference("enum member")
+            Resolution::NotReference(ENUM_MEMBER)
         } else if symbol.flags & member_kinds != 0
             || value.is_some()
             // A namespace that exports nothing has no export table either.
@@ -1382,8 +1596,15 @@ impl<'a> Resolver<'a> {
     /// What a namespace import, `import = require`, or UMD global denotes:
     /// the module's `export =` target, or the module itself.
     fn module_object(&self, module: ModuleId) -> Step<Resolution> {
+        self.module_object_lookup(module)
+            .map(|found| found.resolution)
+    }
+
+    /// `module_object`, with the alias that supplied a module's `export =`
+    /// value (`ExportLookup::via`).
+    fn module_object_lookup(&self, module: ModuleId) -> Step<ExportLookup> {
         if let Some(file) = self.inputs.store.module(module).json {
-            return Step::Done(Self::json_value(file));
+            return Step::Done(ExportLookup::direct(Self::json_value(file)));
         }
         if !self.inputs.exports_have(module, "export=") {
             let symbol = self.inputs.store.module(module).symbol;
@@ -1396,11 +1617,13 @@ impl<'a> Resolver<'a> {
                     slots.set(meaning, merged);
                 }
             }
-            return Step::Done(Resolution::Found(Meanings::new(slots)));
+            return Step::Done(ExportLookup::direct(Resolution::Found(Meanings::new(
+                slots,
+            ))));
         }
         match self.probe_export(module, "export=") {
             Probe::Need(task) => Step::Need(task),
-            Probe::Found(found) => Step::Done(found.resolution),
+            Probe::Found(found) => Step::Done(found),
             Probe::Missing => unreachable!("entry exists"),
         }
     }
@@ -1412,10 +1635,10 @@ impl<'a> Resolver<'a> {
         let step = match &data.kind {
             AliasKind::Import { request, name } => {
                 match self.inputs.request_module(alias.file, *request) {
-                    Ok(module) => match self
-                        .resolve_export(module, name)
-                        .map(|found| found.resolution)
-                    {
+                    Ok(module) => match self.resolve_export(module, name).map(|found| {
+                        value_origin = found.via.map(ValueOrigin::Alias);
+                        found.resolution
+                    }) {
                         // A default import of a declaration module without a
                         // default export or an `__esModule` marker is its module
                         // object (synthetic default).
@@ -1440,7 +1663,10 @@ impl<'a> Resolver<'a> {
             }
             AliasKind::Namespace { request } => {
                 match self.inputs.request_module(alias.file, *request) {
-                    Ok(module) => self.module_object(module),
+                    Ok(module) => self.module_object_lookup(module).map(|found| {
+                        value_origin = found.via.map(ValueOrigin::Alias);
+                        found.resolution
+                    }),
                     Err(why) => Step::Done(Resolution::Unresolved(
                         ResolutionFailure::from(why)
                             .at_dependency(alias.file, facts.requests()[request.index()].span),
@@ -1494,6 +1720,43 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The value an identifier the JSX transform emits names at `scope`
+    /// (`createReactNamespace`'s identifier, which the emit resolver reads as
+    /// a source identifier): a value lookup, as `try_ref`'s lexical branch.
+    pub(super) fn synthesized_value(
+        &self,
+        file: FileId,
+        scope: ScopeId,
+        name: &str,
+    ) -> Step<Resolution> {
+        self.lookup(file, scope, name, meaning::VALUE, false)
+            .map(|found| found.resolution)
+    }
+
+    /// What an alias to `module`'s module object denotes (`try_alias`'s
+    /// `Namespace` kind): its namespace object, or its `export =` target.
+    pub(super) fn synthesized_namespace(&self, module: ModuleId) -> Step<Resolution> {
+        self.module_object(module)
+    }
+
+    /// The export `name` of `module`, as a named import of it that the JSX
+    /// transform emits resolves (`try_alias`'s `Import` kind; no name it
+    /// emits is `default`).
+    pub(super) fn synthesized_import(&mut self, module: ModuleId, name: &str) -> Step<Resolution> {
+        self.resolve_export(module, name)
+            .map(|found| found.resolution)
+    }
+
+    /// The export `name` of `module` with the alias that supplied it, as a
+    /// named import resolves it (`try_alias`'s `Import` kind).
+    pub(super) fn synthesized_export(
+        &mut self,
+        module: ModuleId,
+        name: &str,
+    ) -> Step<ExportLookup> {
+        self.resolve_export(module, name)
+    }
+
     fn try_ref(&mut self, reference: RefRef) -> Step<Resolution> {
         let data = self.inputs.reference(reference);
         let name = data.name;
@@ -1509,13 +1772,20 @@ impl<'a> Resolver<'a> {
                     data.type_context,
                 ) {
                     Step::Done(found) => {
-                        // No reference retains the alias this lookup selects,
-                        // but its failures still fail the reference.
+                        // Its failures fail the reference.
                         if data.meaning & meaning::TYPE != 0
                             && let Err(failure) = self.lookup_alias(reference.file, scope, name)
                         {
                             return Step::Failed(failure);
                         }
+                        self.states.set_ref_container(reference, found.container);
+                        self.states.set_ref_alias(
+                            reference,
+                            match found.value_origin {
+                                Some(ValueOrigin::Alias(alias)) => Some(alias),
+                                _ => None,
+                            },
+                        );
                         Step::Done(found.resolution)
                     }
                     Step::Need(need) => Step::Need(need),
@@ -1554,7 +1824,7 @@ impl<'a> Resolver<'a> {
                             name,
                         ));
                     }
-                    Some(Resolution::NotReference(_)) => {
+                    Some(Resolution::NotReference(_) | Resolution::Field(_)) => {
                         return Step::Done(Resolution::NotReference("property"));
                     }
                     // A member of an unknown receiver is a property access,
@@ -1617,6 +1887,57 @@ impl<'a> Resolver<'a> {
             )),
             need => need,
         }
+    }
+}
+
+/// The `import x = A.b` alias (or `export default A.b`, `export = A.b`,
+/// whose emit `exports.default = A.b` is the same snapshot) whose emitted
+/// variable a value reached through `alias` is: `alias` itself, or the one
+/// an import, export specifier or re-export reaches (each alias's
+/// `ValueOrigin`, `origin`, recorded as `resolveNameHelper` and
+/// `resolve_export` selected it). ES imports and exports are live bindings,
+/// which this follows; the emit's `var x = A.b` snapshots `A.b`, so a
+/// reference through it reads that variable (and through it the field
+/// `A.b` names, also after a store replaced it), never the alias's final
+/// target. Routes through different re-exports to one snapshot are one
+/// binding (`Resolver::star_export`).
+pub(super) fn snapshot_alias<'a>(
+    mut alias: AliasRef,
+    data: impl Fn(AliasRef) -> &'a super::collect::Alias,
+    origin: impl Fn(AliasRef) -> Option<ValueOrigin>,
+) -> Option<AliasRef> {
+    let mut seen = HashSet::new();
+    loop {
+        let alias_data = data(alias);
+        if matches!(
+            alias_data.native_kind,
+            crate::syntax_kind::SyntaxKind::ImportEqualsDeclaration
+                | crate::syntax_kind::SyntaxKind::ExportAssignment
+        ) && matches!(alias_data.kind, AliasKind::Entity { .. })
+        {
+            return Some(alias);
+        }
+        if !seen.insert(alias) {
+            return None;
+        }
+        match origin(alias) {
+            Some(ValueOrigin::Alias(next)) => alias = next,
+            _ => return None,
+        }
+    }
+}
+
+/// `getSymbolFlags` of an alias whose target is `resolved`, when that target
+/// is no declaration: a field's own flags (`FieldTarget`); a property for a
+/// value (a JSON file's `export=` and the properties of its value, a library
+/// interface's member); and every flag for a target that does not resolve,
+/// which `getSymbolFlags` gives an unknown symbol so that lookup selects it
+/// and reports nothing further.
+fn target_flags(resolved: &Resolution) -> u32 {
+    match resolved {
+        Resolution::Field(field) => field.flags,
+        Resolution::Value { .. } => flags::PROPERTY,
+        Resolution::Found(_) | Resolution::NotReference(_) | Resolution::Unresolved(_) => u32::MAX,
     }
 }
 

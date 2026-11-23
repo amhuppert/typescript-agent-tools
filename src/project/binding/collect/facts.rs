@@ -25,6 +25,7 @@ pub(in crate::project::binding) struct Facts {
 pub(in crate::project::binding) struct SharedFacts {
     pub(in crate::project::binding) module_declarations: Box<[ModuleDeclaration]>,
     pub(in crate::project::binding) lookup_scopes: super::super::site_map::SiteMap<ScopeId>,
+    pub(in crate::project::binding) jsx_scopes: Box<[ScopeId]>,
     pub(in crate::project::binding) conditional_scopes: HashMap<Span, ScopeId>,
     pub(in crate::project::binding) flow: Option<super::super::flow::Graph>,
     pub(in crate::project::binding) scopes: Box<[Scope]>,
@@ -55,6 +56,7 @@ impl From<CollectedFacts> for Facts {
         let CollectedFacts {
             module_declarations,
             lookup_scopes,
+            jsx_scopes,
             conditional_scopes,
             flow,
             names,
@@ -75,6 +77,7 @@ impl From<CollectedFacts> for Facts {
             shared: Arc::new(SharedFacts {
                 module_declarations: module_declarations.into_boxed_slice(),
                 lookup_scopes,
+                jsx_scopes: jsx_scopes.into_boxed_slice(),
                 conditional_scopes,
                 flow,
                 scopes: scopes.into_boxed_slice(),

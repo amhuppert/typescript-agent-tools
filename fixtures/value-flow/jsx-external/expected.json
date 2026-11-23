@@ -1,0 +1,36 @@
+{
+ "basis": "Row 1: an element whose factory is outside the program is an external call at the element: its props object (and rows in it) escapes there, and its value is the element's external_code unknown. Hand authored from the emit and the design's located-unknown rule.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "element",
+   "outcome": "partial",
+   "origins": [],
+   "unknowns": [
+    {
+     "reason": "external_code",
+     "site": [
+      "app.tsx",
+      "<Panel data={rows} />"
+     ],
+     "path": [
+      [
+       "escape",
+       "app.tsx",
+       "<Panel data={rows} />"
+      ],
+      [
+       "initialize",
+       "app.tsx",
+       "element = <Panel data={rows} />"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,161 @@
+{
+  "basis": "Authored pinned-emitter payload observations: own definitions bypass setters; legacy assignments invoke them. Definite fields follow the same mode; native static name defines empty storage; downlevel static name is omitted. Parameter defaults, arrow captures and static blocks transfer literal payloads.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "fromField",
+      "file": "main.ts",
+      "line": "const fromField = instance.item;",
+      "binding": "fromField",
+      "observe": [
+        {
+          "after": "const fromField = instance.item;",
+          "value": "fromField"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "fromSetter",
+      "file": "main.ts",
+      "line": "const fromSetter = instance.seen;",
+      "binding": "fromSetter",
+      "observe": [
+        {
+          "after": "const fromSetter = instance.seen;",
+          "value": "fromSetter"
+        }
+      ],
+      "untagged": [
+        "undefined"
+      ]
+    },
+    {
+      "name": "fromQuiet",
+      "file": "main.ts",
+      "line": "const fromQuiet = instance.quiet;",
+      "binding": "fromQuiet",
+      "observe": [
+        {
+          "after": "const fromQuiet = instance.quiet;",
+          "value": "fromQuiet"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "fromQuietSetter",
+      "file": "main.ts",
+      "line": "const fromQuietSetter = instance.quietSeen;",
+      "binding": "fromQuietSetter",
+      "observe": [
+        {
+          "after": "const fromQuietSetter = instance.quietSeen;",
+          "value": "fromQuietSetter"
+        }
+      ],
+      "untagged": [
+        "undefined"
+      ]
+    },
+    {
+      "name": "fromParameter",
+      "file": "main.ts",
+      "line": "const fromParameter = instance.parameter;",
+      "binding": "fromParameter",
+      "observe": [
+        {
+          "after": "const fromParameter = instance.parameter;",
+          "value": "fromParameter"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "fromArrow",
+      "file": "main.ts",
+      "line": "const fromArrow = instance.arrow();",
+      "binding": "fromArrow",
+      "observe": [
+        {
+          "after": "const fromArrow = instance.arrow();",
+          "value": "fromArrow"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "fromStatic",
+      "file": "main.ts",
+      "line": "const fromStatic = Box.value;",
+      "binding": "fromStatic",
+      "observe": [
+        {
+          "after": "const fromStatic = Box.value;",
+          "value": "fromStatic"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "fromBlock",
+      "file": "main.ts",
+      "line": "const fromBlock = Box.block;",
+      "binding": "fromBlock",
+      "observe": [
+        {
+          "after": "const fromBlock = Box.block;",
+          "value": "fromBlock"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "className",
+      "file": "main.ts",
+      "line": "const className = Box.name;",
+      "binding": "className",
+      "observe": [
+        {
+          "after": "const className = Box.name;",
+          "value": "className"
+        }
+      ],
+      "untagged": [
+        "string"
+      ]
+    },
+    {
+      "name": "protoStore",
+      "file": "main.ts",
+      "line": "const protoStore = proto.saved;",
+      "binding": "protoStore",
+      "observe": [
+        {
+          "after": "const protoStore = proto.saved;",
+          "value": "protoStore"
+        }
+      ],
+      "untagged": [
+        "undefined"
+      ]
+    }
+  ]
+}

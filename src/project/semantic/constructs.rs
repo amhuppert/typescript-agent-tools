@@ -19,7 +19,7 @@ use crate::constructs::{
 };
 use crate::project::{Project, references};
 use crate::references::{Location, ReferenceFilters};
-use crate::types::{SelectionFailure, TypeKey, TypeQuery, TypeQuestion};
+use crate::types::{SelectionFailure, TypeKey, TypeQuestion};
 use std::path::PathBuf;
 
 pub(super) fn search(
@@ -139,7 +139,7 @@ pub(super) fn search(
         operation: ConstructsOperation::Constructs,
         outcome,
         project: project.config.clone(),
-        selection: echo_selection(project, &request.query)?,
+        selection: references::type_selection(project, &request.query)?,
         target: ConstructsTarget {
             summary: bounded_summary(evaluator, declared, &location)?,
             location,
@@ -303,22 +303,6 @@ fn unselected(
             SelectionFailure::Ambiguous { candidates }
         } else {
             SelectionFailure::NotFound { candidates }
-        },
-    })
-}
-
-/// The selection with its file named as `Location::file` names it, as
-/// reference results echo theirs.
-fn echo_selection(project: &Project, query: &TypeQuery) -> Result<TypeQuery, AnalysisError> {
-    let echo = |file: &std::path::Path| references::echoed_file(project, file);
-    Ok(match query {
-        TypeQuery::At { file, position } => TypeQuery::At {
-            file: echo(file)?,
-            position: *position,
-        },
-        TypeQuery::Name { name, file } => TypeQuery::Name {
-            name: name.clone(),
-            file: file.as_deref().map(echo).transpose()?,
         },
     })
 }

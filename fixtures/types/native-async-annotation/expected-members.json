@@ -1,0 +1,204 @@
+[
+  {
+    "shape": "method",
+    "file": "method-member.ts",
+    "at": {
+      "file": "method-member.ts",
+      "line": 1,
+      "column": 29
+    },
+    "groups": [
+      {
+        "origins": [
+          {
+            "kind": "PropertySignature",
+            "location": {
+              "file": "method-member.ts",
+              "start": {
+                "line": 1,
+                "column": 29
+              },
+              "end": {
+                "line": 1,
+                "column": 36
+              }
+            }
+          }
+        ],
+        "occurrences": [
+          {
+            "file": "method-member.ts",
+            "start": {
+              "line": 1,
+              "column": 29
+            },
+            "end": {
+              "line": 1,
+              "column": 36
+            }
+          },
+          {
+            "file": "method-member.ts",
+            "start": {
+              "line": 3,
+              "column": 8
+            },
+            "end": {
+              "line": 3,
+              "column": 15
+            }
+          }
+        ]
+      }
+    ],
+    "candidates": [
+      {
+        "file": "method-member.ts",
+        "start": {
+          "line": 1,
+          "column": 29
+        },
+        "end": {
+          "line": 1,
+          "column": 36
+        }
+      },
+      {
+        "file": "method-member.ts",
+        "start": {
+          "line": 3,
+          "column": 8
+        },
+        "end": {
+          "line": 3,
+          "column": 15
+        }
+      },
+      {
+        "file": "method-member.ts",
+        "start": {
+          "line": 5,
+          "column": 12
+        },
+        "end": {
+          "line": 5,
+          "column": 19
+        }
+      },
+      {
+        "file": "method-member.ts",
+        "start": {
+          "line": 7,
+          "column": 34
+        },
+        "end": {
+          "line": 7,
+          "column": 41
+        }
+      }
+    ],
+    "demandFailures": [],
+    "codes": []
+  },
+  {
+    "shape": "arrow",
+    "file": "arrow-member.ts",
+    "at": {
+      "file": "arrow-member.ts",
+      "line": 1,
+      "column": 29
+    },
+    "groups": [
+      {
+        "origins": [
+          {
+            "kind": "PropertySignature",
+            "location": {
+              "file": "arrow-member.ts",
+              "start": {
+                "line": 1,
+                "column": 29
+              },
+              "end": {
+                "line": 1,
+                "column": 36
+              }
+            }
+          }
+        ],
+        "occurrences": [
+          {
+            "file": "arrow-member.ts",
+            "start": {
+              "line": 1,
+              "column": 29
+            },
+            "end": {
+              "line": 1,
+              "column": 36
+            }
+          },
+          {
+            "file": "arrow-member.ts",
+            "start": {
+              "line": 3,
+              "column": 8
+            },
+            "end": {
+              "line": 3,
+              "column": 15
+            }
+          }
+        ]
+      }
+    ],
+    "candidates": [
+      {
+        "file": "arrow-member.ts",
+        "start": {
+          "line": 1,
+          "column": 29
+        },
+        "end": {
+          "line": 1,
+          "column": 36
+        }
+      },
+      {
+        "file": "arrow-member.ts",
+        "start": {
+          "line": 3,
+          "column": 8
+        },
+        "end": {
+          "line": 3,
+          "column": 15
+        }
+      },
+      {
+        "file": "arrow-member.ts",
+        "start": {
+          "line": 9,
+          "column": 38
+        },
+        "end": {
+          "line": 9,
+          "column": 45
+        }
+      },
+      {
+        "file": "arrow-member.ts",
+        "start": {
+          "line": 10,
+          "column": 26
+        },
+        "end": {
+          "line": 10,
+          "column": 33
+        }
+      }
+    ],
+    "demandFailures": [],
+    "codes": []
+  }
+]

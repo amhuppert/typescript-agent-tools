@@ -1,0 +1,243 @@
+{
+  "basis": "Authored TypeScript 7.0.2 payload expectations for V3r blocker corrections. Static projections follow the bounded flow-insensitive graph; unsupported descriptor changes require the located whole-universe effect.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "got0",
+      "file": "main.ts",
+      "line": "const got0 = box0[1];",
+      "binding": "got0",
+      "observe": [
+        {
+          "after": "const got0 = box0[1];",
+          "value": "got0"
+        }
+      ],
+      "tags": [
+        "first"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "accessor [+1] = (p);"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "accessor [+1] = (p);"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "written0",
+      "file": "main.ts",
+      "line": "const written0 = seen0;",
+      "binding": "written0",
+      "observe": [
+        {
+          "after": "const written0 = seen0;",
+          "value": "written0"
+        }
+      ],
+      "tags": [
+        "second"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "accessor [+1] = (p);"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "accessor [+1] = (p);"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "got1",
+      "file": "main.ts",
+      "line": "const got1 = C1[1];",
+      "binding": "got1",
+      "observe": [
+        {
+          "after": "const got1 = C1[1];",
+          "value": "got1"
+        }
+      ],
+      "tags": [
+        "first"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "static accessor [+1] = p;"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "static accessor [+1] = p;"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "written1",
+      "file": "main.ts",
+      "line": "const written1 = seen1;",
+      "binding": "written1",
+      "observe": [
+        {
+          "after": "const written1 = seen1;",
+          "value": "written1"
+        }
+      ],
+      "tags": [
+        "second"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "static accessor [+1] = p;"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "static accessor [+1] = p;"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "got2",
+      "file": "main.ts",
+      "line": "const got2 = box2[0];",
+      "binding": "got2",
+      "observe": [
+        {
+          "after": "const got2 = box2[0];",
+          "value": "got2"
+        }
+      ],
+      "tags": [
+        "first"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "accessor [-0] = (p);"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "accessor [-0] = (p);"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "written2",
+      "file": "main.ts",
+      "line": "const written2 = seen2;",
+      "binding": "written2",
+      "observe": [
+        {
+          "after": "const written2 = seen2;",
+          "value": "written2"
+        }
+      ],
+      "tags": [
+        "second"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "accessor [-0] = (p);"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "accessor [-0] = (p);"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "got3",
+      "file": "main.ts",
+      "line": "const got3 = C3[0];",
+      "binding": "got3",
+      "observe": [
+        {
+          "after": "const got3 = C3[0];",
+          "value": "got3"
+        }
+      ],
+      "tags": [
+        "first"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "static accessor [-0] = p;"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "static accessor [-0] = p;"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "written3",
+      "file": "main.ts",
+      "line": "const written3 = seen3;",
+      "binding": "written3",
+      "observe": [
+        {
+          "after": "const written3 = seen3;",
+          "value": "written3"
+        }
+      ],
+      "tags": [
+        "second"
+      ],
+      "unknown": {
+        "reason": "unsupported_semantic_form",
+        "site": [
+          "main.ts",
+          "static accessor [-0] = p;"
+        ],
+        "path": [
+          [
+            "escape",
+            "main.ts",
+            "static accessor [-0] = p;"
+          ]
+        ]
+      }
+    }
+  ]
+}

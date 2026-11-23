@@ -1,0 +1,1 @@
+{"compilerOptions":{"lib":["esnext"],"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true,"resolveJsonModule":true},"files":["main.ts","outside.d.ts","barrel.ts"]}

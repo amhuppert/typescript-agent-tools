@@ -1,0 +1,116 @@
+{
+  "basis": "Authored payload expectations: lexical private elements and actual receiver initialization, including stamping; observed origins must never be excused by uncertainty.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "first",
+      "file": "main.ts",
+      "line": "const first = box.read();",
+      "binding": "first",
+      "observe": [
+        {
+          "after": "const first = box.read();",
+          "value": "first"
+        }
+      ],
+      "tags": [
+        "initial"
+      ]
+    },
+    {
+      "name": "later",
+      "file": "main.ts",
+      "line": "const later = box.read();",
+      "binding": "later",
+      "observe": [
+        {
+          "after": "const later = box.read();",
+          "value": "later"
+        }
+      ],
+      "tags": [
+        "written"
+      ]
+    },
+    {
+      "name": "automatic",
+      "file": "main.ts",
+      "line": "const automatic = box.auto();",
+      "binding": "automatic",
+      "observe": [
+        {
+          "after": "const automatic = box.auto();",
+          "value": "automatic"
+        }
+      ],
+      "tags": [
+        "written"
+      ]
+    },
+    {
+      "name": "stat",
+      "file": "main.ts",
+      "line": "const stat = Box.read();",
+      "binding": "stat",
+      "observe": [
+        {
+          "after": "const stat = Box.read();",
+          "value": "stat"
+        }
+      ],
+      "tags": [
+        "written"
+      ]
+    },
+    {
+      "name": "pub",
+      "file": "main.ts",
+      "line": "const pub = box['#field'];",
+      "binding": "pub",
+      "observe": [
+        {
+          "after": "const pub = box['#field'];",
+          "value": "pub"
+        }
+      ],
+      "tags": [
+        "public"
+      ]
+    },
+    {
+      "name": "lexical",
+      "file": "main.ts",
+      "line": "const lexical = nested.read(box);",
+      "binding": "lexical",
+      "observe": [
+        {
+          "after": "const lexical = nested.read(box);",
+          "value": "lexical"
+        }
+      ],
+      "tags": [
+        "written"
+      ]
+    },
+    {
+      "name": "stampResult",
+      "file": "main.ts",
+      "line": "const stampResult = Stamp.read(replacement);",
+      "binding": "stampResult",
+      "observe": [
+        {
+          "after": "const stampResult = Stamp.read(replacement);",
+          "value": "stampResult"
+        }
+      ],
+      "tags": [
+        "initial"
+      ]
+    }
+  ]
+}

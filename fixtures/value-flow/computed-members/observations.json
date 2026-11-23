@@ -1,0 +1,191 @@
+{
+  "basis": "Hand-authored PropertyDefinitionEvaluation, DefineField and getter/setter expectations. TypeScript 7.0.2 emits the payload program. Runtime identities, including inherited method receivers and replacement-receiver fields, must be explained by origins; product code never executes application input.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "data",
+      "file": "main.ts",
+      "line": "const data = object.item;",
+      "binding": "data",
+      "observe": [
+        {
+          "after": "const data = object.item;",
+          "value": "data"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "method",
+      "file": "main.ts",
+      "line": "const method = methods.item();",
+      "binding": "method",
+      "observe": [
+        {
+          "after": "const method = methods.item();",
+          "value": "method"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "getter",
+      "file": "main.ts",
+      "line": "const getter = accessors.item;",
+      "binding": "getter",
+      "observe": [
+        {
+          "after": "const getter = accessors.item;",
+          "value": "getter"
+        }
+      ],
+      "tags": [
+        "later"
+      ]
+    },
+    {
+      "name": "inherited",
+      "file": "main.ts",
+      "line": "const inherited = instance.item();",
+      "binding": "inherited",
+      "observe": [
+        {
+          "after": "const inherited = instance.item();",
+          "value": "inherited"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "staticField",
+      "file": "main.ts",
+      "line": "const staticField = Box.item;",
+      "binding": "staticField",
+      "observe": [
+        {
+          "after": "const staticField = Box.item;",
+          "value": "staticField"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "automatic",
+      "file": "main.ts",
+      "line": "const automatic = instance.auto;",
+      "binding": "automatic",
+      "observe": [
+        {
+          "after": "const automatic = instance.auto;",
+          "value": "automatic"
+        }
+      ],
+      "tags": [
+        "later"
+      ]
+    },
+    {
+      "name": "dynamic",
+      "file": "main.ts",
+      "line": "const dynamic = dynamicObject.other;",
+      "binding": "dynamic",
+      "observe": [
+        {
+          "after": "const dynamic = dynamicObject.other;",
+          "value": "dynamic"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "replaced",
+      "file": "main.ts",
+      "line": "const replaced = replacement.item;",
+      "binding": "replaced",
+      "observe": [
+        {
+          "after": "const replaced = replacement.item;",
+          "value": "replaced"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "dynamicGetter",
+      "file": "main.ts",
+      "line": "const dynamicGetter = dynamicDescriptor.other;",
+      "binding": "dynamicGetter",
+      "observe": [
+        {
+          "after": "const dynamicGetter = dynamicDescriptor.other;",
+          "value": "dynamicGetter"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "dynamicAuto",
+      "file": "main.ts",
+      "line": "const dynamicAuto = new DynamicAuto().other;",
+      "binding": "dynamicAuto",
+      "observe": [
+        {
+          "after": "const dynamicAuto = new DynamicAuto().other;",
+          "value": "dynamicAuto"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "computedProto",
+      "file": "main.ts",
+      "line": "const computedProto = protoObject.__proto__;",
+      "binding": "computedProto",
+      "observe": [
+        {
+          "after": "const computedProto = protoObject.__proto__;",
+          "value": "computedProto"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "arrayField",
+      "file": "main.ts",
+      "line": "const arrayField = arrayReplacement[16];",
+      "binding": "arrayField",
+      "observe": [
+        {
+          "after": "const arrayField = arrayReplacement[16];",
+          "value": "arrayField"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

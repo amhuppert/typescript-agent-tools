@@ -455,9 +455,9 @@ mod tests {
     #[test]
     fn a_gap_prints_every_cause_and_counts_those_omitted() {
         let gap = |omitted_causes| ReferenceGap {
-            reason: ReferenceGapReason::FlowRequired,
+            reason: ReferenceGapReason::JsxTypingRequired,
             location: location(8, 6),
-            message: "Receiver typing requires an unsupported refinement".into(),
+            message: "Receiver typing requires JSX typing".into(),
             causes: vec![
                 ReferenceCause {
                     reason: ReferenceGapReason::ErrorType,
@@ -473,7 +473,7 @@ mod tests {
             omitted_causes,
         };
         let lines = "
-gap /work/src/use.ts:8:6: flow_required: Receiver typing requires an unsupported refinement
+gap /work/src/use.ts:8:6: jsx_typing_required: Receiver typing requires JSX typing
   cause /work/src/use.ts:2:1: error_type: located
   cause: unresolved_symbol: global";
         for (omitted, last) in [

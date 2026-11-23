@@ -155,6 +155,7 @@ fn delivery<'a>(
             navigation::outline(outline, query.depth, &query.display)
         }
         Ok(ProjectResponse::Show(show)) => navigation::show(show, &query.display),
+        Ok(ProjectResponse::ValueFlow(answer)) => super::value_flow::answer(answer),
         Ok(ProjectResponse::Type(answer)) => super::types::answer(answer, &query.display),
         Ok(ProjectResponse::Constructs(answer)) => {
             super::constructs::answer(answer, &query.display)

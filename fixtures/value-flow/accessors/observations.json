@@ -1,0 +1,162 @@
+{
+  "basis": "Authored before product execution from ECMA-262 PropertyDefinitionEvaluation, OrdinaryGet, OrdinarySetWithOwnDescriptor and Call: the first read sees first, assignment and setter parameter see second, later reads and the lexical arrow see second. The returned ordinary function receives first. The setter-only read is undefined. The unrelated same-key getter sees first. Only the two payload allocations are registered and observed.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "written",
+      "file": "main.ts",
+      "line": "    const written = value;",
+      "binding": "written",
+      "observe": [
+        {
+          "after": "    const written = value;",
+          "value": "written"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "called",
+      "file": "main.ts",
+      "line": "      const called = value;",
+      "binding": "called",
+      "observe": [
+        {
+          "after": "      const called = value;",
+          "value": "called"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "before",
+      "file": "main.ts",
+      "line": "const before = box.item;",
+      "binding": "before",
+      "observe": [
+        {
+          "after": "const before = box.item;",
+          "value": "before"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "assigned",
+      "file": "main.ts",
+      "line": "const assigned = (box.item = second);",
+      "binding": "assigned",
+      "observe": [
+        {
+          "after": "const assigned = (box.item = second);",
+          "value": "assigned"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "after",
+      "file": "main.ts",
+      "line": "const after = box.item;",
+      "binding": "after",
+      "observe": [
+        {
+          "after": "const after = box.item;",
+          "value": "after"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "captured",
+      "file": "main.ts",
+      "line": "const captured = box.arrow();",
+      "binding": "captured",
+      "observe": [
+        {
+          "after": "const captured = box.arrow();",
+          "value": "captured"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "returned",
+      "file": "main.ts",
+      "line": "const returned = box.callback(first);",
+      "binding": "returned",
+      "observe": [
+        {
+          "after": "const returned = box.callback(first);",
+          "value": "returned"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "onlyWritten",
+      "file": "main.ts",
+      "line": "  const onlyWritten = value;",
+      "binding": "onlyWritten",
+      "observe": [
+        {
+          "after": "  const onlyWritten = value;",
+          "value": "onlyWritten"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "absent",
+      "file": "main.ts",
+      "line": "const absent = setterOnly.item;",
+      "binding": "absent",
+      "observe": [
+        {
+          "after": "const absent = setterOnly.item;",
+          "value": "absent"
+        }
+      ],
+      "tags": [],
+      "untagged": [
+        "undefined"
+      ]
+    },
+    {
+      "name": "distinct",
+      "file": "main.ts",
+      "line": "const distinct = twin.item;",
+      "binding": "distinct",
+      "observe": [
+        {
+          "after": "const distinct = twin.item;",
+          "value": "distinct"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    }
+  ]
+}

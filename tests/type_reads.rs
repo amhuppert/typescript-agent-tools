@@ -1,4 +1,4 @@
-//! Final read outcomes use native binder flow and restricted checker admission.
+//! Final read outcomes use native binder flow and the checker's flow type of each reference.
 mod support;
 
 use support::{Fixture, position};
@@ -36,7 +36,7 @@ fn check_found(markers: &[(&str, &str)]) {
             let answer = project.type_of(request(&fixture, marker));
             assert!(
                 matches!(answer, Ok(TypeAnswer::Selected(_))),
-                "an admitted exact site read must succeed ({config}, {marker}): {answer:?}"
+                "an exact site read must succeed ({config}, {marker}): {answer:?}"
             );
             let TypeAnswer::Selected(result) = answer.unwrap() else {
                 unreachable!()
@@ -134,36 +134,16 @@ fn definite_assignment_positions_return_the_native_declared_type() {
 }
 
 #[test]
-fn required_definite_assignment_stays_a_flow_obligation() {
-    let fixture = fixture();
-    let strict = fixture.load_config("tsconfig.json");
-    let answer = strict.type_of(request(&fixture, "uninitialized-number-read"));
-    assert!(
-        matches!(&answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::UnsupportedSemantic && error.reason == SemanticFailureReason::FlowRequired.into()),
-        "required definite-assignment analysis must stay explicit: {answer:?}"
-    );
-    let loose = fixture.load_config("loose.json");
-    let answer = loose
-        .type_of(request(&fixture, "uninitialized-number-read"))
-        .unwrap();
-    let TypeAnswer::Selected(result) = answer else {
-        panic!("ordinary loose read must be selected")
-    };
-    assert_eq!(result.description.summary, "number");
-    assert_eq!(result.outcome, TypeOutcome::Found);
-    assert!(result.issues.is_empty());
+fn required_definite_assignment_reads_the_declared_type() {
+    check_found(&[("uninitialized-number-read", "number")]);
 }
 
 #[test]
 fn direct_nonnull_context_is_a_distinct_native_initialization_question() {
-    check_found(&[("nonnull-initialization-read", "number")]);
-    let fixture = fixture();
-    let project = fixture.load_config("tsconfig.json");
-    let answer = project.type_of(request(&fixture, "parenthesized-nonnull-read"));
-    assert!(
-        matches!(&answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::UnsupportedSemantic && error.reason == SemanticFailureReason::FlowRequired.into()),
-        "a parenthesized operand is not a direct NonNull parent: {answer:?}"
-    );
+    check_found(&[
+        ("nonnull-initialization-read", "number"),
+        ("parenthesized-nonnull-read", "number"),
+    ]);
 }
 
 #[test]
@@ -177,16 +157,8 @@ fn alias_reads_keep_native_own_identity_and_initialization_context() {
         ("captured-alias-arrow-read", "number"),
         ("local-arrow-nonnull-read", "number"),
         ("other-alias-condition-read", "number"),
+        ("same-alias-condition-read", "number"),
     ]);
-    let fixture = fixture();
-    for config in ["tsconfig.json", "loose.json"] {
-        let project = fixture.load_config(config);
-        let answer = project.type_of(request(&fixture, "same-alias-condition-read"));
-        assert!(
-            matches!(&answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::UnsupportedSemantic && error.reason == SemanticFailureReason::FlowRequired.into()),
-            "a matching raw alias guard still consumes excluded narrowing ({config}): {answer:?}"
-        );
-    }
 }
 
 #[test]
@@ -242,41 +214,29 @@ fn matching_flow_assignments_consume_native_compound_base_questions() {
 }
 
 #[test]
-fn consumed_union_assignment_and_guard_refinement_require_flow() {
-    let fixture = fixture();
-    for config in ["tsconfig.json", "loose.json"] {
-        let project = fixture.load_config(config);
-        for marker in ["refined-read", "flag-read", "inside-own-condition"] {
-            let answer = project.type_of(request(&fixture, marker));
-            assert!(
-                matches!(&answer, Err(AnalysisError::Semantic(error))
-                    if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                "a consumed excluded flow operation must stay explicit ({config}, {marker}): {answer:?}"
-            );
-            let Err(AnalysisError::Semantic(error)) = answer else {
-                unreachable!()
-            };
-            let TypeQuery::At { file, position } = request(&fixture, marker).query else {
-                unreachable!()
-            };
-            assert_eq!(error.path, Some(file));
-            assert_eq!(error.position, Some(position));
-        }
-    }
+fn consumed_union_assignment_and_guard_refinement_narrow_the_read() {
+    check_found(&[
+        ("refined-read", "number"),
+        ("flag-read", "false"),
+        ("inside-own-condition", "number"),
+    ]);
 }
 
 #[test]
-fn automatic_read_admission_uses_retained_implicit_any_options() {
+fn automatic_read_uses_retained_implicit_any_options() {
     let fixture = fixture();
     let strict = fixture.load_config("tsconfig.json");
-    let answer = strict.type_of(request(&fixture, "automatic-read"));
-    assert!(
-        matches!(&answer, Err(AnalysisError::Semantic(error))
-            if error.kind == SemanticErrorKind::UnsupportedSemantic
-            && error.reason == SemanticFailureReason::FlowRequired.into()),
-        "automatic use-site evolution must remain a flow obligation: {answer:?}"
-    );
+    // Under noImplicitAny `let automatic;` is automatic: the unassigned read
+    // is the flow's initial `undefined`, which the automatic tail returns
+    // without the used-before-assigned branch.
+    let answer = strict.type_of(request(&fixture, "automatic-read")).unwrap();
+    let TypeAnswer::Selected(result) = answer else {
+        panic!("the automatic read is selected")
+    };
+    assert_eq!(result.target.kind, TypeQuestion::Expression);
+    assert_eq!(result.outcome, TypeOutcome::Found);
+    assert_eq!(result.description.summary, "undefined");
+    assert!(result.issues.is_empty());
     let loose = fixture.load_config("loose.json");
     let answer = loose.type_of(request(&fixture, "automatic-read")).unwrap();
     let TypeAnswer::Selected(result) = answer else {
@@ -350,20 +310,9 @@ fn assertion_false_expressions_stop_reachability_before_assignment_reduction() {
         ("after-and-left-false-assertion", "string | number"),
         ("after-and-right-false-assertion", "string | number"),
         ("after-or-false-assertion", "string | number"),
+        ("after-true-assertion-assignment", "string"),
+        ("after-true-or-assertion", "string"),
     ]);
-    let fixture = fixture();
-    for config in ["tsconfig.json", "loose.json"] {
-        let project = fixture.load_config(config);
-        for marker in ["after-true-assertion-assignment", "after-true-or-assertion"] {
-            let answer = project.type_of(request(&fixture, marker));
-            assert!(
-                matches!(&answer, Err(AnalysisError::Semantic(error))
-                if error.kind == SemanticErrorKind::UnsupportedSemantic
-                && error.reason == SemanticFailureReason::FlowRequired.into()),
-                "a reachable assignment still consumes actual excluded reduction ({config}, {marker}): {answer:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -400,37 +349,20 @@ fn assertion_truthiness_preserves_identity_and_consumes_the_incoming_flow_first(
             "false-assertion-consumed-union-antecedent",
             "string | number",
         ),
+        ("after-direct-or-false-assertion", "never"),
     ]);
     let fixture = fixture();
-    for config in ["tsconfig.json", "loose.json"] {
+    for (config, summary) in [("tsconfig.json", "never"), ("loose.json", "true")] {
         let project = fixture.load_config(config);
-        if config == "loose.json" {
-            let answer = project
-                .type_of(request(&fixture, "inside-matching-literal-false"))
-                .unwrap();
-            let TypeAnswer::Selected(result) = answer else {
-                unreachable!()
-            };
-            assert_eq!(result.outcome, TypeOutcome::Found);
-            assert_eq!(result.description.summary, "true");
-            assert!(result.issues.is_empty());
-        }
-        let markers = if config == "tsconfig.json" {
-            &[
-                "inside-matching-literal-false",
-                "after-direct-or-false-assertion",
-            ][..]
-        } else {
-            &["after-direct-or-false-assertion"][..]
+        let answer = project
+            .type_of(request(&fixture, "inside-matching-literal-false"))
+            .unwrap();
+        let TypeAnswer::Selected(result) = answer else {
+            unreachable!()
         };
-        for &marker in markers {
-            let answer = project.type_of(request(&fixture, marker));
-            assert!(
-                matches!(&answer, Err(AnalysisError::Semantic(error))
-                if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                "a consumed flow refinement must remain a failure ({config}, {marker}): {answer:?}"
-            );
-        }
+        assert_eq!(result.target.kind, TypeQuestion::Expression);
+        assert_eq!(result.outcome, TypeOutcome::Found);
+        assert_eq!(result.description.summary, summary, "{config}");
+        assert!(result.issues.is_empty());
     }
 }

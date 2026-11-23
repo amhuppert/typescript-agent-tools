@@ -18,6 +18,16 @@ pub(crate) fn is_optional_chain(ast: &Ast<'_>, node: NodeId) -> bool {
         )
 }
 
+/// TypeScript `checkGrammarTaggedTemplateChain` (TS1358): a tagged template
+/// after `?.` or inside an optional chain, which JavaScript cannot parse.
+/// Unlike `IsOptionalChain`, the flag alone decides here.
+pub(crate) fn is_tagged_template_chain(ast: &Ast<'_>, node: NodeId) -> bool {
+    let tagged = ast.node(node);
+    tagged.syntax_kind == SyntaxKind::TaggedTemplateExpression
+        && (id(tagged, "questionDotToken").is_some()
+            || tagged.flags & crate::compiler::node::OPTIONAL_CHAIN != 0)
+}
+
 /// TypeScript `IsOptionalChainRoot`: a NonNull chain is never a root.
 pub(crate) fn is_optional_chain_root(ast: &Ast<'_>, node: NodeId) -> bool {
     is_optional_chain(ast, node)
@@ -49,4 +59,21 @@ pub(crate) fn is_expression_of_optional_chain_root(
     parent.is_some_and(|parent| {
         is_optional_chain_root(ast, parent) && id(ast.node(parent), "expression") == Some(node)
     })
+}
+
+/// ECMA-262 ChainEvaluation / TypeScript IsOptionalChainRoot: the receivers
+/// guarded by ?. on this chain, not on a parenthesized receiver's separate
+/// chain. NonNull chain wrappers preserve continuation; parentheses stop it.
+pub(crate) fn optional_chain_guards(ast: &Ast<'_>, mut node: NodeId) -> Vec<NodeId> {
+    let mut guards = Vec::new();
+    while is_optional_chain(ast, node) {
+        let Some(receiver) = id(ast.node(node), "expression") else {
+            break;
+        };
+        if is_optional_chain_root(ast, node) {
+            guards.push(receiver);
+        }
+        node = receiver;
+    }
+    guards
 }

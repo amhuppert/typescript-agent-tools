@@ -84,23 +84,19 @@ fn qualified_queries_keep_receiver_segment_and_type_node_questions() {
 }
 
 #[test]
-fn qualified_optional_assignment_requires_flow_and_missing_property_is_invalid() {
+fn qualified_optional_assignment_narrows_and_missing_property_is_invalid() {
     let fixture = fixture();
     for config in ["tsconfig.json", "loose.json", "unchecked.json"] {
         let project = fixture.load_config(config);
         for expand in [false, true] {
             let answer = project.type_of(request(&fixture, "assigned", expand));
-            if config == "loose.json" {
-                assert!(
-                    matches!(&answer, Ok(TypeAnswer::Selected(result)) if result.description.summary == "string"),
-                    "{answer:?}"
-                );
-            } else {
-                assert!(
-                    matches!(&answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::UnsupportedSemantic && error.reason == SemanticFailureReason::FlowRequired.into()),
-                    "{answer:?}"
-                );
-            }
+            let Ok(TypeAnswer::Selected(result)) = answer else {
+                panic!("{config}/assigned: {answer:?}");
+            };
+            assert_eq!(result.target.kind, TypeQuestion::Type, "{config}/assigned");
+            assert_eq!(result.outcome, TypeOutcome::Found, "{config}/assigned");
+            assert_eq!(result.description.summary, "string", "{config}/assigned");
+            assert!(result.issues.is_empty(), "{config}/assigned: {result:?}");
             let answer = project.type_of(request(&fixture, "missing", expand));
             assert!(
                 matches!(&answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::InvalidSemantic && error.reason == SemanticFailureReason::ErrorType.into()),

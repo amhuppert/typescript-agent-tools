@@ -1,0 +1,159 @@
+{
+ "basis": "Authored from row 25 before any product run on this fixture: every read of d.json's value, through a default import, a namespace import's default or a dynamic import's default, yields its json_module origin and its unknown-key field, which holds the stored object; e.json's value escapes at poke(escaped), so a read of it also yields that call's unknown. A __proto__ store runs the standard setter, so a read of f.json's value reaches the linked prototype's field; the stored object also reaches the value's unknown-key field. A __proto__ store on child, whose chain holds g.json's value, runs the inherited standard setter on child; the read of answer visits g.json's value too, whose reads yield it.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "back",
+   "outcome": "complete",
+   "origins": [
+    [
+     "d.json",
+     "json_module",
+     "{\"items\":[{\"n\":1}],\"tag\":\"t\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"stored\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaNamespace",
+   "outcome": "complete",
+   "origins": [
+    [
+     "d.json",
+     "json_module",
+     "{\"items\":[{\"n\":1}],\"tag\":\"t\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"stored\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaDynamic",
+   "outcome": "complete",
+   "origins": [
+    [
+     "d.json",
+     "json_module",
+     "{\"items\":[{\"n\":1}],\"tag\":\"t\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"stored\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromOutside",
+   "outcome": "partial",
+   "origins": [
+    [
+     "e.json",
+     "json_module",
+     "{\"items\":[{\"n\":2}]}"
+    ]
+   ],
+   "unknowns": [
+    {
+     "reason": "external_code",
+     "site": [
+      "main.ts",
+      "poke(escaped)"
+     ],
+     "path": [
+      [
+       "escape",
+       "main.ts",
+       "poke(escaped)"
+      ],
+      [
+       "unknown_key_load",
+       "main.ts",
+       "(escaped as any).items[1]"
+      ],
+      [
+       "initialize",
+       "main.ts",
+       "fromOutside = (escaped as any).items[1]"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "outProto",
+   "outcome": "complete",
+   "origins": [
+    [
+     "f.json",
+     "json_module",
+     "{}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"protoPayload\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{ answer: protoPayload }"
+    ]
+   ]
+  },
+  {
+   "name": "outChain",
+   "outcome": "complete",
+   "origins": [
+    [
+     "g.json",
+     "json_module",
+     "{}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"chainPayload\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaShadow",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"shadowOuter\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaJsonChain",
+   "outcome": "complete",
+   "origins": [
+    [
+     "d.json",
+     "json_module",
+     "{\"items\":[{\"n\":1}],\"tag\":\"t\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"jsonReplaced\"}"
+    ]
+   ]
+  }
+ ]
+}

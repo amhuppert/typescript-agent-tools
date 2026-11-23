@@ -306,8 +306,35 @@ pub(super) enum Resolution {
         target: ValueTarget,
         type_only: bool,
     },
+    /// A property of the object one symbol declares, which is not a
+    /// reference target: an enum's member, or a property among the exports
+    /// of a class merged with a namespace (`FieldTarget`).
+    Field(Box<FieldTarget>),
     NotReference(&'static str),
     Unresolved(ResolutionFailure),
+}
+
+/// The property `name` of the object that `owner` (canonical) declares, as
+/// TypeScript's symbol for it is a member of `owner`'s exports
+/// (`getParentOfSymbol`), whose own flags are `flags`: `EnumMember`, or a
+/// class's property or method. An alias of it takes these flags as its
+/// target's (`getSymbolFlags`), and a read of it is a read of that field of
+/// `owner`'s object, as the emit writes `E.A` (`Linker::value_denotations`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FieldTarget {
+    pub(super) owner: SymbolId,
+    pub(super) name: Box<str>,
+    pub(super) flags: u32,
+}
+impl FieldTarget {
+    /// Why such a name is not a reference target.
+    pub(super) fn reason(&self) -> &'static str {
+        if self.flags & flags::ENUM_MEMBER != 0 {
+            super::resolution::ENUM_MEMBER
+        } else {
+            "property"
+        }
+    }
 }
 
 /// `resolveEntityName(ignoreErrors)` suppresses only its own missing-name
@@ -489,6 +516,12 @@ pub(in crate::project) struct LinkState {
     /// required by native assignment marking without replaying lookup or
     /// following aliases.
     alias_origins: Vec<Vec<Option<ValueOrigin>>>,
+    /// The enum or namespace whose object the emit reads each lexical
+    /// reference from (`States::Loading::ref_containers`).
+    ref_containers: HashMap<RefRef, SymbolId>,
+    /// The alias each lexical reference's lookup selected for its value
+    /// (`States::Loading::ref_aliases`).
+    ref_aliases: HashMap<RefRef, AliasRef>,
     resolution: super::resolution::Runtime,
     /// The value each value symbol stands for (`value_symbol`), and the
     /// symbol of each value a checker merge met.
@@ -517,6 +550,8 @@ type Result<T> = std::result::Result<T, crate::analysis::AnalysisError>;
 
 /// Why a JSON module's value is not a reference target.
 const JSON_VALUE: &str = "JSON module value";
+/// Why a property of a JSON module's value is not a reference target.
+const JSON_PROPERTY: &str = "JSON property";
 
 pub(super) fn link(program: &Program, parser: &crate::analysis::Parser) -> Result<Linked> {
     let mut state = LinkState::new(program);
@@ -539,9 +574,21 @@ pub(super) fn link(program: &Program, parser: &crate::analysis::Parser) -> Resul
     Ok(state.complete(raw, linked))
 }
 
+/// What resolving and indexing produce: the index, each file's reference
+/// sources, the names its JSX reads and its module namespace object.
+type Resolved = (
+    Index,
+    Vec<Vec<super::ids::OccurrenceId>>,
+    Vec<super::jsx_names::JsxNames>,
+    Vec<super::module_namespaces::ModuleNamespace>,
+);
+
 pub(in crate::project) struct NativeLinkOutput {
     index: Index,
     reference_sources: Vec<Vec<super::ids::OccurrenceId>>,
+    jsx: Vec<super::jsx_names::JsxNames>,
+    modules: Vec<super::module_namespaces::ModuleNamespace>,
+    value_denotations: super::ValueDenotations,
 }
 
 pub(in crate::project) struct ProjectionObserver<'p, 'a> {
@@ -613,6 +660,8 @@ impl LinkState {
                 .iter()
                 .map(|f| vec![None; f.facts.facts.aliases.len()])
                 .collect(),
+            ref_containers: HashMap::new(),
+            ref_aliases: HashMap::new(),
             resolution: super::resolution::Runtime::loading(),
             values: HashMap::new(),
             value_symbols: HashMap::new(),
@@ -638,6 +687,9 @@ impl LinkState {
         Linked {
             index: output.index,
             reference_sources: output.reference_sources,
+            jsx: output.jsx,
+            modules: output.modules,
+            value_denotations: output.value_denotations,
             raw,
             link_state: self,
         }
@@ -659,11 +711,15 @@ impl LinkState {
         };
         linker.check_hoisting()?;
         linker.check_merges()?;
-        let (index, reference_sources) = linker.resolve_and_index()?;
+        let (index, reference_sources, jsx, modules) = linker.resolve_and_index()?;
         linker.check_conflicts()?;
+        let value_denotations = linker.value_denotations();
         Ok(NativeLinkOutput {
             index,
             reference_sources,
+            jsx,
+            modules,
+            value_denotations,
         })
     }
 }
@@ -709,6 +765,8 @@ impl<'p> Linker<'p, '_> {
                 aliases: &mut self.state.alias_states,
                 refs: &mut self.state.ref_states,
                 alias_origins: &mut self.state.alias_origins,
+                ref_containers: &mut self.state.ref_containers,
+                ref_aliases: &mut self.state.ref_aliases,
             },
             runtime: &mut self.state.resolution,
         }
@@ -2723,6 +2781,182 @@ impl<'p> Linker<'p, '_> {
         self.state.values.get(&self.find(symbol))
     }
 
+    /// What each lexical reference denotes when value flow reads no
+    /// declaration's binding for it, by its file and name token's start
+    /// (`super::ValueDenotation`): a name the emit reads from an enum's or a
+    /// namespace's object (`LexicalLookup::container`), a name whose
+    /// resolution, directly or through aliases, is a field of an object
+    /// (`Resolution::Field`), one that is a JSON value, and one whose alias
+    /// resolves to a value linking does not identify.
+    fn value_denotations(&self) -> super::ValueDenotations {
+        let mut denotations = super::ValueDenotations::default();
+        for file in self.file_ids() {
+            let facts = self.facts(file);
+            for (index, state) in self.state.ref_states[file.index()].iter().enumerate() {
+                let data = &facts.refs[index];
+                let (State::Done(resolution), super::collect::RefBase::Lexical(_)) =
+                    (state, data.base)
+                else {
+                    continue;
+                };
+                let reference = RefRef {
+                    file,
+                    id: super::ids::RefId::new(index),
+                };
+                let name = &facts.names[data.token.index()];
+                let denotation = match self.state.ref_containers.get(&reference) {
+                    Some(&owner) => super::ValueDenotation::Field {
+                        owner: self.find(owner),
+                        name: facts.text(name.text).into(),
+                        qualified: true,
+                    },
+                    None => match self
+                        .denotation(resolution, self.state.ref_aliases.get(&reference).copied())
+                    {
+                        Some(denotation) => denotation,
+                        None => continue,
+                    },
+                };
+                denotations.insert((file, name.span.start), denotation);
+            }
+            // An enum member's own name, an identifier, string or numeric
+            // literal (`declaration_key`, the owner of member names, which
+            // `getExpressionForPropertyName` reads alike): its enum object's
+            // field, which the emit writes `E["A"] = …`.
+            for decl in facts.decls.iter() {
+                let (DeclKind::EnumMember, Some(member)) = (decl.kind, decl.member.as_deref())
+                else {
+                    continue;
+                };
+                let super::member::MemberKey::Text(name) = &member.key else {
+                    continue;
+                };
+                denotations.entry((file, decl.anchor.start)).or_insert(
+                    super::ValueDenotation::Field {
+                        owner: self.decl_symbol(file, member.owner),
+                        name: name.as_ref().into(),
+                        qualified: true,
+                    },
+                );
+            }
+            // An alias's own name (an import, an export specifier, `import x
+            // = A.b`), which a selection may name: what a read through it
+            // reads.
+            for (index, state) in self.state.alias_states[file.index()].iter().enumerate() {
+                let State::Done(resolution) = state else {
+                    continue;
+                };
+                let alias = AliasRef {
+                    file,
+                    id: super::ids::AliasId::new(index),
+                };
+                if let Some(denotation) = self.denotation(resolution, Some(alias)) {
+                    denotations
+                        .entry((file, facts.aliases[index].span.start))
+                        .or_insert(denotation);
+                }
+            }
+        }
+        denotations
+    }
+
+    /// What value flow reads for a value that resolves to `resolution` when
+    /// no emitted qualification names its object (`ValueDenotation`), reached
+    /// through `alias` when one supplied it (an import, export specifier or
+    /// re-export, `ExportLookup::via`): the variable of the first
+    /// `import x = A.b` alias on that chain (`value_alias`), or that
+    /// alias's namespace field when a namespace exports it; else a field of
+    /// one object (`Resolution::Field`), a JSON value, or a value linking
+    /// does not identify. `None` for a binding or an unresolved name.
+    fn denotation(
+        &self,
+        resolution: &Resolution,
+        alias: Option<AliasRef>,
+    ) -> Option<super::ValueDenotation> {
+        if let Some(denotation) = alias
+            .and_then(|alias| self.value_alias(alias))
+            .and_then(|alias| self.alias_denotation(alias))
+        {
+            return Some(denotation);
+        }
+        Some(match resolution {
+            Resolution::Field(field) => super::ValueDenotation::Field {
+                owner: self.find(field.owner),
+                name: field.name.clone(),
+                qualified: false,
+            },
+            Resolution::Value { target, .. } => match target {
+                ValueTarget::Json { file, value } => super::ValueDenotation::Json {
+                    file: *file,
+                    value: *value,
+                },
+                ValueTarget::Member { .. } => super::ValueDenotation::Undecided,
+            },
+            Resolution::Found(found) => match found
+                .targets()
+                .symbols()
+                .find_map(|symbol| self.value_of(symbol))
+            {
+                Some(&ValueTarget::Json { file, value }) => {
+                    super::ValueDenotation::Json { file, value }
+                }
+                _ => return None,
+            },
+            // Only an alias gives a name such a target; a function's own
+            // `arguments` has its row.
+            Resolution::NotReference(why) if *why != super::resolution::IMPLICIT_ARGUMENTS => {
+                super::ValueDenotation::Undecided
+            }
+            Resolution::NotReference(_) | Resolution::Unresolved(_) => return None,
+        })
+    }
+
+    /// The snapshot alias a value reached through `alias` reads
+    /// (`resolution::snapshot_alias`).
+    fn value_alias(&self, alias: AliasRef) -> Option<AliasRef> {
+        super::resolution::snapshot_alias(
+            alias,
+            |alias| &self.facts(alias.file).aliases[alias.id.index()],
+            |alias| self.state.alias_origins[alias.file.index()][alias.id.index()],
+        )
+    }
+
+    /// What a read through the `import x = A.b` alias `alias` reads: its
+    /// field `N.x` when namespace `N` exports it (`runtimesyntax.go`'s
+    /// `N.x = A.b`, which a store may replace), else its variable. An alias
+    /// in an ambient or global host has no emit.
+    fn alias_denotation(&self, alias: AliasRef) -> Option<super::ValueDenotation> {
+        let data = &self.facts(alias.file).aliases[alias.id.index()];
+        match &data.bind {
+            AliasBind::Export {
+                host: Host::Namespace(decl),
+                name,
+            } => Some(super::ValueDenotation::Field {
+                owner: self.decl_symbol(alias.file, *decl),
+                name: name.as_str().into(),
+                qualified: false,
+            }),
+            AliasBind::Lexical { name, .. }
+            | AliasBind::Both {
+                host: Host::File,
+                name,
+                ..
+            }
+            | AliasBind::Export {
+                host: Host::File,
+                name,
+            } => {
+                let (file, span) = self.alias_site(alias);
+                Some(super::ValueDenotation::Alias {
+                    file,
+                    span,
+                    name: name.as_str().into(),
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn alias_site(&self, alias: AliasRef) -> (FileId, Span) {
         (
             alias.file,
@@ -2747,10 +2981,7 @@ impl<'p> Linker<'p, '_> {
     }
 
     /// Run `step` to completion, resolving first each task it needs.
-    fn settle(
-        &mut self,
-        mut step: impl FnMut(&mut Self) -> Step<Resolution>,
-    ) -> Result<Resolution> {
+    fn settle<T>(&mut self, mut step: impl FnMut(&mut Self) -> Step<T>) -> Result<T> {
         if self.state.store.take_changed() {
             self.reset_resolutions();
         }
@@ -2784,6 +3015,8 @@ impl<'p> Linker<'p, '_> {
                 }
                 Task::Ref(r) => {
                     self.state.ref_states[r.file.index()][r.id.index()] = State::Unvisited;
+                    self.state.ref_containers.remove(&r);
+                    self.state.ref_aliases.remove(&r);
                 }
             }
         }
@@ -3452,9 +3685,11 @@ impl<'p> Linker<'p, '_> {
     /// Freeze one inventory for every captured file. Lexical resolution is
     /// demanded only for searched files; dependency names stay cold until a
     /// checker or import/export continuation actually asks for their symbols.
-    fn resolve_and_index(&mut self) -> Result<(Index, Vec<Vec<super::ids::OccurrenceId>>)> {
+    fn resolve_and_index(&mut self) -> Result<Resolved> {
         let mut index = index::Builder::default();
         let mut reference_sources = Vec::with_capacity(self.program.files.len());
+        let mut jsx = Vec::with_capacity(self.program.files.len());
+        let mut modules = Vec::with_capacity(self.program.files.len());
         for file in self.file_ids() {
             let mut tokens = Vec::new();
             {
@@ -3524,6 +3759,16 @@ impl<'p> Linker<'p, '_> {
                 }
             }
             let occurrences = index.add_file(file, self.search(file), tokens);
+            jsx.push(if self.search(file) {
+                self.jsx_names(file, &mut index)?
+            } else {
+                super::jsx_names::JsxNames::default()
+            });
+            modules.push(if self.search(file) {
+                self.module_namespace(file, &mut index)?
+            } else {
+                super::module_namespaces::ModuleNamespace::default()
+            });
             if let Some(json) = &self.program.files[file.index()].facts.json {
                 index.add_json(file, json);
             }
@@ -3552,7 +3797,229 @@ impl<'p> Linker<'p, '_> {
                 .cloned()
                 .unwrap_or_else(|| self.symbol(symbol).sites.to_vec())
         });
-        Ok((index, reference_sources))
+        Ok((index, reference_sources, jsx, modules))
+    }
+
+    /// The namespace object of module `file` (`module_namespaces`): what an
+    /// alias to its module object resolves to, as `try_alias`'s `Namespace`
+    /// kind resolves it, and each runtime export name a namespace object
+    /// has (ECMA-262 `GetExportedNames`: the module's own export table and,
+    /// except `default`, the names its `export *` declarations reach),
+    /// resolved as a named import resolves it (`resolve_export`). A name
+    /// whose route is type-only is no runtime export.
+    fn module_namespace(
+        &mut self,
+        file: FileId,
+        index: &mut index::Builder,
+    ) -> Result<super::module_namespaces::ModuleNamespace> {
+        use super::module_namespaces::{ExportTarget, ModuleNamespace};
+        let Some(module) = self.state.file_modules[file.index()] else {
+            return Ok(ModuleNamespace::default());
+        };
+        if self.state.store.module(module).json.is_some() {
+            return Ok(ModuleNamespace::default());
+        }
+        let export_equals = self.exports_have(module, "export=");
+        let object = if export_equals {
+            Box::default()
+        } else {
+            let resolution =
+                self.settle(|linker| linker.resolver().synthesized_namespace(module))?;
+            match self.target(resolution, index) {
+                Target::Symbols(symbols) => symbols.into_vec().into_boxed_slice(),
+                _ => Box::default(),
+            }
+        };
+        let mut names: std::collections::BTreeSet<std::sync::Arc<str>> =
+            std::collections::BTreeSet::new();
+        let mut visited = std::collections::HashSet::from([module]);
+        let mut pending = vec![(module, true)];
+        while let Some((current, own)) = pending.pop() {
+            let exports = self.state.store.module(current).exports;
+            #[allow(clippy::iter_over_hash_type, reason = "collected into an ordered set")]
+            for name in self.state.store.table(exports).keys() {
+                if own || name.as_ref() != "default" {
+                    names.insert(name.clone());
+                }
+            }
+            for (star, _) in self.module_stars(current) {
+                if visited.insert(star) {
+                    pending.push((star, false));
+                }
+            }
+        }
+        let mut exports = Vec::with_capacity(names.len());
+        for name in names {
+            // A module with `export =` exports that value as `default`.
+            let exported = if name.as_ref() == "export=" {
+                "default"
+            } else {
+                name.as_ref()
+            };
+            if exported != name.as_ref()
+                && exports
+                    .iter()
+                    .any(|(n, _): &(Box<str>, _)| &**n == exported)
+            {
+                continue;
+            }
+            let lookup =
+                self.settle(|linker| linker.resolver().synthesized_export(module, exported))?;
+            if let Some(denotation) = self.denotation(&lookup.resolution, lookup.via) {
+                exports.push((
+                    Box::<str>::from(exported),
+                    ExportTarget::Denoted(denotation),
+                ));
+                continue;
+            }
+            let target = match lookup.resolution {
+                Resolution::Found(found) => {
+                    let value = found.select(meaning::VALUE, false);
+                    if value.targets().value().is_none() {
+                        continue;
+                    }
+                    match self.target(Resolution::Found(value), index) {
+                        Target::Symbols(symbols) => ExportTarget::Symbols(
+                            symbols
+                                .iter()
+                                .map(|&symbol| (symbol, self.symbol(symbol).sites.first().cloned()))
+                                .collect(),
+                        ),
+                        _ => ExportTarget::External,
+                    }
+                }
+                _ => ExportTarget::External,
+            };
+            exports.push((Box::<str>::from(exported), target));
+        }
+        exports.sort_by(|a, b| a.0.cmp(&b.0));
+        exports.dedup_by(|a, b| a.0 == b.0);
+        Ok(ModuleNamespace {
+            object,
+            exports: exports.into_boxed_slice(),
+            module: true,
+        })
+    }
+
+    /// What a synthesized name denotes, in the index's terms.
+    fn jsx_target(
+        &self,
+        resolution: Resolution,
+        index: &mut index::Builder,
+    ) -> super::jsx_names::JsxTarget {
+        match self.target(resolution, index) {
+            Target::Symbols(symbols) => {
+                super::jsx_names::JsxTarget::Symbols(symbols.into_vec().into_boxed_slice())
+            }
+            // `resolveName`'s implicit `arguments`: the function's
+            // arguments object, as an identifier reading it is (row 20).
+            Target::NotReference(why) if why == super::resolution::IMPLICIT_ARGUMENTS => {
+                super::jsx_names::JsxTarget::Arguments
+            }
+            Target::Unsearched | Target::NotReference(_) | Target::Unresolved(_) => {
+                super::jsx_names::JsxTarget::External
+            }
+        }
+    }
+
+    /// The names `file`'s JSX calls read (`jsx_names`): for the classic
+    /// runtime, the factory's and fragment factory's heads at each scope
+    /// holding an element; for the automatic runtime, each runtime name.
+    fn jsx_names(
+        &mut self,
+        file: FileId,
+        index: &mut index::Builder,
+    ) -> Result<super::jsx_names::JsxNames> {
+        use super::jsx_names::{JsxNames, JsxTarget};
+        use crate::project::program::jsx::{Base, RuntimeName, Transform};
+        let program = self.program;
+        let program_file = &program.files[file.index()];
+        if program_file.facts.jsx.is_none() {
+            return Ok(JsxNames::default());
+        }
+        match &program_file.jsx.transform {
+            Transform::Off => Ok(JsxNames::default()),
+            Transform::Classic { factory, fragment } => {
+                let mut scopes = Vec::new();
+                // Only an identifier head is a lexical read; `this`,
+                // `super` and literals mean themselves (`jsx::Head`).
+                let head = |entity: &'p crate::project::program::jsx::Entity| match entity
+                    .head_kind(true)
+                    .0
+                {
+                    crate::project::program::jsx::Head::Name(name) => Some(name),
+                    _ => None,
+                };
+                let (factory, fragment) = (head(factory), head(fragment));
+                for &scope in self.facts(file).jsx_scopes.iter() {
+                    let mut targets = [JsxTarget::External, JsxTarget::External];
+                    for (target, name) in targets.iter_mut().zip([factory, fragment]) {
+                        if let Some(name) = name {
+                            let resolution = self.settle(|linker| {
+                                linker.resolver().synthesized_value(file, scope, name)
+                            })?;
+                            *target = self.jsx_target(resolution, index);
+                        }
+                    }
+                    let [factory, fragment] = targets;
+                    scopes.push((scope, factory, fragment));
+                }
+                Ok(JsxNames {
+                    scopes: scopes.into_boxed_slice(),
+                    runtime: Box::default(),
+                })
+            }
+            Transform::Automatic { .. } => {
+                // The runtime module as the program's synthetic import
+                // resolved it, ambient module declarations included.
+                let runtime = program_file
+                    .facts
+                    .requests
+                    .iter()
+                    .position(|request| request.implicit == Some(super::ImplicitImport::JsxRuntime))
+                    .and_then(|request| {
+                        // The request's module, as `request_module` reads it:
+                        // a script or an unresolved request exports nothing
+                        // the program examines, so the runtime is external.
+                        match self.state.store.request(file, RequestId::new(request)) {
+                            RequestTarget::Module(module) => Some(module),
+                            RequestTarget::Script | RequestTarget::Ignored => None,
+                        }
+                    });
+                let base = match &program_file.jsx.base {
+                    Base::File(base) => Ok(self.state.file_modules[base.index()]),
+                    Base::Unsupported(message) => Err(message.clone()),
+                    Base::Outside | Base::Unneeded => Ok(None),
+                };
+                let mut names = Vec::with_capacity(RuntimeName::ALL.len());
+                for name in RuntimeName::ALL {
+                    let module = if name == RuntimeName::CreateElement {
+                        match &base {
+                            Ok(module) => *module,
+                            Err(message) => {
+                                names.push(JsxTarget::Unsupported(message.clone()));
+                                continue;
+                            }
+                        }
+                    } else {
+                        runtime
+                    };
+                    names.push(match module {
+                        Some(module) => {
+                            let resolution = self.settle(|linker| {
+                                linker.resolver().synthesized_import(module, name.export())
+                            })?;
+                            self.jsx_target(resolution, index)
+                        }
+                        None => JsxTarget::External,
+                    });
+                }
+                Ok(JsxNames {
+                    scopes: Box::default(),
+                    runtime: names.into_boxed_slice(),
+                })
+            }
+        }
     }
 
     /// The declarations a group lists for `symbol`: its own, and those of
@@ -3646,6 +4113,7 @@ impl<'p> Linker<'p, '_> {
                 Target::Symbols(symbols)
             }
             Resolution::Value { target, .. } => Target::NotReference(value_reason(&target)),
+            Resolution::Field(field) => Target::NotReference(field.reason()),
             Resolution::NotReference(why) => Target::NotReference(why),
             Resolution::Unresolved(why) => Target::Unresolved(index.intern(&why)),
         }
@@ -3804,7 +4272,7 @@ pub(super) fn restrict(resolution: Resolution, type_only: bool) -> Resolution {
 fn value_reason(target: &ValueTarget) -> &'static str {
     match target {
         ValueTarget::Json { value, .. } if *value == super::JsonFacts::ROOT => JSON_VALUE,
-        ValueTarget::Json { .. } => "JSON property",
+        ValueTarget::Json { .. } => JSON_PROPERTY,
         ValueTarget::Member { .. } => "member of a library interface",
     }
 }

@@ -17,6 +17,7 @@ mod diagnostics;
 mod directives;
 pub(super) mod disk;
 mod files;
+pub(in crate::project) mod jsx;
 mod libraries;
 mod manifest;
 mod module_semantics;
@@ -131,6 +132,8 @@ pub(super) struct ProgramFile {
     pub(super) facts: FileFacts,
     /// Parallel to `facts.requests`.
     pub(super) modules: Vec<ModuleResolution>,
+    /// What the file's JSX lowers to, and where its fallback's base is.
+    pub(super) jsx: jsx::FileJsx,
     pub(super) diagnostics: Diagnostics,
     /// What navigation captured, for a searched file only.
     pub(super) navigation: Option<Captured>,
@@ -234,6 +237,7 @@ fn load_program(
             navigated: Vec::new(),
             library_ids: HashMap::new(),
             program_only: Vec::new(),
+            jsx_bases: Vec::new(),
             captures,
             next_captures,
         };
@@ -315,12 +319,17 @@ fn load_program(
                 }
                 _ => None,
             };
+            let mut jsx = loaded.jsx;
+            if let jsx::Base::File(target) = jsx.base {
+                jsx.base = jsx::Base::File(renumbered[target.index()]);
+            }
             files.push(ProgramFile {
                 module_semantics: loaded.module_semantics,
                 search,
                 paths,
                 facts: loaded.facts,
                 modules,
+                jsx,
                 diagnostics,
                 navigation,
             });
@@ -435,6 +444,10 @@ struct Loader<'a> {
     /// augmentation's target (`shouldAddFile`). Settled once every input is
     /// known (`settle_program_only`).
     program_only: Vec<(FileId, usize, String)>,
+    /// Files whose automatic JSX runtime's `createElement` fallback imports
+    /// the base, with the path the base resolved to: like `program_only`, a
+    /// resolution that adds no file (`jsx::Base`), settled the same way.
+    jsx_bases: Vec<(FileId, String)>,
     /// Inputs being captured ahead of `load_file`, as `enqueue_as` reserves
     /// them.
     captures: &'a capture::Captures<'a>,
@@ -445,6 +458,7 @@ struct Loaded {
     module_semantics: FileModuleSemantics,
     facts: FileFacts,
     modules: Vec<ModuleResolution>,
+    jsx: jsx::FileJsx,
     checking: Checking,
     /// The reference directives whose targets are missing, by offset in
     /// source order: each an error where it is reported
@@ -754,7 +768,8 @@ impl Loader<'_> {
         }
         // TypeScript imports an automatic JSX runtime into every TSX file and
         // reports a missing one at the file's first JSX tag.
-        let runtime = self.jsx_runtime(jsx, declaration, source.as_str());
+        let runtime =
+            jsx::implicit_runtime_import(self.jsx_options(), jsx, declaration, source.as_str());
         if let Some(specifier) = &runtime {
             let at = facts.jsx.unwrap_or(0);
             facts.requests.push(ModuleRequest {
@@ -768,6 +783,32 @@ impl Loader<'_> {
                 resolved_path: None,
             });
         }
+        let transform =
+            jsx::Transform::for_file(self.jsx_options(), jsx, declaration, source.as_str());
+        let base = match transform.base() {
+            Some(base) if facts.jsx.is_some() => {
+                let mode = module_semantics.resolution_mode(
+                    self.config.options.semantic.module_kind,
+                    RequestKind::Import { side_effect: false },
+                    None,
+                );
+                match self.resolver.module(base, &path, mode) {
+                    Resolved::File { path: target, .. } => {
+                        self.jsx_bases.push((id, target));
+                        jsx::Base::Outside
+                    }
+                    Resolved::Missing | Resolved::JavaScript(_) => jsx::Base::Outside,
+                    // A limit of this tool, kept until an element needs the
+                    // base (`jsx::Base::Unsupported`).
+                    Resolved::TooDeep => jsx::Base::Unsupported(format!(
+                        "'{base}' follows more than {} package imports redirects",
+                        resolve::MAX_IMPORTS_CHAIN
+                    )),
+                }
+            }
+            _ => jsx::Base::Unneeded,
+        };
+        let jsx = jsx::FileJsx { transform, base };
         let options = &self.config.options;
         for request in &mut facts.requests {
             request.emit_mode =
@@ -935,6 +976,7 @@ impl Loader<'_> {
             module_semantics,
             facts,
             modules,
+            jsx,
             checking,
             missing,
             unsupported,
@@ -957,6 +999,12 @@ impl Loader<'_> {
                 self.loaded[file.index()].modules[index] = ModuleResolution::File(id);
             }
         }
+        for (file, target) in std::mem::take(&mut self.jsx_bases) {
+            let key = self.case.key(&self.identity(&target)?);
+            if let Some(&id) = self.ids.get(&key) {
+                self.loaded[file.index()].jsx.base = jsx::Base::File(id);
+            }
+        }
         Ok(())
     }
 
@@ -974,34 +1022,16 @@ impl Loader<'_> {
         }
     }
 
-    /// The automatic JSX runtime module a TSX file implicitly imports,
-    /// following `jsx`, `jsxImportSource`, and the file's JSX pragmas.
-    fn jsx_runtime(&self, jsx: bool, declaration: bool, text: &str) -> Option<String> {
-        if declaration || !jsx {
-            return None;
-        }
+    /// The options the JSX transform owner reads (`jsx.rs`).
+    fn jsx_options(&self) -> jsx::JsxOptions<'_> {
         let options = &self.config.options;
-        let pragmas = crate::pragmas::jsx_pragmas(text);
-        if pragmas.runtime.as_deref() == Some("classic") {
-            return None;
+        jsx::JsxOptions {
+            jsx: options.jsx_emit,
+            import_source: options.jsx_import_source.as_deref(),
+            factory: options.semantic.jsx_factory.as_deref(),
+            fragment_factory: options.semantic.jsx_fragment_factory.as_deref(),
+            react_namespace: options.semantic.react_namespace.as_deref(),
         }
-        let automatic = options.jsx_automatic
-            || options.jsx_import_source.is_some()
-            || pragmas.import_source.is_some()
-            || pragmas.runtime.as_deref() == Some("automatic");
-        if !automatic {
-            return None;
-        }
-        let source = pragmas
-            .import_source
-            .or_else(|| options.jsx_import_source.clone())
-            .unwrap_or_else(|| "react".into());
-        let module = if options.jsx_dev {
-            "jsx-dev-runtime"
-        } else {
-            "jsx-runtime"
-        };
-        Some(format!("{source}/{module}"))
     }
 
     /// Follows one reference directive. An error is fatal wherever the

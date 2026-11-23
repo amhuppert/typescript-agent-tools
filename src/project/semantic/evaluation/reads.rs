@@ -8,9 +8,13 @@ use invocations::{FlowType, ReadInvocations};
 mod before_use;
 mod deprecated;
 mod equality;
+mod evolving;
+mod in_keyword;
+mod instanceof;
 mod narrowed;
+mod predicate_narrowing;
 mod reference;
-pub(super) use reference::{FlowNodeRef, FlowReferenceQuestion, ReferenceNode};
+pub(super) use reference::{FlowAttachment, FlowNodeRef, FlowReferenceQuestion, ReferenceNode};
 mod capture;
 mod constant;
 mod loops;
@@ -18,7 +22,8 @@ mod reachability;
 mod switches;
 
 use super::super::model::{
-    DemandError, NativeCompletion, NativeResult, Predicate, TypeFlags, TypeId, UnionReduction,
+    DemandError, NativeCompletion, NativeResult, Predicate, SpecialName, TypeFlags, TypeId,
+    UnionReduction,
 };
 use super::super::source::{Expression, ExpressionRoot, VariableReadFacts};
 use super::Evaluator;
@@ -45,6 +50,7 @@ pub(super) struct ReadCache {
     analysis_disabled: bool,
     inline_level: u8,
     narrowed: narrowed::NarrowedState,
+    narrowed_types: predicate_narrowing::NarrowedTypes,
     pub(super) invocations: usize,
     switches: switches::SwitchCache,
     capture: capture::CaptureCache,
@@ -78,9 +84,27 @@ enum ReadWork {
         antecedent: usize,
         reduction: FlowId,
     },
+    /// A recursive `getTypeAtFlowNode` whose result its caller returns
+    /// unchanged: `getTypeAtFlowAssignment`'s expando-function continuation.
+    Recursive {
+        frame: usize,
+        antecedent: usize,
+    },
+    /// `getTypeAtFlowAssignment`'s `for (… in ref)` branch after its
+    /// recursive antecedent read.
+    ForIn {
+        frame: usize,
+        antecedent: usize,
+    },
     Compound {
         frame: usize,
         antecedent: usize,
+    },
+    /// `getTypeAtFlowArrayMutation` after its recursive antecedent read.
+    Mutation {
+        frame: usize,
+        antecedent: usize,
+        mutation: Site,
     },
     Condition {
         frame: usize,
@@ -150,7 +174,10 @@ impl ReadWork {
             Self::VisitCreated { frame, .. }
             | Self::Visit { frame, .. }
             | Self::Reduce { frame, .. }
+            | Self::Recursive { frame, .. }
+            | Self::ForIn { frame, .. }
             | Self::Compound { frame, .. }
+            | Self::Mutation { frame, .. }
             | Self::Condition { frame, .. }
             | Self::Switch { frame, .. }
             | Self::Branch { frame, .. }
@@ -167,9 +194,6 @@ struct ReadState<'a> {
     reference: ReferenceNode,
     declared: TypeId,
     initial: TypeId,
-    admitted: TypeId,
-    regular_expression: bool,
-    literal_base_admission: bool,
     location: &'a Location,
 }
 
@@ -400,45 +424,48 @@ impl Evaluator<'_, '_> {
                     &expression.location,
                 ))?
             };
-            if self.reads.analysis_disabled {
-                return sequence.read(NativeCompletion::recovered(
-                    self.model.native_error_type(),
-                    self.native_flow_depth_error(&expression.location),
-                ));
-            }
-            let mut flow_type = if let Some(flow) = read_flow.flow {
-                let state = ReadState {
+            let mut flow_type = sequence.read(self.flow_type_of_reference_completion(
+                FlowReferenceQuestion {
                     file,
-                    flow_container: Some(flow_container),
                     reference: root.into(),
                     declared,
                     initial,
-                    admitted: if assume_initialized {
-                        initial
-                    } else {
-                        declared
-                    },
-                    regular_expression: self.is_regular_expression_reference(file, anchor),
-                    literal_base_admission: true,
-                    location: &expression.location,
-                };
-                sequence.read(self.read_flow_completion(&state, flow))?
-            } else {
-                declared
-            };
+                    container: Some(flow_container),
+                    flow: FlowAttachment::Resolved(read_flow.flow.map(Into::into)),
+                },
+                &expression.location,
+            ))?;
             if automatic_in_nonnull {
                 flow_type = sequence
                     .read(self.non_nullable_type_completion(flow_type, &expression.location))?;
             }
-            if automatic {
-                // Evolving-array operation targets and auto conversion are a
-                // separate native flow producer, still excluded by admission.
-                return Err(self.flow_required(
-                    &expression.location,
-                    "automatic use-site evolution requires excluded flow analysis",
-                ));
-            }
-            if !assume_initialized
+            // Outside an evolving-array operation target, an automatic
+            // declared type never asks the used-before-assigned question: a
+            // still-automatic flow type reports TS7034 and TS7005 under
+            // noImplicitAny and becomes `any` or `any[]`, and any other flow
+            // type is the answer. The target question is asked first, for
+            // every read.
+            let target = sequence.read(self.is_evolving_array_operation_target_completion(
+                root.into(),
+                &expression.location,
+            ))?;
+            if !target && automatic {
+                if self.model.is_automatic(flow_type) {
+                    if inputs.semantic_options().no_implicit_any {
+                        for _ in 0..2 {
+                            sequence.read(self.diagnostic_symbol_display_completion(
+                                raw_symbol,
+                                &expression.location,
+                            ))?;
+                            sequence.read(self.check_diagnostic_type_display_completion(
+                                flow_type,
+                                &expression.location,
+                            ))?;
+                        }
+                    }
+                    return self.convert_auto_to_any(flow_type, &expression.location);
+                }
+            } else if !assume_initialized
                 && !self.model.contains_undefined(declared)
                 && self.model.contains_undefined(flow_type)
             {
@@ -454,30 +481,6 @@ impl Evaluator<'_, '_> {
             }
         })();
         sequence.finish(result)
-    }
-
-    /// `getFlowTypeOfReferenceEx` for an access: its native flowContainer is
-    /// nil, and its own bindWorker attachment decides whether traversal runs.
-    pub(super) fn access_reference_flow_completion(
-        &mut self,
-        root: super::super::source::ExpressionRoot,
-        declared: TypeId,
-        initial: TypeId,
-        consumer: &Location,
-    ) -> NativeResult<TypeId> {
-        self.flow_type_of_reference_with_admission_completion(
-            FlowReferenceQuestion {
-                file: root.file,
-                reference: root.into(),
-                declared,
-                initial,
-                admitted: declared,
-                container: None,
-                flow: None,
-            },
-            consumer,
-            true,
-        )
     }
 
     /// `getAssignmentTargetKind`: target syntax comes from the shared
@@ -579,10 +582,9 @@ impl Evaluator<'_, '_> {
         .into()
     }
 
-    /// `getFlowTypeOfReferenceEx` / `getTypeAtFlowNode`: exact identity
-    /// admission with native invocation depth, tail traversal and Shared cache.
-    /// Intermediate assignment/loop types can restore exact final identity;
-    /// annotations do not bypass native setup, traversal or admission.
+    /// `getFlowTypeOfReferenceEx` / `getTypeAtFlowNode` with native invocation
+    /// depth, tail traversal, Shared cache and loop scopes; the completed read
+    /// is exactly the compiler's result.
     fn read_flow_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -600,6 +602,8 @@ impl Evaluator<'_, '_> {
         result
     }
 
+    /// `getTypeAtFlowNode` and its node workers on one explicit continuation
+    /// stack; the completed result takes the end of `getFlowTypeOfReferenceEx`.
     fn read_flow_inner_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -672,15 +676,59 @@ impl Evaluator<'_, '_> {
                         let result = invocations.read_result(frame, antecedent)?;
                         invocations.finish(frame, result)?;
                     }
+                    ReadWork::Recursive { frame, antecedent } => {
+                        let result = invocations.read_result(frame, antecedent)?;
+                        invocations.finish(frame, result)?;
+                    }
+                    // `getNonNullableTypeIfNeeded(finalizeEvolvingArrayType(
+                    // getTypeAtFlowNode(antecedent).t))`: a complete flow type,
+                    // as the compiler drops the antecedent's incomplete flag.
+                    ReadWork::ForIn { frame, antecedent } => {
+                        let antecedent = invocations.read_result(frame, antecedent)?;
+                        let ty = invocations.read(
+                            frame,
+                            self.finalize_evolving_array_type_completion(
+                                antecedent.ty,
+                                state.location,
+                            ),
+                        )?;
+                        let ty = invocations.read(
+                            frame,
+                            self.non_nullable_type_if_needed_completion(ty, state.location),
+                        )?;
+                        invocations.finish(frame, FlowType::complete(ty))?;
+                    }
                     ReadWork::Compound { frame, antecedent } => {
                         let antecedent = invocations.read_result(frame, antecedent)?;
                         let ty = invocations.read(
                             frame,
                             self.base_type_of_literal_completion(antecedent.ty, state.location),
                         )?;
-                        if antecedent.ty == state.admitted {
-                            invocations.admitted_literal_base = Some(ty);
+                        let result = self.new_flow_type(ty, antecedent.incomplete);
+                        invocations.finish(frame, result)?;
+                    }
+                    // A non-evolving antecedent is returned unchanged; an
+                    // evolving one acquires the mutation's element types and
+                    // keeps the antecedent's incomplete flag.
+                    ReadWork::Mutation {
+                        frame,
+                        antecedent,
+                        mutation,
+                    } => {
+                        let antecedent = invocations.read_result(frame, antecedent)?;
+                        if !self.model.is_evolving_array(antecedent.ty) {
+                            invocations.finish(frame, antecedent)?;
+                            continue;
                         }
+                        let ty = invocations.read(
+                            frame,
+                            self.evolved_array_mutation_completion(
+                                state.file,
+                                mutation,
+                                antecedent.ty,
+                                state.location,
+                            ),
+                        )?;
                         let result = self.new_flow_type(ty, antecedent.incomplete);
                         invocations.finish(frame, result)?;
                     }
@@ -697,8 +745,10 @@ impl Evaluator<'_, '_> {
                             invocations.finish(frame, ty)?;
                             continue;
                         }
-                        let non_evolving =
-                            self.finalize_evolving_array_type(ty.ty, state.location)?;
+                        let non_evolving = invocations.read(
+                            frame,
+                            self.finalize_evolving_array_type_completion(ty.ty, state.location),
+                        )?;
                         let narrowed = invocations.read(
                             frame,
                             self.narrow_condition_completion(
@@ -718,6 +768,9 @@ impl Evaluator<'_, '_> {
                         };
                         invocations.finish(frame, result)?;
                     }
+                    // `getTypeAtFlowCall`'s assertion branch: a predicate with a
+                    // type is `narrowTypeByTypePredicate(assumeTrue)`; an
+                    // argument's assertion is `narrowTypeByAssertion`.
                     ReadWork::Assertion {
                         frame,
                         antecedent,
@@ -725,13 +778,27 @@ impl Evaluator<'_, '_> {
                         predicate,
                     } => {
                         let antecedent = invocations.read_result(frame, antecedent)?;
-                        let ty =
-                            self.finalize_evolving_array_type(antecedent.ty, state.location)?;
-                        let narrowed = if predicate.value_type.is_some() {
-                            return Err(self.flow_required(
+                        let ty = invocations.read(
+                            frame,
+                            self.finalize_evolving_array_type_completion(
+                                antecedent.ty,
                                 state.location,
-                                "native assertion type-predicate relation admission is pending",
-                            ));
+                            ),
+                        )?;
+                        let narrowed = if predicate.value_type.is_some() {
+                            invocations.read(
+                                frame,
+                                self.narrow_type_by_type_predicate_completion(
+                                    state,
+                                    ty,
+                                    &predicate,
+                                    ExpressionRoot {
+                                        file: state.file,
+                                        site: expression,
+                                    },
+                                    true,
+                                ),
+                            )?
                         } else if let TypePredicateSubject::ParameterIndex(index) =
                             predicate.subject
                             && let Some(argument) =
@@ -754,6 +821,7 @@ impl Evaluator<'_, '_> {
                     ReadWork::Loop(task) => {
                         self.resume_flow_loop(state, graph, task, &mut invocations, &mut work)?;
                     }
+                    // `getTypeAtSwitchClause`.
                     ReadWork::Switch {
                         frame,
                         antecedent,
@@ -775,6 +843,7 @@ impl Evaluator<'_, '_> {
                         let result = self.new_flow_type(ty, antecedent.incomplete);
                         invocations.finish(frame, result)?;
                     }
+                    // `getTypeAtFlowBranchLabel`'s deferred switch bypass.
                     ReadWork::Bypass {
                         frame,
                         antecedent,
@@ -814,6 +883,7 @@ impl Evaluator<'_, '_> {
                         let result = self.new_flow_type(ty, incomplete);
                         invocations.finish(frame, result)?;
                     }
+                    // `getTypeAtFlowBranchLabel`: one antecedent per step.
                     ReadWork::Branch {
                         frame,
                         flow,
@@ -905,8 +975,11 @@ impl Evaluator<'_, '_> {
                             continue;
                         }
                         match graph.node(flow) {
+                            // `getTypeAtFlowNode`'s default arm.
                             Node::Unreachable => {
-                                invocations.finish(frame, FlowType::complete(state.declared))?
+                                let ty =
+                                    self.convert_auto_to_any(state.declared, state.location)?;
+                                invocations.finish(frame, FlowType::complete(ty))?
                             }
                             Node::Start { container } => {
                                 self.schedule_flow_start(
@@ -918,6 +991,7 @@ impl Evaluator<'_, '_> {
                                     &mut work,
                                 )?;
                             }
+                            // `getTypeAtFlowAssignment`.
                             Node::Assignment { target, antecedent } => {
                                 if !invocations.read(
                                     frame,
@@ -927,10 +1001,68 @@ impl Evaluator<'_, '_> {
                                         state.location,
                                     ),
                                 )? {
-                                    work.push(ReadWork::Visit {
+                                    // A dotted reference may be at an
+                                    // assignment to its left-hand part.
+                                    if !invocations.read(
                                         frame,
-                                        flow: *antecedent,
-                                    });
+                                        self.contains_matching_reference_completion(
+                                            state.reference,
+                                            (state.file, *target),
+                                            state.location,
+                                        ),
+                                    )? {
+                                        // `for (const _ in ref)` acts as a
+                                        // non-null on `ref`, after a recursive
+                                        // read of the antecedent.
+                                        if invocations.read(
+                                            frame,
+                                            self.for_in_non_null_target_completion(state, *target),
+                                        )? {
+                                            let child = invocations.child(frame);
+                                            work.push(ReadWork::ForIn {
+                                                frame,
+                                                antecedent: child,
+                                            });
+                                            work.push(ReadWork::Visit {
+                                                frame: child,
+                                                flow: *antecedent,
+                                            });
+                                            continue;
+                                        }
+                                        work.push(ReadWork::Visit {
+                                            frame,
+                                            flow: *antecedent,
+                                        });
+                                        continue;
+                                    }
+                                    if !invocations.read(
+                                        frame,
+                                        self.reachable_flow_completion(
+                                            state.file,
+                                            flow,
+                                            state.location,
+                                        ),
+                                    )? {
+                                        invocations.finish(
+                                            frame,
+                                            FlowType::complete(self.model.unreachable_never()),
+                                        )?;
+                                        continue;
+                                    }
+                                    if self.is_expando_function_declaration(state.file, *target)? {
+                                        let child = invocations.child(frame);
+                                        work.push(ReadWork::Recursive {
+                                            frame,
+                                            antecedent: child,
+                                        });
+                                        work.push(ReadWork::Visit {
+                                            frame: child,
+                                            flow: *antecedent,
+                                        });
+                                        continue;
+                                    }
+                                    invocations
+                                        .finish(frame, FlowType::complete(state.declared))?;
                                     continue;
                                 }
                                 if !invocations.read(
@@ -964,26 +1096,24 @@ impl Evaluator<'_, '_> {
                                     continue;
                                 }
                                 if self.model.is_automatic(state.declared) {
-                                    return Err(self.flow_required(
-                                    state.location,
-                                    "matching automatic assignment requires excluded flow analysis",
-                                ));
+                                    let ty = invocations.read(
+                                        frame,
+                                        self.automatic_assignment_completion(state, *target),
+                                    )?;
+                                    invocations.finish(frame, FlowType::complete(ty))?;
+                                    continue;
                                 }
                                 let ty = if self.is_in_compound_like_assignment(
                                     state.file,
                                     target_syntax.assignment_target,
                                 )? {
-                                    let ty = invocations.read(
+                                    invocations.read(
                                         frame,
                                         self.base_type_of_literal_completion(
                                             state.declared,
                                             state.location,
                                         ),
-                                    )?;
-                                    if state.declared == state.admitted {
-                                        invocations.admitted_literal_base = Some(ty);
-                                    }
-                                    ty
+                                    )?
                                 } else {
                                     state.declared
                                 };
@@ -1080,6 +1210,7 @@ impl Evaluator<'_, '_> {
                                     }
                                 }
                             }
+                            // `getTypeAtFlowCall`.
                             Node::Call {
                                 expression,
                                 antecedent,
@@ -1140,8 +1271,9 @@ impl Evaluator<'_, '_> {
                                 expression,
                                 antecedent,
                             } => {
-                                // `getTypeAtFlowArrayMutation` only acquires its
-                                // receiver for the actual automatic families.
+                                // `getTypeAtFlowArrayMutation` acquires its receiver
+                                // only for an automatic declared type, and its
+                                // antecedent only for a matching receiver.
                                 if self.model.is_automatic(state.declared) {
                                     let mutation =
                                         self.source.flow_syntax(state.file, *expression)?;
@@ -1177,8 +1309,17 @@ impl Evaluator<'_, '_> {
                                             state.location,
                                         ),
                                     )? {
-                                        return Err(self.flow_required(state.location,
-                                        "native evolving-array mutation consumes excluded flow analysis"));
+                                        let child = invocations.child(frame);
+                                        work.push(ReadWork::Mutation {
+                                            frame,
+                                            antecedent: child,
+                                            mutation: *expression,
+                                        });
+                                        work.push(ReadWork::Visit {
+                                            frame: child,
+                                            flow: *antecedent,
+                                        });
+                                        continue;
                                     }
                                 }
                                 work.push(ReadWork::Visit {
@@ -1198,10 +1339,6 @@ impl Evaluator<'_, '_> {
                                     frame: child,
                                     flow: *antecedent,
                                 });
-                            }
-                            Node::Pending { site, message } => {
-                                let cause = super::super::location(inputs, state.file, site.span);
-                                return Err(self.flow_required(&cause, message));
                             }
                             Node::SwitchClause {
                                 statement,
@@ -1232,62 +1369,136 @@ impl Evaluator<'_, '_> {
             Ok(completion) => completion,
             Err(failure) => return Err(invocations.fail(active_frame, failure)),
         };
-        completion.and_then_value(|flow| {
-            let ty = flow.ty;
-            if self.model.is_error_type(ty) {
-                return Ok(ty);
-            }
-            // `getFlowTypeOfReferenceEx` normalizes this distinct sentinel, not
-            // ordinary Never. Admission then asks the completed read question:
-            // native intermediate clause types may have been restored by a join.
-            if self.model.is_unreachable_never(ty) {
-                return Ok(state.declared);
-            }
-            if ty == state.admitted
-                || state.literal_base_admission && Some(ty) == invocations.admitted_literal_base
-            {
+        completion.and_then(|flow| {
+            let mut sequence = super::super::model::NativeSequence::new();
+            let result = (|| {
+                let ty = flow.ty;
+                if self.model.is_error_type(ty) {
+                    return Ok(ty);
+                }
+                // An evolving array at an operation target is `autoArrayType`,
+                // so that operations on the empty array are possible;
+                // otherwise the result is finalized.
+                let ty = if self.model.is_evolving_array(ty)
+                    && sequence.read(self.is_evolving_array_operation_target_completion(
+                        state.reference,
+                        state.location,
+                    ))? {
+                    self.automatic_array_type(state.location)?
+                } else {
+                    sequence
+                        .read(self.finalize_evolving_array_type_completion(ty, state.location))?
+                };
+                // `getFlowTypeOfReferenceEx` answers the declared type for this
+                // distinct sentinel, not ordinary Never, and for the non-null
+                // parent rule; otherwise the completed result is the answer.
+                if self.model.is_unreachable_never(ty)
+                    || sequence.read(self.non_null_parent_declared_completion(state, ty))?
+                {
+                    return Ok(state.declared);
+                }
                 Ok(ty)
-            } else if state.regular_expression
-                && self.model.regular_literal(ty) == self.model.regular_literal(state.admitted)
-            {
-                // `getRegularTypeOfExpression` consumes this exact root after
-                // getFlowTypeOfReferenceEx; raw symbol-at-location/dependency
-                // questions cannot borrow its later normalization.
-                Ok(ty)
-            } else {
-                Err(self.flow_required(
-                    state.location,
-                    "native reference flow changes this read and requires excluded flow analysis",
-                ))
-            }
+            })();
+            sequence.finish(result)
         })
     }
 
-    /// `getUnionOrEvolvingArrayType`: one final branch union operation,
-    /// including native reduction, unknown recombination and declared identity.
+    /// `getTypeAtFlowAssignment`'s automatic branch, after the compound one:
+    /// `[]` (`isEmptyArrayAssignment`) starts an evolving `never` array;
+    /// otherwise the widened initial or assigned type if it is assignable to
+    /// the automatic declared type, else `anyArrayType`.
+    fn automatic_assignment_completion(
+        &mut self,
+        state: &ReadState<'_>,
+        target: Site,
+    ) -> NativeResult<TypeId> {
+        if self.is_empty_array_assignment(state.file, target)? {
+            let never = self.model.special(SpecialName::Never);
+            return Ok(NativeCompletion::clean(self.evolving_array_type(never)));
+        }
+        let mut sequence = super::super::model::NativeSequence::new();
+        let result = (|| {
+            let assigned = sequence.read(self.initial_or_assigned_type_completion(
+                state.file,
+                target,
+                state.reference,
+                state.location,
+            ))?;
+            let assigned =
+                sequence.read(self.widened_literal_type_completion(assigned, state.location))?;
+            if sequence.read(self.type_related_completion(
+                assigned,
+                state.declared,
+                super::relations::RelationKind::Assignable,
+                state.location,
+            ))? {
+                Ok(assigned)
+            } else {
+                self.installed_any_array_type()
+            }
+        })();
+        sequence.finish(result)
+    }
+
+    /// `getFlowTypeOfReferenceEx`'s non-null parent rule: when the reference's
+    /// direct parent is a `NonNullExpression` (parentheses are not skipped)
+    /// and a non-Never result has no constituent left by `NEUndefinedOrNull`,
+    /// the read is the declared type.
+    fn non_null_parent_declared_completion(
+        &mut self,
+        state: &ReadState<'_>,
+        ty: TypeId,
+    ) -> NativeResult<bool> {
+        if self.model.has_type_flags(ty, TypeFlags::NEVER)
+            || !self
+                .reference_syntax(state.reference)?
+                .parent
+                .is_some_and(|parent| parent.kind == SyntaxKind::NonNullExpression)
+        {
+            return Ok(NativeCompletion::clean(false));
+        }
+        Ok(self
+            .type_with_facts_completion(ty, TypeFacts::NOT_NULLABLE, state.location)?
+            .map(|ty| self.model.has_type_flags(ty, TypeFlags::NEVER)))
+    }
+
+    /// `getUnionOrEvolvingArrayType`: one final branch union operation. An
+    /// all-evolving list (ignoring `never`) is the evolving array of its
+    /// element types; otherwise each member is finalized before the native
+    /// reduction, unknown recombination and declared identity.
     fn flow_branch_union_completion(
         &mut self,
         state: &ReadState<'_>,
         types: Vec<TypeId>,
         subtype: bool,
     ) -> NativeResult<TypeId> {
-        if types.iter().any(|&ty| self.model.is_automatic(ty)) {
-            return Err(self.flow_required(
-                state.location,
-                "native branch evolving-array union consumes excluded flow analysis",
-            ));
+        if self.is_evolving_array_type_list(&types) {
+            return self.evolving_array_union_completion(&types, state.location);
         }
-        let completion = self.union_type_reduced_completion(
-            types,
-            if subtype {
-                UnionReduction::Subtype
-            } else {
-                UnionReduction::Literal
-            },
-            None,
-            None,
-            state.location,
-        )?;
+        let mut sequence = super::super::model::NativeSequence::new();
+        let finalized = (|| {
+            let mut finalized = Vec::with_capacity(types.len());
+            for &ty in &types {
+                finalized.push(
+                    sequence
+                        .read(self.finalize_evolving_array_type_completion(ty, state.location))?,
+                );
+            }
+            Ok(finalized)
+        })();
+        let completion = sequence.finish(finalized)?.and_then(|types| {
+            self.union_type_reduced_completion(
+                types,
+                if subtype {
+                    UnionReduction::Subtype
+                } else {
+                    UnionReduction::Literal
+                },
+                None,
+                None,
+                state.location,
+            )
+        })?;
         Ok(completion.map(|ty| {
             let ty = self.model.recombine_unknown(ty);
 
@@ -1304,27 +1515,6 @@ impl Evaluator<'_, '_> {
         }))
     }
 
-    /// `finalizeEvolvingArrayType`: only the actual evolving factory requires
-    /// final-array inference; native Auto/AutoArray sentinel identities answer
-    /// a different question. All flow consumers share this dependency gate.
-    fn finalize_evolving_array_type(
-        &mut self,
-        ty: TypeId,
-        consumer: &Location,
-    ) -> Result<TypeId, DemandError> {
-        if self
-            .model
-            .object_flags(ty)?
-            .intersects(super::super::model::ObjectFlags::EVOLVING_ARRAY)
-        {
-            return Err(self.flow_required(
-                consumer,
-                "native evolving-array finalization requires excluded flow analysis",
-            ));
-        }
-        Ok(ty)
-    }
-
     /// `getTypeAtFlowNode` / `getFlowTypeOfReferenceEx`: the compiler's
     /// recursion guard installs errorType and disables subsequent analysis.
     /// This is an invalid native dependency, distinct from product resources.
@@ -1335,6 +1525,8 @@ impl Evaluator<'_, '_> {
             "native control-flow recursion reached 2000; the containing function or module body is too large for control flow analysis").into()
     }
 
+    /// `narrowTypeByAssertion`: parentheses, `false`, `&&` and `||` are
+    /// decided here; every other assertion argument is `narrowType(true)`.
     fn narrow_assertion_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -1700,10 +1892,38 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// `narrowType` / `narrowTypeByBinaryExpression` / `narrowTypeByTypeof`.
-    /// Exact native fact reductions can be intermediate inputs to a later
-    /// identity join. Source supplies syntax; completed read admission decides
-    /// whether the result would expose an excluded flow-sensitive answer.
+    /// `getReferenceRoot`: climb a parenthesized parent, an `=` whose left
+    /// operand is the node and a comma whose right operand is the node.
+    /// Unlike `getReferenceCandidate`'s downward walk it does not follow a
+    /// logical assignment. Its one caller is `isEvolvingArrayOperationTarget`.
+    fn reference_root(&mut self, mut node: ReferenceNode) -> Result<ReferenceNode, DemandError> {
+        loop {
+            let Some(parent) = self.reference_syntax(node)?.parent else {
+                return Ok(node);
+            };
+            let climb = match parent.kind {
+                SyntaxKind::ParenthesizedExpression => true,
+                SyntaxKind::BinaryExpression => {
+                    let syntax = self.reference_syntax(parent)?;
+                    match syntax.operator {
+                        Some(SyntaxKind::EqualsToken) => syntax.left == Some(node),
+                        Some(SyntaxKind::CommaToken) => syntax.right == Some(node),
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if !climb {
+                return Ok(node);
+            }
+            node = parent;
+        }
+    }
+
+    /// `narrowType` / `narrowTypeByBinaryExpression` (whose equality and
+    /// `typeof` operators are in `equality.rs`, `instanceof` in
+    /// `instanceof.rs` and `in` in `in_keyword.rs`).
+    /// Exact native fact reductions; source supplies the condition syntax.
     fn narrow_condition_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -1719,9 +1939,10 @@ impl Evaluator<'_, '_> {
                     file: root.file,
                     site,
                 };
-                // `narrowType` asks optionality before its syntax-kind dispatch:
-                // an optional root receiver and a nullish left operand are not
-                // ordinary truthiness conditions.
+                // `narrowType` asks optionality (`narrowTypeByOptionality`)
+                // before its syntax-kind dispatch: an optional root receiver
+                // and a nullish left operand are not ordinary truthiness
+                // conditions.
                 if syntax.optionality_condition {
                     if sequence.read(self.matches_reference_completion(state, root))? {
                         return sequence.read(self.adjusted_type_with_facts_completion(
@@ -1830,11 +2051,15 @@ impl Evaluator<'_, '_> {
                                 ))
                             };
                         }
-                        Some(SyntaxKind::InstanceOfKeyword | SyntaxKind::InKeyword) => {
-                            return Err(self.flow_required(
-                                state.location,
-                                "native condition narrowing admission is pending",
-                            ));
+                        Some(SyntaxKind::InstanceOfKeyword) => {
+                            return sequence.read(
+                                self.narrow_type_by_instanceof_completion(state, ty, root, truthy),
+                            );
+                        }
+                        Some(SyntaxKind::InKeyword) => {
+                            return sequence.read(
+                                self.narrow_in_condition_completion(state, ty, root, truthy),
+                            );
                         }
                         _ => return Ok(ty),
                     },
@@ -1907,10 +2132,8 @@ impl Evaluator<'_, '_> {
             })
     }
 
-    /// `narrowTypeByTruthiness` preserves exact intermediate fact reductions.
-    /// Only the completed read decides whether these changes cancel at a join
-    /// or require excluded flow-sensitive output. Discriminant work retains
-    /// its own admission boundary and consumes the post-optionality type.
+    /// `narrowTypeByTruthiness` with exact fact reductions. Discriminant work
+    /// consumes the post-optionality type.
     fn narrow_truthiness_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -1955,26 +2178,33 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
-    /// `optionalChainContainsReference`: ask matching at each actual receiver,
-    /// without treating parentheses or arbitrary children as chain continuations.
+    /// `optionalChainContainsReference(root, state.reference)`.
     fn optional_chain_contains_completion(
         &mut self,
         state: &ReadState<'_>,
-        mut root: ExpressionRoot,
+        root: ExpressionRoot,
+    ) -> NativeResult<bool> {
+        self.optional_chain_contains_reference_completion(root, state.reference, state.location)
+    }
+
+    /// `optionalChainContainsReference`: ask matching at each actual receiver
+    /// (as the source, with `target` as the target), without treating
+    /// parentheses or arbitrary children as chain continuations.
+    fn optional_chain_contains_reference_completion(
+        &mut self,
+        mut source: ExpressionRoot,
+        target: ReferenceNode,
+        consumer: &Location,
     ) -> NativeResult<bool> {
         let mut sequence = super::super::model::NativeSequence::new();
         let result = (|| {
             loop {
-                let syntax = self.source.flow_syntax(root.file, root.site)?;
+                let syntax = self.source.flow_syntax(source.file, source.site)?;
                 if !syntax.optional_chain {
                     return Ok(false);
                 }
-                root.site = required(syntax.expression, "optional chain has no receiver")?;
-                if sequence.read(self.matching_reference_completion(
-                    root,
-                    state.reference,
-                    state.location,
-                ))? {
+                source.site = required(syntax.expression, "optional chain has no receiver")?;
+                if sequence.read(self.matching_reference_completion(source, target, consumer))? {
                     return Ok(true);
                 }
             }
@@ -2036,8 +2266,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `narrowTypeByDiscriminant` with the native optionality/truthiness fact
-    /// callback. A changed intermediate constituent set is valid work; the
-    /// completed read still owns flow-sensitive result admission.
+    /// callback.
     fn narrow_discriminant_facts_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -2086,27 +2315,18 @@ impl Evaluator<'_, '_> {
     ) -> NativeResult<bool> {
         let mut sequence = super::super::model::NativeSequence::new();
         let result = (|| {
-            for mut argument in self.source.call_arguments(file, call)? {
+            for argument in self.source.call_arguments(file, call)? {
                 if sequence.read(self.is_or_contains_matching_reference_completion(
                     file, reference, argument, consumer,
+                ))? || sequence.read(self.optional_chain_contains_reference_completion(
+                    ExpressionRoot {
+                        file,
+                        site: argument,
+                    },
+                    reference,
+                    consumer,
                 ))? {
                     return Ok(true);
-                }
-                loop {
-                    let syntax = self.source.flow_syntax(file, argument)?;
-                    if !syntax.optional_chain {
-                        break;
-                    }
-                    argument = required(syntax.expression, "optional argument has no receiver")?;
-                    // Native optionalChainContainsReference matches the chain's
-                    // receiver as source and the original reference as target.
-                    if sequence.read(self.matching_reference_completion(
-                        (file, argument),
-                        reference,
-                        consumer,
-                    ))? {
-                        return Ok(true);
-                    }
                 }
             }
             let syntax = self.source.flow_syntax(file, call)?;
@@ -2125,10 +2345,11 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
+    /// `isOrContainsMatchingReference`.
     fn is_or_contains_matching_reference_completion(
         &mut self,
         file: FileId,
-        mut source: ReferenceNode,
+        source: ReferenceNode,
         target: Site,
         consumer: &Location,
     ) -> NativeResult<bool> {
@@ -2141,6 +2362,26 @@ impl Evaluator<'_, '_> {
             ))? {
                 return Ok(true);
             }
+            sequence.read(self.contains_matching_reference_completion(
+                source,
+                (file, target),
+                consumer,
+            ))
+        })();
+        sequence.finish(result)
+    }
+
+    /// `containsMatchingReference`: an access reference contains `target`
+    /// when one of its successive receivers matches it.
+    fn contains_matching_reference_completion(
+        &mut self,
+        mut source: ReferenceNode,
+        target: impl Into<ReferenceNode>,
+        consumer: &Location,
+    ) -> NativeResult<bool> {
+        let target = target.into();
+        let mut sequence = super::super::model::NativeSequence::new();
+        let result = (|| {
             while matches!(
                 source.kind,
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
@@ -2149,11 +2390,7 @@ impl Evaluator<'_, '_> {
                     self.reference_syntax(source)?.expression,
                     "matching access has no receiver",
                 )?;
-                if sequence.read(self.matching_reference_completion(
-                    source,
-                    (file, target),
-                    consumer,
-                ))? {
+                if sequence.read(self.matching_reference_completion(source, target, consumer))? {
                     return Ok(true);
                 }
             }
@@ -2162,9 +2399,85 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
+    /// `getTypeAtFlowAssignment`'s `for (… in ref)` test: a variable
+    /// declaration heading a `for … in` statement whose expression is the
+    /// reference, or an optional chain containing it.
+    fn for_in_non_null_target_completion(
+        &mut self,
+        state: &ReadState<'_>,
+        target: Site,
+    ) -> NativeResult<bool> {
+        if target.kind != SyntaxKind::VariableDeclaration {
+            return Ok(NativeCompletion::clean(false));
+        }
+        let statement = match self.source.flow_syntax(state.file, target)?.parent {
+            Some(list) => self.source.flow_syntax(state.file, list)?.parent,
+            None => None,
+        };
+        let Some(statement) =
+            statement.filter(|statement| statement.kind == SyntaxKind::ForInStatement)
+        else {
+            return Ok(NativeCompletion::clean(false));
+        };
+        let expression = ExpressionRoot {
+            file: state.file,
+            site: required(
+                self.source.flow_syntax(state.file, statement)?.expression,
+                "for-in statement has no expression",
+            )?,
+        };
+        let mut sequence = super::super::model::NativeSequence::new();
+        let result = (|| {
+            Ok(
+                sequence.read(self.matches_reference_completion(state, expression))?
+                    || sequence.read(self.optional_chain_contains_reference_completion(
+                        expression,
+                        state.reference,
+                        state.location,
+                    ))?,
+            )
+        })();
+        sequence.finish(result)
+    }
+
+    /// `getTypeAtFlowAssignment`'s expando continuation: a containing
+    /// assignment that is a variable declaration `isVarConstLike` admits
+    /// (`const`, `using`, `await using`; never `var` or `let`), initialized by
+    /// a function or arrow expression (`IsFunctionExpressionOrArrowFunction`,
+    /// without skipping parentheses), continues to its antecedent. Native's
+    /// `IsInJSFile` alternative is excluded by the TypeScript/TSX input
+    /// envelope: JavaScript inputs are refused when the project loads.
+    fn is_expando_function_declaration(
+        &mut self,
+        file: FileId,
+        target: Site,
+    ) -> Result<bool, DemandError> {
+        if target.kind != SyntaxKind::VariableDeclaration
+            || !self
+                .source
+                .flow_syntax(file, target)?
+                .initializer
+                .is_some_and(|initializer| {
+                    crate::syntax::is_function_expression_or_arrow_function(initializer.kind)
+                })
+        {
+            return Ok(false);
+        }
+        let declaration = self
+            .source
+            .declaration_from_expression_root(ExpressionRoot { file, site: target })?;
+        Ok(crate::syntax::is_var_const_like_flags(
+            self.source
+                .variable_declaration_read_facts(declaration)?
+                .combined_flags,
+        ))
+    }
+
     /// `narrowTypeByCallExpression`: matching arguments precede effects and
-    /// predicates; the separate hasOwnProperty branch consumes only its native
-    /// access/name gates and preserves the resulting missing-type facts.
+    /// predicates (none for an optional call's false branch); an `is` or
+    /// `this is` predicate narrows by `narrowTypeByTypePredicate`. The separate
+    /// hasOwnProperty branch consumes only its native access/name gates and
+    /// preserves the resulting missing-type facts.
     fn narrow_call_condition_completion(
         &mut self,
         state: &ReadState<'_>,
@@ -2185,13 +2498,12 @@ impl Evaluator<'_, '_> {
                 && (truthy || !syntax.optional_chain)
                 && let Some(signature) =
                     sequence.read(self.effects_signature_completion(root.file, root.site))?
-                && sequence
+                && let Some(predicate) = sequence
                     .read(self.type_predicate_of_signature_completion(&signature, state.location))?
-                    .is_some_and(|predicate| predicate.kind == TypePredicateKind::Is)
+                && predicate.kind == TypePredicateKind::Is
             {
-                return Err(self.flow_required(
-                    state.location,
-                    "native call type-predicate relation admission is pending",
+                return sequence.read(self.narrow_type_by_type_predicate_completion(
+                    state, ty, &predicate, root, truthy,
                 ));
             }
             if self.model.contains_missing_type(ty)
@@ -2243,7 +2555,7 @@ impl Evaluator<'_, '_> {
                                     if truthy {
                                         TypeFacts::NOT_UNDEFINED
                                     } else {
-                                        TypeFacts::ONLY_UNDEFINED
+                                        TypeFacts::EQUAL_UNDEFINED
                                     },
                                     state.location,
                                 ));
@@ -2255,15 +2567,6 @@ impl Evaluator<'_, '_> {
             Ok(ty)
         })();
         sequence.finish(result)
-    }
-
-    pub(super) fn flow_required(&self, location: &Location, message: &str) -> DemandError {
-        super::super::unsupported_demand_at_location(
-            self.inputs,
-            location,
-            SemanticFailureReason::FlowRequired,
-            message,
-        )
     }
 
     fn read_binding_failure(&self, location: &Location, error: TypeBindingFailure) -> DemandError {

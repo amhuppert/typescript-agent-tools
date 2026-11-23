@@ -138,8 +138,9 @@ impl Diagnostic {
 
 /// TypeScript's `isFileProbablyExternalModule`: whether `import.meta`, in
 /// the root's `flags`, or a top-level statement makes a file a module. As in
-/// `isAnExternalModuleIndicatorNode`, an `import =` counts only with
-/// `require(...)`, and `export as namespace` does not count.
+/// `isAnExternalModuleIndicatorNode`, any statement with an `export`
+/// modifier counts (`export import x = N.y` too), an unexported `import =`
+/// only with `require(...)`, and `export as namespace` does not count.
 pub(crate) fn external_module(nodes: &[Node<'_>], statements: &[NodeId], flags: u32) -> bool {
     use SyntaxKind::*;
     let has_kind = |value: Option<&Value<'_>>, kind| match value {
@@ -153,7 +154,8 @@ pub(crate) fn external_module(nodes: &[Node<'_>], statements: &[NodeId], flags: 
             match node.syntax_kind {
                 ImportDeclaration | ExportDeclaration | ExportAssignment => true,
                 ImportEqualsDeclaration => {
-                    has_kind(node.field("moduleReference"), ExternalModuleReference)
+                    has_kind(node.field("modifiers"), ExportKeyword)
+                        || has_kind(node.field("moduleReference"), ExternalModuleReference)
                 }
                 _ => has_kind(node.field("modifiers"), ExportKeyword),
             }

@@ -44,10 +44,7 @@ pub(in crate::project::semantic) enum ReferenceSymbolRecipe {
         meaning: crate::project::binding::NativeLookupMeaning,
         missing: EntitySymbolMissing,
     },
-    Private {
-        root: ExpressionRoot,
-        description: String,
-    },
+    Private(ExpressionRoot),
     Identifier {
         root: ExpressionRoot,
         export_assignment: bool,
@@ -261,12 +258,7 @@ impl Source<'_, '_> {
                     }
                 }
                 K::PrivateIdentifier if crate::syntax::is_expression_node(ast, parents, id) => {
-                    R::Private {
-                        root,
-                        description: super::reference_imports::exact_text(
-                            inputs, root.file, ast, id,
-                        )?,
-                    }
+                    R::Private(root)
                 }
                 K::Identifier if crate::syntax::is_expression_node(ast, parents, id) => {
                     R::Identifier {

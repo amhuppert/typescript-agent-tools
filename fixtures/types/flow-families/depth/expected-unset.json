@@ -1,0 +1,174 @@
+{
+  "profile": "unset",
+  "compiler": "7.0.2",
+  "sourceCommit": "2bd066d87f5bafd315be9f40889d0a60b9e58e0b",
+  "compilerOptions": {
+    "module": 99,
+    "noLib": true,
+    "target": 99,
+    "types": []
+  },
+  "rows": [
+    {
+      "name": "depthGuards1999",
+      "sha256": "47193fb3e3d6a7a7ab00e3d885e275aec0abe04c83f17b8e149f5f8006dcf7f1",
+      "at": {
+        "line": 2002,
+        "column": 11
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1999,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "depthGuards2000",
+      "sha256": "7937fa3564ce51e2905dd28b7471f3b8a9698a2c9df86c221664860e8f613ce2",
+      "at": {
+        "line": 2003,
+        "column": 11
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": true,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": true
+      },
+      "flowDepth": 2000,
+      "acquired": [],
+      "errorAcquisitions": 1,
+      "codes": [
+        2563
+      ],
+      "demandFailures": [
+        "error_type"
+      ]
+    },
+    {
+      "name": "depthGuards2001",
+      "sha256": "84ed0050b7d4323ef3facd7a59173d9c5aeda23d92ba72caf490e1d7f9c0a601",
+      "at": {
+        "line": 2004,
+        "column": 11
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": true,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": true
+      },
+      "flowDepth": 2000,
+      "acquired": [],
+      "errorAcquisitions": 1,
+      "codes": [
+        2563
+      ],
+      "demandFailures": [
+        "error_type"
+      ]
+    },
+    {
+      "name": "depthFlat4000",
+      "sha256": "89d40745785146c0027f4a3eafb69f7ebbc90590ba09bf30815f93235d65c2e5",
+      "at": {
+        "line": 4003,
+        "column": 11
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "depthFlatUnrelated4000",
+      "sha256": "3b84f9807b879c4c6eca766963e13834ce8ac52c1044c77fc6085af6c0fbcf65",
+      "at": {
+        "line": 4003,
+        "column": 11
+      },
+      "kind": "expression",
+      "summary": "string | number | boolean",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "depthContinuation1998",
+      "sha256": "76aac267ec619f6ed924ed76d1c60c12bdde2559e34b7a9382715df7f3c63ac7",
+      "at": {
+        "line": 2003,
+        "column": 13
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1999,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2448
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "depthContinuation1999",
+      "sha256": "be45e8e955190653863505d95ddb7e5ddf4b6e04cf0677c0f94515b4190038d2",
+      "at": {
+        "line": 2004,
+        "column": 13
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": true,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": true
+      },
+      "flowDepth": 2000,
+      "acquired": [],
+      "errorAcquisitions": 2,
+      "codes": [
+        2563
+      ],
+      "demandFailures": [
+        "error_type"
+      ]
+    }
+  ]
+}

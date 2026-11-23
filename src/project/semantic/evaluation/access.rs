@@ -12,7 +12,10 @@ use super::super::model::{
 };
 use super::super::source::{AccessKey, AccessRecipe, ExpressionRoot};
 use super::contextual::CheckMode;
-use super::{Evaluator, reads::AssignmentKind};
+use super::{
+    Evaluator,
+    reads::{AssignmentKind, FlowAttachment, FlowReferenceQuestion, ReferenceNode},
+};
 use crate::analysis::SemanticFailureReason;
 use crate::project::binding::NativePropertyKey;
 use crate::project::binding::flow::Site;
@@ -647,7 +650,7 @@ impl Evaluator<'_, '_> {
             }
             if self.model.is_automatic(ty) {
                 return sequence.read(self.flow_type_of_property_completion(
-                    recipe.root,
+                    recipe.root.into(),
                     symbol,
                     &recipe.location,
                 ));
@@ -659,45 +662,45 @@ impl Evaluator<'_, '_> {
                 &recipe.location,
             ))?;
             let mut initial = ty;
-            let mut assume_uninitialized = false;
-            if self.inputs.semantic_options().strict_null_checks {
-                if let Some(symbol) = symbol {
-                    if let Some(declaration) =
-                        self.property_reference_value_declaration(symbol, &recipe.location)?
-                    {
-                        assume_uninitialized = self
-                            .reference_property_access_context(declaration, recipe.root)?
-                            .assume_uninitialized;
-                        if assume_uninitialized {
-                            initial = sequence.read(self.optional_type_completion(
-                                ty,
-                                false,
-                                &recipe.location,
-                            ))?;
-                        }
-                    }
-                }
+            // The property a constructor read assumes uninitialized
+            // (`assumeUninitialized`, which native sets only with a `prop`).
+            let mut uninitialized = None;
+            if self.inputs.semantic_options().strict_null_checks
+                && let Some(symbol) = symbol
+                && let Some(declaration) =
+                    self.property_reference_value_declaration(symbol, &recipe.location)?
+                && self
+                    .reference_property_access_context(declaration, recipe.root)?
+                    .assume_uninitialized
+            {
+                uninitialized = Some(symbol);
+                initial =
+                    sequence.read(self.optional_type_completion(ty, false, &recipe.location))?;
             }
-            let flow = sequence.read(self.access_reference_flow_completion(
-                recipe.root,
-                ty,
-                initial,
+            // An access's native flowContainer is nil; its own bindWorker
+            // attachment decides whether traversal runs.
+            let flow = sequence.read(self.flow_type_of_reference_completion(
+                FlowReferenceQuestion {
+                    file: recipe.root.file,
+                    reference: recipe.root.into(),
+                    declared: ty,
+                    initial,
+                    container: None,
+                    flow: FlowAttachment::Lookup,
+                },
                 &recipe.location,
             ))?;
-            if assume_uninitialized
+            // Used before being assigned (TS2565): its symbol display, then
+            // the declared type, which native returns to reduce follow-on errors.
+            if let Some(symbol) = uninitialized
                 && !self.model.contains_undefined(ty)
                 && self.model.contains_undefined(flow)
             {
-                if let Some(symbol) = symbol {
-                    sequence.read(self.diagnostic_symbol_display_completion(
-                        super::ReferenceSymbol::from_property(symbol),
-                        &recipe.location,
-                    ))?;
-                }
-                return Err(self.flow_required(
-                &recipe.location,
-                "property used-before-assignment consumes excluded definite-assignment analysis",
-            ));
+                sequence.read(self.diagnostic_symbol_display_completion(
+                    super::ReferenceSymbol::from_property(symbol),
+                    &recipe.location,
+                ))?;
+                return Ok(ty);
             }
             if assignment != AssignmentKind::None {
                 sequence.read(self.base_type_of_literal_completion(flow, &recipe.location))
@@ -709,10 +712,11 @@ impl Evaluator<'_, '_> {
     }
 
     /// `getFlowTypeOfProperty` acquires an inherited initial type before the
-    /// shared automatic-flow admission; ambient uses own ModifierFlags().
+    /// automatic reference read; ambient uses own ModifierFlags(). The
+    /// reference is an actual access or one property inference created.
     fn flow_type_of_property_completion(
         &mut self,
-        root: ExpressionRoot,
+        reference: ReferenceNode,
         property: Option<PropertySymbolId>,
         consumer: &Location,
     ) -> NativeResult<TypeId> {
@@ -736,7 +740,108 @@ impl Evaluator<'_, '_> {
                 }
             }
             let automatic = self.model.automatic_variable();
-            sequence.read(self.access_reference_flow_completion(root, automatic, initial, consumer))
+            sequence.read(self.flow_type_of_reference_completion(
+                FlowReferenceQuestion {
+                    file: reference.file,
+                    reference,
+                    declared: automatic,
+                    initial,
+                    container: None,
+                    flow: FlowAttachment::Lookup,
+                },
+                consumer,
+            ))
+        })();
+        sequence.finish(result)
+    }
+
+    /// `getFlowTypeInConstructor`: the property's type assigned along the
+    /// constructor's return flow, or none.
+    pub(super) fn flow_type_in_constructor_completion(
+        &mut self,
+        property: PropertySymbolId,
+        constructor: ExpressionRoot,
+        consumer: &Location,
+    ) -> NativeResult<Option<TypeId>> {
+        let name = self
+            .property_symbol_name_facts(property, consumer)?
+            .key
+            .created_access_name();
+        self.inferred_property_type_completion(property, name, constructor, consumer)
+    }
+
+    /// `getFlowTypeInStaticBlocks`: each block in member order, with one
+    /// created name; a wholly nullable block continues to the next, and the
+    /// first other result decides, so later blocks are never read.
+    pub(super) fn flow_type_in_static_blocks_completion(
+        &mut self,
+        property: PropertySymbolId,
+        blocks: &[ExpressionRoot],
+        consumer: &Location,
+    ) -> NativeResult<Option<TypeId>> {
+        let name = self
+            .property_symbol_name_facts(property, consumer)?
+            .key
+            .created_access_name();
+        let mut sequence = super::super::model::NativeSequence::new();
+        let result = (|| {
+            for &block in blocks {
+                if let Some(ty) = sequence.read(self.inferred_property_type_completion(
+                    property,
+                    name.clone(),
+                    block,
+                    consumer,
+                ))? {
+                    return Ok(Some(ty));
+                }
+            }
+            Ok(None)
+        })();
+        sequence.finish(result)
+    }
+
+    /// The step both inference operations take for one constructor or static
+    /// block: a fresh `this.name` access parented by it and attached to its
+    /// return flow, read by `getFlowTypeOfProperty`; a still automatic result
+    /// first demands the `noImplicitAny` diagnostic's symbol and type displays
+    /// (TS7008). A wholly nullable result is no type; any other converts
+    /// (`convertAutoToAny`).
+    fn inferred_property_type_completion(
+        &mut self,
+        property: PropertySymbolId,
+        name: NativePropertyKey,
+        container: ExpressionRoot,
+        consumer: &Location,
+    ) -> NativeResult<Option<TypeId>> {
+        let mut sequence = super::super::model::NativeSequence::new();
+        let result = (|| {
+            let flow = self
+                .inputs
+                .bindings
+                .flow_graph(container.file)
+                .map_err(|error| self.generic_binding_failure(error, consumer))?
+                .container_at(container.site)
+                .map_err(super::super::internal)?
+                .return_flow;
+            let reference = self.new_this_created_property_reference(name, container, flow);
+            let flow_type = sequence.read(self.flow_type_of_property_completion(
+                reference,
+                Some(property),
+                consumer,
+            ))?;
+            if self.inputs.semantic_options().no_implicit_any && self.model.is_automatic(flow_type)
+            {
+                sequence.read(self.diagnostic_symbol_display_completion(
+                    super::ReferenceSymbol::from_property(property),
+                    consumer,
+                ))?;
+                sequence
+                    .read(self.check_diagnostic_type_display_completion(flow_type, consumer))?;
+            }
+            if sequence.read(self.every_type_nullable_completion(flow_type, consumer))? {
+                return Ok(None);
+            }
+            self.convert_auto_to_any(flow_type, consumer).map(Some)
         })();
         sequence.finish(result)
     }

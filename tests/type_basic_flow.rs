@@ -10,11 +10,11 @@ const STRICT: &str = include_str!("../fixtures/types/native-basic-flow/tsconfig.
 const LOOSE: &str = include_str!("../fixtures/types/native-basic-flow/loose.json");
 const GLOBALS: &str = include_str!("../fixtures/types/native-basic-flow/globals.d.ts");
 
-fn check(markers: &[&str], expected: Option<&str>) {
-    check_in(&["tsconfig.json", "loose.json"], markers, expected);
+fn check(markers: &[&str], summary: &str) {
+    check_in(&["tsconfig.json", "loose.json"], markers, summary);
 }
 
-fn check_in(configs: &[&str], markers: &[&str], expected: Option<&str>) {
+fn check_in(configs: &[&str], markers: &[&str], summary: &str) {
     let fixture = Fixture::new(&[
         ("flow.ts", SOURCE),
         ("globals.d.ts", GLOBALS),
@@ -30,25 +30,16 @@ fn check_in(configs: &[&str], markers: &[&str], expected: Option<&str>) {
                 file: fixture.path("flow.ts"),
                 position: position(SOURCE, offset),
             }));
-            if let Some(summary) = expected {
-                assert!(
-                    matches!(&answer, Ok(TypeAnswer::Selected(_))),
-                    "native identity ({config}, {marker}) must succeed: {answer:?}"
-                );
-                let TypeAnswer::Selected(result) = answer.unwrap() else {
-                    unreachable!()
-                };
-                assert_eq!(result.description.summary, summary, "{config}: {marker}");
-                assert_eq!(result.outcome, TypeOutcome::Found);
-                assert!(result.issues.is_empty());
-            } else {
-                assert!(
-                    matches!(&answer, Err(AnalysisError::Semantic(error))
-                    if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                    "native consumed refinement ({config}, {marker}) must stay flow_required: {answer:?}"
-                );
-            }
+            assert!(
+                matches!(&answer, Ok(TypeAnswer::Selected(_))),
+                "native read ({config}, {marker}) must succeed: {answer:?}"
+            );
+            let TypeAnswer::Selected(result) = answer.unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(result.description.summary, summary, "{config}: {marker}");
+            assert_eq!(result.outcome, TypeOutcome::Found);
+            assert!(result.issues.is_empty());
         }
     }
 }
@@ -57,7 +48,7 @@ fn check_in(configs: &[&str], markers: &[&str], expected: Option<&str>) {
 fn default_initializers_join_real_effects_without_inventing_a_pending_mutation() {
     check(
         &["parameter-default", "pattern-default", "binding-default"],
-        Some("number"),
+        "number",
     );
 }
 
@@ -78,7 +69,7 @@ fn delete_and_all_destructuring_targets_preserve_unrelated_reference_identity() 
             "object-rest-assignment",
             "shorthand-default-assignment",
         ],
-        Some("number"),
+        "number",
     );
 }
 
@@ -86,7 +77,7 @@ fn delete_and_all_destructuring_targets_preserve_unrelated_reference_identity() 
 fn matching_destructuring_assignment_preserves_identity_and_consumed_errors() {
     check(
         &["matching-array-assignment", "matching-spread-assignment"],
-        Some("string | number"),
+        "string | number",
     );
     let fixture = Fixture::new(&[
         ("flow.ts", SOURCE),
@@ -120,18 +111,18 @@ fn only_native_array_mutation_forms_retain_conditional_effects() {
     ];
     // The native completed join restores the actual declared identity in
     // both profiles. Intermediate narrowing is consumed by the union owner.
-    check(mutations, Some("number | \"ready\""));
-    check(&["pop-pure", "element-call-pure"], Some("string | number"));
+    check(mutations, "number | \"ready\"");
+    check(&["pop-pure", "element-call-pure"], "string | number");
 }
 
 #[test]
 fn a_declared_initial_branch_stops_before_later_refinement_or_invalid_effects() {
-    check(&["default-first-entry"], Some("number"));
-    check(&["first-declared-branch"], Some("number | \"ready\""));
+    check(&["default-first-entry"], "number");
+    check(&["first-declared-branch"], "number | \"ready\"");
 }
 
 #[test]
 fn nested_pattern_initializers_and_ordinary_assignment_patterns_have_distinct_order() {
-    check(&["nested-pattern-key"], None);
-    check(&["ordinary-pattern-key"], Some("number | \"ready\""));
+    check(&["nested-pattern-key"], "number");
+    check(&["ordinary-pattern-key"], "number | \"ready\"");
 }

@@ -1,21 +1,26 @@
-//! A natural partial graph proves recovery inside one evaluator invocation.
+//! A relation that consumes a narrowed initializer read completes inside one evaluator
+//! invocation, and the relations that follow it stay ordinary.
 mod support;
 use support::{Fixture, position};
-use typescript_parser::analysis::SemanticFailureReason;
 use typescript_parser::types::{
-    PrimitiveName, TypeAnswer, TypeKey, TypeNodeData, TypeOutcome, TypeQuery, TypeRef, TypeRequest,
+    PrimitiveName, TypeAnswer, TypeKey, TypeNodeData, TypeOutcome, TypeQuery, TypeQuestion,
+    TypeRef, TypeRequest,
 };
 const SOURCE: &str = include_str!("../fixtures/types/native-inference-lifecycle/cases.ts");
 
-#[test]
-fn failed_inference_retires_its_session_without_hiding_later_relations() {
-    let fixture = Fixture::new(&[
+fn fixture() -> Fixture {
+    Fixture::new(&[
         (
             "tsconfig.json",
             include_str!("../fixtures/types/native-inference-lifecycle/tsconfig.json"),
         ),
         ("cases.ts", SOURCE),
-    ]);
+    ])
+}
+
+#[test]
+fn later_relations_remain_ordinary_after_a_consumed_narrowed_initializer() {
+    let fixture = fixture();
     let mut request = TypeRequest::new(TypeQuery::At {
         file: fixture.path("cases.ts"),
         position: position(SOURCE, SOURCE.find("recoveryEnvelope:").unwrap()),
@@ -24,19 +29,16 @@ fn failed_inference_retires_its_session_without_hiding_later_relations() {
     request.depth = 3;
     let answer = fixture.load().type_of(request);
     let Ok(TypeAnswer::Selected(result)) = &answer else {
-        panic!("recoverable flow dependency: {answer:?}");
+        panic!("narrowed initializer dependency: {answer:?}");
     };
-    assert_eq!(result.outcome, TypeOutcome::Partial, "{result:?}");
-    assert_eq!(result.issues.len(), 1, "{result:?}");
-    assert_eq!(result.issues[0].reason, SemanticFailureReason::FlowRequired);
-    assert_eq!(result.issues[0].location.file, "cases.ts");
+    assert_eq!(result.outcome, TypeOutcome::Found, "{result:?}");
+    assert!(result.issues.is_empty(), "{result:?}");
+    assert_eq!(result.target.kind, TypeQuestion::Value);
     assert_eq!(
-        result.issues[0].location.start,
-        position(
-            SOURCE,
-            SOURCE.find("narrowed = value").unwrap() + "narrowed = ".len()
-        )
+        result.description.summary,
+        r#"{ failed: "chosen"; healthy: "chosen"; repeated: "chosen"; }"#
     );
+    assert!(!result.description.summary_truncated);
     let graph = result.description.expansion.as_ref().unwrap();
     assert!(!graph.truncated);
     let root = graph
@@ -59,43 +61,45 @@ fn failed_inference_retires_its_session_without_hiding_later_relations() {
             .collect::<Vec<_>>(),
         "the healthy relation must run after the failed relation in this evaluator"
     );
-    let property = |name: &str| {
-        properties
-            .iter()
-            .find(|p| p.key == TypeKey::String { name: name.into() })
-            .unwrap()
-    };
-    let TypeRef::Ref { r#ref: healthy } = &property("healthy").read_type else {
-        panic!("{properties:?}");
-    };
+    for property in properties {
+        let TypeRef::Ref { r#ref } = &property.read_type else {
+            panic!("{properties:?}");
+        };
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .find(|node| node.id == *r#ref)
+                .unwrap()
+                .data,
+            TypeNodeData::Literal {
+                base: PrimitiveName::String,
+                value: "chosen".into()
+            },
+            "{property:?}"
+        );
+    }
     assert_eq!(
-        graph
-            .nodes
-            .iter()
-            .find(|node| node.id == *healthy)
-            .unwrap()
-            .data,
-        TypeNodeData::Literal {
-            base: PrimitiveName::String,
-            value: "chosen".into()
-        }
+        properties[0].read_type, properties[2].read_type,
+        "both `typeof failedResult` properties share one question"
     );
-    let failed = &property("failed").read_type;
-    assert_eq!(
-        failed,
-        &property("repeated").read_type,
-        "the original failed property question remains shared"
-    );
-    let TypeRef::Ref { r#ref: failed } = failed else {
-        panic!("{properties:?}");
+}
+
+#[test]
+fn the_consumed_initializer_read_is_its_narrowed_type() {
+    let fixture = fixture();
+    let answer = fixture.load().type_of(TypeRequest::new(TypeQuery::At {
+        file: fixture.path("cases.ts"),
+        position: position(
+            SOURCE,
+            SOURCE.find("narrowed = value").unwrap() + "narrowed = ".len(),
+        ),
+    }));
+    let Ok(TypeAnswer::Selected(result)) = &answer else {
+        panic!("narrowed initializer read: {answer:?}");
     };
-    assert!(matches!(
-        graph
-            .nodes
-            .iter()
-            .find(|node| node.id == *failed)
-            .unwrap()
-            .data,
-        TypeNodeData::Unsupported { .. }
-    ));
+    assert_eq!(result.outcome, TypeOutcome::Found, "{result:?}");
+    assert!(result.issues.is_empty(), "{result:?}");
+    assert_eq!(result.target.kind, TypeQuestion::Expression);
+    assert_eq!(result.description.summary, "string");
 }

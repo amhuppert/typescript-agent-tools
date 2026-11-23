@@ -1,0 +1,21 @@
+{
+  "basis": "Authored TypeScript 7.0.2 payload expectations for V3r blocker corrections. Static projections follow the bounded flow-insensitive graph; unsupported descriptor changes require the located whole-universe effect.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "got",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,425 @@
+# Capability F continuation handoff
+
+Prepared 2026-11-06 for the next owner of `typescript-agent-tools#1`.
+This is a point-in-time handoff, not a new design approval or acceptance waiver.
+
+## Update 2026-11-10: read this before "Resume here"
+
+Charter version 3 records two decisions approved on 2026-11-10. They replace the
+next step described under "Resume here"; the rest of this document is still
+accurate history.
+
+- **Sequencing.** The C-V0 gate no longer blocks V4. First correct three solver
+  complexity defects in `src/project/semantic/value_flow/solve.rs` with unchanged
+  answers, then continue V4 to V8. The limits of 30 s direct and 2 GiB request
+  growth are unchanged and judged on all six roots at V7. Every value-flow
+  increment adds a test that fails on worse-than-linear growth of solver work.
+  Whole-request corpus diagnostics with raised limits are allowed as evidence.
+- **Uncertainty model.** A reviewed design revision of Part V comes before any
+  implementation of it: unknowns are located where the selected flow meets
+  external or unsupported code, and results state a new assumption about
+  external code and prototypes.
+
+What the 2026-11-10 whole-request investigation measured on `observe-target`
+(desktop under load; diagnostics, not gate measurements):
+
+- The request completes in about 7 minutes with about 8 GiB peak footprint. The
+  answer has 0 origins and 1,140,013 unknowns (486 MB), because the corpus runs
+  in global-fallback mode. All six roots report the same unknowns.
+- 48% of samples are one scan of `exact_lookups` in `Solver::propagate`; 30% are
+  replayed property lookups. The solved graph is small: 6.0M nodes, 3.5M edges,
+  5.4M value entries.
+- A scratch copy with the three defects fixed returns a byte-identical answer in
+  78 s (solve 338 s to 19 s). Fact collection (about 30 s) is then the largest
+  phase.
+- The scoped boundary mode from C-V0l grows faster than quadratically: 500
+  external calls and 500 property reads in one file take 158 s.
+
+Artifacts are local and ignored: `.cc/temp/perf-investigation/` (profile,
+counters, `scratch-solve.diff`, synthetic projects, `profile-run.sh`). The
+conversation is `74adc42e-fdad-43d3-8141-bbb8b8976666`.
+
+Progress since then:
+
+- **Solver defects corrected (accepted 2026-11-10).** Run
+  `run-d4de5eb0-90d0-4c5c-8587-ba0da9430f6a`; both reviewers passed candidate 2.
+  Lookup watches now have one owner, `value_flow/solve/watches.rs`. Answers are
+  unchanged on 1,350 exact comparisons and on two corpus roots; `observe-target`
+  now takes about 70 s. See
+  [the evidence](value-flow-solver-complexity-evidence.md). The limits are still
+  not met.
+- **Run-to-run variation fixed:** answers no longer depend on hash order; see [the determinism evidence](value-flow-determinism-evidence.md).
+  Run `run-81134d6c-b6c8-4147-9364-e4582572fae2`, accepted 2026-11-11. The
+  registered `lint` check now rejects unordered hash iteration in the
+  value-flow module.
+- **Open finding: `finish_descriptors` repeats passes.** On a chain of private
+  stores across classes its work grows four times per doubling. The ignored
+  test `chained_private_stores_finish_in_linear_work` fails today and becomes
+  the regression test. It needs an incremental finishing pass and is not yet
+  scheduled; the corpus does not show it.
+- **Uncertainty design accepted (2026-11-11).** Run
+  `run-e1d35d1d-2825-409c-aa0a-92220f1b445d`, candidate 10. Part V of
+  [the design](flow-design.md) is revised in place, with the argument and 47
+  runtime probes in [the companion](value-flow-uncertainty-design.md). Unknowns
+  are located where the selected flow meets external or unsupported code.
+  Every result states three assumptions: `closed_project`,
+  `unmodified_builtins` and `source_semantics` (charter version 5). Nothing of
+  it is implemented yet.
+- **V4a1 accepted (2026-11-11).** Run
+  `run-02821049-27f5-47f4-8014-9ada43184b71`. Escape runs through chained
+  hubs; every answer is unchanged outside witness paths. See
+  [the evidence](value-flow-v4a1-evidence.md).
+- **V4a2 accepted (2026-11-11).** Run
+  `run-68e52e66-4841-47a2-8042-1048cc9bbe20`. The pairwise boundary relations
+  are gone and every result states the three assumptions. A generated file
+  with 2,000 external calls and 2,000 reads of a never-escaped literal answers
+  `complete` in 0.2 s; before, 500 of each took 158 s and every read reported
+  every call. Corpus answers barely change yet, because the envelope stays
+  until V4b. See [the evidence](value-flow-v4a2-evidence.md).
+- **Owner rulings during V4a**, recorded in the plan's V4a status entries:
+  tests not about script behavior became modules by a last line `export {};`;
+  script-program differences are classified by a module-copy rule; four red
+  cases moved to V4b; markers stay keyed by (hub, reason) until V4b re-keys
+  them.
+- **V4b-1 accepted (2026-11-12).** Run
+  `run-bf4ce191-9ff8-4ef1-84e9-a2060cb1417e`. Solver-side sources of
+  project-wide effects are local, and markers are one per reason per slot.
+  Corpus unknowns per answer fell from 1,140,013 to 1,016,990. See
+  [the evidence](value-flow-v4b1-evidence.md).
+- **V4b-2 accepted (2026-11-12).** Run
+  `run-4cb7cc2c-e902-4d25-b1f6-b4de5a2d164d`. `await`, async functions,
+  patterns, spreads, iteration, `throw` and `catch`, `using`, JSON modules and
+  external literal `import()` have an interim local treatment; identifier
+  forms, generators, `arguments`, `new.target`, `import.meta`, side-effect
+  imports, unrepresentable names and invalid forms have their final one.
+  Corpus unknowns per answer are now 860,033. See
+  [the evidence](value-flow-v4b2-evidence.md).
+- **V4b-3 accepted (2026-11-13).** Run
+  `run-e6508598-78bf-47d8-9d01-90a98e40f54a`. Every JSX element is the call the
+  compiler's transform emits for its file, decided by one owner,
+  `src/project/program/jsx.rs`. Corpus unknowns per answer are now 737,614. A
+  factory that is a bare `eval`, `import` or `return` keeps the project-wide
+  effect until the next candidate (owner ruling `451c350d`). See
+  [the evidence](value-flow-v4b3-evidence.md).
+- **V4b-4 accepted (2026-11-13).** Run
+  `run-4b90f1f6-57ae-4e09-b48a-28c9f2dbd3ff`. Decorators, direct `eval`, both
+  kinds of `import()`, module namespace objects, exported expressions, the
+  special JSX factories, enums and namespaces (interim) and every accessor
+  shape have a located treatment. An inventory over 652 projects and the
+  corpus found no syntax kind that still reaches the catch-all; V4b-5 showed
+  that inventory was incomplete. **No corpus
+  root starts the envelope any more:** three roots answer `complete`,
+  `predicate-mode` has 1 unknown, and `class-returns` and `module-const` have
+  220 each, against 737,614 per root before. See
+  [the evidence](value-flow-v4b4-evidence.md).
+- **Cost after V4b-4.** The located model costs more than the envelope did on
+  the corpus: the six roots need about 10.2 GB peak and 92 to 133 s, and fail
+  with `SemanticMemoryLimit` at 9,400 MiB. Corpus diagnostics now need
+  `TSPARSE_MAX_MEMORY_MB=14000`. The 30 s and 2 GiB limits are judged at V7.
+- **V4b-5 accepted (2026-11-14); V4b is closed.** Run
+  `run-58f12b76-95ba-4fbb-85bd-afb486ea1c87`, seven candidates. The envelope
+  code is deleted and no code path relates every runtime value to one unknown.
+  The corpus answers and the 3,144 comparison requests are byte-identical to
+  V4b-4's. Answers changed only for three families of programs that
+  TypeScript rejects, each from the project-wide unknown to a located one:
+  misplaced private names, object-literal methods and accessors in
+  destructuring targets, and JSDoc type syntax in annotations. The deletion
+  saved no measurable memory. See [the evidence](value-flow-v4b5-evidence.md).
+- **Syntax without a rule fails the request.** There is no generic fallback.
+  Syntax that reaches the fact walker without a value-flow rule fails with
+  `Internal` (exit 2), naming its kind and location (owner ruling 4). Three
+  review rounds had shown that a generic deferral cannot be sound, because
+  the write targets of unclassified syntax are not known. A source program
+  that reaches this failure is a missing rule: give the form its own rule.
+  Inventories that found none on the final code: a 7,940-program placement
+  sweep, 656 fixture and probe projects, the six corpus roots, and the
+  upstream TypeScript 7.0.2 test corpus (13,028 of 14,935 units had their
+  facts collected; the rest fail to load). V5 decides whether to make the
+  classification exhaustive at compile time.
+- **Where the cost is (measured 2026-11-13 on the V4b-4 sources).** One
+  corpus root ends solving with 6.7 million nodes and 9.9 million edges.
+  `size_of::<Edge>()` is 232 bytes, because each edge embeds a public `Step`
+  with its own strings; edges take an estimated 3 to 4.6 GB of the 10.7 GB
+  peak. The duplicate-edge index, the B-tree value sets, the nodes and the
+  adjacency lists take about 1 GB each. Of about 100 s, fact collection is
+  about 19 s, solving 60 s and freeing the graph 9 s; inside solving, 22% is
+  hashing integer keys with the default hasher and 15% is the allocator. The
+  notes and the probe are in `.cc/temp/perf-investigation/census-v4b4-notes.md`.
+- **Representation increment accepted (2026-11-14).** Run
+  `run-70f310a8-f3d7-4960-aa36-34a07c52a6b7`, four candidates. An edge is 32
+  bytes and owns no text, the duplicate-edge index allocates nothing for a
+  pair joined by one edge, and integer-keyed containers use the crate's
+  FxHash (`FastMap`, `FastSet`). Every comparison and corpus answer is
+  byte-identical and counted solver work is unchanged. On the corpus the six
+  roots now take 68 to 70 s and peak at 8.1 to 8.3 GB (before: 97 to 107 s
+  and about 10.2 GB), so they fit under 9,400 MiB again. See
+  [the evidence](value-flow-representation-evidence.md) and the dated entry
+  at the plan's V7 section.
+- **The edge estimate above was too high.** Compact edges saved 1.2 GB of
+  peak, not the estimated 3 to 4.6 GB. A memory timeline of one root shows
+  about 2.2 GiB resident after project load, about 5.5 GiB at the end of
+  fact collection and about 7.5 GiB at the end of solving, so fact
+  collection adds more than solving does. V7 must attribute memory phase by
+  phase before choosing what to shrink; the evidence lists the allocations
+  it saw remaining.
+- **V4c accepted (2026-11-15).** Run
+  `run-281c8d54-b672-414a-a6a3-d29db7ab49b2`, four candidates. Async calls
+  yield the function's one `async_result`; `await` is PromiseResolve and an
+  async `return` is thenable resolution with watched `then` and `constructor`
+  lookups; a project `then` or `constructor`, an unknown, or a field of an
+  escaped object makes a located deferral at the site. Rejection routing
+  waits for V4f. Runtime oracle fixtures `async-await` and `async-return`
+  show the PromiseResolve against thenable difference under Node. The six
+  corpus answers are unchanged, because none of their flows passes through an
+  `await` or an async call; peaks rose by about 0.1 GB. Known precision
+  limits: every call of one async function shares one promise, and a value
+  that escapes only through the promise it resolves counts as escaped. See
+  [the evidence](value-flow-v4c-evidence.md).
+- **Next: V4d** (modules, namespaces, enums and JSON), then V4e and V4f in
+  plan order.
+- **Owner rulings during V4b**, recorded in the plan's V4b status entries:
+  design section 5 and Part V are the contract and section 9 is an incomplete
+  migration list; colliding definitions keep every candidate; a non-object
+  prototype value is storage of its owner but no lookup candidate.
+- **Disk.** Debug builds in this worktree add tens of gigabytes of object files
+  a day under `target/debug/deps`. Between runs, delete the `*.rcgu.o` files
+  and extensionless test binaries there that are older than a day.
+- **Next increments**, from the amended V4 and V5 tasks in
+  [the plan](flow-plan.md): V4a1 (new escape representation, answers
+  unchanged), V4a2 (remove the pairwise boundary relations, add the
+  assumptions to the output), V4b in several candidates (every envelope
+  trigger gets its local treatment, then the envelope is deleted), V4c to V4f,
+  V5. Each increment adds linear-growth shapes and a six-root corpus
+  diagnostic.
+- **Reviewers.** Since 2026-11-10 every run or workflow context has two
+  blocking reviewers, Astra xhigh and Fable 5.2 xhigh. This replaces "sole
+  Astra xhigh reviewer" wherever this document says it. The session note
+  `capability-f-workflow-models` has the exact seat settings.
+
+## Resume here
+
+Capability F is incomplete. The latest workflow, **C-V0q**, finished successfully
+under its permitted insufficient-evidence outcome: offline analysis found no
+supported removable cost in `Graph::transfer`, so production stayed unchanged.
+Its sole Astra xhigh review, format and lint passed. **C-V0 remains failed and V4
+remains gated.** No follow-up workflow has been launched by this conversation.
+
+The latest actual first-root measurement, C-V0p, returned `SemanticDeadline`
+after **60.707653537 seconds**. It was still running at 30.006 seconds before
+sampling began. The final duration includes sampling disturbance; lifetime peak
+RSS was **5,199,114,240 bytes**, which is not request memory growth. Neither the
+six-root gate nor the remaining-feature projection has passed.
+
+The next task is an owner design decision: reassess the remaining cost and choose
+one concrete correction or architecture experiment with a falsifiable claim.
+Do not treat another completed diagnostic as feature progress. In particular,
+C-V0q does not justify replacing the transfer snapshot merely because it clones
+a BTreeSet. A broader design change may be appropriate, but none is selected.
+
+Before launching:
+
+1. Read the authority and current evidence below; inspect the corresponding code.
+2. State the engineering claim, evidence needed, and result that would reject it.
+   Keep implementation correctness separate from a later performance claim.
+3. Launch one bounded CC workflow with the current model preference. Preserve the
+   failed gate and stop conditions. Routine authorized work needs no new user
+   permission; contract or acceptance changes need the applicable Alignment path.
+4. End the turn after launch. The run's question or terminal result wakes its
+   owner. Do not edit its owned files while it is active.
+
+## Workspace and authority
+
+- Worktree: `/Users/alex/github/typescript-agent-tools/.worktrees/ticket-proposal-typescript-navigation-analysis-and-editing-tools-for-agents-3-746a03`
+- Branch: `csm/ticket-proposal-typescript-navigation-analysis-and-editing-tools-for-agents-3-746a03`
+- HEAD observed on preparation: `1d203535f29620e7c2c131ac127fafcad05e519f`.
+- Session: `Ticket: Proposal: TypeScript navigation, analysis, and editing tools for agents (3)`.
+- Previous owner conversation: `f0f15b70-85fc-46ce-89ae-f9f5f2975aad`.
+
+There are extensive accumulated modified and untracked implementation files.
+**The working tree, not HEAD alone, contains the accepted prerequisites.**
+Preserve them. A new lane starting from committed HEAD will miss this work.
+No commit, merge or release is authorized by the active Capability F decision.
+Git tree IDs below are engine evidence snapshots, not claims of committed delivery.
+
+Read these in order, using the later sections of the long plan on demand:
+
+- [Active Alignment charter](../.cc/session-alignment/charter.md): approved
+  remaining-F implementation authority and precedence over the original proposal.
+- `AGENTS.md`: shared decision ownership, exact identities, failure preservation
+  and behavior-level proof rules.
+- [Flow design](flow-design.md) and [flow plan](flow-plan.md): reviewed contracts.
+  Start at “Checkpoint C-V0,” V4–V8, and the trailing C-V0l through C-V0q entries.
+- [V3 completion inventory](value-flow-v3-completion.md): implemented families
+  versus later work and explicit deferrals.
+- [Latest offline evidence](value-flow-c-v0q-evidence.md) and
+  [latest measurement](value-flow-c-v0p-evidence.md).
+
+The reviewed plan requires **all six frozen requests**, measured plus projected
+remaining-feature cost, to fit **30 seconds direct** and **2 GiB request peak
+growth above the same-process loaded baseline**. Failure returns Phase V to
+design before V4. The current failure remains binding.
+
+Other final obligations also remain: C-N1, BackendModelInfo construction-search
+timing, final footprint, C-V1 and delivery validation. The charter permits
+functionality development despite the old BackendModelInfo breach; it does not
+declare that breach resolved. It sets warm member ceilings at 7,000 ms for
+annotated/contextual and 4,000 ms for JSX, retains direct limits at 1.5× C-N0,
+and retains the **2,471,798,784-byte settled-footprint ceiling**. Persistent
+per-generation semantic caching remains deferred.
+
+## Workflow settings and practice
+
+The user's latest explicit preference (2026-11-02) is **Claude Opus 5.5 high
+implementers for future workflows**, retaining the **sole Astra xhigh reviewer**.
+This supersedes the former Astra-only implementation fallback. Discover the
+currently installed Claude model ID and parameter schema before launch; do not
+copy the old Astra implementer setting or assume an old Claude alias is current.
+The durable session note is `capability-f-workflow-models` (old alias:
+`capability-f-astra-only`).
+
+Use `.agents/skills/command-center/cc-cli/SKILL.md` and
+`.agents/skills/command-center/run-planning/SKILL.md`. `cctl` leaf help owns current
+command and payload shapes. Delegate implementation/check/review work through
+`cctl run launch` or `cctl run workflow`; historical launch payloads under
+`.cc/temp/` are examples, not current policy. Do not poll a launched run.
+
+Use registered `cctl validate run` checks. Bug fixes require a failing
+behavior-level reproduction first, iterating on an explicit single test file.
+Previous representation-only changes used exact baseline/final public-result
+comparisons and the stated no-new-behavior test-first exception. Documentation
+and offline analysis need consistency verification, not tests of prose.
+
+Serialize Rust builds and tests within the worktree: concurrent rebuilds have
+caused false build-stamp/service-startup failures. The broad harness selector can
+run hundreds of expensive compiler-hook files when distribution surfaces change;
+choose explicit relevant files after inspecting registered check behavior.
+Preserve check tails and checked-byte hashes so later edits cannot be mistaken
+for validated bytes. Read `capability-f-proportionate-workflows` for the user's
+evidence-sizing agreement.
+
+## Accepted implementation and evidence chain
+
+The semantic implementation lives primarily in
+`src/project/semantic/value_flow/{facts,graph,solve,search}.rs`; inspect actual
+module names before editing. Public entry points include `src/value_flow.rs`,
+`src/project/semantic/value_flow.rs` and `src/cli/value_flow.rs`. Regression roots
+are `tests/value_flow_*.rs`; oracle/runtime machinery is under `tools/value-flow*`.
+
+| Increment | Accepted result and limits | Evidence |
+| --- | --- | --- |
+| C-V0f | Compact Graph node representation; nominal size reduction at matching counts, not proof of physical-memory acceptance. | [Report](value-flow-c-v0f-evidence.md) |
+| C-V0l | Scoped ordinary external-call boundaries, including shared-prototype implicit entry, binder-owned globals and preserved located inherited unknowns. Global fallback remains for unclosed domains. 37 Rust roots and five oracle/runtime checks passed. | [Report](value-flow-c-v0l-evidence.md) |
+| C-V0m | Allocate syntax value slots through their consumer owner instead of unconditionally for every syntax node. Candidate 2 repaired computed-key consumers; 24 red/green cases, 802 exact comparisons, 35 Rust roots and five oracle/runtime checks passed. | [Report](value-flow-c-v0m-evidence.md) |
+| C-V0o | Graph-owned indexed effect admission: lazy dense-ID bitset with ordered effects vector retained. 818 exact comparisons, 34 value-flow roots, library and five oracle/runtime checks passed. | [Report](value-flow-c-v0o-evidence.md) |
+| C-V0p | One accepted-source release build and one frozen first-root execution; deadline failure. No production change. | [Report](value-flow-c-v0p-evidence.md) |
+| C-V0q | Offline attribution only; no supported correction and no new execution. Full review and both engine checks passed. | [Report](value-flow-c-v0q-evidence.md) |
+
+Latest production acceptance is **C-V0o candidate 1**, tree
+`b7dfc5db31365278c7426451b03cd5825f5e059a`, run
+`run-a2e72f5a-ea5f-4acf-90a2-2cc495bf4cf3`.
+Its checked-byte manifest is `.cc/temp/c-v0o/checked-bytes.json` (6,460 files).
+C-V0p and C-V0q leave production unchanged.
+
+C-V0p candidate 1: tree `bf14fe5a2a7ee800660a2ff1f91abdba7a3b8cba`, run
+`run-fb5e44e3-f1e4-4c86-b35d-5ab38c005106`.
+Artifacts are under `.cc/temp/c-v0p/`; its 36-file index is
+`artifact-hashes.json`. The measured release SHA-256 is
+`317ced09743fd5b84cee424eaee00a3cc190f438479a9c80c2f47ce41fd6491e`.
+
+C-V0q candidate 1: tree `ea4927f3b15d42a0454eb934e8ccacdd3410ddea`, run
+`run-9f0ed495-7b24-48f6-a8ee-072f50f1e75e`.
+During handoff preparation, the owner reread the full audit and verified all
+11 indexed files against `.cc/temp/c-v0q/artifact-hashes.json`. There were no
+mismatches. The audit records one full round, format/lint passed, and the sole
+Astra xhigh reviewer passed with no findings or advice. Export receipt:
+`.cc/temp/c-v0q-handoff-audit.json` (follow any artifact envelope it names).
+The report and plan still say review pending because those are frozen submission
+bytes. `.cc/temp/c-v0q/review-disposition.md` and the engine audit record the
+later passing review; do not mistake stale submission wording for an open review.
+
+For live review provenance, read leaf help then use:
+
+```sh
+cctl run show run-9f0ed495-7b24-48f6-a8ee-072f50f1e75e
+cctl run audit run-9f0ed495-7b24-48f6-a8ee-072f50f1e75e --view reviews
+```
+
+Run completion, tested bytes, reviewer coverage and performance acceptance are
+separate facts. A successful diagnostic run can accurately report a failed gate.
+
+## What the investigations established
+
+- Eager fact construction was initially a memory bottleneck. Node compaction and
+  sparse syntax slots reduced representation cost but have not established the
+  envelope. Historical nominal reductions are not physical RSS savings.
+- C-V0n's instrumented capture measured facts at 33.52 s and initialization at
+  1.75 s; propagation was censored. Its short sample supported indexing linear
+  membership in `Graph::promote_effect`, producing C-V0o. These phase timings are
+  from older instrumented bytes, not a current clean phase measurement.
+- C-V0p still exceeded the deadline after that correction. Its one short sample
+  showed `Graph::transfer` through call registration/dispatch. C-V0q mapped the
+  offsets to required edge copies, adjacency growth, unknown-destination tests
+  and replay. It did not establish a removable cost or significant transfer
+  snapshot-cloning cost. Sample counts are not whole-request percentages.
+- The earlier coarse file-demand prototype kept 5,160 of 5,325 files, 99.9676%
+  of nodes and all edges/templates/bindings. That candidate was rejected; this
+  does not prove all demand construction impossible. C-V0j's complete census
+  lacked recoverable query-limit provenance, so its normal-limit performance
+  remains unestablished. Preserve that qualification.
+- C-V0l extracted a bounded ordinary-external-boundary prerequisite from V5.
+  Remaining V5 stays after V4. Async and other unclosed domains still trigger
+  global fallback; the frozen observe root contains async work. A finer demand
+  scheduler was not selected after C-V0l.
+
+For an architectural continuation, read
+[residual design](value-flow-c-v0-residual-design.md),
+[next-design proposal](value-flow-c-v0-next-design.md), and the C-V0h/i/j evidence
+before repeating a rejected experiment. Scope a new hypothesis rather than
+automatically launching another profile or another small container replacement.
+
+## Measurement continuation, only if selected as the next task
+
+The fixed requests are in
+`fixtures/value-flow/command-center-c-v0/requests.json`, SHA-256
+`5632a72ab7181e6429b8870ef6e77e447edba7b56dcfe7e66791e276d303467c`.
+The sole approved historical command correction removed unsupported `--limit all`.
+The roots are observe-target, gateway-returns, predicate-mode, factory-deps,
+class-returns and module-const. Keep their selectors/directions from the manifest.
+
+Corpus: `.cc/temp/command-center-aa484f4-corpus`, configuration
+`tsconfig.native-corpus.json`. Preservation verifier:
+`.cc/temp/c-n0/verify-local-corpus.mjs`. Read C-V0p's binding/capture artifacts for
+exact paths, build inputs and toolchain. Ignored `.cc/temp` evidence is local:
+another checkout or machine needs explicit artifact delivery, not just this doc.
+
+First-root argv, with cwd set to the corpus:
+
+```text
+BINARY --value-flow --project tsconfig.native-corpus.json --at src/lib/specs/workflow-cleanup-port.ts:24:15 --sources --direct --json
+```
+
+For any newly authorized capture, record and assert the actual child environment
+`TSPARSE_QUERY_TIMEOUT_MS=60000` and `TSPARSE_MAX_MEMORY_MB=6144`; compiled defaults
+alone do not prove execution settings. Reuse the inspected bounded capture
+harness with a 90-second outer timeout, process-group cleanup/reaping and
+PID-matched wait4/monotonic timing. No detached processes. Keep registered build
+and measurement execution serialized. Preserve the historical corpus and inputs.
+
+A new bounded task must explicitly say how many requests/samples it permits.
+C-V0q permitted none; its finish grants no automatic retry. Separate uninstrumented
+timing, sample-perturbed timing, current footprint, lifetime RSS and request delta.
+A request delta requires its own same-process loaded baseline. A passing first
+root alone would still leave the other five and the projection unestablished.
+
+## Remaining completion work
+
+After the C-V0 gate is legitimately satisfied, continue the reviewed sequence:
+V4 async/modules/patterns/exceptions; remaining V5 boundary/unsupported audit;
+V6 paired call/return search; V7 representation/resource validation; V8 output
+caps/service/distribution; C-V1 and final D/C-N1/F obligations. Consult the plan
+for exact dependencies and acceptance rather than treating this list as a new
+implementation specification. Current functionality and reviewed increments are
+substantial, but neither whole-project completion nor final acceptance is claimed.
+
+This handoff adds documentation only. No implementation, new benchmark, test
+campaign or follow-up workflow was launched while preparing it.

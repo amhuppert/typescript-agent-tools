@@ -607,15 +607,10 @@ impl<'a, 'src> Projection<'a, 'src> {
         if node.syntax_kind == Constructor {
             // The parser keeps no name node for the `constructor` keyword
             // (or string), but it names the site as well as its anchor does.
-            let after = syntax::ids(node, "modifiers")
-                .last()
-                .map_or(anchor.start, |&modifier| self.ast.node(modifier).span.end);
-            let keyword = Lexer::new(self.ast.source(), after).next();
+            let keyword = syntax::constructor_name_span(self.ast, v.node, None)
+                .expect("uncontrolled constructor token cannot stop");
             if keyword.start != anchor.start && keyword.end > keyword.start {
-                targets.push(Span {
-                    start: keyword.start,
-                    end: keyword.end,
-                });
+                targets.push(keyword);
             }
         }
         Some(Naming {

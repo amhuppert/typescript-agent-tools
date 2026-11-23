@@ -45,6 +45,11 @@ mod spelling;
 mod strings;
 mod syntax;
 mod syntax_kind;
+/// The integration tests' per-thread allocation counter, shared with the
+/// library's own tests.
+#[cfg(test)]
+#[path = "../tests/support/allocations.rs"]
+mod test_allocations;
 pub mod types;
 pub use ast::{Ast, Diagnostic, Fields, Node, NodeId, NodeView, Span, Value};
 
@@ -191,3 +196,5 @@ pub fn parse(source: &str) -> Result<Ast<'_>, Diagnostic> {
 pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Ast<'_>, Diagnostic> {
     parser::Parser::new(source, options).parse()
 }
+
+pub mod value_flow;

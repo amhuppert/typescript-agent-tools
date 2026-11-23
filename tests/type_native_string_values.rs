@@ -240,33 +240,12 @@ fn typeof_switch_witnesses_compare_exact_cooked_bytes() {
             }
             for row in rows {
                 let name = row["name"].as_str().unwrap();
+                assert_eq!(row["errorType"], false, "{profile}/{name}");
                 assert_eq!(row["codes"], json!([]));
                 assert_eq!(row["demandFailures"], json!([]));
                 for expand in [false, true, true, false] {
                     let answer =
                         project.type_of(request(&fixture, "switches.ts", &source, name, expand));
-                    if !name.starts_with("inert") || name == "inertPairedDuplicate" {
-                        let Err(AnalysisError::Semantic(error)) = answer else {
-                            panic!("{profile}/{name}: {answer:?}");
-                        };
-                        assert_eq!(
-                            error.kind,
-                            SemanticErrorKind::UnsupportedSemantic,
-                            "{error:?}"
-                        );
-                        assert_eq!(
-                            error.reason,
-                            SemanticFailureReason::FlowRequired.into(),
-                            "{error:?}"
-                        );
-                        assert_eq!(error.path, Some(fixture.path("switches.ts")));
-                        assert_eq!(
-                            serde_json::to_value(error.position.unwrap()).unwrap(),
-                            row["location"]["start"]
-                        );
-                        assert!(error.causes.is_empty(), "{error:?}");
-                        continue;
-                    }
                     let Ok(TypeAnswer::Selected(answer)) = answer else {
                         panic!("{profile}/{name}: {answer:?}");
                     };

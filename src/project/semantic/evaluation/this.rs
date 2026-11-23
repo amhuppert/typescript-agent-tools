@@ -7,7 +7,7 @@ use super::super::model::{
 };
 use super::super::source::{DeclarationIdentity, ExpressionRoot};
 use super::Evaluator;
-use super::reads::FlowReferenceQuestion;
+use super::reads::{FlowAttachment, FlowReferenceQuestion};
 use crate::references::Location;
 use crate::syntax_kind::SyntaxKind;
 
@@ -210,9 +210,8 @@ impl Evaluator<'_, '_> {
                 reference: root.into(),
                 declared: ty,
                 initial: ty,
-                admitted: ty,
                 container: None,
-                flow: None,
+                flow: FlowAttachment::Lookup,
             },
             consumer,
         )

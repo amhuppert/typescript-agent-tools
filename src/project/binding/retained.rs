@@ -19,6 +19,13 @@ pub(in crate::project) struct Bindings {
     pub(in crate::project) index: Index,
     pub(super) raw: super::raw::RawBindingSnapshot,
     pub(super) files: Vec<File>,
+    /// By file, the names its JSX calls read (`jsx_names`).
+    pub(super) jsx: Vec<super::jsx_names::JsxNames>,
+    /// By file, its module namespace object (`module_namespaces`).
+    pub(super) modules: Vec<super::module_namespaces::ModuleNamespace>,
+    /// What each lexical reference that reads no declaration's binding
+    /// denotes (`value_denotation`).
+    pub(super) value_denotations: super::ValueDenotations,
 }
 
 /// The successful link result before Project transfers its owned file facts.
@@ -28,6 +35,9 @@ pub(in crate::project) struct Bindings {
 pub(in crate::project) struct Linked {
     pub(super) index: Index,
     pub(super) reference_sources: Vec<Vec<OccurrenceId>>,
+    pub(super) jsx: Vec<super::jsx_names::JsxNames>,
+    pub(super) modules: Vec<super::module_namespaces::ModuleNamespace>,
+    pub(super) value_denotations: super::ValueDenotations,
     pub(super) raw: super::raw::RawBindingSnapshot,
     /// The linker's working state, which publication leaves behind.
     pub(super) link_state: super::link::LinkState,
@@ -43,6 +53,59 @@ pub(in crate::project) struct LoadOnly {
 }
 
 impl Bindings {
+    /// What the lexical reference whose name token starts at `start` in
+    /// `file` denotes when value flow reads no declaration's binding for it
+    /// (`ValueDenotation`): a field of an enum's, class's or namespace's
+    /// object, or a JSON value. `None` for a name that reads a binding, and
+    /// for one linking resolves to nothing value flow can read.
+    pub(in crate::project) fn value_denotation(
+        &self,
+        file: crate::project::sources::FileId,
+        start: usize,
+    ) -> Option<&super::ValueDenotation> {
+        self.value_denotations.get(&(file, start))
+    }
+    /// Read-only lexical `resolveName` result with Program's default-library
+    /// provenance. Runtime intrinsics require the configured global declaration,
+    /// not a same-named ambient declaration or a type inferred by the checker.
+    pub(in crate::project) fn library_global_at(
+        &self,
+        file: crate::project::sources::FileId,
+        span: crate::Span,
+        name: &str,
+    ) -> Option<(crate::project::sources::FileId, crate::Span)> {
+        let super::OccurrenceTarget::Symbols(symbols) =
+            self.index.occurrence_at(file, span.start)?.target
+        else {
+            return None;
+        };
+        let [symbol] = symbols else {
+            return None;
+        };
+        let sites = self.index.sites(*symbol);
+        if sites.is_empty()
+            || sites.iter().any(|site| {
+                let file = &self.files[site.file.index()];
+                site.name.as_ref() != name
+                    || !file.diagnostics.is_default_library()
+                    // The resolved declaration must contribute to the global
+                    // value table, not merely live in a library script. Retained
+                    // lexical scopes and export hosts come from bindContainer /
+                    // declareModuleMember, including valid global augmentations.
+                    || !super::inputs::BindingFiles::Retained(self)
+                        .file(site.file)
+                        .global_declarations()
+                        .any(|decl| decl.anchor == site.span && decl.name == site.name)
+            })
+        {
+            return None;
+        }
+        sites
+            .iter()
+            .map(|site| (site.file, site.span))
+            .min_by_key(|(file, span)| (file.index(), span.start))
+    }
+
     #[cfg(test)]
     pub(in crate::project) fn native_inputs(&self) -> super::NativeInputs<'_> {
         super::NativeInputs::new(super::inputs::BindingFiles::Retained(self), &self.raw)
@@ -71,6 +134,9 @@ impl Linked {
             index: self.index,
             raw: self.raw,
             files,
+            jsx: self.jsx,
+            modules: self.modules,
+            value_denotations: self.value_denotations,
         };
         let load_only = LoadOnly {
             _link_state: self.link_state,
@@ -94,6 +160,7 @@ pub(super) struct File {
     pub(super) diagnostics: Diagnostics,
     pub(super) refs: Box<[Reference]>,
     pub(super) json: Option<Arc<JsonFacts>>,
+    pub(super) jsx: crate::project::program::jsx::FileJsx,
 }
 
 impl std::ops::Deref for File {
@@ -121,6 +188,7 @@ impl File {
             search,
             facts,
             modules,
+            jsx: file_jsx,
             diagnostics,
             // These spellings are already owned by FileLookup; navigation was
             // transferred to its owner before this final file-facts transfer.
@@ -167,6 +235,7 @@ impl File {
             diagnostics,
             refs,
             json,
+            jsx: file_jsx,
         };
         (file, facts)
     }

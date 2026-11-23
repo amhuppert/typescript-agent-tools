@@ -59,12 +59,13 @@ fn composite_reads_and_writes_preserve_native_property_values() {
                     "A | undefined"
                 },
             ),
+            ("narrowed", "{ p: 1; b: number; }"),
             ("joined", "{ p: 0; a: number; } | { p: 1; b: number; }"),
         ] {
             for expand in [false, true] {
                 let tag = format!("/*#{marker}*/");
                 let start = SOURCE.find(&tag).unwrap() + tag.len();
-                let offset = if ["restored", "joined"].contains(&marker) {
+                let offset = if ["restored", "narrowed", "joined"].contains(&marker) {
                     start
                 } else {
                     start
@@ -128,11 +129,6 @@ fn missing_readonly_and_consumed_invalid_members_keep_distinct_failures() {
                 SemanticErrorKind::InvalidSemantic,
                 SemanticFailureReason::UnresolvedSymbol,
             ),
-            (
-                "narrowed",
-                SemanticErrorKind::UnsupportedSemantic,
-                SemanticFailureReason::FlowRequired,
-            ),
         ] {
             for expand in [false, true] {
                 let tag = format!("/*#{marker}*/");
@@ -144,11 +140,7 @@ fn missing_readonly_and_consumed_invalid_members_keep_distinct_failures() {
                 } else {
                     ".p"
                 };
-                let offset = if marker == "narrowed" {
-                    start
-                } else {
-                    start + SOURCE[start..].find(property).unwrap() + 1
-                };
+                let offset = start + SOURCE[start..].find(property).unwrap() + 1;
                 let mut request = TypeRequest::new(TypeQuery::At {
                     file: fixture.path("cases.ts"),
                     position: position(SOURCE, offset),

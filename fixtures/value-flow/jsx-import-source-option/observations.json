@@ -1,0 +1,45 @@
+{
+ "basis": "Under jsx: react, a jsxImportSource option forces the automatic runtime (GetJSXImplicitImportBase): TypeScript 7.0.2 emits _jsx(Panel, { data: rows }) from projrt/jsx-runtime. TypeScript reports TS5089 for jsxImportSource under jsx: react and still emits the automatic runtime.",
+ "entry": "app.tsx",
+ "complete": true,
+ "emitDiagnostics": [
+  "TS2318",
+  "TS5089"
+ ],
+ "runtime": [
+  "node_modules/projrt/package.json",
+  "node_modules/projrt/jsx-runtime.js"
+ ],
+ "slots": [
+  {
+   "name": "runtimeData",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const runtimeData = props.data;",
+   "binding": "runtimeData",
+   "observe": [
+    {
+     "after": "  const runtimeData = props.data;",
+     "value": "runtimeData"
+    }
+   ],
+   "tags": [
+    "rows"
+   ]
+  },
+  {
+   "name": "element",
+   "file": "app.tsx",
+   "line": "export const element = <Panel data={rows} />;",
+   "binding": "element",
+   "observe": [
+    {
+     "after": "export const element = <Panel data={rows} />;",
+     "value": "element"
+    }
+   ],
+   "tags": [
+    "fromJsx"
+   ]
+  }
+ ]
+}

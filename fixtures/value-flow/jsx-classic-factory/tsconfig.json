@@ -1,0 +1,1 @@
+{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true,"jsx":"react","jsxFactory":"h","jsxFragmentFactory":"Frag"},"files":["app.tsx","h.ts","jsx.d.ts"]}

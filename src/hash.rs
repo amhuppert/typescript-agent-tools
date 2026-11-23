@@ -1,15 +1,21 @@
-//! Hashing for internal lookup tables. `FastMap` uses rustc's FxHash, which
-//! hashes the compact keys of binding tables several times faster than the
-//! standard library's SipHash. SipHash resists keys chosen to collide; the
-//! keys here come from the user's own project, and a table that is only
-//! looked up, never iterated, behaves the same with either hasher.
+//! Hashing for internal lookup tables. `FastMap` and `FastSet` use rustc's
+//! FxHash, which hashes the compact keys of binding and value-flow tables
+//! several times faster than the standard library's SipHash. SipHash resists
+//! keys chosen to collide; the keys here come from the user's own project,
+//! and a table that is only looked up, never iterated, behaves the same with
+//! either hasher. FxHash has no seed, so it is also deterministic.
+//!
+//! Use these for fixed-size keys of ids, indexes and fieldless enums. Keys
+//! holding text, locations or variable-length data keep the standard hasher.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// A `HashMap` with `FxHasher`, for tables that are only looked up: their
 /// iteration order is the hasher's.
 pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+/// A `HashSet` with `FxHasher`, under the same rule as `FastMap`.
+pub(crate) type FastSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
 /// rustc's FxHash: each word is mixed into the state by a rotate, an xor,
 /// and a multiplication.

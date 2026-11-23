@@ -1,16 +1,18 @@
 //! Q5 construction sites against the pinned TypeScript 7.0.2 checker: every
 //! object literal of the fixture, per target, option profile and literal
 //! universe, as `tools/type-constructs-oracle.test.mjs` froze it.
+#[path = "support/constructs.rs"]
+mod constructs_oracle;
 mod support;
+use constructs_oracle::{product_sites, span};
 use serde_json::{Value, json};
 use support::Fixture;
 use typescript_parser::analysis::{AnalysisError, QueryErrorKind, SemanticFailureReason};
 use typescript_parser::constructs::{
-    ConstructsAnswer, ConstructsOutcome, ConstructsRequest, ConstructsResult, Presence,
+    ConstructsAnswer, ConstructsOutcome, ConstructsRequest, ConstructsResult,
 };
-use typescript_parser::references::Location;
 use typescript_parser::source::SourcePosition;
-use typescript_parser::types::{TypeKey, TypeQuery};
+use typescript_parser::types::TypeQuery;
 
 fn fixture() -> Fixture {
     fixture_at("constructs")
@@ -21,17 +23,6 @@ fn fixture_at(directory: &str) -> Fixture {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/types")
             .join(directory),
-    )
-}
-
-fn span(location: &Location) -> String {
-    format!(
-        "{}:{}:{}-{}:{}",
-        location.file,
-        location.start.line,
-        location.start.column,
-        location.end.line,
-        location.end.column
     )
 }
 
@@ -62,45 +53,6 @@ fn expected(fixture: &Fixture, profile: &str) -> Vec<Value> {
             assert_eq!(row["name"], target["name"]);
             row["target_at"] = target["at"].clone();
             row
-        })
-        .collect()
-}
-
-/// The product's sites in the oracle's row vocabulary.
-fn product_sites(result: &ConstructsResult) -> Vec<Value> {
-    result
-        .sites
-        .iter()
-        .map(|site| {
-            json!({
-                "at": span(&site.location),
-                "context": site.contextual_type.summary,
-                "constructed": site.constructs.iter().map(|construction| json!({
-                    "alternative": construction.alternative.trim_start_matches('a').parse::<u64>().unwrap(),
-                    "summary": construction.summary.summary,
-                    "lacks": construction.lacks.iter().map(|lack| {
-                        let mut row = json!({
-                            "optional": lack.optional,
-                            "presence": match lack.presence {
-                                Presence::Absent => "absent",
-                                Presence::Unknown => "unknown",
-                            },
-                        });
-                        // The oracle names a string key bare and others with
-                        // their kind.
-                        let (key, kind) = match &lack.key {
-                            TypeKey::String { name } => (name, None),
-                            TypeKey::Private { name, .. } => (name, Some("private")),
-                            TypeKey::Symbol { name, .. } => (name, Some("symbol")),
-                        };
-                        row["key"] = json!(key);
-                        if let Some(kind) = kind {
-                            row["kind"] = json!(kind);
-                        }
-                        row
-                    }).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
-            })
         })
         .collect()
 }
@@ -262,8 +214,9 @@ fn construction_sites_match_the_pinned_compiler_for_every_literal() {
 
 /// Literals whose context or presence needs a deferred operation are located
 /// gaps; the compiler decides each of them, and every other site still
-/// matches it. A narrowed read in a literal without spreads is not a gap:
-/// its presence needs no initializer type.
+/// matches it. Literals whose context or presence needs a narrowed read (a
+/// narrowed call argument, a narrowed spread) are ordinary sites: the read
+/// has its TypeScript type.
 #[test]
 fn deferred_operations_are_located_gaps_and_other_sites_still_match() {
     let fixture = Fixture::existing(
@@ -287,14 +240,6 @@ fn deferred_operations_are_located_gaps_and_other_sites_still_match() {
         gaps,
         [
             (
-                "flow.ts:6:26-6:53".into(),
-                SemanticFailureReason::FlowRequired
-            ),
-            (
-                "flow.ts:14:10-14:32".into(),
-                SemanticFailureReason::FlowRequired
-            ),
-            (
                 "flow.ts:18:25-18:54".into(),
                 SemanticFailureReason::UnsupportedSemanticForm
             ),
@@ -304,7 +249,7 @@ fn deferred_operations_are_located_gaps_and_other_sites_still_match() {
             ),
             (
                 "view.tsx:5:33-5:60".into(),
-                SemanticFailureReason::UnsupportedSemanticForm
+                SemanticFailureReason::JsxTypingRequired
             ),
         ]
     );
@@ -314,9 +259,21 @@ fn deferred_operations_are_located_gaps_and_other_sites_still_match() {
         .filter(|site| !gaps.iter().any(|(at, _)| site["at"] == at.as_str()))
         .collect();
     assert_eq!(product_sites(&result), decided);
-    // `flow.ts:22:22` takes its context from `satisfies`: the call around it
-    // needs a narrowed read to resolve, which its contextual type never asks.
-    assert_eq!(decided.len(), 2);
+    // The narrowed argument (`flow.ts:6:26`), the literal with a narrowed
+    // member (`flow.ts:10:10`), the narrowed spread (`flow.ts:14:10`), and
+    // `flow.ts:22:22`, which takes its context from `satisfies`.
+    assert_eq!(
+        decided
+            .iter()
+            .map(|site| site["at"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "flow.ts:6:26-6:53",
+            "flow.ts:10:10-10:32",
+            "flow.ts:14:10-14:32",
+            "flow.ts:22:22-22:51"
+        ]
+    );
     assert_eq!(result.outcome, ConstructsOutcome::Partial);
     assert_eq!(result.coverage.examined, 9);
 }
@@ -466,4 +423,51 @@ fn filters_select_compiler_sites_and_refusals_name_their_cause() {
             column: 26,
         },
     });
+}
+
+#[test]
+fn construction_instances_share_reduced_bounded_summaries_without_changing_enumeration() {
+    let fixture = fixture_at("type-presentation-reduction");
+    let project = fixture.load_config("constructs.json");
+    for all_literals in [false, true] {
+        let mut request = ConstructsRequest::new(TypeQuery::Name {
+            name: "Carrier".into(),
+            file: None,
+        });
+        request.filters.all_literals = all_literals;
+        let result = selected(project.constructs(request));
+        assert_eq!(result.outcome, ConstructsOutcome::Complete);
+        assert_eq!(result.target.summary.summary, "Carrier<T>");
+        assert_eq!(result.target.alternatives.len(), 1);
+        assert_eq!(result.coverage.literals, 3);
+        assert_eq!(result.coverage.examined, if all_literals { 3 } else { 2 });
+        assert_eq!(result.coverage.sites, 2);
+        assert!(result.coverage.gaps.is_empty());
+        assert_eq!(result.sites.len(), 2);
+        for (index, site) in result.sites.iter().enumerate() {
+            assert_eq!(site.location.file, "constructs.ts");
+            assert_eq!(site.location.start.line, index + 3);
+            assert_eq!(site.contextual_type.summary, "Carrier<never>");
+            assert!(!site.contextual_type.summary_truncated);
+            assert_eq!(site.constructs.len(), 1);
+            assert_eq!(
+                site.constructs[0].alternative,
+                result.target.alternatives[0].id
+            );
+            assert_eq!(site.constructs[0].summary.summary, "Carrier<never>");
+            assert_eq!(site.constructs[0].lacks.len(), usize::from(index == 0));
+        }
+        let lack = &result.sites[0].constructs[0].lacks[0];
+        assert_eq!(
+            lack.key,
+            typescript_parser::types::TypeKey::String {
+                name: "value".into()
+            }
+        );
+        assert!(lack.optional);
+        assert_eq!(
+            lack.presence,
+            typescript_parser::constructs::Presence::Absent
+        );
+    }
 }

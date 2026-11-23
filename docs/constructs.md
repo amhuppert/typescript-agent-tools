@@ -166,9 +166,13 @@ literals in the files searched, `coverage.examined` those whose construction
 was asked, and `coverage.sites` the sites. `filters.allLiterals` echoes the
 flag. A literal whose context or presence cannot be established is a gap
 located at the literal, with Q3's reasons, and the outcome is `partial` (exit
-1). Common gaps are reads that need flow narrowing (`flow_required`) in a
-call's other arguments or in a spread literal's members, JSX attribute
-contexts, assignments to properties, and invalid spreads. Memory, time and
+1). Construction dependencies, including other call arguments and spread
+members, use the same implemented control-flow narrowing as use-site
+`--type --at` queries. Declaration selection asks the declaration's type.
+Remaining gaps include JSX attribute contexts, unsupported property targets
+and invalid/recovery dependencies such as invalid spreads. This is checker
+typing, not runtime value flow, which is the separate, partly implemented
+[`--value-flow`](value-flow.md) operation (Part V). Memory, time and
 internal failures end the query, as for `--type`; the same
 [process limits](types.md#process-protection) apply.
 

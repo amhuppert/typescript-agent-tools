@@ -1,4 +1,4 @@
-//! Intermediate assignment types precede completed-reference admission.
+//! Initial and assigned types of the matching assignments a reference read meets.
 
 use super::super::super::model::{
     DemandError, NativeCompletion, NativeResult, NativeSequence, SpecialName, TypeFlags, TypeId,
@@ -145,6 +145,7 @@ impl Evaluator<'_, '_> {
                                     source, index, &location,
                                 ))?
                             }
+                            // `getTypeOfDestructuredSpreadExpression`.
                             AssignmentProjection::Spread => {
                                 let element =
                                     sequence.read(self.checked_iteration_type_completion(
@@ -164,6 +165,7 @@ impl Evaluator<'_, '_> {
                             });
                         }
                     }
+                    // `getTypeWithDefault`.
                     AssignmentWork::Default {
                         initializer,
                         location,

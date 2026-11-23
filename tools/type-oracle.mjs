@@ -65,7 +65,13 @@ async function freshRequest(config, action, captureInputs = false, currentDirect
     return action({ semantic, project, configPath, root: path.dirname(configPath), currentDirectory: cwd, checker: project.checker,
       ...(capture ? { capturedInputs: capture, caseSensitive: api.toPath(caseProbe) === caseProbe } : {}) });
   } finally {
-    try { snapshot?.dispose(); } finally { api.close(); }
+    try { snapshot?.dispose(); } finally {
+      api.close();
+      // The synchronous API keeps the event loop from turning, and only a
+      // turn reaps the closed compiler process; without it a long oracle run
+      // keeps one zombie per request until spawning fails with EAGAIN.
+      await new Promise(resolve => setImmediate(resolve));
+    }
   }
 }
 
@@ -400,7 +406,10 @@ const hookFixtures = new URL('../fixtures/types/compiler-hook/', import.meta.url
 function runProcess(binary, args, options = {}) {
   const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 180_000, maxBuffer: 10 * 1024 * 1024, ...options });
   if (result.error || result.signal || result.status !== 0)
-    throw new Error(`Compiler hook ${binary} failed: ${result.error?.message || result.stderr || result.stdout || `exit ${result.status}, signal ${result.signal}`}`);
+    throw new Error(`Compiler hook ${binary} failed: ${result.error?.message || result.stderr || result.stdout || `exit ${result.status}, signal ${result.signal}`}`, {
+      cause: {status: result.status, signal: result.signal, errorCode: result.error?.code ?? null,
+        stdout: result.stdout, stderr: result.stderr},
+    });
   return result.stdout.trim();
 }
 
@@ -472,6 +481,7 @@ export async function compilerHookOracle(config, request) {
       inspectArrayElement: request.inspectArrayElement === true,
       inspectSummaryBytes: request.inspectSummaryBytes === true,
       noTruncation: request.noTruncation === true,
+      noTypeReduction: request.noTypeReduction === true,
       inspectDiagnosticCache: request.inspectDiagnosticCache === true,
       inspectExpressionAcquisitions: request.inspectExpressionAcquisitions === true,
       inspectSymbolDisplay: request.inspectSymbolDisplay === true,
@@ -504,6 +514,102 @@ export async function compilerHookOracle(config, request) {
     attach(fileURLToPath(new URL('oracle-test.go', hookFixtures)), 'internal/ls/zz_agent_oracle_test.go');
     const checkerPath = path.join(sourceDirectory, 'internal/checker/checker.go');
     let checkerSource = fs.readFileSync(checkerPath, 'utf8');
+    // N8d1: phase markers share the existing ordered acquisition stream's
+    // offsets. Inspect fields only: no semantic getter, reset or extra query.
+    if (request.inspectIdentifierTail === true) {
+      checkerSource += `
+func (c *Checker) agentOracleIdentifierTail(event string, node *ast.Node, result *Type) {
+    AgentOracleCounters["identifierTail"]++
+    row := map[string]any{"event": event, "disabled": c.flowAnalysisDisabled, "acquisitions": len(AgentOracleDisplayAcquisitions)}
+    if node != nil { row["pos"], row["end"], row["kind"] = node.Pos(), node.End(), node.Kind }
+    if result != nil { row["errorType"] = result == c.errorType }
+    AgentOracleObservation(fmt.Sprintf("identifierTail:%d", AgentOracleCounters["identifierTail"]), row)
+}
+`;
+      checkerSource = replaceExactly(checkerSource,
+        'func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {',
+        'func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {\n\tc.agentOracleIdentifierTail("identifierEnter", node, nil)');
+      checkerSource = replaceExactly(checkerSource,
+        '\tif !c.isEvolvingArrayOperationTarget(node) && (t == c.autoType || t == c.autoArrayType) {',
+        '\tc.agentOracleIdentifierTail("identifierTail", node, flowType)\n\tif !c.isEvolvingArrayOperationTarget(node) && (t == c.autoType || t == c.autoArrayType) {');
+    }
+    // P0: zero-demand entry/exit evidence for reduction and apparent-global
+    // consumption. beforeSummary snapshots the same ordered stream; no reset,
+    // second serialization, diagnostic check or semantic getter is introduced.
+    // Opt-in keeps all existing observation/default request shapes unchanged.
+    if (request.inspectPresentationReduction === true) {
+      checkerSource += `
+var agentOraclePresentationDepth int
+func (c *Checker) agentOraclePresentation(operation string, input *Type, name string) func(*Type) {
+    depth := agentOraclePresentationDepth
+    agentOraclePresentationDepth++
+    record := func(event string, result *Type) {
+        AgentOracleCounters["presentation"]++
+        row := map[string]any{"operation": operation, "event": event, "depth": depth, "name": name, "acquisitions": len(AgentOracleDisplayAcquisitions)}
+        if input != nil { row["input"], row["inputFlags"], row["inputObjectFlags"] = input.id, uint32(input.flags), uint32(input.objectFlags) }
+        if result != nil { row["result"], row["errorType"], row["emptyObject"], row["emptyGeneric"] = result.id, c.isErrorType(result), result == c.emptyObjectType, result == c.emptyGenericType }
+        if c.currentNode != nil { row["pos"], row["end"], row["kind"] = c.currentNode.Pos(), c.currentNode.End(), c.currentNode.Kind }
+        AgentOracleObservation(fmt.Sprintf("presentation:%d", AgentOracleCounters["presentation"]), row)
+    }
+    record("enter", nil)
+    return func(result *Type) { record("exit", result); agentOraclePresentationDepth-- }
+}
+`;
+      for (const operation of ['getReducedType', 'getReducedApparentType', 'getApparentType']) {
+        checkerSource = replaceExactly(checkerSource,
+          `func (c *Checker) ${operation}(t *Type) *Type {`,
+          `func (c *Checker) ${operation}(t *Type) (agentResult *Type) {
+    observe := c.agentOraclePresentation("${operation}", t, "")
+    defer func() { observe(agentResult) }()`);
+      }
+      checkerSource = replaceExactly(checkerSource,
+        'func (c *Checker) getGlobalType(name string, arity int, reportErrors bool) *Type {',
+        `func (c *Checker) getGlobalType(name string, arity int, reportErrors bool) (agentResult *Type) {
+    observe := c.agentOraclePresentation("getGlobalType", nil, name)
+    defer func() { observe(agentResult) }()`);
+      // Record the actual failed resolver branch, including non-missing wrong
+      // kind/arity globals. An empty-looking output alone is not recovery.
+      const globalStart = checkerSource.indexOf('func (c *Checker) getGlobalType(name ');
+      const globalEnd = checkerSource.indexOf('\n}', globalStart) + 2;
+      const globalSource = checkerSource.slice(globalStart, globalEnd);
+      checkerSource = replaceExactly(checkerSource, globalSource, replaceExactly(globalSource,
+        '\tif arity != 0 {\n\t\treturn c.emptyGenericType',
+        `    AgentOracleCounters["presentation"]++
+    AgentOracleObservation(fmt.Sprintf("presentation:%d", AgentOracleCounters["presentation"]), map[string]any{
+        "operation": "getGlobalType", "event": "fallback", "name": name, "arity": arity,
+        "missingSymbol": symbol == nil, "reportErrors": reportErrors, "depth": agentOraclePresentationDepth - 1,
+    })
+\tif arity != 0 {\n\t\treturn c.emptyGenericType`));
+      // getPropertyOfTypeEx consumes initialized globals without getGlobalType
+      // or getApparentType. Observe the receiver at the actual augmentation
+      // call; merely having an initialization fallback is not consumption.
+      checkerSource += `
+func (c *Checker) agentOracleGlobalPropertyAugment(receiver *Type, name string, property string) {
+    AgentOracleCounters["presentation"]++
+    AgentOracleObservation(fmt.Sprintf("presentation:%d", AgentOracleCounters["presentation"]), map[string]any{
+        "operation": "globalPropertyAugment", "event": "consume", "name": name, "property": property,
+        "result": receiver.id, "emptyObject": receiver == c.emptyObjectType,
+        "depth": agentOraclePresentationDepth, "acquisitions": len(AgentOracleDisplayAcquisitions),
+    })
+}
+`;
+      const propertyStart = checkerSource.indexOf('func (c *Checker) getPropertyOfTypeEx(');
+      const propertyEnd = checkerSource.indexOf('\n}', propertyStart) + 2;
+      const propertySource = checkerSource.slice(propertyStart, propertyEnd);
+      let observedProperty = replaceExactly(propertySource, '\t\tvar functionType *Type',
+        '\t\tvar functionType *Type\n\t\tvar agentFunctionName string');
+      for (const name of ['Function', 'CallableFunction', 'NewableFunction']) {
+        observedProperty = replaceExactly(observedProperty, `functionType = c.global${name}Type`,
+          `functionType = c.global${name}Type\n\t\t\tagentFunctionName = "${name}"`);
+      }
+      observedProperty = replaceExactly(observedProperty,
+        '\t\t\tsymbol = c.getPropertyOfObjectType(functionType, name)',
+        '\t\t\tc.agentOracleGlobalPropertyAugment(functionType, agentFunctionName, name)\n\t\t\tsymbol = c.getPropertyOfObjectType(functionType, name)');
+      observedProperty = replaceExactly(observedProperty,
+        '\t\treturn c.getPropertyOfObjectType(c.globalObjectType, name)',
+        '\t\tc.agentOracleGlobalPropertyAugment(c.globalObjectType, "Object", name)\n\t\treturn c.getPropertyOfObjectType(c.globalObjectType, name)');
+      checkerSource = replaceExactly(checkerSource, propertySource, observedProperty);
+    }
     if (request.inspectAwaitContexts === true) {
       // Observe only values acquired by the native operation. In particular,
       // absent context and nil awaited results must not force the next getter.
@@ -1086,6 +1192,30 @@ export async function compilerHookOracle(config, request) {
         'func getEndElementCount(t *TupleType, flags ElementFlags) int {\n\tfor i := len(t.elementInfos); i > 0; i-- {',
         'func getEndElementCount(t *TupleType, flags ElementFlags) int {\n\tfor i := len(t.elementInfos); i > 0; i-- {\n\t\tAgentOracleCounters["tupleEndVisits"]++');
     }
+    // P5a: observe only entry/exit offsets and already-read enum cache slots.
+    // No semantic reads, compiler IDs, cache writes or result changes.
+    if (request.inspectDiagnosticContinuation === true && request.inspectEnumContinuation === true) {
+      for (const [signature, operation] of [
+        ['func (c *Checker) getDeclaredTypeOfEnum(symbol *ast.Symbol) *Type {', 'enumParent'],
+        ['func (c *Checker) getDeclaredTypeOfEnumMember(symbol *ast.Symbol) *Type {', 'enumMember'],
+        ['func (c *Checker) computeEnumMemberValues(node *ast.Node) {', 'enumValues'],
+        ['func (c *Checker) getBaseTypeOfEnumLikeType(t *Type) *Type {', 'enumBase'],
+      ]) {
+        checkerSource = replaceExactly(checkerSource, signature,
+          `${signature}\n    defer c.agentOracleDiagnosticBoundary("${operation}", 0)()`);
+      }
+      for (const [signature, slot, operation, state] of [
+        ['func (c *Checker) getDeclaredTypeOfEnum(', 'links := c.declaredTypeLinks.Get(symbol)', 'enumParentCache', 'links.declaredType != nil'],
+        ['func (c *Checker) getDeclaredTypeOfEnumMember(', 'links := c.declaredTypeLinks.Get(symbol)', 'enumMemberCache', 'links.declaredType != nil'],
+        ['func (c *Checker) computeEnumMemberValues(', 'nodeLinks := c.nodeLinks.Get(node)', 'enumValuesCache', 'nodeLinks.flags&NodeCheckFlagsEnumValuesComputed != 0'],
+      ]) {
+        const start = checkerSource.indexOf(signature);
+        const end = checkerSource.indexOf('\n}', start) + 2;
+        const body = checkerSource.slice(start, end);
+        checkerSource = replaceExactly(checkerSource, body, replaceExactly(body, slot,
+          `${slot}\n    agentCacheFlag := uint32(0)\n    if ${state} { agentCacheFlag = 1 }\n    c.agentOracleDiagnosticBoundary("${operation}", agentCacheFlag)()`));
+      }
+    }
     const overlaidChecker = path.join(temporary, 'checker.go');
     fs.writeFileSync(overlaidChecker, checkerSource);
     attach(overlaidChecker, 'internal/checker/checker.go');
@@ -1115,6 +1245,61 @@ export async function compilerHookOracle(config, request) {
     nodeBuilderSource = replaceExactly(nodeBuilderSource,
       '\tb.ctx.trackedSymbols = prevTrackedSymbols\n\treturn result',
       '\tb.ctx.trackedSymbols = prevTrackedSymbols\n\tb.agentOracleDiagnosticVisit("cleaned", t, key, nil, depth)\n\treturn result');
+    // Opt-in diagnostic boundaries: existing fields/stream offsets only;
+    // no semantic getter, compiler identity, cache write or changed return.
+    if (request.inspectDiagnosticContinuation === true) {
+      // Narrow signature phase boundaries reuse the existing observation stream.
+      // Deferred callbacks only sample offsets; no getters, IDs or cache writes.
+      if (request.inspectSignatureContinuation === true) {
+        for (const [signature, receiver, operation] of [
+          ['func (c *Checker) getExpandedParameters(sig *Signature, skipUnionExpanding bool) [][]*ast.Symbol {', 'c', 'expandedParameters'],
+          ['func (b *NodeBuilderImpl) symbolToParameterDeclaration(parameterSymbol *ast.Symbol, preserveModifierFlags bool) *ast.Node {', 'b.ch', 'parameterDeclaration'],
+          ['func (b *NodeBuilderImpl) serializeReturnTypeForSignature(signature *Signature, tryReuse bool) *ast.Node {', 'b.ch', 'signatureReturn'],
+        ]) {
+          nodeBuilderSource = replaceExactly(nodeBuilderSource, signature,
+            `${signature}\n    defer ${receiver}.agentOracleDiagnosticBoundary("${operation}", 0)()`);
+        }
+      }
+      nodeBuilderSource = replaceExactly(nodeBuilderSource,
+        'func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {',
+        `func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
+    defer b.ch.agentOracleDiagnosticBoundary("node", uint32(b.ctx.flags))()`);
+      if (request.inspectEnumContinuation === true) {
+        nodeBuilderSource = replaceExactly(nodeBuilderSource,
+          '\tif t.flags&TypeFlagsEnumLike != 0 {',
+          '\tif t.flags&TypeFlagsEnumLike != 0 {\n        defer b.ch.agentOracleDiagnosticBoundary("enumSpelling", 0)()');
+      }
+      const printerPath = path.join(sourceDirectory, 'internal/checker/printer.go');
+      let printerSource = fs.readFileSync(printerPath, 'utf8');
+      printerSource = replaceExactly(printerSource, 'import (', 'import (\n\t"fmt"');
+      printerSource = replaceExactly(printerSource,
+        'func (c *Checker) typeToStringEx(t *Type, enclosingDeclaration *ast.Node, flags TypeFormatFlags, vc *VerbosityContext) string {',
+        `func (c *Checker) typeToStringEx(t *Type, enclosingDeclaration *ast.Node, flags TypeFormatFlags, vc *VerbosityContext) string {
+    defer c.agentOracleDiagnosticBoundary("string", uint32(flags))()`);
+      if (request.inspectEnumContinuation === true) {
+        printerSource = replaceExactly(printerSource,
+          'func (c *Checker) formatUnionTypes(types []*Type, expandingEnum bool) []*Type {',
+          'func (c *Checker) formatUnionTypes(types []*Type, expandingEnum bool) []*Type {\n    defer c.agentOracleDiagnosticBoundary("enumUnionFormat", 0)()');
+      }
+      printerSource += `
+func (c *Checker) agentOracleDiagnosticBoundary(operation string, flags uint32) func() {
+    record := func(event string) {
+        AgentOracleCounters["diagnosticContinuation"]++
+        row := map[string]any{"operation": operation, "event": event, "flags": flags,
+            "presentation": AgentOracleCounters["presentation"],
+            "acquisitions": len(AgentOracleDisplayAcquisitions),
+            "cacheEvents": len(AgentOracleDisplayEvents), "level": c.serializationLevel}
+        if c.currentNode != nil { row["pos"], row["end"] = c.currentNode.Pos(), c.currentNode.End() }
+        AgentOracleObservation(fmt.Sprintf("diagnosticContinuation:%d", AgentOracleCounters["diagnosticContinuation"]), row)
+    }
+    record("enter")
+    return func() { record("exit") }
+}
+`;
+      const overlaidPrinter = path.join(temporary, 'printer.go');
+      fs.writeFileSync(overlaidPrinter, printerSource);
+      attach(overlaidPrinter, 'internal/checker/printer.go');
+    }
     const overlaidNodeBuilder = path.join(temporary, 'nodebuilderimpl.go');
     fs.writeFileSync(overlaidNodeBuilder, nodeBuilderSource);
     attach(overlaidNodeBuilder, 'internal/checker/nodebuilderimpl.go');
@@ -1137,7 +1322,7 @@ export async function compilerHookOracle(config, request) {
       '\tAgentOracleCounter("flowDepth", f.depth)\n\tif f.depth == 2000 {\n\t\tAgentOracleFailure("error_type")');
     flowSource = replaceExactly(flowSource,
       'func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) *Type {',
-      'func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) (result *Type) {\n\tdefer func() {\n\t\tkey := "referenceFlow:" + strconv.Itoa(reference.Pos()) + ":" + strconv.Itoa(reference.End())\n\t\tAgentOracleObservation(key, map[string]any{"referencePos": reference.Pos(), "referenceEnd": reference.End(), "sameDeclared": result == declaredType, "sameInitial": result == initialType, "errorType": c.isErrorType(result), "declaredFlags": uint32(declaredType.flags), "resultFlags": uint32(result.flags)})\n\t}()');
+      'func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) (result *Type) {\n\tdefer func() {\n\t\tif result == nil { return } // An unwinding panic has no flow return to observe.\n\t\tkey := "referenceFlow:" + strconv.Itoa(reference.Pos()) + ":" + strconv.Itoa(reference.End())\n\t\tAgentOracleObservation(key, map[string]any{"referencePos": reference.Pos(), "referenceEnd": reference.End(), "sameDeclared": result == declaredType, "sameInitial": result == initialType, "errorType": c.isErrorType(result), "declaredFlags": uint32(declaredType.flags), "resultFlags": uint32(result.flags)})\n\t}()');
     flowSource = replaceExactly(flowSource,
       'func (c *Checker) getTypeOfDestructuredProperty(t *Type, name *ast.Node) *Type {',
       'func (c *Checker) getTypeOfDestructuredProperty(t *Type, name *ast.Node) (result *Type) {\n\tdefer func() {\n\t\tAgentOracleObservation("destructuredPropertyReturn", map[string]any{"errorType": c.isErrorType(result)})\n\t}()');
@@ -1149,6 +1334,14 @@ export async function compilerHookOracle(config, request) {
     flowSource = replaceExactly(flowSource,
       'func (c *Checker) getTypeWithDefault(t *Type, defaultExpression *ast.Node) *Type {',
       'func (c *Checker) getTypeWithDefault(t *Type, defaultExpression *ast.Node) (result *Type) {\n\tif defaultExpression != nil {\n\t\tAgentOracleCounters["assignment"]++\n\t\tAgentOracleObservation("assignment:" + strconv.Itoa(AgentOracleCounters["assignment"]), map[string]any{"event": "defaultEnter", "pos": defaultExpression.Pos(), "end": defaultExpression.End(), "inputError": t == c.errorType, "inputAny": t != nil && t.flags&TypeFlagsAny != 0})\n\t\tdefer func() {\n\t\t\tAgentOracleCounters["assignment"]++\n\t\t\tAgentOracleObservation("assignment:" + strconv.Itoa(AgentOracleCounters["assignment"]), map[string]any{"event": "defaultExit", "pos": defaultExpression.Pos(), "end": defaultExpression.End(), "sameInput": result == t, "errorType": result == c.errorType, "resultAny": result != nil && result.flags&TypeFlagsAny != 0})\n\t\t}()\n\t}');
+    if (request.inspectIdentifierTail === true) {
+      flowSource = replaceExactly(flowSource,
+        '\tif c.flowAnalysisDisabled {',
+        '\tc.agentOracleIdentifierTail("flowEnter", reference, nil)\n\tif c.flowAnalysisDisabled {');
+      flowSource = replaceExactly(flowSource,
+        'func (c *Checker) isEvolvingArrayOperationTarget(node *ast.Node) bool {',
+        'func (c *Checker) isEvolvingArrayOperationTarget(node *ast.Node) bool {\n\tc.agentOracleIdentifierTail("targetEnter", node, nil)');
+    }
     const overlaidFlow = path.join(temporary, 'flow.go');
     fs.writeFileSync(overlaidFlow, flowSource);
     attach(overlaidFlow, 'internal/checker/flow.go');
@@ -1300,7 +1493,18 @@ ${kinds.map(kind => `    case *${kind}: AgentOracleCounters["mapper:${kind}"]++`
           { cwd: sourceDirectory, env: { ...process.env, GOMAXPROCS: '2', AGENT_TYPE_ORACLE_INPUT: inputFile,
             AGENT_TYPE_ORACLE_OUTPUT: outputFile, AGENT_TYPE_ORACLE_FS_REQUEST: missingFile } });
       } catch (error) {
-        if (!fs.existsSync(missingFile)) throw error;
+        if (!fs.existsSync(missingFile)) {
+          // Still a rejected request, never a native answer. Only the actual
+          // replay execution gets this identity; setup/build failures do not.
+          capturedInputs.verify();
+          error.replay = {compiler: '7.0.2', sourceCommit: GO_SOURCE_COMMIT, history,
+            request, compilerOptions: input.compilerOptions,
+            inputHashes: Object.keys(input.files).sort(compareExactText).map(file => ({file,
+              sha256: createHash('sha256').update(input.files[file], 'utf8').digest('hex')})),
+            inputSha256: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+            oracleIdentity: path.basename(path.dirname(oracleBinary))};
+          throw error;
+        }
         // No result or checker state from this incomplete pass is evidence.
         const missing = JSON.parse(fs.readFileSync(missingFile, 'utf8'));
         capturedInputs.complete(missing);

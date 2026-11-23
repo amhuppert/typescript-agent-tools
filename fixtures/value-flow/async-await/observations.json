@@ -1,0 +1,114 @@
+{
+  "basis": "ECMA-262 Await and PromiseResolve (V4c, row 2): p is an async function's promise with an own then and the built-in constructor, so await p takes the promise's own resolution without reading then (P19); awaited and fromAwait observe original, never replacement. return g() and h() return g's standard promise, which thenable resolution and PromiseResolve resolve to inner; a plain object without then resolves to itself. Nothing escapes, so every answer is complete. gt's prototype has a then getter that receives gt as this and returns undefined, so gt is no thenable and resolves to itself (observedGetter and gotGetter hold gt).",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "awaited",
+      "file": "main.ts",
+      "line": "  const awaited = await p;",
+      "binding": "awaited",
+      "observe": [
+        {
+          "after": "  const awaited = await p;",
+          "value": "awaited"
+        }
+      ],
+      "tags": [
+        "original"
+      ]
+    },
+    {
+      "name": "fromAwait",
+      "file": "main.ts",
+      "line": "  const fromAwait = await viaAwait();",
+      "binding": "fromAwait",
+      "observe": [
+        {
+          "after": "  const fromAwait = await viaAwait();",
+          "value": "fromAwait"
+        }
+      ],
+      "tags": [
+        "original"
+      ]
+    },
+    {
+      "name": "viaAsync",
+      "file": "main.ts",
+      "line": "  const viaAsync = await f();",
+      "binding": "viaAsync",
+      "observe": [
+        {
+          "after": "  const viaAsync = await f();",
+          "value": "viaAsync"
+        }
+      ],
+      "tags": [
+        "inner"
+      ]
+    },
+    {
+      "name": "viaPlain",
+      "file": "main.ts",
+      "line": "  const viaPlain = await h();",
+      "binding": "viaPlain",
+      "observe": [
+        {
+          "after": "  const viaPlain = await h();",
+          "value": "viaPlain"
+        }
+      ],
+      "tags": [
+        "inner"
+      ]
+    },
+    {
+      "name": "gotPlain",
+      "file": "main.ts",
+      "line": "  const gotPlain = await plain;",
+      "binding": "gotPlain",
+      "observe": [
+        {
+          "after": "  const gotPlain = await plain;",
+          "value": "gotPlain"
+        }
+      ],
+      "tags": [
+        "plain"
+      ]
+    },
+    {
+      "name": "gotGetter",
+      "file": "main.ts",
+      "line": "  const gotGetter = await gt;",
+      "binding": "gotGetter",
+      "observe": [
+        {
+          "after": "  const gotGetter = await gt;",
+          "value": "gotGetter"
+        }
+      ],
+      "tags": [
+        "gt"
+      ]
+    },
+    {
+      "name": "observedGetter",
+      "file": "main.ts",
+      "line": "  const observedGetter = seenThen;",
+      "binding": "observedGetter",
+      "observe": [
+        {
+          "after": "  const observedGetter = seenThen;",
+          "value": "observedGetter"
+        }
+      ],
+      "tags": [
+        "gt"
+      ]
+    }
+  ]
+}

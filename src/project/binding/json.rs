@@ -217,6 +217,24 @@ impl JsonFacts {
         })
     }
 
+    /// The object of which `value` is a property's value, if it is one, and
+    /// the key: the name a named import of the JSON module reads when that
+    /// object is the module's value.
+    pub(in crate::project) fn property_key(
+        &self,
+        value: JsonValueId,
+    ) -> Option<(JsonValueId, &JsonString)> {
+        let parent = self.values[value.0].property?;
+        Some((
+            parent.object,
+            self.reference_key(JsonPropertyId {
+                object: parent.object,
+                occurrence: parent.occurrence,
+            })
+            .key,
+        ))
+    }
+
     pub(in crate::project) fn reference_key(&self, id: JsonPropertyId) -> JsonReferenceKey<'_> {
         let JsonShape::Object(object) = &self.values[id.object.0].shape else {
             unreachable!("JSON key belongs to an object")

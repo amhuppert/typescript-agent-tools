@@ -1,0 +1,102 @@
+{
+  "basis": "ECMA-262 ToPrimitive/OrdinaryToPrimitive/ToNumeric/ToPropertyKey/IsLooselyEqual. Authored pinned 7.0.2 emitted observations exercise actual early stopping; static conversion conservatively calls all hooks. Payloads must be credited to their allocation, not effect unknowns.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [
+    "TS1166",
+    "TS2367"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "primitiveGot",
+      "file": "main.ts",
+      "line": "    const primitiveGot = this.item;",
+      "binding": "primitiveGot",
+      "observe": [
+        {
+          "after": "    const primitiveGot = this.item;",
+          "value": "primitiveGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "numericGot",
+      "file": "main.ts",
+      "line": "    const numericGot = this.item;",
+      "binding": "numericGot",
+      "observe": [
+        {
+          "after": "    const numericGot = this.item;",
+          "value": "numericGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "getterGot",
+      "file": "main.ts",
+      "line": "    const getterGot = this.item;",
+      "binding": "getterGot",
+      "observe": [
+        {
+          "after": "    const getterGot = this.item;",
+          "value": "getterGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "stringGot",
+      "file": "main.ts",
+      "line": "      const stringGot = this.item;",
+      "binding": "stringGot",
+      "observe": [
+        {
+          "after": "      const stringGot = this.item;",
+          "value": "stringGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "read",
+      "file": "main.ts",
+      "line": "const read = target[primitive as any];",
+      "binding": "read",
+      "observe": [
+        {
+          "after": "const read = target[primitive as any];",
+          "value": "read"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "taggedGot",
+      "file": "main.ts",
+      "line": "  const taggedGot = value.item;",
+      "binding": "taggedGot",
+      "observe": [
+        {
+          "after": "  const taggedGot = value.item;",
+          "value": "taggedGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

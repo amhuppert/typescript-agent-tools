@@ -464,7 +464,7 @@ impl Evaluator<'_, '_> {
                 let global =
                     sequence.read(self.global_type_lookup_completion(name, 3, consumer))?;
                 if let GlobalTypeLookup::Target { ty: target, .. } = global {
-                    if self.model.reference_target(ty) == Some(target) {
+                    if self.model.is_reference_to_type(ty, target)? {
                         let args = sequence.read(self.get_type_arguments_completion(ty))?;
                         if args.len() < 3 {
                             return Err(super::super::internal(
@@ -1027,7 +1027,7 @@ impl Evaluator<'_, '_> {
                 if let GlobalTypeLookup::Target { ty: target, .. } =
                     sequence.read(self.global_type_lookup_completion(name, 1, consumer))?
                 {
-                    if self.model.reference_target(ty) == Some(target) {
+                    if self.model.is_reference_to_type(ty, target)? {
                         let args = sequence.read(self.get_type_arguments_completion(ty))?;
                         let value = *args.first().ok_or_else(|| {
                             super::super::internal("iterator result lacks argument")

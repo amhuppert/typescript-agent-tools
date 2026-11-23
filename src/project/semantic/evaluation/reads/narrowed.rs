@@ -73,9 +73,10 @@ impl Evaluator<'_, '_> {
                                 reference: pattern.into(),
                                 declared: constrained,
                                 initial: constrained,
-                                admitted: constrained,
                                 container: None,
-                                flow,
+                                flow: flow.map_or(FlowAttachment::Lookup, |flow| {
+                                    FlowAttachment::Resolved(Some(flow))
+                                }),
                             },
                             consumer,
                         ))?;
@@ -147,9 +148,10 @@ impl Evaluator<'_, '_> {
                             reference: function.into(),
                             declared: rest,
                             initial: rest,
-                            admitted: rest,
                             container: None,
-                            flow,
+                            flow: flow.map_or(FlowAttachment::Lookup, |flow| {
+                                FlowAttachment::Resolved(Some(flow))
+                            }),
                         },
                         consumer,
                     ))?;

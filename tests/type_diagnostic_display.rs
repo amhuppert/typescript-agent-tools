@@ -105,3 +105,53 @@ fn native_utf8_length_boundary_and_option_inheritance_control_diagnostic_depende
         }
     }
 }
+
+#[test]
+fn diagnostic_index_origins_visit_the_target_and_preserve_child_failures() {
+    // Pinned by type-native-diagnostic-display-oracle.test.mjs. These are
+    // preservation controls: the old extra Index entry has no side effects.
+    const ORIGINS: &str = include_str!("../fixtures/types/native-diagnostic-display/origins.ts");
+    let fixture = Fixture::existing(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/types/native-diagnostic-display"),
+    );
+    let project = fixture.load_config("origins.json");
+    let path = fixture.path("origins.ts").canonicalize().unwrap();
+    // Repeat the healthy child after recovery on the same Project to guard
+    // against recovery leaking into a later request.
+    for marker in ["interface", "class", "alias", "child", "recovery", "child"] {
+        let tag = format!("/*#{marker}*/");
+        for expand in [false, true] {
+            let answer = project.type_of(TypeRequest {
+                query: TypeQuery::At {
+                    file: fixture.path("origins.ts"),
+                    position: position(ORIGINS, ORIGINS.find(&tag).unwrap() + tag.len()),
+                },
+                expand,
+                depth: 1,
+            });
+            if marker == "recovery" {
+                let Err(AnalysisError::Semantic(error)) = answer else {
+                    panic!("{marker}/{expand}: {answer:?}");
+                };
+                assert_eq!(error.kind, SemanticErrorKind::InvalidSemantic);
+                assert_eq!(error.reason, SemanticFailureReason::UnresolvedSymbol.into());
+                assert_eq!(error.path.as_deref(), Some(path.as_path()));
+                assert_eq!(
+                    error.position,
+                    Some(position(
+                        ORIGINS,
+                        ORIGINS.find("Missing_originChild").unwrap()
+                    ))
+                );
+            } else {
+                let Ok(TypeAnswer::Selected(result)) = answer else {
+                    panic!("{marker}/{expand}: {answer:?}");
+                };
+                assert_eq!(result.outcome, TypeOutcome::Found);
+                assert_eq!(result.description.summary, "number");
+                assert!(result.issues.is_empty());
+            }
+        }
+    }
+}

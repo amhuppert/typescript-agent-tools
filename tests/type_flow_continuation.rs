@@ -44,28 +44,8 @@ fn logical_assertion_and_switch_workers_continue_after_recovered_dependencies() 
                         expand,
                         depth: 1,
                     });
-                    if dependencies.is_empty() && row["sameDeclared"] == false {
-                        let Err(AnalysisError::Semantic(error)) = answer else {
-                            panic!("{profile}/{name}/{expand}: {answer:?}");
-                        };
-                        assert_eq!(
-                            error.kind,
-                            SemanticErrorKind::UnsupportedSemantic,
-                            "{profile}/{name}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.reason,
-                            SemanticFailureReason::FlowRequired.into(),
-                            "{profile}/{name}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.position,
-                            Some(position(SOURCE, offset)),
-                            "{profile}/{name}: {error:?}"
-                        );
-                        continue;
-                    }
                     if dependencies.is_empty() {
+                        assert_eq!(row["errorType"], false, "{profile}/{name}");
                         let Ok(TypeAnswer::Selected(answer)) = answer else {
                             panic!("{profile}/{name}/{expand}: {answer:?}");
                         };

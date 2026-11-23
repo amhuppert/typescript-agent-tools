@@ -1,0 +1,1 @@
+{"extends":"../flow-families/tsconfig.json","files":["../flow-families/globals.d.ts","seeds.ts","controls.ts","boundaries.ts"]}

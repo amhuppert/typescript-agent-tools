@@ -158,8 +158,11 @@ fn at(
     file: FileId,
     offset: usize,
 ) -> Result<Option<Selected>, AnalysisError> {
-    let Some(syntax) = evaluator.source().select(file, offset)? else {
-        return Ok(None);
+    let syntax = match evaluator.source().select(file, offset)? {
+        // A computed name's bracket anchors only a runtime member root;
+        // Q4 asks nothing there, so it acquires no checking prelude either.
+        None | Some(SelectedSyntax::ComputedName { .. }) => return Ok(None),
+        Some(syntax) => syntax,
     };
     let checking_prelude = evaluator.source().enclosing_calls(file, offset)?;
     let (seed, token, kind) = match syntax {
@@ -277,7 +280,11 @@ fn at(
             }
             .into());
         }
-        SelectedSyntax::Pending { token } => {
+        // Already answered before the prelude; restated so no reordering
+        // above can turn the role into a panic.
+        SelectedSyntax::ComputedName { .. } => return Ok(None),
+        SelectedSyntax::Pending { token }
+        | SelectedSyntax::ShorthandProperty { anchor: token, .. } => {
             return Err(super::failure(
                 evaluator.checker_inputs(),
                 file,

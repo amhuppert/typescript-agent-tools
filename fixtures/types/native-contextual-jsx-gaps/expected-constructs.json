@@ -1,0 +1,79 @@
+{
+  "alternatives": [
+    "Options"
+  ],
+  "generic": false,
+  "target": "Options",
+  "universe": "target_keys",
+  "literals": [
+    {
+      "location": {
+        "file": "cases.tsx",
+        "start": {
+          "line": 5,
+          "column": 26
+        },
+        "end": {
+          "line": 5,
+          "column": 38
+        }
+      },
+      "constructed": [
+        {
+          "alternative": 0,
+          "lacks": [],
+          "summary": "Options"
+        }
+      ],
+      "context": "Options",
+      "contextError": false,
+      "contextIsTarget": true,
+      "discriminatedAway": 0,
+      "examinedByDefault": true,
+      "literalError": false
+    },
+    {
+      "location": {
+        "file": "cases.tsx",
+        "start": {
+          "line": 6,
+          "column": 40
+        },
+        "end": {
+          "line": 6,
+          "column": 52
+        }
+      },
+      "constructed": [
+        {
+          "alternative": 0,
+          "lacks": [],
+          "summary": "Options"
+        }
+      ],
+      "context": "Options",
+      "contextError": false,
+      "contextIsTarget": true,
+      "discriminatedAway": 0,
+      "examinedByDefault": true,
+      "literalError": false
+    },
+    {
+      "location": {
+        "file": "cases.tsx",
+        "start": {
+          "line": 6,
+          "column": 58
+        },
+        "end": {
+          "line": 6,
+          "column": 81
+        }
+      },
+      "context": "Props",
+      "contextError": false,
+      "contextIsTarget": false,
+      "examinedByDefault": false
+    }
+  ]
+}

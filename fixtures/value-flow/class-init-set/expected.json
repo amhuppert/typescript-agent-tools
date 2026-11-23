@@ -1,0 +1,129 @@
+{
+  "basis": "Authored inclusion solution from TypeScript 7.0.2 emission and the admitted flow-insensitive receiver contract. Erased declaration roots retain the ambient external boundary.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "fromField",
+      "origins": []
+    },
+    {
+      "name": "fromSetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "fromQuiet",
+      "origins": []
+    },
+    {
+      "name": "fromQuietSetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "fromParameter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "fromArrow",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "fromStatic",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "fromBlock",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "className",
+      "origins": [
+        [
+          "main.ts",
+          "computed",
+          "Box.name"
+        ]
+      ]
+    },
+    {
+      "name": "protoStore",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "Box.parameter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "Box.erased",
+      "origins": [],
+      "outcome": "partial",
+      "unknowns": [
+        {
+          "reason": "external_code",
+          "site": [
+            "main.ts",
+            "erased"
+          ],
+          "path": []
+        }
+      ]
+    },
+    {
+      "name": "instance",
+      "origins": [
+        [
+          "main.ts",
+          "instance",
+          "new Box()"
+        ]
+      ]
+    }
+  ]
+}

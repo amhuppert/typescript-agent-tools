@@ -1,0 +1,1 @@
+{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","types":[]},"files":["globals.d.ts","cases/consumers.ts","cases/definite.ts","cases/evolving.ts","cases/in.ts","cases/inferred.ts","cases/instanceof.ts","cases/logical.ts","cases/parity.ts","cases/predicates.ts","cases/properties.ts","cases/recovery.ts","cases/unrelated.ts"]}

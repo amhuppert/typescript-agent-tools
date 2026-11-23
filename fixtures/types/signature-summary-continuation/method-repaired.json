@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noLib": true,
+    "noEmit": true
+  },
+  "files": [
+    "globals.d.ts",
+    "method-repaired.ts"
+  ]
+}

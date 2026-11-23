@@ -1,0 +1,73 @@
+{
+ "basis": "Authored from the import/export row and row 11 before any product run on this fixture: f's parameter receives what is passed through the namespace import, the re-exported namespace and the namespace a held literal import() resolves to, so it is complete; kk is a's export; the import of a module exporting then is a deferral at the import (P20), which the awaited promise's resolution holds.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "got",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"through\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"again\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"dynamic\"}"
+    ]
+   ]
+  },
+  {
+   "name": "kk",
+   "outcome": "complete",
+   "origins": [
+    [
+     "a.ts",
+     "object_literal",
+     "{tag: \"kay\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromThenable",
+   "outcome": "partial",
+   "origins": [],
+   "unknowns": [
+    {
+     "reason": "unsupported_semantic_form",
+     "site": [
+      "main.ts",
+      "import(\"./thenable\")"
+     ],
+     "path": [
+      [
+       "await",
+       "main.ts",
+       "await import(\"./thenable\")"
+      ],
+      [
+       "initialize",
+       "main.ts",
+       "t = await import(\"./thenable\")"
+      ],
+      [
+       "initialize",
+       "main.ts",
+       "fromThenable = t"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

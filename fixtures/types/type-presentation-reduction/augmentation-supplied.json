@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","files":["augmentation-globals.d.ts","augmentation-object.d.ts","cases.ts"]}
