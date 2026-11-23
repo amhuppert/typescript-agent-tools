@@ -249,14 +249,27 @@ Progress since then:
      [the evidence](value-flow-markers-evidence.md). The corpus root still
      stops at the deadline (2.68 T instructions, 11.5 GB): unknowns are 6.5%
      of 45 million stored values.
-  2. **Dynamic-key property lookups replay in full** on every public change
-     of their owner. A sampled profile of the marker binary puts 58% of the
-     solve in `Solver::dynamic_access` and 19% of solve self time in
-     `Graph::link` finding duplicates; the counters show about 372 M property
-     ticks against 16.3 M edges. Notes:
-     `.cc/temp/perf-investigation/markers-profile-notes.md`. **The next run
-     fixes this**; its payload is
-     `.cc/temp/perf-investigation/dynamic-replay-launch.json`.
+  2. **Owner-only work repeated per receiver.** A sampled profile of the
+     marker binary put 58% of the solve in `Solver::dynamic_access`. The
+     owner's first reading, that dynamic lookups replay in full on every
+     public change, was wrong: a run briefed on it measured first and found
+     0.17 replays per lookup (run `run-a8fe0554`, cancelled with no change;
+     `.cc/temp/dynamic-replay/confirming-measurement.md`). The multiplier was
+     about ten receivers per (operation, owner, key), each repeating the
+     owner's reads. **Fixed by commit `8608e6a`** (run
+     `run-cfda0d91-8b26-46ce-852e-7920eb731e25`, four candidates): the owner
+     part of a property access runs once per (operation, owner). Link calls
+     at the same worklist tick fell from 89.4 M to 36.7 M, but the tick came
+     only about 10% sooner, and the root still stops at the deadline (2.72 T
+     instructions, 12.4 GB). See
+     [the evidence](value-flow-owner-sharing-evidence.md).
+  3. **What remains is spread out, not one defect.** At the deadline the
+     marker binary held 45 million stored values, nearly all real origins,
+     16.3 million edges and 151 million (operation, receiver, owner)
+     lookups. Dynamic lookups iterate about 68 keys per run. Queued prototype
+     definitions replay every dynamic lookup and store per receiver (found by
+     the owner-sharing run, not changed). The post-marker upstream sweep was
+     clean (11,657 units, no `Internal`).
   V4e-1 also recorded a self-spreading accumulator shape (quadratic entries,
   about cubic steps, no unknown) for V7; on the corpus root the spread and
   rest copies are about 1% of the worklist.
@@ -267,10 +280,12 @@ Progress since then:
   reorders the solver; requiring it cost the marker run three rounds.
 - **Reviewer 1 is GPT-6.2 Astra xhigh since the marker run** (user
   instruction of 2026-11-22).
-- **Next:** the dynamic-lookup replay fix; then a corpus diagnostic of
-  V4e-1's rows; then V4e-2 (the iteration protocol with `for … of`, array
-  spread and array patterns), V4e-3 (`using` and `await using`), V4f, V4g
-  and V5. Do not start V4e-2 while the corpus cannot answer.
+- **Next: a sequencing decision for the user.** The corpus has not answered
+  since V4e-1, after three solver corrections. The open question is whether
+  to pull V7's solver-core work forward (compact value sets with batched
+  difference propagation, cycle collapsing, a per-owner summary for dynamic
+  reads) before V4e-2, or to continue the feature increments without a
+  corpus diagnostic. Do not start V4e-2 before that is decided.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
