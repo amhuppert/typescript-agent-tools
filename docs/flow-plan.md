@@ -5623,6 +5623,49 @@ their interim deferrals:
 - **Shapes:** a flat 40,000-element array destructured once; *n* nested
   patterns.
 
+Status (2026-11-22), V4e-1: [evidence](value-flow-v4e1-evidence.md).
+Uncommitted. The owner split V4e into three runs by area: V4e-1 object
+patterns, object rest and object spread; V4e-2 array patterns, array rest,
+array spread, `for … of`, `for await`, `for … in` and the iteration protocol;
+V4e-3 `using` and `await using`.
+- **Moved.** Object patterns in declarations, parameters and assignments are
+  reads of their keys on the matched value, getters invoked; a default
+  applies only where the read may be `undefined`. Object rest is a new `rest`
+  object of the other own properties, and object spread (a JSX spread
+  attribute included) copies own properties as own data, so an own
+  `"__proto__"` key stays a field (P42). ES2015 and ESNext answer alike.
+- **Left to V4e-2 and V4f.** An array pattern, also one nested in an object
+  pattern (that element keeps row 4's interim deferral, at the array
+  pattern), array rest and spread, and the patterns of `for … of`,
+  `for … in` and `catch` heads keep their interim deferrals. `using` is
+  V4e-3's.
+- **Tests.** `tests/value_flow_patterns.rs` (9 cases); nine changed
+  expectations and one added assertion, all from the interim deferral to the
+  row's answer (the evidence classifies each); the oracle fixture
+  `object-patterns`; the nested-pattern shape, linear at depths 32, 64 and
+  128.
+- **Owner answer `97fef2e6`** (amends acceptance criterion 8). The corpus
+  diagnostic on one root, `module-const`, ends in `SemanticDeadline` at
+  600 s with a 13.7 GB peak and 2.31 T instructions, against V4d's accepted
+  bytes' 211 s, 8.3 GB and 426 G; the other roots were not run. Cause: the
+  solver carries each unknown site as its own value outside the escape
+  hubs, contrary to design section 6's one marker per reason per slot, and
+  pattern reads now carry those unknowns past row 4's former deferral. The
+  recorded shape `external_results_read_through_a_destructuring_helper_are_recorded`
+  reproduces it (inclusions grow as *n*²). No claim on the 30 s or 2 GiB
+  limits.
+- **Obligation.** Before V4e-2, a run that makes every slot carry at most
+  one unknown marker per reason and asserts that shape linear; then a corpus
+  diagnostic of V4e-1's rows on that run's bytes.
+- **Review round 1.** A spread or rest of a JSON value now carries any
+  string key and the value's stored fields, so awaiting it after a `then`
+  store is the deferral at the `await`; the surfaces that still called
+  object destructuring and object spread deferred now say array
+  destructuring; the P39 case asserts both directions. Advice taken: the
+  self-spreading accumulator (`acc = { ...acc, kI: … }`, copy work about
+  *n*³ with no unknown) is a recorded shape, which V7's representation and
+  budget work must bound; the marker run does not.
+
 #### V4f. Exceptions
 
 - **Moves:** row 7 to the Part V `throw` row. That brings in:

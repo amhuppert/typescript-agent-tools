@@ -176,7 +176,7 @@ Plain object length fields do not convert. Length reads exclude raw RHS and
 hook-return identities even after unknown-key writes. Elements remain monotone
 when a length write could shrink the array. Spreads
 (`[...xs]`, whose neighboring elements are still stored), iteration
-(`for … of`) and patterns stay located unknowns. `arr[Symbol.iterator]`
+(`for … of`) and array patterns stay located unknowns. `arr[Symbol.iterator]`
 and `arr[Symbol.unscopables]` read recognized symbol keys at Array.prototype's
 external terminus; the string `"Symbol.iterator"` remains an ordinary field. A function loaded from elements is called
 like any other (`handlers[0](x)`). Containment is not identity: an array's
@@ -229,7 +229,7 @@ complete while `tail[0]` is partial. In `--sinks` the slot is
 `{"kind": "elements", "owner": {"kind": "rest", "location": …}, "location":
 …}`; text prints `origin main.ts:3:30 rest`, `via rest at main.ts:3:30`,
 `destination main.ts:3:30 elements of rest main.ts:3:30` and `via argument
-2 at main.ts:4:1`. Rest patterns (`...[a]`, a deferred pattern),
+2 at main.ts:4:1`. Rest array patterns (`...[a]`, a deferred pattern),
 async and generator functions, and the rest forms TypeScript 7.0.2 rejects (`checkGrammarParameterList`: not last, a
 trailing comma, `?` or an initializer) stay located unknowns with no `rest`
 origin, and no argument becomes such a binding's value. [V3g evidence](value-flow-v3g-evidence.md) records the proof.
@@ -281,7 +281,7 @@ array's elements. External call results and unexamined globals retain their
 original call/identifier uncertainty. If used as a spread operand, their
 unknown values also reach the iteration owner and retain its located effect. A
 spread in an array literal (`[...xs]`) or in a
-dynamic `import()`, and other iteration (`for … of`, patterns), stay located
+dynamic `import()`, and other iteration (`for … of`, array patterns), stay located
 unknowns. [V3h evidence](value-flow-v3h-evidence.md) records the proof.
 
 ## Tagged templates (V3i)
@@ -571,7 +571,7 @@ calls. Reads invoke getters with the actual receiver and return through a
 and `argument` witnesses. Definitions keep descriptor callables out of property
 data, and setter returns never replace assignment values. Getter-only writes
 create no field; setter-only reads have implicit undefined and no origin.
-A getter has no parameters; a setter has one non-rest, non-optional parameter, an identifier or a destructuring pattern (its default and annotation use the existing rules; a pattern is the interim pattern deferral), and an explicit `this` parameter is erased. An accessor TypeScript rejects (a getter with parameters, a setter without exactly one, or with an optional or rest one) is a deferral at its member that its field exchanges with. A getter/setter
+A getter has no parameters; a setter has one non-rest, non-optional parameter, an identifier or a destructuring pattern (its default and annotation use the existing rules; an object pattern reads the stored value's keys, and an array pattern is the interim pattern deferral), and an explicit `this` parameter is erased. An accessor TypeScript rejects (a getter with parameters, a setter without exactly one, or with an optional or rest one) is a deferral at its member that its field exchanges with. A getter/setter
 pair is supported. Select an access's name or closing `]` for its result, or
 an admitted getter declaration with `--returns` for its own return slot.
 Setter `--returns` is refused. Accessor declaration names select the owning property's **readable value**:
@@ -652,7 +652,7 @@ read (V4b, R13). Ordinary exact public-key class fields, identifier parameter
 properties and static blocks are modeled by V3p under the retained TypeScript
 field-emission options; exact public auto-accessor backing transfers are modeled
 by V3r. Other symbol keys, decorators, general descriptor mutation, array-literal
-spreads, other iteration, destructuring, async iteration and disposal
+spreads, other iteration, array destructuring, async iteration and disposal
 stay deferred; unsupported initializer expressions retain their located effects.
 
 An exported function held in a data field, an accessor callable slot or the
@@ -746,12 +746,13 @@ V4b-1 locates the solver's former effects (uncertainty design, section 5):
 
 V4b-2 locates the facts-side forms other than JSX, decorators, direct `eval`
 and `import()` of a module in the examined universe:
-- destructuring patterns, array and object spreads, `for … of`, `throw`,
-  `catch` bindings and `using` are deferrals at their site until V4e and V4f
-  model them: their operands escape there, and the values they produce, the
-  names they bind and a spread literal's added elements or properties are
-  that unknown (rows 4, 6 to 8, 23; V4c replaced the interim deferrals of
-  `await` and async calls, and V4d that of JSON module imports, below);
+- array patterns, array spreads, `for … of`, `throw`, `catch` bindings and
+  `using` are deferrals at their site until V4e and V4f model them: their
+  operands escape there, and the values they produce, the names they bind
+  and a spread literal's added elements are that unknown (rows 4, 6 to 8,
+  23; V4c replaced the interim deferrals of `await` and async calls, V4d
+  that of JSON module imports, and V4e-1 those of object patterns, object
+  rest and object spread, below);
 - a `for … in` key is computed; the iteration of a value other than an array
   is a deferral at the iteration (row 8);
 - a generator call's value is a deferral at the call; its `yield` operands
@@ -852,16 +853,18 @@ its own rules:
   escapes there too;
 - on an object-literal member, the member's value escapes there, the object
   may hold the unknown under any key, and no field is keyed by the name;
-- in a binding or assignment pattern, the pattern's deferral covers it; as
-  an enum member's name, the member is a deferral at the name, into which
+- as an object pattern's key, the element is a deferral at the name, into
+  which the matched value and the default escape and which the element's
+  target receives (V4e); in an array pattern, that pattern's deferral covers
+  it; as an enum member's name, the member is a deferral at the name, into which
   its value and the enum object escape (V4d).
 
 A method, getter or setter of an object literal that is an assignment
 target, such as `({ m() {} } = o)` (TypeScript rejects it, "Property
 assignment expected"), is a deferral at the member. Its function is modeled
-and escapes there with a computed name's value, and it binds no name and
-defines no field; the pattern, assignment, update or loop head keeps its own
-row. JSDoc type syntax in a TypeScript annotation (`a: string?`, `?string`,
+and escapes there with a computed name's value and, in an object pattern,
+the pattern's matched value (V4e), and it binds no name and defines no
+field; the pattern, assignment, update or loop head keeps its own row. JSDoc type syntax in a TypeScript annotation (`a: string?`, `?string`,
 `string!`, `!string`) is erased, as TypeScript's type eraser removes the
 annotation.
 V4c models async functions, `await` and resolution (rows 2 and 3; the
@@ -893,10 +896,13 @@ resolution row of `docs/flow-design.md` Part V;
   site a deferral; a `then` getter runs with the resolved
   value as `this`, and a plain object whose `then` is undefined resolves to
   itself;
-- an object spread copy (still row 6's interim deferral) and an object
-  literal with a misplaced private member (row 31) may hold that deferral
-  under any key, so resolving them is a deferral; other lookups keep their
-  row's answer;
+- an object literal with a misplaced private member (row 31) may hold
+  that deferral under any key, so resolving it is a deferral; an object
+  spread or rest copy (V4e) holds the source's own `then` and
+  `constructor` as fields, and a copy of an unknown or a JSON value may hold
+  them under any key, so resolving such a copy is a deferral too, while a
+  copy of an object without them resolves to itself; other lookups keep
+  their row's answer;
 - the lookups are watched, so a `then` or `constructor` defined later, also
   one that arrives through another resolution, is seen; a resolution is
   decided once the solver is otherwise idle, so it sees every candidate the
@@ -1018,6 +1024,52 @@ and the namespace and enum rows of Part V
   is neither certainly a number nor syntactically a string stores its
   reverse mapping under its value as a runtime key, as the emit does.
 
+V4e-1 models object patterns, object rest and object spread (rows 4 and 6;
+the property-read, object-literal and destructuring rows of
+`docs/flow-design.md` Part V; [evidence](value-flow-v4e1-evidence.md)):
+- an object pattern element, in a declaration, a parameter (also a setter's
+  or a rest parameter's) or an assignment, is a property read of its key on
+  the matched value (ECMA-262 `KeyedBindingInitialization`, `[[Get]]`):
+  shorthand, renamed, quoted, numeric and computed keys (a computed key is
+  converted as any computed key is), nested patterns, getters called with
+  the matched value as `this`, inherited properties and `__proto__`'s
+  standard getter included; an assignment pattern's target may be a member,
+  which the read is stored into. The read is located at the element, with a
+  `field_load` step;
+- a default reaches its element, through a `select` step, only where the
+  read may give `undefined`. Implicit `undefined` has no origin, so the
+  default is left out only when every receiver is an object whose own data
+  property of that exact key is guaranteed present (no getter, collision,
+  `delete` or escape), every value stored under the key is an object or
+  literal written there directly, and nothing is stored under an unknown
+  key. Any other read (a
+  missing or later-stored key, a computed key, a primitive or unknown
+  receiver) applies it, a sound superset. A parameter's own default
+  (`function f({ a } = d)`) is the parameter's, as for an identifier;
+- object rest (`const { a, ...rest } = o`) is a new `rest` origin, located
+  at the rest element, that `CopyDataProperties` fills with the matched
+  value's own properties other than the keys the pattern names exactly
+  (a computed key excludes nothing, a superset), getters invoked. An object
+  spread (`{ ...o }`) and a JSX spread attribute copy own properties into
+  the literal or props object the same way. Copies define own data, so an
+  own `"__proto__"` key is a field and never a prototype link (P42), and a
+  copy inherits nothing it did not own. A copied field's witness is a
+  `spread` or `rest` step with the key, then `field_store`. An array's
+  elements, an object's unknown-key field and a JSON value (itself and its
+  unknown-key field, under any string key, beside the fields stores gave
+  it) reach the copy's unknown-key field and keys, and a string's
+  characters are `computed`; an unknown value's properties are its unknown.
+  Own properties a value gains later, also in source order after the copy,
+  are copied (flow insensitive). A copy of an escaped object may hold what
+  external code stored into it: the escape's unknown (P39);
+- the answers are the same at every target (`source_semantics`): ES2015
+  lowers rest and spread to `__rest` and `Object.assign`, which are not
+  modeled;
+- an array pattern, also inside an object pattern, and the pattern of a
+  `for … of`, `for … in` or `catch` head keep row 4's interim deferral until
+  V4e's second part and V4f. Non-enumerable own properties (a function's
+  `prototype`) are copied too, a superset.
+
 `with` remains a whole-project unsupported-input failure in the binder.
 There is no broad fallback removal, built-in purity summary or completion of V5.
 Whole-universe collection and failure behavior remain; no performance improvement
@@ -1119,13 +1171,13 @@ from every exact name, including `"*"` and `""`. Existing known-key JSON stays
 unchanged. Dynamic public lookup never exposes descriptor callables, internal
 prototype links or generated private backing as data values.
 
-Destructuring and other symbol identities remain deferred. An uninitialized key makes its operation dynamic; an uninitialized receiver or super lookup base throws and adds no unknown (V4b, row 10). Unrepresentable literal names retain a located
+Array destructuring and other symbol identities remain deferred. An uninitialized key makes its operation dynamic; an uninitialized receiver or super lookup base throws and adds no unknown (V4b, row 10). Unrepresentable literal names retain a located
 `unrepresentable_identity` boundary and conservative access; resource/internal
 failures remain failures. V3t extends the same key policy to public definitions below. See [V3s evidence](value-flow-v3s-evidence.md).
 
 ## Computed public member definitions (V3t)
 
-Computed public object/class data, methods, getters/setters, fields and auto-accessors use these same key rules. Definitions retain their own storage and initialization semantics; they do not become assignments. Dynamic data uses unknown-key storage, while descriptor callables and generated backing stay separate. Brackets project solved readable storage (including later alias writes), and the interior selects the key expression. Selection creates no calls or construction; method/getter returns and setter/field refusal rules remain unchanged. Computed __proto__ definitions are ordinary keys; the noncomputed object prototype-initializer form sets the prototype links. Descriptor collisions keep every candidate and exchange one unknown with the colliding field, which stores onto the key also write; definitions that may target language-created nonconfigurable properties (class/function prototype, array length and legacy function properties) install nothing and keep that unknown at the field. Destructuring, other symbol identities, decorators remain deferred.
+Computed public object/class data, methods, getters/setters, fields and auto-accessors use these same key rules. Definitions retain their own storage and initialization semantics; they do not become assignments. Dynamic data uses unknown-key storage, while descriptor callables and generated backing stay separate. Brackets project solved readable storage (including later alias writes), and the interior selects the key expression. Selection creates no calls or construction; method/getter returns and setter/field refusal rules remain unchanged. Computed __proto__ definitions are ordinary keys; the noncomputed object prototype-initializer form sets the prototype links. Descriptor collisions keep every candidate and exchange one unknown with the colliding field, which stores onto the key also write; definitions that may target language-created nonconfigurable properties (class/function prototype, array length and legacy function properties) install nothing and keep that unknown at the field. Array destructuring, other symbol identities, decorators remain deferred.
 
 Keys and values may arrive after reads or construction. A singleton key that gains another origin widens monotonically: earlier transfers remain and later accesses consult unknown-key storage. Instance initialization uses actual construction receivers, including base replacements; static definitions use the class. Generated backing identity belongs to its declaration. Retained TypeScript field and auto-accessor emission options, erasure and lexical this rules still apply.
 
@@ -1184,7 +1236,7 @@ and returns. A logical assignment shares one key conversion and hint identity
 between its separate load and store. Hook returns do not refine key identity:
 singleton string/number/symbol eligibility and dynamic widening stay unchanged.
 Built-in termini, external calls/escapes, getters and key operand effects remain
-visible. Computed
+visible. Computed object-pattern keys convert as other computed keys do (V4e); array
 destructuring and other protocols remain staged. Product analysis executes no
 input. Full V3 and final resource/performance gates remain open.
 
@@ -1199,7 +1251,7 @@ Hook returns and raw operands do not become results or setter arguments.
 Flow-insensitive binding/field reads may retain both original and stored
 candidates. One evaluated key shares one conversion/hint across load/store;
 separate evaluations remain distinct. Getter/setter, super, auto-accessor,
-unknown-key and external-store behavior uses existing owners. Patterns,
+unknown-key and external-store behavior uses existing owners. Array patterns,
 async iteration, disposal and other staged protocols remain deferred.
 
 Primitive property reads (V3y) admit known strings, numbers, booleans, bigints

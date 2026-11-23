@@ -573,7 +573,7 @@ if (!process.env.VALUE_FLOW_ORACLE_CHILD) {
       { env: { ...outer, VALUE_FLOW_ORACLE_CHILD: '1' }, encoding: 'utf8', timeout: 120_000 });
     assert.equal(child.status, 0, child.stdout + child.stderr);
     const skips = child.stdout.match(/^ok \d+ - .* # SKIP .*$/gm) ?? [];
-    assert.equal(skips.length, 28, child.stdout);
+    assert.equal(skips.length, 29, child.stdout);
     for (const skip of skips) assert.ok(skip.endsWith(`# SKIP no tsparse at ${missing}; build it or set TSPARSE`), skip);
     assert.match(child.stdout, /^# pass 0$/m);
     assert.match(child.stdout, /^# fail 0$/m);
@@ -720,6 +720,25 @@ test('modules, JSON modules, enums and namespaces reach what execution observes'
   assert.equal(report.summary.observedTags, 33);
   assert.equal(report.summary.byOrigin, 31);
   assert.equal(report.summary.byUnknown, 2);
+});
+
+test('object patterns, object rest and object spread reach what execution observes', { skip: unavailable }, () => {
+  // V4e-1, rows 4 and 6. Pattern elements read their keys on the matched
+  // value, getters invoked (shorthand, renamed, nested, computed and getter
+  // keys; a parameter pattern; an assignment pattern with a member target); a
+  // default runs only where the read gives undefined; object rest holds the
+  // other own properties, never the named key; object spread defines own
+  // data, so an own "__proto__" key stays a field (P42); outside.js stores a
+  // held object into an escaped object that a spread and a rest then copy
+  // (P39), credited to the unknown at the escape.
+  const report = runOracle({ fixtures: [path.join(fixtures, 'object-patterns')] });
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.status, 'passed');
+  assert.deepEqual(report.fixtures[0].emit.diagnostics, []);
+  assert.equal(report.summary.observedTags, 18);
+  assert.equal(report.summary.byOrigin, 16);
+  assert.equal(report.summary.byUnknown, 2);
+  assert.equal(report.summary.staticCases, 20);
 });
 
 test('runtime string/number keys and widened stores retain authored payloads', { skip: unavailable }, () => {

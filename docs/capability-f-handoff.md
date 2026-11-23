@@ -175,8 +175,73 @@ Progress since then:
   limits: every call of one async function shares one promise, and a value
   that escapes only through the promise it resolves counts as escaped. See
   [the evidence](value-flow-v4c-evidence.md).
-- **Next: V4d** (modules, namespaces, enums and JSON), then V4e and V4f in
-  plan order.
+- **V4d accepted (2026-11-18).** Run
+  `run-ad35be00-526e-408c-804d-ebfe5834f565`, twelve candidates and thirteen
+  review rounds in about 51 hours. A literal `import()` is an `async_result`
+  at every use; a JSON module is one `json_module` origin per file; enums and
+  namespaces are one object per merged declaration with reverse mappings;
+  `import x = A.b` is a snapshot of `A.b`; answers are the same at ES-module
+  and CommonJS output. The binder alone decides what a value name denotes.
+  See [the evidence](value-flow-v4d-evidence.md).
+- **Post-acceptance checks on V4d's accepted bytes (2026-11-22, release
+  `a0e5b50b…`).** The six corpus roots give the answers recorded in
+  `.cc/temp/v4d/corpus-answers/`, with peaks of 8.3 to 8.5 GB; walls were 116
+  to 226 s under a machine load average near 10, so they say nothing about
+  speed. The upstream TypeScript corpus sweep collected facts for all 11,657
+  units that load, with no "no value-flow row" failure and no other error.
+  `.cc/temp/perf-investigation/post-accept-corpus.sh` runs the corpus roots
+  on one binary and compares with recorded answers.
+- **Why V4d took so long, and the rules that came out of it.**
+  - The increment bundled five areas, and two blocking reviewers found two to
+    five new counterexamples every round. **Split later increments by
+    area.**
+  - Three rounds of fixes to one cause went by before a ruling named the
+    cause. **Rule on a repeated cause at its second occurrence.**
+  - One ruling ("a selected name answers as a read") contradicted the
+    design's root table and caused later findings; another asked for an
+    unbounded sweep and cost a six-hour turn. **Check a ruling against
+    `docs/flow-design.md` before sending it, and give every requested job a
+    size or time budget.**
+  - Each fix round repeated about an hour of whole-project evidence. The
+    project memory note `avoid-redundant-validation-in-runs` holds the rule:
+    cheap checks per candidate, whole-project evidence once and again on the
+    accepted bytes, never re-run a baseline.
+  - Before resuming a halted run, read the acts in `cctl run show`; a resume
+    also lifts a pause the user set.
+- **Charter version 6 (2026-11-17): review bound.** Once a Part V increment
+  has failed three review rounds, its owner may bound the review to the
+  latest round's fixes and regressions from the pre-increment baseline. Other
+  new counterexamples are recorded in the plan for a named later increment.
+  Every recorded obligation must be closed or accepted by the user before D.
+- **V4g. Selection roots** in [the plan](flow-plan.md) holds the obligations
+  V4d's bounded review recorded: selection of a member declaration after the
+  program deletes the member or rewrites its owner's prototype, the own name
+  of a declaration merged in from an ambient namespace, and a direction
+  check that the pre-V4d binary also fails.
+- **Charter version 7 (2026-11-22): commits at logical checkpoints.** The
+  run owner commits each increment's accepted bytes on the session branch
+  after acceptance and its post-acceptance checks. Seats do not commit. No
+  push, merge or release. Work accepted before the decision is one catch-up
+  commit: build it from V4d's accepted snapshot, git tree
+  `2e046198fb0f034c5d03e017fb6712776af46830`, with `git commit-tree`, then
+  commit each later accepted snapshot the same way. Command Center records
+  every candidate's tree; `cctl run audit --view=reviews --round=<round>
+  --full --json` shows it as `"evidence":"git:<tree>"`. Do this only while no
+  run is active, then move the branch with `git update-ref` and refresh the
+  index with `git read-tree`.
+- **V4e-1 exposed the main remaining cost (2026-11-22).** With object
+  patterns precise, the corpus root `module-const` stops at the 600 s
+  deadline with 13.7 GB and 2.31 T instructions, against 426 G on V4d's
+  bytes. The solver carries every located unknown as its own value: single
+  external unknowns sit in 18,000 to 970,000 slots. Design section 6 already
+  bounds a slot to one unknown marker per reason; only the escape hubs do
+  that. V4e-1 is accepted on its other evidence with this recorded (owner
+  answer to its question). **The next run, before V4e-2, propagates reason
+  markers through every slot** and lets search recover the sites; its payload
+  is `.cc/temp/perf-investigation/markers-launch.json`.
+- **Next: V4e in three parts**, each its own run: object patterns with
+  object spread and rest; the iteration protocol with `for … of`, array
+  spread and array patterns; `using` and `await using`. Then V4f, V4g, V5.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
@@ -191,9 +256,11 @@ Progress since then:
   trigger gets its local treatment, then the envelope is deleted), V4c to V4f,
   V5. Each increment adds linear-growth shapes and a six-root corpus
   diagnostic.
-- **Reviewers.** Since 2026-11-10 every run or workflow context has two
-  blocking reviewers, Astra xhigh and Fable 5.2 xhigh. This replaces "sole
-  Astra xhigh reviewer" wherever this document says it. The session note
+- **Reviewers.** Every run or workflow context has two blocking reviewers:
+  GPT-6.2 Astra xhigh (Codex, `gpt-6.2-astra`) and Fable 5.2 xhigh. The
+  second reviewer was added on 2026-11-10. On 2026-11-22 the user replaced
+  GPT-6 Astra with GPT-6.2 Astra for every run. This replaces "sole Astra
+  xhigh reviewer" wherever this document says it. The session note
   `capability-f-workflow-models` has the exact seat settings.
 
 ## Resume here

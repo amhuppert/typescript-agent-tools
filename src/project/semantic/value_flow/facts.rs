@@ -6,9 +6,10 @@ use super::super::source::constants::SyntacticConstant;
 use super::super::source::{EffectivePropertyName, ElementAccessName, ExpressionRoot};
 use super::super::{Source, location};
 use super::graph::{
-    Access, Allocation, Argument, Call, Class, Definition, Function, Graph, Id, Initialization,
-    Iteration, Key, Member, Property, Report, Resolution, Resolve, RuntimeEntry, StepAt, StepName,
-    constructor_key, field_step, node_step, proto_key, prototype_key, raw_key, site, step,
+    Access, Allocation, Argument, Call, Class, Copy, Definition, Function, Graph, Id,
+    Initialization, Iteration, Key, Member, PatternDefault, Property, Report, Resolution, Resolve,
+    RuntimeEntry, StepAt, StepName, constructor_key, field_step, node_step, proto_key,
+    prototype_key, raw_key, site, step,
 };
 use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
@@ -35,6 +36,11 @@ type PreparedNamespaces = Vec<(FileId, Vec<(Key, Option<Vec<Id>>)>)>;
 /// Row 31: a private name where TypeScript accepts no expression
 /// (`syntax::private_placement`'s `Expression`), including an element
 /// access's key, which defers its access.
+/// Row 4's interim deferral (array patterns until V4e's second part, and
+/// patterns of `for … of`, `for … in` and `catch` heads until then and V4f).
+const PATTERN_DEFERRED: &str = "destructuring is deferred: its initializer escapes here and the names it binds receive this unknown";
+/// Row 31: a method or accessor in an assignment pattern.
+const TARGET_MEMBER: &str = "a method or accessor cannot be a destructuring target; it is a deferral here: its function and a computed name's value escape here";
 const MISPLACED_PRIVATE: &str = "a private name is valid only as a class member's name, a property access's name or the left operand of `in` in a class; it is a deferral here";
 pub(super) const REJECTED_ACCESSOR: &str = "an accessor TypeScript rejects (a getter with parameters, a setter without exactly one, or with an optional or rest one) is a syntax error in the emitted code; it is a deferral here, and its function escapes";
 
@@ -763,6 +769,100 @@ fn valid_rest(
         && !syntax::has_trailing_comma(ast, parameters[position], Some(control))?)
 }
 
+/// Whether the declaration `owner` of a binding pattern is bound by a
+/// `for … of`, `for … in` or `catch` head, whose value row 8's iteration or
+/// row 7's handler supplies: its pattern keeps row 4's interim deferral
+/// until V4e's second part and V4f.
+fn header_declaration(ast: &Ast<'_>, parents: &[Option<NodeId>], owner: NodeId) -> bool {
+    ast.node(owner).syntax_kind == K::VariableDeclaration
+        && parents[owner.index()].is_some_and(|parent| {
+            ast.node(parent).syntax_kind == K::CatchClause
+                || parents[parent.index()].is_some_and(|statement| {
+                    matches!(
+                        ast.node(statement).syntax_kind,
+                        K::ForOfStatement | K::ForInStatement
+                    )
+                })
+        })
+}
+
+/// Row 4 for the binding element `element`: the node whose interim
+/// deferral it keeps, or None when its object pattern is modeled (V4e). An
+/// element under an array pattern keeps the deferral of its outermost one;
+/// a pattern a `for … of`, `for … in` or `catch` head binds keeps its
+/// root's (`header_declaration`). TypeScript `WalkUpBindingElementsAndPatterns`
+/// finds the owner the same way.
+fn binding_interim(ast: &Ast<'_>, parents: &[Option<NodeId>], element: NodeId) -> Option<NodeId> {
+    let mut array = None;
+    let mut pattern = parents[element.index()]?;
+    loop {
+        if ast.node(pattern).syntax_kind == K::ArrayBindingPattern {
+            array = Some(pattern);
+        }
+        let owner = parents[pattern.index()]?;
+        if ast.node(owner).syntax_kind == K::BindingElement {
+            pattern = parents[owner.index()]?;
+            continue;
+        }
+        return if header_declaration(ast, parents, owner) {
+            Some(pattern)
+        } else {
+            array
+        };
+    }
+}
+
+/// Whether the object literal `literal` is an assignment pattern that V4e
+/// models (`DestructuringAssignmentEvaluation`): the target of an ordinary
+/// `=` assignment, reached through object patterns and their defaults
+/// only. One inside an array pattern, or the head of a `for … of` or
+/// `for … in`, keeps row 4's interim deferral until V4e's second part. The
+/// climb is `syntax::assignment_target`'s, with a default's `=` as a step.
+fn modeled_assignment_pattern(ast: &Ast<'_>, parents: &[Option<NodeId>], literal: NodeId) -> bool {
+    let mut node = literal;
+    loop {
+        let Some(parent) = parents[node.index()] else {
+            return false;
+        };
+        let syntax = ast.node(parent);
+        match syntax.syntax_kind {
+            K::ParenthesizedExpression | K::NonNullExpression | K::ObjectLiteralExpression => {
+                node = parent;
+            }
+            K::PropertyAssignment if syntax::id(syntax, "initializer") == Some(node) => {
+                node = parent;
+            }
+            K::SpreadAssignment => node = parent,
+            K::BinaryExpression
+                if syntax::id(syntax, "left") == Some(node)
+                    && syntax::id(syntax, "operatorToken")
+                        .is_some_and(|op| ast.node(op).syntax_kind == K::EqualsToken) =>
+            {
+                // A default of an element (`{ a: { b } = d }`) climbs on;
+                // any other `=` is the assignment.
+                match parents[parent.index()] {
+                    Some(element)
+                        if ast.node(element).syntax_kind == K::PropertyAssignment
+                            && syntax::id(ast.node(element), "initializer") == Some(parent) =>
+                    {
+                        node = element;
+                    }
+                    Some(element)
+                        if matches!(
+                            ast.node(element).syntax_kind,
+                            K::ArrayLiteralExpression | K::SpreadElement
+                        ) =>
+                    {
+                        return false;
+                    }
+                    _ => return true,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// The `Object.prototype.__proto__` accessor: a write under this key calls
 /// its setter rather than defining a data property.
 const PROTO: &str = "__proto__";
@@ -786,6 +886,12 @@ enum Name {
     /// `true`, its name node spells it in source (an attribute name), which
     /// selects the field as an object literal's key does.
     Fixed(usize, bool),
+    /// An object pattern element's key (ECMA-262 `PropertyBindingInitialization`
+    /// and `PropertyDestructuringAssignmentEvaluation` evaluate the same
+    /// `PropertyName` an object-literal member does): its runtime key
+    /// (`runtime_property_key_syntax`). The read names no member, so it
+    /// roots no selection.
+    Pattern,
 }
 
 /// A property operation whose key is spelled after the file's captured tree
@@ -955,6 +1061,9 @@ pub(super) struct Facts {
     pub external_reads: FastMap<Id, Vec<Id>>,
     /// The name of each dot `delete`, by deletion, spelled before release.
     deletion_names: Vec<(usize, ExpressionRoot)>,
+    /// The key of each element an object rest's pattern names besides the
+    /// rest, by copy (`graph.copies`), spelled before release.
+    rest_exclusions: Vec<(usize, ExpressionRoot)>,
     external_writes: Vec<(Id, Id, Location)>,
     pending: Vec<Pending>,
     /// The exact keys of `Name::Fixed` operations.
@@ -1363,6 +1472,21 @@ impl Facts {
                 Err(error) => return Err(error),
             }
         }
+        for (copy, root) in std::mem::take(&mut self.rest_exclusions) {
+            match source.runtime_property_key_syntax(root) {
+                Ok(EffectivePropertyName::Text(key)) => {
+                    self.graph.copies[copy].excluded.push(key.into());
+                }
+                // A dynamic or unrepresentable key excludes nothing, so the
+                // rest holds a superset of what it receives.
+                Ok(EffectivePropertyName::Dynamic(_)) => {}
+                Err(AnalysisError::Semantic(error))
+                    if error.reason
+                        == crate::analysis::SemanticFailureReason::UnrepresentableIdentity
+                            .into() => {}
+                Err(error) => return Err(error),
+            }
+        }
         for (root, value, operand) in std::mem::take(&mut self.private_checks) {
             let description = source
                 .private_identifier_text(root)
@@ -1482,7 +1606,7 @@ impl Facts {
                     }
                     Err(error) => Err(error),
                 },
-                Name::Member | Name::ClassMember => {
+                Name::Member | Name::ClassMember | Name::Pattern => {
                     match source.runtime_property_key_syntax(pending.name) {
                         Ok(EffectivePropertyName::Text(key)) => Ok(Some(key)),
                         Ok(EffectivePropertyName::Dynamic(root)) => {
@@ -3753,6 +3877,277 @@ impl Facts {
                 }
             }};
         }
+        // Rows 4 and 6 (V4e): ECMA-262 `BindingInitialization` of a binding
+        // pattern (`assignment` false) and `DestructuringAssignmentEvaluation`
+        // of an assignment pattern (true) whose matched value is `matched`;
+        // `at` is the declaration or assignment. An object pattern element
+        // is a property read of its key on the matched value
+        // (`KeyedBindingInitialization`, `[[Get]]` with getters invoked), whose
+        // default applies where the read may be `undefined`
+        // (`PatternDefault`); a rest element is a new `rest` object that
+        // `CopyDataProperties` fills with the other own properties. An array
+        // pattern keeps row 4's interim deferral until V4e's second part: the
+        // matched value escapes into one unknown at it, which the names under
+        // it receive (the `BindingElement` row, or `assign_targets`).
+        macro_rules! destructure {
+            ($root:expr, $matched:expr, $assignment:expr, $at:expr) => {{
+                let assignment: bool = $assignment;
+                let at: NodeId = $at;
+                let mut stack: Vec<(NodeId, Id)> = vec![($root, $matched)];
+                while let Some((target, value)) = stack.pop() {
+                    let target = if assignment {
+                        syntax::skip_outer_expressions_ex(ast, target, false)
+                    } else {
+                        target
+                    };
+                    let target_node = ast.node(target);
+                    match target_node.syntax_kind {
+                        K::ObjectBindingPattern | K::ObjectLiteralExpression => {
+                            // Each element: its key, its target, its default
+                            // and whether it is the rest.
+                            let mut elements = Vec::new();
+                            let field = if assignment { "properties" } else { "elements" };
+                            for &element in syntax::ids(target_node, field) {
+                                let node = ast.node(element);
+                                let name = syntax::id(node, "name");
+                                match node.syntax_kind {
+                                    K::BindingElement
+                                        if syntax::id(node, "dotDotDotToken").is_some() =>
+                                    {
+                                        elements.push((element, None, name, None, true));
+                                    }
+                                    K::BindingElement => elements.push((
+                                        element,
+                                        syntax::id(node, "propertyName").or(name),
+                                        name,
+                                        syntax::id(node, "initializer"),
+                                        false,
+                                    )),
+                                    K::PropertyAssignment => {
+                                        let initializer = syntax::id(node, "initializer");
+                                        let defaulted = initializer.filter(|&initializer| {
+                                            let syntax = ast.node(initializer);
+                                            syntax.syntax_kind == K::BinaryExpression
+                                                && syntax::id(syntax, "operatorToken").is_some_and(
+                                                    |op| ast.node(op).syntax_kind == K::EqualsToken,
+                                                )
+                                        });
+                                        match defaulted {
+                                            Some(binary) => elements.push((
+                                                element,
+                                                name,
+                                                syntax::id(ast.node(binary), "left"),
+                                                syntax::id(ast.node(binary), "right"),
+                                                false,
+                                            )),
+                                            None => elements.push((
+                                                element,
+                                                name,
+                                                initializer,
+                                                None,
+                                                false,
+                                            )),
+                                        }
+                                    }
+                                    K::ShorthandPropertyAssignment => elements.push((
+                                        element,
+                                        name,
+                                        name,
+                                        syntax::id(node, "objectAssignmentInitializer"),
+                                        false,
+                                    )),
+                                    K::SpreadAssignment => elements.push((
+                                        element,
+                                        None,
+                                        syntax::id(node, "expression"),
+                                        None,
+                                        true,
+                                    )),
+                                    // Row 31: a method or accessor is no
+                                    // target. Its row defers it at the member,
+                                    // into which the matched value escapes too.
+                                    _ => {
+                                        let unknown = deferral!(
+                                            element,
+                                            "unsupported_semantic_form",
+                                            TARGET_MEMBER
+                                        );
+                                        escape!(Some(value), unknown, element);
+                                    }
+                                }
+                            }
+                            for &(element, key, inner, default, rest) in &elements {
+                                let Some(inner) = inner else {
+                                    continue;
+                                };
+                                if rest {
+                                    let object = self.graph.node(
+                                        site("rest", None, None, loc(element)),
+                                        Report::Origin,
+                                    );
+                                    self.graph.allocations.insert(object, Allocation::Object);
+                                    let node = self.graph.node(
+                                        site("expression", None, None, loc(element)),
+                                        Report::Internal,
+                                    );
+                                    let copy = self.graph.copies.len();
+                                    self.graph.copies.push(Copy {
+                                        source: value,
+                                        target: object,
+                                        excluded: Vec::new(),
+                                        at: node,
+                                        step: StepName::Rest,
+                                    });
+                                    for &(_, named, _, _, other) in &elements {
+                                        // A private name names no property
+                                        // (row 31 below).
+                                        if let (Some(named), false) = (named, other)
+                                            && ast.node(named).syntax_kind != K::PrivateIdentifier
+                                        {
+                                            self.rest_exclusions.push((copy, root(named)));
+                                        }
+                                    }
+                                    stack.push((inner, object));
+                                    continue;
+                                }
+                                let Some(key) = key else {
+                                    continue;
+                                };
+                                // Row 31: a private name is no pattern key
+                                // (`syntax::private_placement`). A deferral
+                                // at the name, into which the matched value
+                                // and the default escape; the element's
+                                // target receives it.
+                                if ast.node(key).syntax_kind == K::PrivateIdentifier {
+                                    let unknown = deferral!(
+                                        key,
+                                        "unsupported_semantic_form",
+                                        MISPLACED_PRIVATE
+                                    );
+                                    escape!(Some(value), unknown, key);
+                                    escape!(default.and_then(|default| value!(default)), unknown, key);
+                                    stack.push((inner, unknown));
+                                    continue;
+                                }
+                                let read = self.graph.node(
+                                    site("expression", None, None, loc(element)),
+                                    Report::Internal,
+                                );
+                                let emitted = super::graph::ReferenceEvaluation {
+                                    entry: runtime_entry(
+                                        ast,
+                                        parents,
+                                        &functions,
+                                        &slots,
+                                        &self.graph,
+                                        element,
+                                    ),
+                                    guards: Vec::new(),
+                                    optional: false,
+                                };
+                                self.graph.references.insert(read, emitted);
+                                pending! { name: key,
+                                    spelling: Name::Pattern,
+                                    receiver: value,
+                                    value: read,
+                                    operation: Operation::Access(Access::Load),
+                                    location: loc(element),
+                                    name_location: loc(key),
+                                };
+                                let element_value = match default.and_then(|default| value!(default)) {
+                                    Some(default) => {
+                                        let element_value = self.graph.node(
+                                            site("expression", None, None, loc(element)),
+                                            Report::Internal,
+                                        );
+                                        self.graph.edge(read, element_value, None);
+                                        self.graph.pattern_defaults.push(PatternDefault {
+                                            read,
+                                            default,
+                                            value: element_value,
+                                        });
+                                        element_value
+                                    }
+                                    None => read,
+                                };
+                                stack.push((inner, element_value));
+                            }
+                        }
+                        K::ArrayBindingPattern => {
+                            // Row 4 (interim): the `BindingElement` row binds
+                            // the names under it (`binding_interim`).
+                            let unknown = deferral!(target, "unsupported_semantic_form", PATTERN_DEFERRED);
+                            escape!(Some(value), unknown, target);
+                        }
+                        K::ArrayLiteralExpression => {
+                            let unknown = deferral!(target, "unsupported_semantic_form", PATTERN_DEFERRED);
+                            escape!(Some(value), unknown, target);
+                            assign_targets!(target, unknown, at);
+                        }
+                        K::Identifier if !assignment => {
+                            for binding in self.identifier(project, file, ast.token_span(target))? {
+                                self.graph.edge(
+                                    value,
+                                    binding,
+                                    Some(step(StepName::Initialize, place(target))),
+                                );
+                            }
+                        }
+                        K::Identifier => {
+                            let bindings = self.identifier(project, file, ast.token_span(target))?;
+                            if bindings.is_empty() {
+                                // Rows 5 and 32: a write to a name with no
+                                // examined binding escapes at its own site.
+                                let unknown = self.graph.boundary(
+                                    loc(target),
+                                    "runtime identifier has no examined lexical value; access may invoke external code with writes or callbacks",
+                                );
+                                self.graph.edge(
+                                    value,
+                                    unknown,
+                                    Some(step(StepName::Escape, place(target))),
+                                );
+                            }
+                            for binding in bindings {
+                                self.graph.edge(
+                                    value,
+                                    binding,
+                                    Some(step(StepName::Assign, place(at))),
+                                );
+                                self.external_writes.push((binding, value, loc(target)));
+                            }
+                        }
+                        K::PropertyAccessExpression | K::ElementAccessExpression if assignment => {
+                            if let Some((receiver, name, spelling)) = property!(target)? {
+                                pending! { name: name,
+                                    spelling,
+                                    receiver,
+                                    value,
+                                    operation: Operation::Access(Access::Store),
+                                    location: loc(target),
+                                    name_location: loc(name),
+                                };
+                            } else {
+                                // Row 31: an invalid private access; the
+                                // stored value escapes into its deferral.
+                                let unknown = invalid_private_access!(target);
+                                escape!(Some(value), unknown, target);
+                            }
+                        }
+                        // Any other target is no reference (row 31): its
+                        // value escapes into a deferral there.
+                        _ => {
+                            let unknown = deferral!(
+                                target,
+                                "unsupported_semantic_form",
+                                "an assignment to a target that is not a reference is invalid; it is a deferral here"
+                            );
+                            escape!(Some(value), unknown, target);
+                        }
+                    }
+                }
+            }};
+        }
         // A parameter property's emitted initialization of `value` into the
         // field `name` of the construction receiver. TS runtimesyntax
         // visitClassDeclaration/Expression and visitConstructorBody emit an
@@ -4005,26 +4400,27 @@ impl Facts {
                 }
             }};
         }
-        // Row 6 (interim, until V4e): an object spread's operand escapes into
-        // a deferral at `at`; the literal's unknown-key field receives it.
-        // Object literals and JSX props objects (`{...e}` attributes) share it.
+        // Row 6 (V4e): `{ ...e }` at `at` copies `e`'s own properties into
+        // the literal `literal` as own data (`CopyDataProperties`, getters
+        // invoked; `Copy`). Object literals and JSX props objects (`{...e}`
+        // attributes, the props object the transform builds) share it.
         macro_rules! object_spread {
             ($literal:expr, $operand:expr, $at:expr) => {{
                 let literal: Id = $literal;
                 let at: NodeId = $at;
-                let unknown = deferral!(
-                    at,
-                    "unsupported_semantic_form",
-                    "object spread copies its operand's properties, which escapes here; the properties it adds are unknown"
-                );
-                escape!($operand, unknown, at);
-                let unknown_key = self.graph.unknown_key(literal);
-                self.graph.edge(unknown, unknown_key, None);
-                // The copied properties may have any key, `then` and
-                // `constructor` included, which the resolution lookups count
-                // (rows 2 and 3, V4c). Other lookups keep row 6's interim
-                // treatment until V4e.
-                self.graph.any_key_literals.insert(literal);
+                let operand: Option<Id> = $operand;
+                if let Some(operand) = operand {
+                    let node = self
+                        .graph
+                        .node(site("expression", None, None, loc(at)), Report::Internal);
+                    self.graph.copies.push(Copy {
+                        source: operand,
+                        target: literal,
+                        excluded: Vec::new(),
+                        at: node,
+                        step: StepName::Spread,
+                    });
+                }
             }};
         }
         // Row 17 (P26, P33): a class with any decorator, on the class, a
@@ -4365,6 +4761,20 @@ impl Facts {
                 node.syntax_kind,
                 K::PrefixUnaryExpression | K::PostfixUnaryExpression
             ) && matches!(syntax::number(node, "operator"), Some(op) if op == K::PlusPlusToken.number() || op == K::MinusMinusToken.number());
+            // Row 4 (V4e): the `=` of an element's default in a modeled object
+            // assignment pattern assigns nothing itself: `destructure` applies
+            // the default where the element's read may be `undefined`.
+            if assignment == Some(K::EqualsToken)
+                && parents[id.index()].is_some_and(|element| {
+                    ast.node(element).syntax_kind == K::PropertyAssignment
+                        && syntax::id(ast.node(element), "initializer") == Some(id)
+                        && parents[element.index()].is_some_and(|literal| {
+                            modeled_assignment_pattern(ast, parents, literal)
+                        })
+                })
+            {
+                continue;
+            }
             if assignment.is_some() || update {
                 let current = slot!(id);
                 let simple = assignment == Some(K::EqualsToken);
@@ -4427,12 +4837,11 @@ impl Facts {
                     }
                 };
                 if syntax::assignment_reference(ast, target).is_none() {
-                    if simple
-                        && matches!(
-                            ast.node(target).syntax_kind,
-                            K::ObjectLiteralExpression | K::ArrayLiteralExpression
-                        )
-                    {
+                    if simple && ast.node(target).syntax_kind == K::ObjectLiteralExpression {
+                        // Rows 4 and 6 (V4e): `DestructuringAssignmentEvaluation`
+                        // of the right value.
+                        destructure!(target, stored, true, id);
+                    } else if simple && ast.node(target).syntax_kind == K::ArrayLiteralExpression {
                         // Row 4: a destructuring assignment.
                         let unknown = deferral!(
                             target,
@@ -4648,27 +5057,48 @@ impl Facts {
                                     }),
                                 );
                             }
-                        } else {
-                            // Row 4 (interim, until V4e): the initializer, or
-                            // a parameter's argument and default, escapes into
-                            // the pattern's deferral; its binding elements
-                            // bind the names.
+                        } else if header_declaration(ast, parents, id)
+                            || ast.node(name).syntax_kind == K::ArrayBindingPattern
+                        {
+                            // Row 4 (interim, until V4e's second part and
+                            // V4f): an array pattern, or a `for … of`,
+                            // `for … in` or `catch` head's pattern, is a
+                            // deferral into which the initializer, or a
+                            // parameter's argument and default, escapes; its
+                            // binding elements bind the names.
                             let unknown = pattern!(id);
                             escape!(field!("initializer"), unknown, name);
                             if node.syntax_kind == K::Parameter {
                                 escape!(value!(id), unknown, name);
                             }
+                        } else if node.syntax_kind == K::Parameter {
+                            // Rows 4 and 6 (V4e): a pattern parameter
+                            // destructures its argument, or its default (as a
+                            // parameter name receives it).
+                            let matched = slot!(id);
+                            transfer!(
+                                field!("initializer"),
+                                matched,
+                                Some(StepName::ParameterDefault)
+                            );
+                            destructure!(name, matched, false, id);
+                        } else if let Some(matched) = field!("initializer") {
+                            // Rows 4 and 6 (V4e): a declaration destructures
+                            // its initializer.
+                            destructure!(name, matched, false, id);
                         }
                     }
                 }
-                // Row 4: each name a binding pattern binds receives its
-                // outermost pattern's deferral; defaults and computed keys
-                // escape into it.
+                // Row 4 (interim, until V4e's second part): each name an
+                // array pattern, or a `for … of`, `for … in` or `catch` head's
+                // pattern, binds receives that pattern's deferral
+                // (`binding_interim`); defaults and computed keys under it
+                // escape into it. An element of a modeled object pattern is
+                // its owner's (`destructure`).
                 K::BindingElement => {
-                    if let Some(owner) =
-                        syntax::walk_up_binding_elements_and_patterns(ast, parents, id)
-                    {
-                        let unknown = pattern!(owner);
+                    if let Some(interim) = binding_interim(ast, parents, id) {
+                        let unknown =
+                            deferral!(interim, "unsupported_semantic_form", PATTERN_DEFERRED);
                         escape!(field!("initializer"), unknown, id);
                         if let Some(key) = syntax::id(node, "propertyName")
                             .filter(|&key| ast.node(key).syntax_kind == K::ComputedPropertyName)
@@ -4820,11 +5250,8 @@ impl Facts {
                                     PrivatePlacement::ObjectLiteralMember(_)
                                 );
                             if target_member(ast, parents, id) {
-                                let unknown = deferral!(
-                                    id,
-                                    "unsupported_semantic_form",
-                                    "a method or accessor cannot be a destructuring target; it is a deferral here: its function and a computed name's value escape here"
-                                );
+                                let unknown =
+                                    deferral!(id, "unsupported_semantic_form", TARGET_MEMBER);
                                 escape!(Some(current), unknown, id);
                                 if ast.node(name).syntax_kind == K::ComputedPropertyName {
                                     escape!(
@@ -5799,8 +6226,9 @@ impl Facts {
                             self.graph.any_key_literals.insert(literal);
                         }
                     }
-                    // The pattern's deferral (row 4) covers the name, and
-                    // the enum's row makes one at an enum member's name.
+                    // The pattern's row covers the name (row 4's interim
+                    // deferral, or `destructure`'s deferral at the name),
+                    // and the enum's row makes one at an enum member's name.
                     PrivatePlacement::Pattern | PrivatePlacement::EnumMember => {}
                     // Unreached: a class field always passes `field_shape`,
                     // and a class method or accessor that reaches the walker
@@ -6345,9 +6773,8 @@ impl Facts {
                         new_target_value!(id, current);
                     }
                 }
-                // Row 6 (interim, until V4e): an object spread's operand
-                // escapes; the literal's unknown-key field receives the
-                // unknown.
+                // Row 6 (V4e): an object spread copies its operand's own
+                // properties into the literal.
                 K::SpreadAssignment
                     if parents[id.index()].is_some_and(|literal| {
                         ast.node(literal).syntax_kind == K::ObjectLiteralExpression
@@ -6961,7 +7388,8 @@ impl Facts {
                     }
                 }
                 // Pattern syntax inside an assignment target: its owner's row
-                // (`assign_targets`) assigns it.
+                // (`destructure`, or `assign_targets` for an interim pattern)
+                // assigns it.
                 K::SpreadAssignment
                 | K::SpreadElement
                 | K::OmittedExpression

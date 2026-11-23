@@ -396,25 +396,30 @@ fn class_initialization_and_declaration_projection_keep_inherited_and_own_hooks(
 
 #[test]
 fn destructuring_and_other_protocols_keep_their_effects() {
-    // V4b-2 (rows 4 and 8, interim): a pattern's computed key and an
-    // iterated operand escape into the form's own deferral, which an
-    // unrelated `result` does not reach.
-    for operation in [
-        "const {[operand]: item} = {}",
-        "for (const item of operand) {}",
+    // A pattern's computed key is converted (ToPropertyKey, V4e): `operand`,
+    // a script global (R4), may hold external code's value, whose conversion
+    // hooks are external code at the key. An iterated operand (row 8,
+    // interim) escapes into the iteration's own deferral. An unrelated
+    // `result` reaches neither.
+    for (operation, reason, site) in [
+        ("const {[operand]: item} = {}", "external_code", "[operand]"),
+        (
+            "for (const item of operand) {}",
+            "unsupported_semantic_form",
+            "for (const item of operand) {}",
+        ),
     ] {
-        let f = fixture(&format!(
-            "let operand: any = {{}}; {operation}; const result = 1;"
-        ));
+        let text = format!("let operand: any = {{}}; {operation}; const result = 1;");
+        let f = fixture(&text);
         let project = f.load();
         let got = selected(&project, named("result"), Direction::Sources);
         assert_eq!(got.outcome, Outcome::Complete, "{operation}: {got:?}");
         let got = selected(&project, named("operand"), Direction::Sinks);
+        let column = text.find(site).unwrap() + 1;
         assert!(
-            got.coverage
-                .unknowns
-                .iter()
-                .any(|u| u.reason == "unsupported_semantic_form"),
+            got.coverage.unknowns.iter().any(|u| u.reason == reason
+                && u.location.start.line == 1
+                && u.location.start.column == column),
             "{operation}: {got:?}"
         );
     }

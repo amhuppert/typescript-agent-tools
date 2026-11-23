@@ -1,0 +1,268 @@
+{
+ "basis": "Authored from the Part V rows for property reads, object literals and destructuring (rows 4 and 6, V4e) before any product run on this fixture: each element is a read of its key on the matched value, getters invoked, so each name holds exactly the literal stored under its key; a default reaches its element only where the read may give undefined, so missing (absent from source) holds fallback and present (a literal the matched literal defines) holds only kept; object rest is a new object holding the other own properties, a getter's value included, never the named key; object spread copies own properties as own data, so copy's own \"__proto__\" key is a field and copy.inherited has no origin. escaped escapes at store(escaped), so its copies' unknown-key fields hold that call's unknown.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "fromShort",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"short\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromRenamed",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"renamed\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromNested",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"nested\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromKey",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"keyed\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromGetter",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"gotten\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotP",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotR",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"rv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromAssigned",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"av\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMember",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"mv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMissing",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fallback\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromPresent",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"kept\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaRest",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"restKept\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaRestLazy",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"lazy\"}"
+    ]
+   ]
+  },
+  {
+   "name": "noSecret",
+   "outcome": "complete",
+   "origins": []
+  },
+  {
+   "name": "fromSecret",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"restSecret\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaOwn",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"own\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaInherited",
+   "outcome": "complete",
+   "origins": []
+  },
+  {
+   "name": "viaLate",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"spreadLazy\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaEscaped",
+   "outcome": "partial",
+   "origins": [],
+   "unknowns": [
+    {
+     "reason": "external_code",
+     "site": [
+      "main.ts",
+      "store(escaped)"
+     ],
+     "path": [
+      [
+       "escape",
+       "main.ts",
+       "store(escaped)"
+      ],
+      [
+       "spread",
+       "main.ts",
+       "...escaped"
+      ],
+      [
+       "unknown_key_load",
+       "main.ts",
+       "escapedCopy.added"
+      ],
+      [
+       "initialize",
+       "main.ts",
+       "viaEscaped = escapedCopy.added"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "viaRestOfEscaped",
+   "outcome": "partial",
+   "origins": [],
+   "unknowns": [
+    {
+     "reason": "external_code",
+     "site": [
+      "main.ts",
+      "store(escaped)"
+     ],
+     "path": [
+      [
+       "escape",
+       "main.ts",
+       "store(escaped)"
+      ],
+      [
+       "rest",
+       "main.ts",
+       "...restOfEscaped"
+      ],
+      [
+       "unknown_key_load",
+       "main.ts",
+       "restOfEscaped.added"
+      ],
+      [
+       "initialize",
+       "main.ts",
+       "viaRestOfEscaped = restOfEscaped.added"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -837,56 +837,70 @@ fn an_async_function_is_ordinary_inside_and_its_call_value_is_its_async_result()
 }
 
 #[test]
-fn a_pattern_is_a_deferral_whose_names_receive_its_unknown() {
-    // Row 4, interim: the initializer (an argument, an assigned value, a
-    // default) escapes into one unknown at the pattern, and every bound name
-    // or assignment target receives it.
+fn an_array_pattern_is_a_deferral_and_an_object_pattern_reads_its_keys() {
+    // Row 4: an object pattern element is a read of its key on the matched
+    // value, in a declaration, a parameter and an assignment, also into a
+    // member target (V4e). An array pattern stays interim until V4e's second
+    // part: the initializer (with its default) escapes into one unknown at
+    // the pattern, and every bound name receives it.
     let text = format!(
         "export {{}};\nconst src = {{ a: {{ n: 1 }} }};\nconst {{ a }} = src;\nconst fromDecl = a;\nfunction take({{ b }}: any) {{ return b; }}\nconst param = {{ b: 2 }};\nconst fromParam = take(param);\nlet target: any;\nconst assigned = {{ c: 3 }};\n({{ c: target }} = assigned);\nconst fromAssign = target;\nconst fallback = {{ d: 4 }};\nconst [first = fallback] = [] as any[];\nconst fromDefault = first;\nconst holder: any = {{ p: 0 }};\nconst piece = {{ e: 5 }};\n({{ e: holder.p }} = piece);\nconst fromMember = holder.p;\n{UNRELATED}"
     );
-    let cases = [
-        ("fromDecl", "src", "main.ts:3 { a }"),
-        ("fromParam", "param", "main.ts:5 { b }"),
-        ("fromAssign", "assigned", "main.ts:10 { c: target }"),
-        ("fromDefault", "fallback", "main.ts:13 [first = fallback]"),
-    ];
-    for (read, initializer, pattern) in cases {
+    for (read, initializer, origin) in [
+        (
+            "fromDecl",
+            "src",
+            json!(["object_literal", "main.ts:2 { n: 1 }"]),
+        ),
+        ("fromParam", "param", json!(["literal", "main.ts:6 2"])),
+        ("fromAssign", "assigned", json!(["literal", "main.ts:9 3"])),
+    ] {
         let (outcome, found, reported) = flow(&text, read, Direction::Sources);
-        assert_eq!(outcome, Outcome::Partial, "{read}");
-        assert_eq!(found, serde_json::json!([]), "{read}");
-        assert_eq!(reported, [unsupported(pattern)], "{read}");
+        assert_eq!(outcome, Outcome::Complete, "{read}: {reported:?}");
+        assert_eq!(found, json!([origin]), "{read}");
         let (outcome, _, reported) = flow(&text, initializer, Direction::Sinks);
-        assert_eq!(outcome, Outcome::Partial, "{initializer}");
-        assert_eq!(reported, [unsupported(pattern)], "{initializer}");
+        assert_eq!(outcome, Outcome::Complete, "{initializer}: {reported:?}");
     }
-    // A member target is a store of the pattern's unknown.
-    let (outcome, found, reported) = flow(&text, "fromMember", Direction::Sources);
+    let pattern = "main.ts:13 [first = fallback]";
+    let (outcome, found, reported) = flow(&text, "fromDefault", Direction::Sources);
     assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, serde_json::json!([["literal", "main.ts:15 0"]]));
-    assert_eq!(reported, [unsupported("main.ts:17 { e: holder.p }")]);
+    assert_eq!(found, serde_json::json!([]));
+    assert_eq!(reported, [unsupported(pattern)]);
+    let (outcome, _, reported) = flow(&text, "fallback", Direction::Sinks);
+    assert_eq!(outcome, Outcome::Partial);
+    assert_eq!(reported, [unsupported(pattern)]);
+    // A member target is a store of the element's read.
+    let (outcome, found, reported) = flow(&text, "fromMember", Direction::Sources);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
+    assert_eq!(
+        found,
+        serde_json::json!([["literal", "main.ts:15 0"], ["literal", "main.ts:16 5"]])
+    );
     unrelated_complete(&text);
 }
 
 #[test]
-fn a_spread_is_a_deferral_and_its_literal_keeps_its_identity() {
-    // Row 6, interim: the operand escapes; an array literal's elements, or
-    // an object literal's unknown-key field, receive the unknown at the
-    // spread, and the literal stays its own origin.
+fn an_array_spread_is_a_deferral_and_an_object_spread_copies_own_properties() {
+    // Row 6: an object spread copies the operand's own properties into the
+    // literal, which stays its own origin (V4e). An array spread stays
+    // interim until V4e's second part: the operand escapes, and the array
+    // literal's elements receive the unknown at the spread.
     let text = format!(
         "export {{}};\nconst items = [{{ i: 1 }}];\nconst arr = [...items];\nconst fromArray = arr[0];\nconst obj = {{ k: {{ j: 2 }} }};\nconst copy = {{ ...obj }};\nconst fromObject = copy.k;\n{UNRELATED}"
     );
-    for (read, operand, spread) in [
-        ("fromArray", "items", "main.ts:3 ...items"),
-        ("fromObject", "obj", "main.ts:6 ...obj"),
-    ] {
-        let (outcome, found, reported) = flow(&text, read, Direction::Sources);
-        assert_eq!(outcome, Outcome::Partial, "{read}");
-        assert_eq!(found, serde_json::json!([]), "{read}");
-        assert_eq!(reported, [unsupported(spread)], "{read}");
-        let (outcome, _, reported) = flow(&text, operand, Direction::Sinks);
-        assert_eq!(outcome, Outcome::Partial, "{operand}");
-        assert_eq!(reported, [unsupported(spread)], "{operand}");
-    }
+    let spread = "main.ts:3 ...items";
+    let (outcome, found, reported) = flow(&text, "fromArray", Direction::Sources);
+    assert_eq!(outcome, Outcome::Partial);
+    assert_eq!(found, serde_json::json!([]));
+    assert_eq!(reported, [unsupported(spread)]);
+    let (outcome, _, reported) = flow(&text, "items", Direction::Sinks);
+    assert_eq!(outcome, Outcome::Partial);
+    assert_eq!(reported, [unsupported(spread)]);
+    let (outcome, found, reported) = flow(&text, "fromObject", Direction::Sources);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
+    assert_eq!(found, json!([["object_literal", "main.ts:5 { j: 2 }"]]));
+    let (outcome, _, reported) = flow(&text, "obj", Direction::Sinks);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     let (outcome, found, reported) = flow(&text, "copy", Direction::Sources);
     assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     assert_eq!(
@@ -1977,10 +1991,10 @@ fn react_jsx_with_a_project_import_source_calls_its_runtime() {
         "payload",
         &[("variable", "rt-index.ts:1 third")],
     );
-    // The spread attribute is row 6's interim deferral at the attribute.
+    // The spread attribute copies `spread`'s own properties into the props
+    // object (row 6, V4e); `spread` itself goes nowhere.
     let (outcome, _, reported) = jsx_flow(&fixture, &project, "spread", Direction::Sinks);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(reported, [unsupported("app.tsx:10 {...spread}")]);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     jsx_unrelated_complete(&fixture, &project);
 }
 
@@ -2185,9 +2199,9 @@ fn without_the_jsx_transform_an_element_is_an_external_construct() {
 fn a_jsx_spread_attribute_has_the_same_answer_at_every_target() {
     // Rows 1 and 39 (`source_semantics`): below ES2018 TypeScript builds the
     // props object with `Object.assign`, which is down-leveling; at every
-    // target the spread attribute is the object spread of row 6 (interim): its
-    // operand escapes at the attribute, and the props object's unknown-key
-    // field receives that unknown.
+    // target the spread attribute is the object spread of row 6 (V4e): the
+    // props object receives the operand's own properties, so the factory's
+    // read of `data` is `complete`, and the operand itself goes nowhere.
     let app = format!(
         "import {{ h }} from \"./h\";\nconst Panel = (p: any) => null;\nconst extra = {{ e: 1 }};\nconst rows = {{ r: 1 }};\nconst el = <Panel {{...extra}} data={{rows}} />;\n{UNRELATED}"
     );
@@ -2222,17 +2236,16 @@ fn a_jsx_spread_attribute_has_the_same_answer_at_every_target() {
         answers.push(answer);
         projects.push((fixture, project));
     }
-    let spread = unsupported("app.tsx:5 {...extra}");
     assert_eq!(
         answers[0][0],
         (
-            Outcome::Partial,
+            Outcome::Complete,
             serde_json::json!([["object_literal", "app.tsx:4 { r: 1 }"]]),
-            vec![spread.clone()]
+            vec![]
         )
     );
-    assert_eq!(answers[0][1].0, Outcome::Partial);
-    assert_eq!(answers[0][1].2, vec![spread]);
+    assert_eq!(answers[0][1].0, Outcome::Complete);
+    assert_eq!(answers[0][1].2, vec![]);
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0], answers[2]);
     for (fixture, project) in &projects {
@@ -3853,12 +3866,12 @@ fn an_accessor_with_an_explicit_this_parameter_is_an_ordinary_accessor() {
     // Admission correction (owner answer e1888e02): `typeeraser.go` erases
     // an explicit `this` parameter, so a getter with only that parameter, or
     // a setter with it and one value parameter, is an ordinary accessor; a
-    // setter whose one parameter is a destructuring pattern is one too, its
-    // pattern row 4's interim deferral. None reaches the catch-all.
+    // setter whose one parameter is a destructuring pattern is one too,
+    // whose pattern reads the stored value (row 4, V4e). None reaches the
+    // catch-all.
     let text = format!(
         "export {{}};\nconst gotValue = {{ got: 1 }};\nclass Box {{ get g(this: Box): object {{ return gotValue; }} set s(this: Box, v: unknown) {{ const sv = v; }} set p({{ inner }}: any) {{ const pi = inner; }} }}\nconst box = new Box();\nconst read = box.g;\nconst stored = {{ kept: 1 }};\nbox.s = stored;\nconst patterned = {{ shaped: 1 }};\nbox.p = patterned;\nconst o2 = {{ get h(this: unknown) {{ return {{ h: 1 }}; }} }};\nconst readH = o2.h;\n{UNRELATED}"
     );
-    let pattern = unsupported("main.ts:3 { inner }");
     for (name, expected) in [
         ("read", json!([["object_literal", "main.ts:2 { got: 1 }"]])),
         ("sv", json!([["object_literal", "main.ts:6 { kept: 1 }"]])),
@@ -3878,14 +3891,13 @@ fn an_accessor_with_an_explicit_this_parameter_is_an_ordinary_accessor() {
             "{name}: {found:?}"
         );
     }
-    // A pattern setter's stored value reaches its pattern's deferral.
+    // A pattern setter's stored value is its pattern's matched value, which
+    // has no `inner`.
     let (outcome, _, reported) = flow(&text, "patterned", Direction::Sinks);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(reported, std::slice::from_ref(&pattern));
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     let (outcome, found, reported) = flow(&text, "pi", Direction::Sources);
-    assert_eq!(outcome, Outcome::Partial);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     assert_eq!(found, json!([]));
-    assert_eq!(reported, [pattern]);
     unrelated_complete(&text);
 }
 
@@ -4034,42 +4046,34 @@ fn lowered_constructs_answer_by_their_source_rows_at_every_target_and_helper_set
         answers.push((format!("{target}{options} {}", appended.len()), answer));
     }
     // The stated answers, from rows 2 (PromiseResolve of a plain thenable is
-    // a deferral, V4c), 4 and 6 (interim until V4e),
-    // the private-element row and the define semantics of class fields.
-    let spread = unsupported("main.ts:4 ...source");
-    let pattern = unsupported("main.ts:7 { secret, ...rest }");
+    // a deferral, V4c), 4 and 6 (V4e), the private-element row and the
+    // define semantics of class fields.
     let awaited = unsupported("main.ts:9 await thenable");
-    let attribute = unsupported("app.tsx:5 {...extra}");
     let expected = vec![
-        // The own `"__proto__"` key is a field of `source`, which escapes
-        // at the spread: `copy` does not inherit from `proto`.
-        (
-            "main.ts viaProto",
-            Outcome::Partial,
-            json!([]),
-            vec![spread.clone()],
-        ),
-        (
-            "main.ts source",
-            Outcome::Partial,
-            json!([]),
-            vec![spread.clone()],
-        ),
-        // `proto` is the value of `source`'s own `"__proto__"` field, which
-        // then escapes at the spread.
+        // The own `"__proto__"` key is a field of `source`, which the spread
+        // copies as own data (`CopyDataProperties`): `copy` does not inherit
+        // from `proto`.
+        ("main.ts viaProto", Outcome::Complete, json!([]), vec![]),
+        ("main.ts source", Outcome::Complete, json!([]), vec![]),
+        // `proto` is the value of `source`'s own `"__proto__"` field, and of
+        // the copy's field of that key.
         (
             "main.ts proto",
-            Outcome::Partial,
-            json!([["field", "main.ts:3 { own: 1, [\"__proto__\"]: proto }"]]),
-            vec![spread],
+            Outcome::Complete,
+            json!([
+                ["field", "main.ts:3 { own: 1, [\"__proto__\"]: proto }"],
+                ["field", "main.ts:4 { ...source }"]
+            ]),
+            vec![],
         ),
+        // Object rest is a new `rest` object (P43).
         (
             "main.ts rest",
-            Outcome::Partial,
-            json!([]),
-            vec![pattern.clone()],
+            Outcome::Complete,
+            json!([["rest", "main.ts:7 ...rest"]]),
+            vec![],
         ),
-        ("main.ts rested", Outcome::Partial, json!([]), vec![pattern]),
+        ("main.ts rested", Outcome::Complete, json!([]), vec![]),
         (
             "main.ts awaited",
             Outcome::Partial,
@@ -4091,18 +4095,14 @@ fn lowered_constructs_answer_by_their_source_rows_at_every_target_and_helper_set
             vec![],
         ),
         ("main.ts other", Outcome::Complete, json!([]), vec![]),
+        // The spread attribute copies `extra`'s own properties (P41).
         (
             "h.ts data",
-            Outcome::Partial,
+            Outcome::Complete,
             json!([["object_literal", "app.tsx:4 { r: 1 }"]]),
-            vec![attribute.clone()],
+            vec![],
         ),
-        (
-            "app.tsx extra",
-            Outcome::Partial,
-            json!([]),
-            vec![attribute],
-        ),
+        ("app.tsx extra", Outcome::Complete, json!([]), vec![]),
         (
             "app.tsx unrelated",
             Outcome::Complete,
@@ -4193,15 +4193,18 @@ fn a_private_name_of_an_object_literal_method_defers_the_method() {
 }
 
 #[test]
-fn a_private_property_name_in_a_pattern_belongs_to_the_patterns_deferral() {
+fn a_private_property_name_in_a_pattern_is_a_deferral_at_the_name() {
+    // Row 31 (V4e): a private name is no pattern key. The element is a
+    // deferral at the name, into which the matched value escapes and which
+    // the element's target receives.
     let text = format!(
         "export {{}};\nconst source = {{ s: 1 }};\nconst {{ #r: bound }} = source as any;\nconst other2 = {{ t: 1 }};\nlet assigned: any;\n({{ #r: assigned }} = other2 as any);\n{UNRELATED}"
     );
     for (name, direction, site) in [
-        ("bound", Direction::Sources, "main.ts:3 { #r: bound }"),
-        ("source", Direction::Sinks, "main.ts:3 { #r: bound }"),
-        ("assigned", Direction::Sources, "main.ts:6 { #r: assigned }"),
-        ("other2", Direction::Sinks, "main.ts:6 { #r: assigned }"),
+        ("bound", Direction::Sources, "main.ts:3 #r"),
+        ("source", Direction::Sinks, "main.ts:3 #r"),
+        ("assigned", Direction::Sources, "main.ts:6 #r"),
+        ("other2", Direction::Sinks, "main.ts:6 #r"),
     ] {
         let (outcome, found, reported) = flow(&text, name, direction);
         assert_eq!(outcome, Outcome::Partial, "{name}: {reported:?}");
@@ -4358,6 +4361,13 @@ fn a_method_or_accessor_in_an_assignment_target_is_a_deferral_at_the_member() {
             let (outcome, _, reported) = flow(&text, "key", Direction::Sinks);
             assert_eq!(outcome, Outcome::Partial, "{kind} {position}: {reported:?}");
             assert!(reported.contains(&site), "{kind} {position}: {reported:?}");
+            // A modeled object pattern's matched value escapes there too
+            // (V4e): `o` itself where it is the member's pattern's value.
+            if matches!(position, "plain" | "parenthesized") {
+                let (outcome, _, reported) = flow(&text, "o", Direction::Sinks);
+                assert_eq!(outcome, Outcome::Partial, "{kind} {position}: {reported:?}");
+                assert_eq!(reported, std::slice::from_ref(&site), "{kind} {position}");
+            }
             // The function's body is modeled: a method's or getter's return
             // leaves through the escaped function at the member, and a
             // setter's body writes `sunk`.

@@ -645,9 +645,9 @@ fn an_unknown_operand_escapes_into_its_resolution_deferral() {
 
 #[test]
 fn a_spread_copy_of_a_thenable_may_hold_its_then() {
-    // Row 6's interim spread adds properties under unknown keys, so the copy
-    // may hold `then`: resolving it is a deferral, also through a function.
-    // A plain object beside it resolves to itself.
+    // Object spread copies the thenable's own `then` into the copy (row 6,
+    // V4e), so the copy holds `then`: resolving it is a deferral, also
+    // through a function. A plain object beside it resolves to itself.
     let text = format!(
         "export {{}};\nconst value = {{ v: 1 }};\nconst thenable = {{ then(r: any) {{ r(value); }} }};\nconst copy: any = {{ ...thenable, tag: \"copy\" }};\nfunction wrap(x: any) {{ return x; }}\nconst wrapped = wrap({{ ...thenable }});\nconst plain = {{ k: 1 }};\nasync function relay() {{ return copy; }}\nasync function main() {{ const got = await copy; const got2 = await relay(); const got3 = await wrapped; const gotPlain = await plain; }}\nmain();\n{UNRELATED}"
     );
@@ -703,20 +703,21 @@ fn a_primitive_proto_store_leaves_a_promise_standard() {
 }
 
 #[test]
-fn a_spread_copy_keeps_row_6s_interim_answer_outside_resolution() {
-    // The copied properties count as possible `then` and `constructor` only
-    // in the resolution lookups. An array whose prototype is a spread copy
-    // keeps row 8's answer for a spread argument (V4e decides it): the
-    // baseline's, with the spread's own deferral only.
+fn a_spread_copy_of_an_empty_object_leaves_an_array_iteration_standard() {
+    // An array whose prototype is a spread copy of an object with no own
+    // properties: the copy has no `Symbol.iterator` (V4e copies own
+    // properties only), so the spread argument's protocol lookup reaches
+    // only built-in termini and the standard protocol applies (row 8).
     let text = format!(
         "export {{}};\nconst plain = {{ k: 1 }};\nconst src: any = {{}};\nconst arr: any = [plain];\narr.__proto__ = {{ ...src }};\nfunction g(x: any) {{ const seen = x; }}\ng(...arr);\n{UNRELATED}"
     );
     complete_sinks(&text, "plain");
     complete_sinks(&text, "arr");
-    let (outcome, found, reported) = flow(&text, "seen", Direction::Sources);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, json!([["object_literal", "main.ts:2 { k: 1 }"]]));
-    assert_eq!(reported, [unsupported("main.ts:5 ...src")]);
+    complete_sources(
+        &text,
+        "seen",
+        json!([["object_literal", "main.ts:2 { k: 1 }"]]),
+    );
     unrelated_complete(&text);
 }
 

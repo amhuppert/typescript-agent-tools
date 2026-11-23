@@ -8,8 +8,9 @@
 use super::graph::Key;
 use super::graph::{
     Access, Allocation, Argument, Call, Definition, Filter, Graph, HubKey, Id, KEY_CONSTRUCTOR,
-    KEY_ITERATOR, KEY_PROTO, KEY_THEN, Member, Reason, Report, Resolve, StepAt, StepKey, StepName,
-    StepSpec, constructor_key, field_step, node_step, proto_key, prototype_key, site, step,
+    KEY_ITERATOR, KEY_PROTO, KEY_THEN, Member, PatternDefault, Reason, Report, Resolve, StepAt,
+    StepKey, StepName, StepSpec, constructor_key, field_step, node_step, proto_key, prototype_key,
+    site, step,
 };
 use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
@@ -80,7 +81,7 @@ fn solve_with(graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisEr
     solver.propagate(graph, control)?;
     solver.finish_keys(graph, control)?;
     solver.finish_descriptors(graph, control)?;
-    while solver.finish_references(graph, control)? {
+    while solver.finish_references(graph, control)? || solver.finish_defaults(graph, control)? {
         solver.propagate(graph, control)?;
         solver.finish_descriptors(graph, control)?;
     }
@@ -214,6 +215,28 @@ struct Solver {
     empty_private: FastSet<usize>,
     external_deletions: FastSet<usize>,
     iterations: FastMap<Id, Vec<usize>>,
+    /// Copies (`graph.copies`, V4e) by source slot, and by each source
+    /// origin they copy from, which a public change of it copies again.
+    copy_sources: FastMap<Id, Vec<usize>>,
+    copy_owners: FastMap<Id, Vec<usize>>,
+    /// `(copy, origin)` pairs already copied from.
+    copy_registered: FastSet<(usize, Id)>,
+    /// The own read of each `(copy, key)`: a property operation whose value
+    /// the copy defines on its target.
+    copy_reads: HashMap<(usize, Key), usize>,
+    /// The read of each copy's getters under unknown keys.
+    copy_unknown_reads: FastMap<usize, usize>,
+    /// The characters of a string, or an enum's reverse mappings, a copy
+    /// receives, by copy (`computed`).
+    copy_computed: FastMap<usize, Id>,
+    /// The property operation of each pattern default's read, by its value;
+    /// the defaults by their read's receiver slot and by their read's value,
+    /// whose arrivals decide them (`decide_default`); and the defaults
+    /// applied.
+    default_reads: FastMap<Id, usize>,
+    default_receivers: FastMap<Id, Vec<usize>>,
+    default_values: FastMap<Id, Vec<usize>>,
+    applied_defaults: FastSet<usize>,
     dispatched: FastSet<(usize, usize)>,
     implicit: FastSet<(usize, Id, Id)>,
     /// Lookup watches internal links with the original receiver, including
@@ -369,6 +392,34 @@ impl Solver {
         for (index, iteration) in graph.iterations.iter().enumerate() {
             iterations.entry(iteration.operand).or_default().push(index);
         }
+        let mut copy_sources: FastMap<Id, Vec<usize>> = FastMap::default();
+        for (index, copy) in graph.copies.iter().enumerate() {
+            copy_sources.entry(copy.source).or_default().push(index);
+        }
+        let reads: FastSet<Id> = graph
+            .pattern_defaults
+            .iter()
+            .map(|default| default.read)
+            .collect();
+        let mut default_reads: FastMap<Id, usize> = FastMap::default();
+        for (index, property) in graph.properties.iter().enumerate() {
+            if reads.contains(&property.value) {
+                default_reads.insert(property.value, index);
+            }
+        }
+        let (mut default_receivers, mut default_values): (
+            FastMap<Id, Vec<usize>>,
+            FastMap<Id, Vec<usize>>,
+        ) = (FastMap::default(), FastMap::default());
+        for (index, default) in graph.pattern_defaults.iter().enumerate() {
+            default_values.entry(default.read).or_default().push(index);
+            if let Some(&property) = default_reads.get(&default.read) {
+                default_receivers
+                    .entry(graph.properties[property].receiver)
+                    .or_default()
+                    .push(index);
+            }
+        }
         let mut resolution_operands: FastMap<Id, Vec<usize>> = FastMap::default();
         for (index, resolution) in graph.resolutions.iter().enumerate() {
             resolution_operands
@@ -434,6 +485,16 @@ impl Solver {
             empty_private: FastSet::default(),
             external_deletions: FastSet::default(),
             iterations,
+            copy_sources,
+            copy_owners: FastMap::default(),
+            copy_registered: FastSet::default(),
+            copy_reads: HashMap::new(),
+            copy_unknown_reads: FastMap::default(),
+            copy_computed: FastMap::default(),
+            default_reads,
+            default_receivers,
+            default_values,
+            applied_defaults: FastSet::default(),
             dispatched: FastSet::default(),
             implicit: FastSet::default(),
             prototypes: FastMap::default(),
@@ -769,6 +830,22 @@ impl Solver {
                 for iteration in self.iterations.get(&slot).cloned().unwrap_or_default() {
                     self.iterate(graph, iteration, origin);
                 }
+                for copy in self.copy_sources.get(&slot).cloned().unwrap_or_default() {
+                    self.copy(graph, copy, origin, control)?;
+                }
+                for default in self
+                    .default_receivers
+                    .get(&slot)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    self.decide_default(graph, default, Some(origin));
+                }
+                if graph.node_unknown(origin).is_some() {
+                    for default in self.default_values.get(&slot).cloned().unwrap_or_default() {
+                        self.decide_default(graph, default, None);
+                    }
+                }
                 for resolution in self
                     .resolution_operands
                     .get(&slot)
@@ -782,6 +859,13 @@ impl Solver {
                 self.tick(control)?;
                 for (property, receiver) in self.watches.replay(owner, key.as_ref(), redefined) {
                     self.lookups.push_back((property, receiver, owner));
+                }
+                // V4e: an own property a copied value gains is copied too.
+                for copy in self.copy_owners.get(&owner).cloned().unwrap_or_default() {
+                    match &key {
+                        Some(key) => self.copy_key(graph, copy, owner, key.clone(), control)?,
+                        None => self.copy_unknown_descriptor(graph, copy, owner, control)?,
+                    }
                 }
             } else if self.into_unknowns < graph.into_unknowns.len() {
                 // An edge into an unknown created after its source already held
@@ -3264,6 +3348,337 @@ impl Solver {
             }
         };
         graph.edge(source, yielded, Some(step(StepName::Spread, at)));
+    }
+    /// ECMA-262 `CopyDataProperties` of the value `origin` that copy `copy`'s
+    /// source may hold, into its target (rows 4 and 6, V4e): every own
+    /// property, other than the excluded keys, becomes own data of the target
+    /// under its key (`copy_key`), so an own `"__proto__"` key is a field
+    /// (P42). An array's elements and any value's unknown-key field, whose
+    /// keys are not exact, reach the target's unknown-key field, and the
+    /// value's keys slot the target's (row 37), so a key a dynamic store may
+    /// have spelled stays possible. Own properties the value gains later are
+    /// copied at their public change. An unknown value's properties are what
+    /// external code holds: its unknown reaches the target's unknown-key
+    /// field and keys slot. A JSON value's properties, under any string key
+    /// (row 38), are itself and its unknown-key field (row 25, P39), beside
+    /// the fields stores give it. A string primitive copies its
+    /// characters (`computed`); another primitive copies nothing.
+    fn copy(
+        &mut self,
+        graph: &mut Graph,
+        copy: usize,
+        origin: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        if !self.copy_registered.insert((copy, origin)) {
+            return Ok(());
+        }
+        self.tick(control)?;
+        let (source, target, at, name) = {
+            let copy = &graph.copies[copy];
+            (copy.source, copy.target, copy.at, copy.step)
+        };
+        let at = StepAt::Node(at);
+        let unknown_key = graph.unknown_key(target);
+        if graph.node_unknown(origin).is_some() {
+            let filter = Candidate::of(graph, origin).filter();
+            graph.transfer(source, unknown_key, Some(step(name, at)), filter);
+            let keys = self.keys_slot(graph, target);
+            graph.transfer(source, keys, None, filter);
+            return Ok(());
+        }
+        let Some(&allocation) = graph.allocations.get(&origin) else {
+            let characters = graph.kind(origin) == "computed"
+                || matches!(
+                    graph.primitive_kinds.get(&origin),
+                    Some(super::facts::Primitive::String(length)) if *length > 0
+                );
+            if characters {
+                let computed = self.copy_computed(graph, copy);
+                graph.edge(computed, unknown_key, Some(step(name, at)));
+            }
+            return Ok(());
+        };
+        if allocation == Allocation::Json {
+            // A read of the value under any key yields the value itself, so
+            // the copy may hold it under any key: a string key of any
+            // spelling (row 38), `then` and `constructor` included, which
+            // the resolution lookups count. The value's own fields (stores
+            // into it), unknown-key field and keys follow below, as for any
+            // allocation.
+            graph.transfer(
+                source,
+                unknown_key,
+                Some(step(name, at)),
+                Filter::Origin(origin),
+            );
+            let keys = self.keys_slot(graph, target);
+            graph.transfer(source, keys, None, Filter::Origin(origin));
+        }
+        if allocation == Allocation::Array {
+            let elements = graph.elements(origin);
+            graph.edge(elements, unknown_key, Some(step(name, at)));
+        }
+        if allocation == Allocation::Enum {
+            // `transformEnumMember`'s reverse mappings, under numeric keys.
+            let computed = self.copy_computed(graph, copy);
+            graph.edge(computed, unknown_key, Some(step(name, at)));
+        }
+        let stored = graph.unknown_key(origin);
+        graph.edge(stored, unknown_key, Some(step(name, at)));
+        let (from, to) = (self.keys_slot(graph, origin), self.keys_slot(graph, target));
+        graph.edge(from, to, None);
+        self.copy_owners.entry(origin).or_default().push(copy);
+        for key in graph.public_keys(origin) {
+            self.copy_key(graph, copy, origin, key, control)?;
+        }
+        self.copy_unknown_descriptor(graph, copy, origin, control)
+    }
+    /// The `computed` origin a copy's string characters or enum reverse
+    /// mappings are, one per copy.
+    fn copy_computed(&mut self, graph: &mut Graph, copy: usize) -> Id {
+        *self.copy_computed.entry(copy).or_insert_with(|| {
+            let location = graph.location(graph.copies[copy].at);
+            graph.node(site("computed", None, None, location), Report::Origin)
+        })
+    }
+    /// One own property `key` of `origin` copied into copy `copy`'s target
+    /// (`CopyDataProperties` step 4.c: `Get(from, key)` of an own key, then
+    /// `CreateDataPropertyOrThrow(target, key, value)`). The read is own:
+    /// its data, and a getter called with `origin` as receiver; it never
+    /// visits the prototype chain, which holds no own property. Run again at
+    /// a public change of the key, which may add a descriptor.
+    fn copy_key(
+        &mut self,
+        graph: &mut Graph,
+        copy: usize,
+        origin: Id,
+        key: Key,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        if key.is_private() || graph.copies[copy].excluded.contains(&key) {
+            return Ok(());
+        }
+        self.tick(control)?;
+        let (source, target, name) = {
+            let copy = &graph.copies[copy];
+            (copy.source, copy.target, copy.step)
+        };
+        let property = match self.copy_reads.get(&(copy, key.clone())) {
+            Some(&property) => property,
+            None => {
+                let location = graph.location(graph.copies[copy].at);
+                let value = graph.node(
+                    site("expression", None, None, location.clone()),
+                    Report::Internal,
+                );
+                let field = Member::Field { terminus: false };
+                let property = graph.properties.len();
+                graph.properties.push(super::graph::Property {
+                    receiver: source,
+                    key: Some(key.clone()),
+                    value,
+                    access: Access::Load,
+                    location,
+                    object: field,
+                    array: field,
+                    function: field,
+                    class: field,
+                });
+                graph.define_key(
+                    target,
+                    Some(&key),
+                    value,
+                    Definition::Data,
+                    StepAt::Property(property),
+                );
+                self.copy_reads.insert((copy, key.clone()), property);
+                property
+            }
+        };
+        let at = StepAt::Property(property);
+        let value = graph.properties[property].value;
+        let witness = field_step(name, StepKey::Property(property), at);
+        match graph.descriptor(origin, &key) {
+            Some(descriptor) => {
+                for (identity, fixed) in descriptor.backing {
+                    self.auto_access(graph, property, fixed.unwrap_or(origin), identity);
+                }
+                if let Some(getter) = descriptor.getter {
+                    self.accessor_call(graph, property, origin, getter, control)?;
+                }
+                // A colliding data candidate beside the accessors (row 28).
+                if graph.has_own_data(origin, &key) || graph.collided(origin, &key) {
+                    let field = graph.field(origin, &key);
+                    graph.edge(field, value, Some(witness));
+                }
+            }
+            None => {
+                let field = graph.field(origin, &key);
+                graph.edge(field, value, Some(witness));
+            }
+        }
+        Ok(())
+    }
+    /// A getter under an unknown key on `origin` (an accessor with a dynamic
+    /// name) may be any own property: copy `copy` calls it with `origin` as
+    /// receiver, and its result reaches the target's unknown-key field.
+    fn copy_unknown_descriptor(
+        &mut self,
+        graph: &mut Graph,
+        copy: usize,
+        origin: Id,
+        control: &Control,
+    ) -> Result<(), AnalysisError> {
+        let Some(descriptor) = graph.unknown_descriptor(origin) else {
+            return Ok(());
+        };
+        let property = match self.copy_unknown_reads.get(&copy) {
+            Some(&property) => property,
+            None => {
+                let (source, target, name) = {
+                    let copy = &graph.copies[copy];
+                    (copy.source, copy.target, copy.step)
+                };
+                let location = graph.location(graph.copies[copy].at);
+                let value = graph.node(
+                    site("expression", None, None, location.clone()),
+                    Report::Internal,
+                );
+                let field = Member::Field { terminus: false };
+                let property = graph.properties.len();
+                graph.properties.push(super::graph::Property {
+                    receiver: source,
+                    key: None,
+                    value,
+                    access: Access::Load,
+                    location,
+                    object: field,
+                    array: field,
+                    function: field,
+                    class: field,
+                });
+                let unknown_key = graph.unknown_key(target);
+                graph.edge(
+                    value,
+                    unknown_key,
+                    Some(step(name, StepAt::Property(property))),
+                );
+                self.copy_unknown_reads.insert(copy, property);
+                property
+            }
+        };
+        for (identity, fixed) in descriptor.backing {
+            self.auto_access(graph, property, fixed.unwrap_or(origin), identity);
+        }
+        if let Some(getter) = descriptor.getter {
+            self.accessor_call(graph, property, origin, getter, control)?;
+        }
+        Ok(())
+    }
+    /// Pattern defaults (row 4, V4e; ECMA-262 `KeyedBindingInitialization`):
+    /// a default reaches its element only where the element's read may give
+    /// `undefined`. Each receiver origin is decided as it arrives, and an
+    /// unknown arriving at the read applies it (`decide_default`); this pass
+    /// decides the defaults not yet applied again, once every value has
+    /// arrived, for what changes later (a store, a `delete`, an escape or a
+    /// descriptor). Every condition only becomes true as facts grow, so the
+    /// result is a fixpoint. True if one applied.
+    fn finish_defaults(
+        &mut self,
+        graph: &mut Graph,
+        control: &Control,
+    ) -> Result<bool, AnalysisError> {
+        let mut applied = false;
+        for index in 0..graph.pattern_defaults.len() {
+            if self.applied_defaults.contains(&index) {
+                continue;
+            }
+            self.tick(control)?;
+            applied |= self.decide_default(graph, index, None);
+        }
+        Ok(applied)
+    }
+    /// Apply the default `index` if its read may give `undefined`
+    /// (`may_be_undefined`): for the arriving receiver `origin`, or, with
+    /// None, for every receiver. True if it applied now.
+    fn decide_default(&mut self, graph: &mut Graph, index: usize, origin: Option<Id>) -> bool {
+        if self.applied_defaults.contains(&index) {
+            return false;
+        }
+        let PatternDefault {
+            read,
+            default,
+            value,
+        } = graph.pattern_defaults[index];
+        if !self.may_be_undefined(graph, read, origin) {
+            return false;
+        }
+        self.applied_defaults.insert(index);
+        graph.edge(
+            default,
+            value,
+            Some(step(StepName::Select, StepAt::Node(value))),
+        );
+        true
+    }
+    /// Whether the pattern read whose value is `read` may give `undefined`
+    /// (`[[Get]]` of a missing property, or of one holding `undefined`) on
+    /// the receiver `origin`, or on any receiver with None. Implicit
+    /// `undefined` has no origin, so only the absence of every way to it
+    /// makes the answer false: the receiver is an allocation on which the
+    /// key's own data definition is guaranteed present (no getter, no
+    /// collision, no `delete`, never escaped: `Graph::guaranteed`), every
+    /// value stored under the key is an object or a literal the program
+    /// writes there directly, and no value is stored under an unknown key.
+    /// A computed or dynamic key, an unknown or a primitive receiver, and an
+    /// unknown read value may give `undefined`. An empty receiver throws and
+    /// binds nothing.
+    fn may_be_undefined(&self, graph: &Graph, read: Id, origin: Option<Id>) -> bool {
+        let Some(&property) = self.default_reads.get(&read) else {
+            return true;
+        };
+        let operation = &graph.properties[property];
+        let Some(key) = operation.key.as_ref() else {
+            return true;
+        };
+        if graph.runtime_keys.contains_key(&property)
+            || graph.values[read]
+                .iter()
+                .any(|&value| graph.node_unknown(value).is_some())
+        {
+            return true;
+        }
+        // An origin no other value reaches, which is never `undefined`.
+        let defined = |value: Id| {
+            graph.nodes[value].report == Report::Origin
+                && graph.node_unknown(value).is_none()
+                && graph.incoming[value].is_empty()
+                && (graph.allocations.contains_key(&value) || graph.kind(value) == "literal")
+        };
+        let undefined = |origin: Id| {
+            graph.node_unknown(origin).is_some()
+                || !graph.allocations.contains_key(&origin)
+                || !graph.guaranteed(origin, key)
+                || graph.descriptor(origin, key).is_some()
+                || graph.collided(origin, key)
+                || graph
+                    .existing_storage(origin, None)
+                    .is_some_and(|slot| !graph.incoming[slot].is_empty())
+                || graph
+                    .existing_storage(origin, Some(key))
+                    .is_none_or(|slot| {
+                        graph.incoming[slot]
+                            .iter()
+                            .any(|&edge| !defined(graph.edges[edge].from()))
+                    })
+        };
+        match origin {
+            Some(origin) => undefined(origin),
+            None => graph.values[operation.receiver]
+                .iter()
+                .any(|&origin| undefined(origin)),
+        }
     }
     /// Whether the `async_result` `owner`'s own lookup of `key` may stop
     /// before `Promise.prototype`: a definition, data or descriptor of the
@@ -6000,5 +6415,222 @@ const q = new Q();
             construct_factories(SIZES[0]),
             assert_reads_complete,
         );
+    }
+
+    /// V4e-1 (design section 6, "n nested patterns"): one object pattern
+    /// nested `size` deep over an object literal nested as deep. Each level
+    /// is a read of `a` with a default that does not apply (the literal
+    /// defines `a`) and a rest of the level's other properties. A second
+    /// pattern nested as deep destructures `{}`: each level's default
+    /// applies, and is the next level's matched value, which lacks `a`, so
+    /// each default applies only once the one above it has. Beside an
+    /// external call. Each level's read, default decision and copy is one
+    /// unit of work.
+    fn nested_object_patterns(size: usize) -> Vec<(&'static str, String)> {
+        let mut pattern = String::from("leaf");
+        let mut literal = String::from("{ tag: 1 }");
+        let mut chain = String::from("{ leaf2 = last }");
+        for level in (0..size).rev() {
+            pattern = format!("{{ a: {pattern} = d{level}, ...r{level} }}");
+            literal = format!("{{ a: {literal}, b{level}: {{ b: {level} }} }}");
+            chain = format!("{{ a: {chain} = d{level} }}");
+        }
+        let mut main = String::from("export {};\ndeclare function x(v: unknown): void;\nx(0);\n");
+        for level in 0..size {
+            main.push_str(&format!("const d{level} = {{ d: {level} }};\n"));
+        }
+        main.push_str(&format!(
+            "const {pattern} = {literal};\nconst got = leaf;\nconst kept = r0.b0;\nconst last = {{ last: 1 }};\nconst {chain} = {{}};\nconst got2 = leaf2;\n"
+        ));
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true}}"#.to_string(),
+            ),
+            ("main.ts", main),
+        ]
+    }
+
+    /// Nesting depths of `nested_object_patterns`: 256 levels exceed the
+    /// parser's syntax nesting limit (1,024), so the shape doubles from 32.
+    const NESTED: [usize; 3] = [32, 64, 128];
+
+    #[test]
+    fn nested_object_patterns_are_linear_work_and_read_their_leaf() {
+        let name = "nested object patterns";
+        let counts: Vec<EscapeWork> = NESTED
+            .iter()
+            .map(|&size| {
+                let files = nested_object_patterns(size);
+                let (config, files) = files.split_first().unwrap();
+                let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+                generated_files(name, size, &config.1, &files, |solver, graph| {
+                    assert!(!graph.boundaries.is_empty(), "{name}: no external code");
+                    EscapeWork {
+                        links: graph.escape_counts.links,
+                        inclusions: graph.values.iter().map(BTreeSet::len).sum::<usize>(),
+                        edges: graph.edges.len(),
+                        steps: solver.work,
+                        replayed: solver.watches.counts.replayed,
+                    }
+                })
+            })
+            .collect();
+        for (size, count) in NESTED.iter().zip(&counts) {
+            eprintln!(
+                "{name} at {size}: escape links {}, value inclusions {}, total edges {}, \
+                 worklist steps {}, watch replays {}",
+                count.links, count.inclusions, count.edges, count.steps, count.replayed
+            );
+        }
+        for (label, of) in [
+            (
+                "value inclusions",
+                (|c: &EscapeWork| c.inclusions) as fn(&EscapeWork) -> usize,
+            ),
+            ("total edges", |c| c.edges),
+            ("worklist steps", |c| c.steps),
+            ("watch replays", |c| c.replayed),
+        ] {
+            let values: Vec<_> = counts.iter().map(of).collect();
+            if label != "watch replays" || values[0] > 0 {
+                assert_linear(&format!("{name} {label}"), &NESTED, &values);
+            } else {
+                assert!(values.iter().all(|&v| v == 0), "{name} {label}: {values:?}");
+            }
+        }
+        assert!(counts.iter().all(|count| count.links == 0), "no escape");
+        let (config, files) = {
+            let files = nested_object_patterns(NESTED[0]);
+            let (config, files) = files.split_first().unwrap();
+            (config.1.clone(), files.to_vec())
+        };
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        generated_files(
+            "nested-object-patterns-answer",
+            NESTED[0],
+            &config,
+            &files,
+            |_, graph| {
+                // The innermost read gives the innermost literal: no default
+                // applies, and nothing is unknown.
+                let (results, unknowns) =
+                    search_binding(graph, "got", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "object_literal");
+                assert_eq!(results[0].site.location.start.line, NESTED[0] + 4);
+                // The outermost rest holds the level's other property.
+                let (results, unknowns) =
+                    search_binding(graph, "kept", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "object_literal");
+                // Every default of the chain applied: the innermost read
+                // gives the last default.
+                let (results, unknowns) =
+                    search_binding(graph, "got2", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "object_literal");
+                assert_eq!(results[0].site.location.start.line, NESTED[0] + 7);
+            },
+        );
+    }
+
+    /// V4e-1, owner answer `97fef2e6`: `size` external calls whose results
+    /// reach one shared helper, which reads them through an object pattern,
+    /// and `size` callers that read the helper's result through an object
+    /// pattern. Every call's result is its own `external_code` unknown, and
+    /// the solver carries each unknown site as its own value outside the
+    /// escape hubs, so the helper's slots hold `size` unknowns and each
+    /// caller's slots hold them all: inclusions grow as `size`². Row 4's
+    /// interim deferral cut this flow at the helper's pattern. Design section
+    /// 6 ("Totals") bounds a slot by one unknown marker per reason; the
+    /// marker run that implements that bound must assert this shape linear.
+    fn external_results_through_a_destructuring_helper(size: usize) -> Vec<(&'static str, String)> {
+        let mut main =
+            external_functions(size).replace("value: unknown): void", "value: unknown): any");
+        main.push_str("function helper(v: any) { const { a } = v; return a; }\n");
+        for index in 0..size {
+            main.push_str(&format!(
+                "const r{index} = helper(x{index}(0));\nconst {{ b: s{index} }} = r{index};\n"
+            ));
+        }
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true}}"#.to_string(),
+            ),
+            ("main.ts", main),
+        ]
+    }
+
+    /// Recorded, not asserted linear (owner answer `97fef2e6`): the marker run
+    /// asserts it.
+    #[test]
+    fn external_results_read_through_a_destructuring_helper_are_recorded() {
+        let name = "external results through a destructuring helper";
+        let counts: Vec<_> = files_work(
+            name,
+            external_results_through_a_destructuring_helper,
+            |graph| {
+                search_binding(graph, "s0", crate::value_flow::Direction::Sources)
+                    .1
+                    .len()
+            },
+        );
+        for (size, (count, unknowns)) in SIZES.iter().zip(&counts) {
+            eprintln!(
+                "{name} at {size}: value inclusions {}, total edges {}, worklist steps {}, \
+                 watch replays {}, unknowns of s0 {unknowns}",
+                count.inclusions, count.edges, count.steps, count.replayed
+            );
+            // Every call's own unknown reaches every caller (context
+            // insensitive), which is sound; the two reads of an external
+            // value add their own.
+            assert_eq!(*unknowns, *size + 2, "{name} at {size}");
+        }
+    }
+
+    /// Sizes of `a_self_spreading_accumulator_is_recorded`, small because its
+    /// work grows as `size`³.
+    const ACCUMULATED: [usize; 3] = [8, 16, 32];
+
+    /// Recorded, not asserted linear (review of V4e-1, optional advice): one
+    /// binding rebuilt `size` times as `{ ...acc, kI: … }`. Flow insensitive,
+    /// the binding holds every copy, so each copy copies every key of every
+    /// copy: fields grow as `size`² (the answer's size) and copy work as
+    /// `size`³. No unknown is involved, so the marker run does not bound it;
+    /// V7's representation and budget work owns it.
+    #[test]
+    fn a_self_spreading_accumulator_is_recorded() {
+        let name = "self-spreading accumulator";
+        for size in ACCUMULATED {
+            let mut main = String::from("export {};\nlet acc: any = {};\n");
+            for index in 0..size {
+                main.push_str(&format!(
+                    "acc = {{ ...acc, k{index}: {{ v: {index} }} }};\n"
+                ));
+            }
+            main.push_str("const got = acc.k0;\n");
+            let (inclusions, edges, steps, results, unknowns) =
+                generated(name, size, &main, |solver, graph| {
+                    let (results, unknowns) =
+                        search_binding(graph, "got", crate::value_flow::Direction::Sources);
+                    (
+                        graph.values.iter().map(BTreeSet::len).sum::<usize>(),
+                        graph.edges.len(),
+                        solver.work,
+                        results.len(),
+                        unknowns.len(),
+                    )
+                });
+            eprintln!(
+                "{name} at {size}: value inclusions {inclusions}, total edges {edges}, worklist steps {steps}"
+            );
+            // `acc.k0` is the one literal stored under `k0`, `complete`.
+            assert_eq!((results, unknowns), (1, 0), "{name} at {size}");
+        }
     }
 }

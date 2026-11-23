@@ -641,6 +641,37 @@ pub(super) struct Iteration {
     /// The spread.
     pub location: Location,
 }
+/// ECMA-262 `CopyDataProperties` (rows 4 and 6, V4e): an object spread's
+/// `PropertyDefinitionEvaluation`, a JSX spread attribute's (the props
+/// object the transform builds) and an object rest's
+/// `RestBindingInitialization` / `RestDestructuringAssignmentEvaluation`.
+/// Every own property of each value `source` may hold, other than the
+/// `excluded` keys, becomes own data of `target` under its key, a getter
+/// called with the source value as receiver (`Solver::copy`). `CreateDataProperty`
+/// defines, so an own `"__proto__"` key is a field, never a prototype link
+/// (P42). Own properties a value gains later are copied too (flow
+/// insensitive); inherited ones never are.
+pub(super) struct Copy {
+    pub source: Id,
+    pub target: Id,
+    /// Keys spelled exactly by the rest pattern's other elements. A computed
+    /// key without a spelling excludes nothing, which copies a superset.
+    pub excluded: Vec<Key>,
+    /// A node at the spread or rest, which every copy step names.
+    pub at: Id,
+    /// `spread` or `rest`.
+    pub step: StepName,
+}
+/// A destructuring default (ECMA-262 `KeyedBindingInitialization` and
+/// `KeyedDestructuringAssignmentEvaluation`: the initializer runs only when
+/// the property read gives `undefined`). `default` reaches `value` only
+/// when the read whose value is `read` may give `undefined`
+/// (`Solver::finish_defaults`); `value` always receives `read`.
+pub(super) struct PatternDefault {
+    pub read: Id,
+    pub default: Id,
+    pub value: Id,
+}
 /// The two resolution operations of the Part V resolution row (V4c), which
 /// are not merged.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -986,11 +1017,14 @@ pub(super) struct Graph {
     /// and cannot establish a receiver brand.
     private_declarations: HashMap<(Id, Key), (Id, Definition)>,
     pub iterations: Vec<Iteration>,
+    /// Object spreads, JSX spread attributes and object rests (V4e).
+    pub copies: Vec<Copy>,
+    /// Defaults of object pattern elements (V4e).
+    pub pattern_defaults: Vec<PatternDefault>,
     /// The `await` and async `return` sites (V4c), in creation order.
     pub resolutions: Vec<Resolution>,
     /// Object literals whose unknown-key field holds a deferral that may be
-    /// under any key: an object spread's copied properties (row 6, interim)
-    /// and a misplaced private member (row 31). The resolution lookups of
+    /// under any key: a misplaced private member (row 31). The resolution lookups of
     /// `then` and `constructor` count that content (V4c). Lookup only.
     pub any_key_literals: FastSet<Id>,
     /// Module namespace objects (`namespace` origins of ES modules), whose
@@ -1129,6 +1163,8 @@ impl Graph {
             ("private_entries", self.private_entries.len()),
             ("private_declarations", self.private_declarations.len()),
             ("iterations", self.iterations.len()),
+            ("copies", self.copies.len()),
+            ("pattern_defaults", self.pattern_defaults.len()),
             ("resolutions", self.resolutions.len()),
             ("read_only", self.read_only.len()),
             ("allocations", self.allocations.len()),
@@ -1349,6 +1385,15 @@ impl Graph {
                     .collect()
             })
             .unwrap_or_default()
+    }
+    /// The existing own data storage of `owner` under `key` (None: its
+    /// unknown-key field), without making any.
+    pub fn existing_storage(&self, owner: Id, key: Option<&Key>) -> Option<Id> {
+        let storage = match key {
+            Some(key) => self.data_storage(owner, key),
+            None => Storage::UnknownKey,
+        };
+        self.storage.get(&(owner, storage)).copied()
     }
     /// The one exact `(origin, key)` field, located at its owning allocation.
     pub fn field(&mut self, owner: Id, key: &Key) -> Id {

@@ -1,7 +1,7 @@
 {
   "name": "tsparse",
-  "description": "TypeScript 7 declaration navigation, semantic references, type inspection, construction sites, bounded runtime value flow including object-method/accessor super properties, authored private members and declaration roots, public auto-accessors and computed public member keys including standard well-known symbols and implicit instanceof and selected conversion hooks and compound/update write-back, delete reference results/effects and primitive property reads, RegExp literal storage and external prototype lookup, array-length conversion effects, async functions with await and async-return resolution, modules with literal dynamic imports, TypeScript namespaces and enums, JSON modules, located external-code boundaries with stated coverage assumptions, and source-preserving code editing with tsparse",
-  "version": "0.1.26",
+  "description": "TypeScript 7 declaration navigation, semantic references, type inspection, construction sites, bounded runtime value flow including object-method/accessor super properties, authored private members and declaration roots, public auto-accessors and computed public member keys including standard well-known symbols and implicit instanceof and selected conversion hooks and compound/update write-back, delete reference results/effects and primitive property reads, RegExp literal storage and external prototype lookup, array-length conversion effects, async functions with await and async-return resolution, object patterns, object rest and object spread, modules with literal dynamic imports, TypeScript namespaces and enums, JSON modules, located external-code boundaries with stated coverage assumptions, and source-preserving code editing with tsparse",
+  "version": "0.1.27",
   "author": {
     "name": "Alex Huppert"
   },
