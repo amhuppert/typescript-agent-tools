@@ -5676,6 +5676,12 @@ hold none at all), and marker entries are 2.9 M of
 of its edges. The remaining cost is real-origin entries and the lookups
 they drive (V7). No claim on the 30 s or 2 GiB limits.
 
+Status (2026-11-23), corpus diagnostic of V4e-1's rows after the owner part
+of a property access runs once per owner
+([evidence](value-flow-owner-sharing-evidence.md)): `module-const` still
+ends in `SemanticDeadline` at 600 s (2.72 T instructions, 12.4 GB peak), so
+the other roots were not run. No claim on the 30 s or 2 GiB limits.
+
 #### V4f. Exceptions
 
 - **Moves:** row 7 to the Part V `throw` row. That brings in:
@@ -5956,6 +5962,32 @@ Obligations recorded under the review bound (ruling `848e89e6`), for V7:
 V7 still owns everything listed above, the self-spreading accumulator
 (copy work about *n*³ with no unknown), and the real-origin solution and
 lookup cost that keeps `module-const` past 600 s.
+
+#### The owner part of a property access runs once per owner (2026-11-23)
+
+A solver complexity correction with unchanged answers
+([evidence](value-flow-owner-sharing-evidence.md)). The part of a property
+access that names only the operation and the owner it visits now runs once
+per (operation, owner) and owner state (`Watches::owner_part`). That covers
+reads of the owner's field, unknown-key field and built-in member, a JSON
+value's reads, and an escaped owner's key escape and R8a edges. The owner
+part runs again when a replay of the pair forgets it. Whatever needs the
+receiver still runs once per (operation, receiver, owner). The link to an
+initialized backing runs once per operation, backing receiver and
+declaration (`Watches::backing`), so a backing fixed to a class is linked
+once for all its derived classes; it is never forgotten, because an
+initialized backing slot never changes. Every strict and token-differential
+request equals the pre-change binary in all three layers, and edge creation
+order is unchanged. On `module-const`, link calls inside the exact accesses
+started by dynamic lookups fell from 62.8 M to 17.8 M at the same worklist
+tick, but the root still ends at the 600 s deadline.
+
+Left for V7, with the cost above:
+- the receiver part of each started exact access (`first`, watch
+  registration);
+- the dynamic key iteration;
+- the replay schedule, which replays every-name watchers once per queued
+  public change of their owner.
 
 ### V8. Display caps, service and distribution of the operation
 

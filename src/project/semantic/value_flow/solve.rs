@@ -16,7 +16,7 @@ use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
 use crate::resources::Control;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use watches::{Reads, Watches};
+use watches::{OwnerRead, Reads, Watches};
 
 mod watches;
 
@@ -24,7 +24,9 @@ pub(super) fn solve(graph: &mut Graph, control: &Control) -> Result<(), Analysis
     solve_with(graph, control).map(drop)
 }
 fn solve_with(graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
-    let mut solver = Solver::new(graph, control)?;
+    run(Solver::new(graph, control)?, graph, control)
+}
+fn run(mut solver: Solver, graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
     for (slot, owner) in graph.prototype_initializers.clone() {
         solver.watch_prototype(graph, slot, owner, true);
     }
@@ -1476,21 +1478,25 @@ impl Solver {
             return Ok(());
         }
         if access == Access::Load {
-            graph.read_unknown_key(owner, value, at, Filter::All);
-            if graph.allocations[&owner] == Allocation::Array {
-                let elements = graph.elements(owner);
-                graph.edge(elements, value, Some(step(StepName::ElementsLoad, at)));
+            // The owner part: once per operation and owner until the owner
+            // changes, however many receivers reach the owner.
+            if self.watches.owner_part(property, owner, OwnerRead::Dynamic) {
+                graph.read_unknown_key(owner, value, at, Filter::All);
+                if graph.allocations[&owner] == Allocation::Array {
+                    let elements = graph.elements(owner);
+                    graph.edge(elements, value, Some(step(StepName::ElementsLoad, at)));
+                }
+                // An enum object's reverse mappings (`transformEnumMember`).
+                if graph.allocations[&owner] == Allocation::Enum {
+                    let computed = self.computed_read(graph, property);
+                    graph.edge(computed, value, None);
+                }
+                self.builtin(
+                    graph,
+                    property,
+                    "dynamic property read may reach a built-in prototype member; external code is not examined",
+                );
             }
-            // An enum object's reverse mappings (`transformEnumMember`).
-            if graph.allocations[&owner] == Allocation::Enum {
-                let computed = self.computed_read(graph, property);
-                graph.edge(computed, value, None);
-            }
-            self.builtin(
-                graph,
-                property,
-                "dynamic property read may reach a built-in prototype member; external code is not examined",
-            );
             // Row 14 (P32): a key that may be `__proto__` also takes the
             // standard getter, which reads the receiver's prototype links.
             if self.may_be_proto(graph, property) {
@@ -2041,6 +2047,11 @@ impl Solver {
         let (keyed, value, access) = (operation.key.is_some(), operation.value, operation.access);
         let at = StepAt::Property(property);
         if self.initialized_backing.contains(&(receiver, identity)) {
+            // Linked once per operation, backing receiver and declaration,
+            // however many receivers reach a fixed backing receiver.
+            if !self.watches.backing(property, receiver, identity) {
+                return;
+            }
             // Only creating the backing slot needs a key of its own.
             let backing = match graph.backing_slot(receiver, identity) {
                 Some(backing) => backing,
@@ -2342,8 +2353,14 @@ impl Solver {
         let at = StepAt::Property(property);
         if external {
             // Row 36 (P17): a lookup that visits an unknown or escaped origin
-            // may reach a Proxy trap, which receives the key.
-            self.key_escape(graph, property);
+            // may reach a Proxy trap, which receives the key. It names only
+            // the operation (`OwnerRead::KeyEscape`).
+            if self
+                .watches
+                .owner_part(property, origin, OwnerRead::KeyEscape)
+            {
+                self.key_escape(graph, property);
+            }
             // R8a (P5): through an escaped or unknown candidate other than
             // the receiver, external code may run with the receiver, and a
             // store's value, at one `external_code` unknown; a load yields
@@ -2357,6 +2374,12 @@ impl Solver {
             // own below (design section 6; ruling `43bb32f2`, point 1).
             let inherited = origin != receiver || chain && graph.reason(origin).is_some();
             if inherited && !graph.memberships.contains_key(&written) {
+                // The load or store edge names only the operation and the
+                // owner's reason (`OwnerRead::Inherited`); the receiver's
+                // own transfer runs for each receiver.
+                let owner_part = self
+                    .watches
+                    .owner_part(property, origin, OwnerRead::Inherited);
                 let unknown = self.lookup_unknown(graph, written, Reason::ExternalCode);
                 let yielded = self.lookup_unknown(graph, written, reason);
                 let operation = &graph.properties[property];
@@ -2370,7 +2393,7 @@ impl Solver {
                     );
                 }
                 match access {
-                    Access::Load => {
+                    Access::Load if owner_part => {
                         let witness = if graph.properties[property].key.is_some() {
                             field_step(StepName::FieldLoad, StepKey::Property(property), at)
                         } else {
@@ -2378,9 +2401,10 @@ impl Solver {
                         };
                         graph.edge(yielded, value, Some(witness));
                     }
-                    Access::Store => {
+                    Access::Store if owner_part => {
                         graph.edge(value, unknown, Some(step(StepName::Escape, at)));
                     }
+                    Access::Load | Access::Store => {}
                 }
             }
         }
@@ -2425,13 +2449,20 @@ impl Solver {
         if operation.access == Access::Load
             && let Some((own, external)) = super::facts::primitive_read(graph, origin, property)
         {
+            // Both reads name only the operation and the candidate's kind
+            // (`OwnerRead::Primitive`).
             let value = operation.value;
-            if own {
-                let computed = self.computed_read(graph, property);
-                graph.edge(computed, value, None);
-            }
-            if external {
-                self.builtin(graph, property, BUILTIN_MEMBER);
+            if self
+                .watches
+                .owner_part(property, origin, OwnerRead::Primitive)
+            {
+                if own {
+                    let computed = self.computed_read(graph, property);
+                    graph.edge(computed, value, None);
+                }
+                if external {
+                    self.builtin(graph, property, BUILTIN_MEMBER);
+                }
             }
             return Ok(());
         }
@@ -2583,12 +2614,37 @@ impl Solver {
                 .expect("exact property");
             let descriptor = graph.descriptor(origin, &key);
             let own_data = graph.has_own_data(origin, &key);
+            // The owner part, which names only the operation and the owner,
+            // runs once per pair until the owner state it reads changes or a
+            // replay of the pair forgets it (`Watches::owner_part`). Its
+            // edges and records would be duplicates for a later receiver.
+            // Whatever needs the receiver runs for each one: accessor calls,
+            // backing, stores into the receiver and the `__proto__` getter.
+            let field_data = access == Access::Load
+                && matches!(member, Member::Field { .. })
+                && descriptor.is_some()
+                && (graph
+                    .data_definitions
+                    .contains(&(origin, Some(key.clone())))
+                    || graph.collided(origin, &key));
+            let owner_part = self.watches.owner_part(
+                property,
+                origin,
+                OwnerRead::Exact {
+                    member,
+                    unknown_keys,
+                    descriptor: descriptor.is_some(),
+                    field_data,
+                    own_data,
+                },
+            );
             // An ordinary store establishes only a possible own data branch.
             // Transfer it without discarding the other prototype candidates.
             if access == Access::Store && own_data && descriptor.is_none() {
                 self.store_data(graph, property, receiver);
             }
-            if access == Access::Load
+            if owner_part
+                && access == Access::Load
                 && unknown_keys
                 && !(graph.allocations[&origin] == Allocation::Array && member == Member::Computed)
                 && (!matches!(member, Member::Field { .. }) || descriptor.is_some())
@@ -2606,22 +2662,23 @@ impl Solver {
                         }
                         // A colliding definition's unknown is in the data
                         // field beside the accessors (row 28).
-                        if graph
-                            .data_definitions
-                            .contains(&(origin, Some(key.clone())))
-                            || graph.collided(origin, &key)
+                        if owner_part
+                            && (graph
+                                .data_definitions
+                                .contains(&(origin, Some(key.clone())))
+                                || graph.collided(origin, &key))
                         {
                             self.read_field(graph, origin, &key, value, at, unknown_keys);
                         }
                         // A setter-only read is implicit undefined, no origin.
-                    } else {
+                    } else if owner_part {
                         self.read_field(graph, origin, &key, value, at, unknown_keys);
                     }
                     if terminus && key.is_text("__proto__") {
                         // Rows 14 and 35: the standard getter reads the
                         // receiver's prototype.
                         self.proto_getter(graph, property, receiver);
-                    } else if terminus {
+                    } else if terminus && owner_part {
                         // One read site has one built-in read, whichever kinds
                         // reach it.
                         self.builtin(graph, property, BUILTIN_MEMBER);
@@ -2650,15 +2707,19 @@ impl Solver {
                     }
                 }
                 (Member::Elements, Access::Load) => {
-                    let elements = graph.elements(origin);
-                    graph.edge(elements, value, Some(step(StepName::ElementsLoad, at)));
+                    if owner_part {
+                        let elements = graph.elements(origin);
+                        graph.edge(elements, value, Some(step(StepName::ElementsLoad, at)));
+                    }
                 }
                 (Member::Elements | Member::ArrayLength, Access::Store) => {
                     self.store_data(graph, property, receiver);
                 }
                 (Member::Computed, Access::Load) => {
-                    let computed = self.computed_read(graph, property);
-                    graph.edge(computed, value, None);
+                    if owner_part {
+                        let computed = self.computed_read(graph, property);
+                        graph.edge(computed, value, None);
+                    }
                 }
                 (Member::PrototypeSetter, Access::Store) => {
                     if ends_builtin {
@@ -2671,7 +2732,7 @@ impl Solver {
                     }
                 }
                 (Member::DeferredWrite(_), Access::Store) => {
-                    if !own_data {
+                    if owner_part && !own_data {
                         self.pending_writes.insert((property, origin));
                     }
                 }
@@ -2684,7 +2745,8 @@ impl Solver {
             }
             // `runtimesyntax.go` `transformEnumMember`: a numeric key of an
             // enum object may hold a reverse mapping, a member's name.
-            if access == Access::Load
+            if owner_part
+                && access == Access::Load
                 && graph.allocations[&origin] == Allocation::Enum
                 && !self.probe_reads.contains_key(&property)
                 && matches!(&key, Key::Text(name) if crate::numbers::is_numeric_literal_name(name))
@@ -2798,21 +2860,33 @@ impl Solver {
                 } else {
                     step(StepName::UnknownKeyLoad, at)
                 };
+                // The value itself: through the value's own read, selected
+                // from its receiver slot; through any other receiver whose
+                // chain reaches it, one edge from the value, which names only
+                // the operation and the value (`OwnerRead::JsonInherited`).
                 if receiver == origin {
                     graph.transfer(slot, value, Some(witness), Filter::Origin(origin));
-                } else {
+                } else if self
+                    .watches
+                    .owner_part(property, origin, OwnerRead::JsonInherited)
+                {
                     graph.edge(origin, value, Some(witness));
                 }
-                match key.as_ref() {
-                    Some(key) => {
-                        graph.read_field(origin, key, value, at, Filter::All);
+                // Its field or unknown-key field and the built-in member are
+                // the same for the value's own read and every other
+                // receiver's (`OwnerRead::Json`).
+                if self.watches.owner_part(property, origin, OwnerRead::Json) {
+                    match key.as_ref() {
+                        Some(key) => {
+                            graph.read_field(origin, key, value, at, Filter::All);
+                        }
+                        None => {
+                            graph.read_unknown_key(origin, value, at, Filter::All);
+                        }
                     }
-                    None => {
-                        graph.read_unknown_key(origin, value, at, Filter::All);
+                    if key.as_ref().is_none_or(super::facts::json_terminus) {
+                        self.builtin(graph, property, BUILTIN_MEMBER);
                     }
-                }
-                if key.as_ref().is_none_or(super::facts::json_terminus) {
-                    self.builtin(graph, property, BUILTIN_MEMBER);
                 }
             }
             Access::Store if receiver != origin => match key {
@@ -4375,6 +4449,8 @@ const q = new Q();
             &config,
             &[(file, &program)],
             |mut solver, graph| {
+                // A producer's second run skips nothing its first run did.
+                solver.watches.every_owner_part = true;
                 let control = Control::new(Limits::default(), None);
                 let operation = |graph: &Graph, key: &str, access: Access| {
                     (0..graph.properties.len())
@@ -4655,6 +4731,18 @@ const q = new Q();
         files: &[(&str, &str)],
         inspect: impl FnOnce(Solver, &mut Graph) -> R + Send,
     ) -> R {
+        generated_files_with(name, size, config, files, false, inspect)
+    }
+    /// The same; with `every_owner_part`, the solver runs every owner part
+    /// it would skip (`Watches::every_owner_part`).
+    fn generated_files_with<R: Send>(
+        name: &str,
+        size: usize,
+        config: &str,
+        files: &[(&str, &str)],
+        every_owner_part: bool,
+        inspect: impl FnOnce(Solver, &mut Graph) -> R + Send,
+    ) -> R {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -4688,7 +4776,9 @@ const q = new Q();
                 (file, crate::Span { start: 0, end: 0 }),
                 false,
             )?;
-            let solver = solve_with(&mut facts.graph, &control)?;
+            let mut solver = Solver::new(&mut facts.graph, &control)?;
+            solver.watches.every_owner_part = every_owner_part;
+            let solver = run(solver, &mut facts.graph, &control)?;
             assert_markers(&facts.graph);
             Ok(inspect(solver, &mut facts.graph))
         })
@@ -5631,6 +5721,508 @@ const q = new Q();
         });
     }
 
+    /// Counted work of a boundary-free input whose receivers share one
+    /// prototype: owner parts run, the most runs of one `(operation, owner)`
+    /// owner part, and `Graph::link` calls, duplicates included.
+    struct SharedOwnerWork {
+        owner_parts: usize,
+        owner_part_most: usize,
+        links: usize,
+        replayed: usize,
+    }
+    fn shared_owner_work(name: &str, size: usize, main: &str) -> SharedOwnerWork {
+        let main = format!("export {{}};\n{main}");
+        generated(name, size, &main, |solver, graph| {
+            assert!(
+                graph.boundaries.is_empty(),
+                "{name}: solving made a boundary"
+            );
+            SharedOwnerWork {
+                owner_parts: solver.watches.counts.owner_parts,
+                owner_part_most: most_owner_part_runs(&solver, graph, Allocation::ClassPrototype),
+                links: graph.escape_counts.link_calls,
+                replayed: solver.watches.counts.replayed,
+            }
+        })
+    }
+    /// `receivers` instances `i0`, `i1`, … of one class whose prototype has
+    /// `fields` methods `m0`, `m1`, …, and a getter `g` that returns its
+    /// receiver; `o` holds every instance. `key` is `"m0"` or `"m1"`, a
+    /// dynamic key. In an async function, `x` receives `o`'s instances
+    /// through one `await`, and `access` follows. A resolution is decided only after public changes are
+    /// processed, so the instances reach the prototype after its
+    /// definitions: a definition processed later would replay every lookup
+    /// already watching every name of the prototype, once per receiver.
+    fn shared_prototype(receivers: usize, fields: usize, access: &str) -> String {
+        let mut main = String::from("let key = \"m0\";\nkey = \"m1\";\nclass Shape {\n");
+        main.push_str("  get g(): any { return this; }\n");
+        for field in 0..fields {
+            main.push_str(&format!("  m{field}() {{ return {field}; }}\n"));
+        }
+        main.push_str("}\nlet o: any = {};\n");
+        for receiver in 0..receivers {
+            main.push_str(&format!(
+                "const i{receiver} = new Shape();\no = i{receiver};\n"
+            ));
+        }
+        main.push_str("async function pass(v: any) { return v; }\nasync function late() {\n  const x = await pass(o);\n");
+        main.push_str(access);
+        main.push_str("}\nlate();\n");
+        main
+    }
+    /// The most runs of one owner part on an `owner` allocation.
+    fn most_owner_part_runs(solver: &Solver, graph: &Graph, owner: Allocation) -> usize {
+        solver
+            .watches
+            .owner_part_runs
+            .iter()
+            .filter(|((_, origin), _)| graph.allocations.get(origin) == Some(&owner))
+            .map(|(_, &runs)| runs)
+            .max()
+            .unwrap_or(0)
+    }
+    /// The shared-prototype shape: counted owner parts and `Graph::link`
+    /// calls linear in receivers plus fields as both grow together, so not
+    /// in their product; and owner part runs per `(operation, owner)` that do
+    /// not grow with the receivers at a fixed number of fields.
+    fn assert_owner_part_once(name: &str, access: &str) {
+        let together: Vec<_> = SIZES
+            .iter()
+            .map(|&size| shared_owner_work(name, size, &shared_prototype(size, size, access)))
+            .collect();
+        for (size, work) in SIZES.iter().zip(&together) {
+            // Watch replays are printed only: a change on the owner still
+            // replays each receiver's lookup.
+            eprintln!(
+                "{name} at {size} receivers and fields: owner parts {}, most runs of one \
+                 prototype owner part {}, link calls {}, watch replays {}",
+                work.owner_parts, work.owner_part_most, work.links, work.replayed
+            );
+        }
+        let values =
+            |of: fn(&SharedOwnerWork) -> usize| together.iter().map(of).collect::<Vec<_>>();
+        assert_linear(
+            &format!("{name} owner parts"),
+            &SIZES,
+            &values(|w| w.owner_parts),
+        );
+        assert_linear(&format!("{name} link calls"), &SIZES, &values(|w| w.links));
+        let most: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                shared_owner_work(name, size, &shared_prototype(size, SIZES[0], access))
+                    .owner_part_most
+            })
+            .collect();
+        assert!(
+            most.windows(2).all(|pair| pair[0] == pair[1]),
+            "{name}: runs of one owner part grew with the receivers: {most:?}"
+        );
+    }
+    /// Sources of the binding `name` in the shared-prototype shape at the
+    /// first size, each as its site kind and name.
+    fn shared_sources(access: &str, name: &str) -> (Vec<(String, Option<String>)>, Vec<String>) {
+        let main = format!("export {{}};\n{}", shared_prototype(4, 4, access));
+        generated("shared sources", 4, &main, |_, graph| {
+            let (results, unknowns) =
+                search_binding(graph, name, crate::value_flow::Direction::Sources);
+            let mut sites: Vec<_> = results
+                .into_iter()
+                .map(|result| (result.site.kind, result.site.name))
+                .collect();
+            sites.sort();
+            let mut reasons: Vec<_> = unknowns.into_iter().map(|u| u.reason).collect();
+            reasons.sort();
+            (sites, reasons)
+        })
+    }
+    fn sites(kinds: &[(&str, usize)]) -> Vec<(String, Option<String>)> {
+        let mut sites: Vec<_> = kinds
+            .iter()
+            .flat_map(|&(kind, count)| std::iter::repeat_n((kind.to_string(), None), count))
+            .collect();
+        sites.sort();
+        sites
+    }
+
+    /// The counted work of a generated project of `files` under `config`,
+    /// which solving must leave without a boundary.
+    fn files_owner_work(
+        name: &str,
+        size: usize,
+        config: &str,
+        files: &[(&str, String)],
+        owner: Allocation,
+    ) -> SharedOwnerWork {
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        generated_files(name, size, config, &files, |solver, graph| {
+            assert!(
+                graph.boundaries.is_empty(),
+                "{name}: solving made a boundary"
+            );
+            SharedOwnerWork {
+                owner_parts: solver.watches.counts.owner_parts,
+                owner_part_most: most_owner_part_runs(&solver, graph, owner),
+                links: graph.escape_counts.link_calls,
+                replayed: solver.watches.counts.replayed,
+            }
+        })
+    }
+    /// Counted owner parts and link calls of `input(receivers, fields)`
+    /// linear as receivers and fields double together, and the most runs of
+    /// one owner part on an `owner` allocation the same for every number of
+    /// receivers at a fixed number of fields.
+    fn assert_files_linear(
+        name: &str,
+        config: &str,
+        owner: Allocation,
+        input: impl Fn(usize, usize) -> Vec<(&'static str, String)>,
+    ) {
+        let work: Vec<_> = SIZES
+            .iter()
+            .map(|&size| files_owner_work(name, size, config, &input(size, size), owner))
+            .collect();
+        for (size, work) in SIZES.iter().zip(&work) {
+            eprintln!(
+                "{name} at {size} receivers and fields: owner parts {}, link calls {}, \
+                 watch replays {}",
+                work.owner_parts, work.links, work.replayed
+            );
+        }
+        let values = |of: fn(&SharedOwnerWork) -> usize| work.iter().map(of).collect::<Vec<_>>();
+        assert_linear(
+            &format!("{name} owner parts"),
+            &SIZES,
+            &values(|w| w.owner_parts),
+        );
+        assert_linear(&format!("{name} link calls"), &SIZES, &values(|w| w.links));
+        let most: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                files_owner_work(name, size, config, &input(size, SIZES[0]), owner).owner_part_most
+            })
+            .collect();
+        assert!(
+            most[0] > 0 && most.windows(2).all(|pair| pair[0] == pair[1]),
+            "{name}: runs of one owner part grew with the receivers: {most:?}"
+        );
+    }
+    /// Sources of the binding `name` in a generated project, each as its
+    /// site kind, and the reasons of its unknowns, both sorted.
+    fn files_sources(
+        config: &str,
+        files: &[(&str, String)],
+        name: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        generated_files("files sources", 4, config, &files, |_, graph| {
+            let (results, unknowns) =
+                search_binding(graph, name, crate::value_flow::Direction::Sources);
+            let mut kinds: Vec<_> = results.into_iter().map(|r| r.site.kind).collect();
+            kinds.sort();
+            let mut reasons: Vec<_> = unknowns.into_iter().map(|u| u.reason).collect();
+            reasons.sort();
+            (kinds, reasons)
+        })
+    }
+
+    #[test]
+    fn a_direct_and_an_inherited_read_of_a_json_value_share_its_reads() {
+        // One read operation visits the JSON value as its own receiver and
+        // through one object whose prototype it is. Only the identity edge
+        // differs: the field, unknown-key and built-in reads run once, so
+        // skipping finds work to skip, and the graph is the one running every
+        // owner part gives.
+        let main = "import data from \"./data.json\";\nfunction read(x: any) { return x.toString; }\nconst direct = read(data);\nconst inherited = read({ __proto__: data });\nlet key = \"a\";\nkey = \"b\";\nfunction any(x: any) { return x[key]; }\nconst anyDirect = any(data);\nconst anyInherited = any({ __proto__: data });\nexport {};\n";
+        let files = [("main.ts", main), ("data.json", "{ \"a\": 1, \"b\": 2 }\n")];
+        let solve = |every| {
+            generated_files_with(
+                "json direct",
+                0,
+                JSON_PROTOTYPE,
+                &files,
+                every,
+                |solver, graph| {
+                    let answers: Vec<_> = ["direct", "inherited", "anyDirect", "anyInherited"]
+                        .iter()
+                        .map(|name| {
+                            let (results, unknowns) =
+                                search_binding(graph, name, crate::value_flow::Direction::Sources);
+                            let kinds: Vec<_> = results.into_iter().map(|r| r.site.kind).collect();
+                            let reasons: Vec<_> = unknowns.into_iter().map(|u| u.reason).collect();
+                            (kinds, reasons)
+                        })
+                        .collect();
+                    (
+                        solver.watches.counts.owner_parts,
+                        graph.escape_counts.link_calls,
+                        fingerprint(graph),
+                        answers,
+                    )
+                },
+            )
+        };
+        let (parts, links, skipped, answers) = solve(false);
+        let (every_parts, every_links, all, _) = solve(true);
+        eprintln!("owner parts {parts} of {every_parts}, link calls {links} of {every_links}");
+        assert!(parts < every_parts && links < every_links);
+        assert!(skipped == all, "skipping changed the graph");
+        // Row 25: each read yields the value and the built-in member.
+        for (kinds, reasons) in answers {
+            assert_eq!(kinds, ["json_module"]);
+            assert_eq!(reasons, ["external_code"]);
+        }
+    }
+
+    const STATIC_ACCESSORS: &str = r#"{"compilerOptions":{"noLib":true,"target":"ES2021","module":"ESNext","strict":true},"files":["main.ts"]}"#;
+    /// `receivers` derived classes of one base with `fields` initialized
+    /// static auto-accessors `a0`, `a1`, …, whose transformed backing is fixed
+    /// to the base; `x` receives every derived class through one `await`
+    /// and reads `x[key]`, `key` being `"a0"` or `"a1"`.
+    fn static_accessors(receivers: usize, fields: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from("export {};\nlet key = \"a0\";\nkey = \"a1\";\nclass Base {\n");
+        for field in 0..fields {
+            main.push_str(&format!("  static accessor a{field} = {{ v: {field} }};\n"));
+        }
+        main.push_str("}\nlet o: any = {};\n");
+        for receiver in 0..receivers {
+            main.push_str(&format!(
+                "class D{receiver} extends Base {{}}\no = D{receiver};\n"
+            ));
+        }
+        main.push_str("async function pass(v: any) { return v; }\nasync function late() {\n  const x = await pass(o);\n  const d = x[key];\n}\nlate();\n");
+        vec![("main.ts", main)]
+    }
+
+    #[test]
+    fn derived_classes_reading_fixed_static_accessors_link_each_backing_once() {
+        assert_files_linear(
+            "fixed static accessors",
+            STATIC_ACCESSORS,
+            Allocation::Class,
+            static_accessors,
+        );
+        // Every accessor's value, from its backing on the base, beside the
+        // classes' other own properties and the built-in member.
+        let (kinds, reasons) = files_sources(STATIC_ACCESSORS, &static_accessors(4, 4), "d");
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|kind| *kind == "object_literal")
+                .count(),
+            4,
+            "{kinds:?}"
+        );
+        assert_eq!(reasons, ["external_code"]);
+    }
+
+    const JSON_PROTOTYPE: &str = r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true,"resolveJsonModule":true},"files":["main.ts"]}"#;
+    /// `receivers` objects `{ __proto__: data }` sharing one JSON value with
+    /// `fields` fields `a0`, `a1`, … as prototype, all held by `x` beside the
+    /// value itself, and an exact read `x.a0` and a dynamic read `x[key]`.
+    fn json_prototype(receivers: usize, fields: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from(
+            "import data from \"./data.json\";\nlet key = \"a0\";\nkey = \"a1\";\nlet x: any = data;\n",
+        );
+        for _ in 0..receivers {
+            main.push_str("x = { __proto__: data };\n");
+        }
+        main.push_str("const d = x.a0;\nconst e = x[key];\nexport {};\n");
+        let fields: Vec<_> = (0..fields)
+            .map(|field| format!("\"a{field}\": {field}"))
+            .collect();
+        vec![
+            ("main.ts", main),
+            ("data.json", format!("{{ {} }}\n", fields.join(", "))),
+        ]
+    }
+
+    #[test]
+    fn objects_sharing_a_json_prototype_read_it_once_per_operation() {
+        assert_files_linear(
+            "json prototype",
+            JSON_PROTOTYPE,
+            Allocation::Json,
+            json_prototype,
+        );
+        // Row 25: a read of a JSON value yields the value; a dynamic one also
+        // the built-in member.
+        let files = json_prototype(4, 4);
+        assert_eq!(
+            files_sources(JSON_PROTOTYPE, &files, "d"),
+            (vec!["json_module".to_string()], vec![])
+        );
+        assert_eq!(
+            files_sources(JSON_PROTOTYPE, &files, "e"),
+            (
+                vec!["json_module".to_string()],
+                vec!["external_code".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn many_receivers_of_one_prototype_run_its_dynamic_read_once_per_field() {
+        let access = "  const d = x[key];\n";
+        assert_owner_part_once("shared dynamic read", access);
+        // Each method, the constructor, the getter's receivers and the
+        // built-in member.
+        let (sources, reasons) = shared_sources(access, "d");
+        assert_eq!(
+            sources,
+            sites(&[("class", 1), ("function", 4), ("instance", 4)])
+        );
+        assert_eq!(reasons, ["external_code"]);
+    }
+
+    #[test]
+    fn many_receivers_of_one_prototype_run_its_exact_read_once() {
+        let access = "  const d = x.m0;\n";
+        assert_owner_part_once("shared exact read", access);
+        let (sources, reasons) = shared_sources(access, "d");
+        assert_eq!(sources, sites(&[("function", 1)]));
+        assert!(reasons.is_empty(), "{reasons:?}");
+    }
+
+    /// A store `store` of `v` through `x`, whose storage under `key` (None:
+    /// the unknown-key field) must hold `v` on every instance, as its own
+    /// data, and not on the shared prototype. Reads `r0` and `r1` of two
+    /// receivers then find their method and `v`.
+    fn assert_stored_per_receiver(store: &str, key: Option<&str>) {
+        let access = format!(
+            "  const w = {{ stored: 1 }};\n  {store}\n  const r0 = i0.m0;\n  const r1 = i1.m1;\n"
+        );
+        assert_owner_part_once(store, &access);
+        let main = format!("export {{}};\n{}", shared_prototype(4, 4, &access));
+        generated("stored per receiver", 4, &main, |_, graph| {
+            let binding = (0..graph.nodes.len())
+                .find(|&node| {
+                    let site = graph.site(node);
+                    site.kind == "variable" && site.name.as_deref() == Some("w")
+                })
+                .expect("binding w");
+            let stored: Vec<_> = graph.values[binding].iter().copied().collect();
+            assert_eq!(stored.len(), 1, "{store}: w holds {stored:?}");
+            let key = key.map(Key::from);
+            let holds = |owner: Id| {
+                graph
+                    .existing_storage(owner, key.as_ref())
+                    .is_some_and(|slot| graph.values[slot].contains(&stored[0]))
+            };
+            let instances: Vec<_> = (0..graph.nodes.len())
+                .filter(|&node| graph.site(node).kind == "instance")
+                .collect();
+            assert_eq!(instances.len(), 4, "{store}");
+            for &instance in &instances {
+                assert!(holds(instance), "{store}: instance {instance} lacks w");
+            }
+            let prototypes: Vec<_> = graph
+                .allocations
+                .iter()
+                .filter(|(_, kind)| **kind == Allocation::ClassPrototype)
+                .map(|(&owner, _)| owner)
+                .collect();
+            assert_eq!(prototypes.len(), 1, "{store}");
+            assert!(!holds(prototypes[0]), "{store}: the prototype holds w");
+        });
+        for read in ["r0", "r1"] {
+            let (sources, reasons) = shared_sources(&access, read);
+            assert_eq!(
+                sources,
+                sites(&[("function", 1), ("object_literal", 1)]),
+                "{read}"
+            );
+            assert!(reasons.is_empty(), "{read}: {reasons:?}");
+        }
+    }
+
+    #[test]
+    fn many_receivers_of_one_prototype_store_dynamically_each_into_its_own_storage() {
+        assert_stored_per_receiver("x[key] = w;", None);
+    }
+
+    #[test]
+    fn many_receivers_of_one_prototype_store_exactly_each_into_its_own_storage() {
+        assert_stored_per_receiver("x.m0 = w; x.m1 = w;", Some("m0"));
+    }
+
+    #[test]
+    fn a_getter_on_a_shared_prototype_is_called_once_per_receiver() {
+        let access = "  const d = x.g;\n";
+        assert_owner_part_once("shared getter", access);
+        let calls: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                let main = format!("export {{}};\n{}", shared_prototype(size, SIZES[0], access));
+                generated("shared getter calls", size, &main, |solver, _| {
+                    solver.implicit.len()
+                })
+            })
+            .collect();
+        assert_eq!(calls, SIZES, "one getter call per receiver");
+        let (sources, reasons) = shared_sources(access, "d");
+        assert_eq!(sources, sites(&[("instance", 4)]));
+        assert!(reasons.is_empty(), "{reasons:?}");
+    }
+
+    #[test]
+    fn a_change_on_a_shared_prototype_after_its_receivers_reaches_every_read() {
+        // The prototype gains a getter `h`, whose computed key arrives after
+        // three more awaits, so after every receiver's lookup of `x.h` on the
+        // prototype ran and found nothing. The definition replays each of
+        // them, and each calls the getter with its own receiver: a receiver
+        // whose lookup was not replayed would be missing from `d`.
+        let access = "  const d = x.h;\n  H = await later(await later(await later(\"h\")));\n";
+        let main = format!(
+            "export {{}};\nlet H: any;\nasync function later(v: any) {{ return v; }}\n{}",
+            shared_prototype(4, 4, access).replace(
+                "  get g(): any { return this; }\n",
+                "  get g(): any { return this; }\n  get [H](): any { return this; }\n",
+            )
+        );
+        generated("late change", 4, &main, |solver, graph| {
+            assert!(graph.boundaries.is_empty());
+            // The read's owner part on the prototype ran before the change
+            // and again after it.
+            let runs: Vec<_> = solver
+                .watches
+                .owner_part_runs
+                .iter()
+                .filter(|((property, owner), _)| {
+                    graph.allocations.get(owner) == Some(&Allocation::ClassPrototype)
+                        && graph.properties[*property]
+                            .key
+                            .as_ref()
+                            .is_some_and(|key| key.is_text("h"))
+                })
+                .map(|(_, &runs)| runs)
+                .collect();
+            assert_eq!(runs.len(), 1, "reads of h on the prototype: {runs:?}");
+            assert!(runs[0] >= 2, "owner part runs {runs:?}");
+            // One getter call per receiver.
+            assert_eq!(solver.implicit.len(), 4);
+            let (results, unknowns) =
+                search_binding(graph, "d", crate::value_flow::Direction::Sources);
+            assert!(unknowns.is_empty(), "{unknowns:?}");
+            let mut instances: Vec<_> = results
+                .iter()
+                .map(|r| (r.site.kind.as_str(), r.site.location.start.line))
+                .collect();
+            instances.sort();
+            let expected: Vec<_> = (0..4)
+                .map(|receiver| {
+                    let line = main
+                        .lines()
+                        .position(|text| text.starts_with(&format!("const i{receiver} = ")))
+                        .unwrap()
+                        + 1;
+                    ("instance", line)
+                })
+                .collect();
+            assert_eq!(instances, expected);
+        });
+    }
+
     /// The declarations of `count` distinct external functions `x0`, `x1`,
     /// …, each called once by the shapes below. A module, so no binding is
     /// script-global; one use per declaration, so no use's unknown reaches
@@ -5877,6 +6469,87 @@ const q = new Q();
                     "run {run} differs from run 0 at fingerprint line {line}:\n{}\n{}",
                     first.lines().nth(line).unwrap_or(""),
                     again.lines().nth(line).unwrap_or("")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skipping_repeated_owner_parts_creates_the_same_graph_in_the_same_order() {
+        // An owner part a receiver skips would only have found existing
+        // edges and records: running every one of them gives the same nodes,
+        // edges, values and boundaries in the same order. The inputs reach
+        // shared owners through every access kind, on escaped owners too.
+        let shapes = [
+            "  const d = x[key];\n",
+            "  const d = x.m0;\n  const e = x.g;\n",
+            "  const v = { stored: 1 };\n  x[key] = v;\n  x.m1 = v;\n  const r0 = i0.m0;\n",
+            // An escaped prototype: lookups through `o`, whose instances do
+            // not reach `x`, as a thenable lookup on them reaches external
+            // code.
+            "  const d = o[key];\n  const e = o.m0;\n  o.m2 = { s: 1 };\n  o[key] = { t: 1 };\n  inspect(Shape.prototype);\n",
+            "  const d = o.m0;\n  const e = o.g;\n  inspect(Shape.prototype);\n  inspect(i1);\n",
+        ];
+        let config = r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true},"files":["main.ts"]}"#;
+        let main = |text: String| (config, vec![("main.ts", text)]);
+        let mut inputs: Vec<(&str, Vec<(&'static str, String)>)> = shapes
+            .iter()
+            .map(|access| {
+                main(format!(
+                    "export {{}};\ndeclare function inspect(v: unknown): void;\n{}",
+                    shared_prototype(6, 5, access)
+                ))
+            })
+            .collect();
+        inputs.push(main(PRODUCERS.replace("KEY", "k")));
+        // A JSON value shared as a prototype, and static auto-accessors whose
+        // backing is fixed to their base.
+        inputs.push((JSON_PROTOTYPE, json_prototype(6, 5)));
+        inputs.push((STATIC_ACCESSORS, static_accessors(6, 5)));
+        // One computed access reaches an escaped object as an inherited
+        // candidate, as the receiver itself, then as an inherited candidate
+        // again, and a string's built-in members.
+        inputs.push(main(
+            "export {};\ndeclare function inspect(v: unknown): void;\nconst p: any = { a: 1 };\ninspect(p);\nconst q1: any = { __proto__: p };\nconst q2: any = { __proto__: p };\nlet x: any = q1;\nx = p;\nx = q2;\nx = \"text\";\nx = \"more\";\nconst k = \"a\";\nconst d = x[k];\nx[k] = { s: 1 };\nconst n = x.length;\n".to_string(),
+        ));
+        // A getter defined on a shared prototype after its receivers' reads.
+        inputs.push(main(format!(
+            "export {{}};\nlet H: any;\nasync function later(v: any) {{ return v; }}\n{}",
+            shared_prototype(
+                6,
+                5,
+                "  const d = x.h;\n  H = await later(await later(await later(\"h\")));\n"
+            )
+            .replace(
+                "  get g(): any { return this; }\n",
+                "  get g(): any { return this; }\n  get [H](): any { return this; }\n",
+            )
+        )));
+        for (index, (config, files)) in inputs.iter().enumerate() {
+            let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+            let solve = |every| {
+                generated_files_with(
+                    "owner parts",
+                    index,
+                    config,
+                    &files,
+                    every,
+                    |solver, graph| (solver.watches.counts.owner_parts, fingerprint(graph)),
+                )
+            };
+            let ((skipping, skipped), (every, all)) = (solve(false), solve(true));
+            eprintln!("input {index}: owner parts {skipping} run, {every} without skipping");
+            assert!(skipping < every, "input {index}: no owner part was skipped");
+            if skipped != all {
+                let line = skipped
+                    .lines()
+                    .zip(all.lines())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0);
+                panic!(
+                    "input {index} differs at fingerprint line {line}:\n{}\n{}",
+                    skipped.lines().nth(line).unwrap_or(""),
+                    all.lines().nth(line).unwrap_or("")
                 );
             }
         }

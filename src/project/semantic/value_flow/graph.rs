@@ -115,11 +115,13 @@ impl Reason {
 /// one message. When several rules report there, it is the first of theirs
 /// in this list, never the first rule to run nor the first unknown to
 /// arrive. A message the list does not name follows every listed one, in
-/// byte order. `Graph::offer_message` applies it. The order is the one with
-/// the fewest message differences from the pre-change binary on the strict
-/// comparison and the token differential; no order has none, because the
-/// pre-change binary kept whichever message was offered first
-/// (`docs/value-flow-markers-evidence.md`, "Message precedence").
+/// byte order. `Graph::offer_message` applies it. Measured against the
+/// pre-change binary over the strict comparison and the token differential,
+/// this order gives 72 of 752 observations with more than one offered message
+/// a message other than the pre-change one; no claim is made that it is the
+/// best order. No order has none, because the pre-change binary kept
+/// whichever message was offered first (`docs/value-flow-markers-evidence.md`,
+/// "Message precedence").
 const MESSAGE_PRECEDENCE: &[&str] = &[
     "writes to function name/length or legacy caller/arguments have special descriptor semantics; their effects are deferred",
     "a non-literal dynamic import may load any module, or code outside the examined universe; its resolution is the summary namespace and this unknown",
@@ -990,6 +992,8 @@ pub(super) struct EscapeCounts {
     pub links: usize,
     /// Parallel edges and source values `transfer` examined.
     pub transfer_examined: usize,
+    /// Calls of `Graph::link`, those that find an existing edge included.
+    pub link_calls: usize,
 }
 #[derive(Default)]
 pub(super) struct Graph {
@@ -2674,6 +2678,7 @@ impl Graph {
         #[cfg(test)]
         {
             self.escape_counts.transfer_examined += 1;
+            self.escape_counts.link_calls += 1;
         }
         // One probe: a new pair takes its entry, a known one is walked.
         match self.parallel.entry(pair) {
