@@ -229,19 +229,48 @@ Progress since then:
   --full --json` shows it as `"evidence":"git:<tree>"`. Do this only while no
   run is active, then move the branch with `git update-ref` and refresh the
   index with `git read-tree`.
-- **V4e-1 exposed the main remaining cost (2026-11-22).** With object
-  patterns precise, the corpus root `module-const` stops at the 600 s
-  deadline with 13.7 GB and 2.31 T instructions, against 426 G on V4d's
-  bytes. The solver carries every located unknown as its own value: single
-  external unknowns sit in 18,000 to 970,000 slots. Design section 6 already
-  bounds a slot to one unknown marker per reason; only the escape hubs do
-  that. V4e-1 is accepted on its other evidence with this recorded (owner
-  answer to its question). **The next run, before V4e-2, propagates reason
-  markers through every slot** and lets search recover the sites; its payload
-  is `.cc/temp/perf-investigation/markers-launch.json`.
-- **Next: V4e in three parts**, each its own run: object patterns with
-  object spread and rest; the iteration protocol with `for … of`, array
-  spread and array patterns; `using` and `await using`. Then V4f, V4g, V5.
+- **V4e-1 accepted (2026-11-23), commit `1e2de1e`.** Run
+  `run-088e0c06-4444-44e0-a2a0-03ef20bb1248`, three candidates, one failed
+  review round. Object patterns, object rest and object spread are modeled;
+  array patterns and the patterns of `for … of`, `for … in` and `catch` heads
+  keep their interim deferral. The catch-up commit through V4d is `f73efa5`.
+  The upstream-corpus sweep on its bytes is clean. See
+  [the evidence](value-flow-v4e1-evidence.md).
+- **V4e-1 made the corpus stop answering.** The root `module-const` hits the
+  600 s diagnostic deadline (2.31 T instructions, 13.7 GB; V4d: 426 G,
+  8.3 GB). Two causes were found, in this order.
+  1. The solver carried every located unknown as its own value. **Fixed by
+     the marker run, commit `a560baf`** (run
+     `run-9fe029a3-3b5a-46a0-af07-7f470e83f3bf`, six candidates, bounded
+     review after four failed rounds): every slot holds at most one unknown
+     marker per reason, search recovers the sites with one backward walk,
+     nothing is keyed by an unknown's identity, and the message at a shared
+     location is the winner of a fixed precedence. See
+     [the evidence](value-flow-markers-evidence.md). The corpus root still
+     stops at the deadline (2.68 T instructions, 11.5 GB): unknowns are 6.5%
+     of 45 million stored values.
+  2. **Dynamic-key property lookups replay in full** on every public change
+     of their owner. A sampled profile of the marker binary puts 58% of the
+     solve in `Solver::dynamic_access` and 19% of solve self time in
+     `Graph::link` finding duplicates; the counters show about 372 M property
+     ticks against 16.3 M edges. Notes:
+     `.cc/temp/perf-investigation/markers-profile-notes.md`. **The next run
+     fixes this**; its payload is
+     `.cc/temp/perf-investigation/dynamic-replay-launch.json`.
+  V4e-1 also recorded a self-spreading accumulator shape (quadratic entries,
+  about cubic steps, no unknown) for V7; on the corpus root the spread and
+  rest copies are about 1% of the worklist.
+- **Rule for solver changes that keep answers.** Compare with the previous
+  binary in layers: outcome, results, and unknowns by reason and location
+  must match; messages and witness paths are listed and explained. Exact
+  message equality cannot be required of a change that removes identity or
+  reorders the solver; requiring it cost the marker run three rounds.
+- **Reviewer 1 is GPT-6.2 Astra xhigh since the marker run** (user
+  instruction of 2026-11-22).
+- **Next:** the dynamic-lookup replay fix; then a corpus diagnostic of
+  V4e-1's rows; then V4e-2 (the iteration protocol with `for … of`, array
+  spread and array patterns), V4e-3 (`using` and `await using`), V4f, V4g
+  and V5. Do not start V4e-2 while the corpus cannot answer.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
