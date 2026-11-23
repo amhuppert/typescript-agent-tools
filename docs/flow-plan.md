@@ -5666,6 +5666,16 @@ V4e-3 `using` and `await using`.
   *n*³ with no unknown) is a recorded shape, which V7's representation and
   budget work must bound; the marker run does not.
 
+Status (2026-11-23), corpus diagnostic of V4e-1's rows on the marker run's
+first candidate ([evidence](value-flow-markers-evidence.md)): `module-const` again ends
+in `SemanticDeadline` at 600 s (2.68 T instructions, 11.5 GB peak), so the
+other roots were not run. Unknowns no longer drive it: no slot but an
+unknown's own node held a located unknown (candidate 1; later candidates
+hold none at all), and marker entries are 2.9 M of
+45 M values. Spread and rest copies are 1.0% of its worklist ticks and 21%
+of its edges. The remaining cost is real-origin entries and the lookups
+they drive (V7). No claim on the 30 s or 2 GiB limits.
+
 #### V4f. Exceptions
 
 - **Moves:** row 7 to the Part V `throw` row. That brings in:
@@ -5888,6 +5898,64 @@ V7 still owns:
   location-keyed table lookups, whole-chain walks on duplicate edges,
   value-set clones per new edge, 8-byte adjacency ids and the 16-byte
   filter.
+
+#### One unknown marker per reason (2026-11-23)
+
+Design section 6's solution-entry bound now holds
+([evidence](value-flow-markers-evidence.md), round 4). A slot holds its
+modeled origins plus at most one unknown marker per reason. A located
+unknown is a node, never a value: its own node holds its marker too, so no
+solver table built from arriving values names one. Search recovers the sites
+with one backward walk over edges whose sources hold the marker, which also
+serves hub chains, selection projections and the marker guard. The
+destructuring-helper shape is asserted linear.
+
+Owner decisions:
+- Answer `b574756f`, amended by ruling `43bb32f2` point 2: a built-in
+  conversion hook's "any string" is keyed by the hook's own lookup site
+  (`Solver::builtin`), and the hook call is entered when it was before
+  markers.
+- Ruling `43bb32f2` point 1: where the old code compared two unknowns, both
+  branches apply, for `super` reads and stores.
+- Ruling `e3cbfeb6`, replacing answer `ba104be7`'s message rule: every
+  unknown at a location and reason reports the winner of a fixed message
+  precedence (`MESSAGE_PRECEDENCE`, owner `Graph::offer_message`), whichever
+  rule offers first. On the 752 recorded observations where messages
+  compete, it differs from the pre-change message in 72, and no order
+  differs in none.
+
+Permitted differences from the pre-change binary:
+- A built-in stored on the key is an ordinary unknown hook (any key). It
+  changes no measured answer, because the key escapes at the hook call.
+- A chain candidate equal to the receiver's marker applies both branches
+  (ruling `43bb32f2` point 1, extended by ruling `848e89e6`). An answer may
+  gain everything the added transfer reaches: located unknowns, results and
+  destinations, and change from `complete` to `partial`. It never loses one.
+  This occurs in 81 of review round 2's `super` requests; 11 `--sinks`
+  requests gain destinations, listed in the evidence.
+- Messages are precedence winners: 36 strict requests (36 messages) and
+  35 of the token differential's (36 messages), each listed in the
+  evidence. Ruling `848e89e6` keeps the order; no claim is made that it is
+  the best by any measure.
+
+No comparison request differs in outcome, results, or unknowns by reason
+and location except under the second item, and none fails with `Internal`.
+
+Obligations recorded under the review bound (ruling `848e89e6`), for V7:
+- The doc comment on `MESSAGE_PRECEDENCE` (`graph.rs`) says the order has
+  the fewest message differences on the strict and token sets. Ruling
+  `848e89e6` claims nothing about it being the best. The comment should
+  state the measured 72 of 752 observations instead; rewording it is a
+  source change, left out of round 5 so that candidate 4's checks stand.
+- `review-replay.mjs` cuts a layer-1-differing request's outputs at
+  3,000 characters. That cut four of review round 2's records (`nested_A`
+  `--sinks` at 3:83, 3:89, 3:109 and 3:115), which the evidence compares
+  from the reviewer's whole records instead. The next replay should keep
+  whole outputs.
+
+V7 still owns everything listed above, the self-spreading accumulator
+(copy work about *n*³ with no unknown), and the real-origin solution and
+lookup cost that keeps `module-const` past 600 s.
 
 ### V8. Display caps, service and distribution of the operation
 

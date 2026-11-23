@@ -110,6 +110,48 @@ impl Reason {
         }
     }
 }
+/// The messages of unknowns that share a location and reason, in the order
+/// in which they win (owner ruling `e3cbfeb6`). An unknown at a location has
+/// one message. When several rules report there, it is the first of theirs
+/// in this list, never the first rule to run nor the first unknown to
+/// arrive. A message the list does not name follows every listed one, in
+/// byte order. `Graph::offer_message` applies it. The order is the one with
+/// the fewest message differences from the pre-change binary on the strict
+/// comparison and the token differential; no order has none, because the
+/// pre-change binary kept whichever message was offered first
+/// (`docs/value-flow-markers-evidence.md`, "Message precedence").
+const MESSAGE_PRECEDENCE: &[&str] = &[
+    "writes to function name/length or legacy caller/arguments have special descriptor semantics; their effects are deferred",
+    "a non-literal dynamic import may load any module, or code outside the examined universe; its resolution is the summary namespace and this unknown",
+    "binding has no examined runtime definition; access may invoke external code with writes or callbacks",
+    "binding write has no examined runtime definition; an external setter may retain the value or enter callbacks",
+    "runtime identifier has no examined lexical value; access may invoke external code with writes or callbacks",
+    "a generator call returns a generator object whose iteration is deferred; its yields are unknown",
+    "colliding property definitions require descriptor replacement ordering; descriptor candidates are retained",
+    "duplicate/colliding definitions or a nonconfigurable property definition are deferred",
+    "iteration of a value other than an array literal or rest array is not modeled; its iterator may run code, so the values it yields are unknown",
+    "the JSX factory or runtime the element calls has no examined value; the call runs external code",
+    "property lookup may reach external code: an escaped or external object, or a Proxy, may receive the receiver, a stored value and the key here",
+    "dynamic property read may reach a built-in prototype member; external code is not examined",
+    "call may enter external or deferred runtime code; values, writes and callback effects are unknown",
+    "property write to an unknown value or one without modeled own storage: the stored value escapes here",
+    "property read of an external value may enter external code; its value and mutations are unknown",
+    "built-in prototype member; external code is not examined",
+    "the arguments object holds every argument of its function's calls; it is not modeled",
+    "the iterated array's own or inherited iterator may be project or external code, which this analysis does not run; its yields are unknown",
+    "a class prototype property is non-writable; stores are deferred",
+    "data definition replaces an existing accessor descriptor on the actual receiver; descriptor replacement is deferred",
+    "free-call this or receiver coercion is not modeled",
+    "field initialization on an unexamined receiver: the initial value escapes here",
+];
+/// The rank of `message` in `MESSAGE_PRECEDENCE`; a smaller rank wins.
+pub(super) fn message_precedence(message: &str) -> (usize, &str) {
+    let rank = MESSAGE_PRECEDENCE
+        .iter()
+        .position(|listed| *listed == message)
+        .unwrap_or(MESSAGE_PRECEDENCE.len());
+    (rank, message)
+}
 /// What ToPropertyKey can produce from a `computed` origin, by the operator
 /// that produced it (design Part V, "Possible keys").
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -602,6 +644,7 @@ pub(super) struct Argument {
     pub value: Id,
     pub spread: bool,
 }
+#[derive(Clone)]
 pub(super) struct Call {
     pub callee: Id,
     /// EvaluateNew reserves one instance per site, activated only on admission.
@@ -951,6 +994,10 @@ pub(super) struct EscapeCounts {
 #[derive(Default)]
 pub(super) struct Graph {
     pub nodes: Vec<Node>,
+    /// Per location and reason, the message every unknown there reports:
+    /// the precedence winner among the messages of the rules that report
+    /// there (`Graph::offer_message`).
+    messages: HashMap<Location, [Option<String>; 3]>,
     /// Only node path/kind text is shared. This pool dies with the request;
     /// allocation identities are node IDs, never text or pointer identities.
     node_text: HashSet<Arc<str>>,
@@ -2039,8 +2086,8 @@ impl Graph {
         };
         let mut targets = BTreeSet::new();
         // An owner's marker stands for the external owners whose unknowns
-        // reached the receiver through inbound hubs: they are read by
-        // reason, never through one hub (design section 6).
+        // reached the receiver: they are read by reason, never by identity
+        // (design section 6).
         let mut markers = BTreeSet::new();
         for owner in owners {
             control.check().map_err(super::super::resource_failure)?;
@@ -2107,7 +2154,8 @@ impl Graph {
                     if property.instances {
                         // Aggregate selection includes each already-solved
                         // concrete destination, even without a later read.
-                        self.transfer(root, target, None, Filter::Origin(origin));
+                        let filter = self.origin_filter(origin);
+                        self.transfer(root, target, None, filter);
                     }
                 }
                 if property.instances {
@@ -2126,7 +2174,7 @@ impl Graph {
                 // marker's owners escaped.
                 let marker = self.markers[reason as usize].expect("marker");
                 self.include(root, marker);
-                for unknown in self.marker_sites(property.owner, reason, control)? {
+                for unknown in super::search::sites(self, property.owner, reason, control)? {
                     let witness = Some(node_step(StepName::Escape, unknown));
                     self.transfer(root, unknown, witness, Filter::Reason(reason));
                 }
@@ -2375,28 +2423,29 @@ impl Graph {
     pub fn storage_of(&self, owner: Id) -> &[Id] {
         self.owned.get(&owner).map_or(&[], Vec::as_slice)
     }
+    /// Add `origin` to `slot`'s solution (design section 6, "Totals"). A
+    /// located unknown is a node, never a value: what any slot receives from
+    /// it, its own node included (`Graph::unknown`), is the marker of its
+    /// reason, so a slot holds its modeled origins plus at most one marker
+    /// per reason, and no solver table keyed by arriving values can name a
+    /// located unknown. Search recovers the located sites from the edges
+    /// (`search::sites`).
     pub fn include(&mut self, slot: Id, origin: Id) {
-        match self.nodes[slot].role {
-            // A terminal: its arrivals are escapes, which the solver processes.
-            Role::Outbound => return,
-            // An inbound hub holds only its own markers: an arriving unknown
-            // or marker of a reason becomes this hub's marker of that reason.
-            Role::Inbound => {
-                if let Some(reason) = self.reason(origin) {
-                    let marker = self.marker(reason, self.location(slot));
-                    if self.values[slot].insert(marker) {
-                        self.pending.push_back((slot, marker));
-                    }
-                }
-                return;
-            }
-            _ => {}
+        // A terminal: its arrivals are escapes, which the solver processes.
+        if self.nodes[slot].role == Role::Outbound {
+            return;
         }
-        // An uncertainty node is a terminal for arriving identities. Only its
-        // own pseudo-origin may leave it; escape cannot invent real dispatch.
+        // An uncertainty node is a terminal for arriving identities. It
+        // holds only its own marker; escape cannot invent real dispatch.
         if self.node_unknown(slot).is_some() && slot != origin {
             return;
         }
+        let origin = match self.reason(origin) {
+            Some(reason) if !self.is_marker(origin) => self.marker_of(reason, slot),
+            // An inbound hub holds only markers.
+            None if self.nodes[slot].role == Role::Inbound => return,
+            _ => origin,
+        };
         // A slot holding an unknown is no exit of it: a value external code
         // supplies is an entry where it arrives (uncertainty design, R5).
         if self.values[slot].insert(origin) {
@@ -2607,6 +2656,14 @@ impl Graph {
     /// The edge `from` → `to` with an interned step, unless an edge with the
     /// same step and filter joins them already.
     fn link(&mut self, from: Id, to: Id, step: Option<StepId>, filter: Filter) {
+        // Nothing is keyed by an unknown's identity (design section 6): a
+        // transfer selects unknowns by reason (`origin_filter`).
+        if let Filter::Origin(origin) = filter {
+            debug_assert!(
+                self.reason(origin).is_none(),
+                "a transfer selects the unknown {origin} by identity"
+            );
+        }
         let pair = (narrow(from), narrow(to));
         let id = narrow(self.edges.len());
         assert_ne!(id, NO_EDGE, "value-flow graph outgrew 32-bit ids");
@@ -2677,12 +2734,14 @@ impl Graph {
             site("unknown", None, None, location.clone()),
             Report::Internal,
         );
+        self.offer_message(&location, Reason::of(reason), message);
         self.nodes[id].unknown = Some(Box::new(Unknown {
             reason: reason.into(),
             location,
             message: message.into(),
             path: Vec::new(),
         }));
+        // The unknown's own value is its reason's marker (`include`).
         self.include(id, id);
         id
     }
@@ -2692,15 +2751,18 @@ impl Graph {
         if let Some(location) = self.record_location(at)
             && let Some(&id) = self.boundary_sites.get(location)
         {
+            self.offer_message_at(id, message);
             return id;
         }
         let location = self.located(at);
         self.boundary(location, message)
     }
     /// Store a closed ordinary boundary as an unknown. Solver owns which
-    /// runtime relationships it affects.
+    /// runtime relationships it affects. Every rule that reports at the
+    /// location shares it, and offers its message (`offer_message`).
     pub fn boundary(&mut self, location: Location, message: &str) -> Id {
         if let Some(&id) = self.boundary_sites.get(&location) {
+            self.offer_message(&location, Reason::ExternalCode, message);
             return id;
         }
         let id = self.unknown(location.clone(), "external_code", message);
@@ -2708,6 +2770,51 @@ impl Graph {
         self.boundaries.push(id);
         self.boundary_set.insert(id);
         id
+    }
+    /// A rule reports `message` at `location` for `reason`. The one owner
+    /// of an unknown's message (owner ruling `e3cbfeb6`): every unknown at a
+    /// location and reason reports the precedence winner among the messages
+    /// offered there (`message_precedence`), whichever rule offered first,
+    /// whichever unknown node a search reaches, and in every answer.
+    fn offer_message(&mut self, location: &Location, reason: Reason, message: &str) {
+        Self::offer_into(&mut self.messages, location, reason, message);
+    }
+    /// `offer_message` on the table alone, so that a node's location can be
+    /// borrowed; an offer at a known location allocates only a new winner.
+    fn offer_into(
+        messages: &mut HashMap<Location, [Option<String>; 3]>,
+        location: &Location,
+        reason: Reason,
+        message: &str,
+    ) {
+        if let Some(slots) = messages.get_mut(location) {
+            match &mut slots[reason as usize] {
+                Some(current) => {
+                    if message_precedence(message) < message_precedence(current) {
+                        *current = message.into();
+                    }
+                }
+                slot @ None => *slot = Some(message.into()),
+            }
+            return;
+        }
+        let mut slots: [Option<String>; 3] = Default::default();
+        slots[reason as usize] = Some(message.into());
+        messages.insert(location.clone(), slots);
+    }
+    /// A rule that shares the existing unknown `id` reports `message` there.
+    pub fn offer_message_at(&mut self, id: Id, message: &str) {
+        let unknown = self.nodes[id].unknown.as_deref().expect("an unknown");
+        let reason = Reason::of(&unknown.reason);
+        Self::offer_into(&mut self.messages, &unknown.location, reason, message);
+    }
+    /// The message unknown `id` reports: its location and reason's.
+    pub fn message(&self, id: Id) -> &str {
+        let unknown = self.node_unknown(id).expect("an unknown");
+        self.messages
+            .get(&unknown.location)
+            .and_then(|slots| slots[Reason::of(&unknown.reason) as usize].as_deref())
+            .unwrap_or(unknown.message.as_str())
     }
     pub fn register_boundary(&mut self, unknown: Id) {
         let location = self.location(unknown);
@@ -2751,13 +2858,13 @@ impl Graph {
         self.node_unknown(origin).map(|u| Reason::of(&u.reason))
     }
     /// The filter that selects `origin` from a slot: the origin itself, or
-    /// for a marker, every unknown and marker of its reason, since a marker
-    /// stands for each unknown of its reason that reached an inbound hub.
+    /// for an unknown or a marker, every unknown and marker of its reason,
+    /// since a slot holds a marker for each unknown of its reason that
+    /// reached it. An unknown's identity never selects a transfer.
     pub fn origin_filter(&self, origin: Id) -> Filter {
-        if self.is_marker(origin) {
-            Filter::Reason(self.reason(origin).expect("marker"))
-        } else {
-            Filter::Origin(origin)
+        match self.reason(origin) {
+            Some(reason) => Filter::Reason(reason),
+            None => Filter::Origin(origin),
         }
     }
     /// Whether arrivals at `node` are escapes rather than values: an unknown
@@ -2770,59 +2877,30 @@ impl Graph {
         (self.nodes[node].role == Role::Outbound).then(|| self.hub_owners[&node])
     }
     /// The filter a backward search continues with beyond `node`. An
-    /// inbound hub holds only markers, each born there from the unknowns of
-    /// its reason that reach the hub, so a search selecting a marker selects
-    /// those unknowns, and one selecting a real origin ends.
+    /// inbound hub holds only markers, so a search selecting a real origin
+    /// ends there. (`Filter::Origin` never names an unknown or a marker.)
     pub fn backward_filter(&self, node: Id, filter: Filter) -> Filter {
         match (self.nodes[node].role, filter) {
-            (Role::Inbound, Filter::Origin(origin)) => {
-                if self.is_marker(origin) {
-                    Filter::Reason(self.reason(origin).expect("marker"))
-                } else {
-                    Filter::Empty
-                }
-            }
+            (Role::Inbound, Filter::Origin(_)) => Filter::Empty,
             _ => filter,
         }
     }
-    /// The located unknowns of `reason` whose markers reached `slot`
-    /// through inbound hubs: backward from `slot` over the slots that hold
-    /// the marker, then from each inbound hub over its chain. Selection
-    /// projections use them where a marker stands for an external owner.
-    pub fn marker_sites(
-        &self,
-        slot: Id,
-        reason: Reason,
-        control: &Control,
-    ) -> Result<BTreeSet<Id>, AnalysisError> {
-        let mut sites = BTreeSet::new();
-        let Some(marker) = self.markers[reason as usize] else {
-            return Ok(sites);
-        };
-        let mut visited = BTreeSet::from([slot]);
-        let mut pending = vec![slot];
-        while let Some(node) = pending.pop() {
-            control.check().map_err(super::super::resource_failure)?;
-            for &edge in &self.incoming[node] {
-                let from = self.edges[edge].from();
-                if self.node_unknown(from).is_some() {
-                    // Only an inbound hub's unknowns are the marker's sites.
-                    if self.nodes[node].role == Role::Inbound
-                        && self.accepts(Filter::Reason(reason), from)
-                    {
-                        sites.insert(from);
-                    }
-                    continue;
-                }
-                if (self.nodes[from].role == Role::Inbound || self.values[from].contains(&marker))
-                    && self.accepts(self.edges[edge].filter, marker)
-                    && visited.insert(from)
-                {
-                    pending.push(from);
-                }
+    /// The reasons whose marker `node` holds, as bits (`1 << Reason`); an
+    /// unknown holds its own reason. Search reports an unknown only over
+    /// edges whose sources hold its marker (`search::sites`).
+    pub fn marker_reasons(&self, node: Id) -> u8 {
+        if let Some(unknown) = self.node_unknown(node)
+            && !self.is_marker(node)
+        {
+            return 1 << Reason::of(&unknown.reason) as u8;
+        }
+        let mut reasons = 0;
+        for (index, marker) in self.markers.iter().enumerate() {
+            if marker.is_some_and(|marker| self.values[node].contains(&marker)) {
+                reasons |= 1 << index;
             }
         }
-        Ok(sites)
+        reasons
     }
     /// Whether a hub node: search expands hub chains in place.
     pub fn is_hub(&self, node: Id) -> bool {
@@ -2860,15 +2938,17 @@ impl Graph {
         (inbound, outbound)
     }
     /// The marker of `reason`, one per reason for the request (design
-    /// section 6): an unknown node that no edge reaches, which every inbound
-    /// hub holds for the unknowns of that reason reaching it. A slot holds at
-    /// most one marker per reason however many hubs feed it. Search
-    /// recovers the located unknowns it stands for through the hubs.
-    fn marker(&mut self, reason: Reason, location: Location) -> Id {
+    /// section 6): an unknown node that no edge reaches, which every slot
+    /// holds for the unknowns of that reason reaching it, each unknown's own
+    /// node included. Search recovers the located unknowns it stands for
+    /// over the edges (`search::sites`). Made at its first use, at `slot`'s
+    /// location, which no answer reports.
+    fn marker_of(&mut self, reason: Reason, slot: Id) -> Id {
         let index = reason as usize;
         if let Some(marker) = self.markers[index] {
             return marker;
         }
+        let location = self.location(slot);
         let id = self.node(
             site("unknown", Some("marker"), None, location.clone()),
             Report::Internal,
@@ -2877,7 +2957,7 @@ impl Graph {
         self.nodes[id].unknown = Some(Box::new(Unknown {
             reason: reason.as_str().into(),
             location,
-            message: "marker of the unknowns linked to escaped origins' hubs".into(),
+            message: "marker of the located unknowns of its reason".into(),
             path: Vec::new(),
         }));
         self.markers[index] = Some(id);
@@ -3101,6 +3181,25 @@ mod tests {
         }
     }
 
+    /// Every message of the precedence is one a rule reports, verbatim.
+    #[test]
+    fn every_ranked_message_is_a_reported_message() {
+        // The table's own entry is one occurrence in this file.
+        let sources = [
+            include_str!("graph.rs"),
+            include_str!("solve.rs"),
+            include_str!("facts.rs"),
+            include_str!("../value_flow.rs"),
+        ];
+        for message in super::MESSAGE_PRECEDENCE {
+            let quoted = format!("\"{message}\"");
+            let uses: usize = sources
+                .iter()
+                .map(|source| source.matches(&quoted).count())
+                .sum();
+            assert!(uses > 1, "{message:?} is not a reported message");
+        }
+    }
     #[test]
     fn an_edge_is_at_most_forty_bytes() {
         // V7's budget rule assumes compact edges; 232 bytes each held about

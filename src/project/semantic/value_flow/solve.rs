@@ -88,6 +88,8 @@ fn solve_with(graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisEr
     Ok(solver)
 }
 
+/// The message of a built-in terminus read.
+const BUILTIN_MEMBER: &str = "built-in prototype member; external code is not examined";
 /// What a prototype value slot may hold besides objects: `null` (an empty
 /// chain), or another primitive (no change), as bits.
 const PROTOTYPE_NULL: u8 = 1;
@@ -132,6 +134,15 @@ struct Installed {
     backing: Option<Id>,
     definition: Definition,
     key_operand: Option<Id>,
+}
+/// One conversion hook's lookup: its hook call, the conversion's key values
+/// if a key conversion, and the callee slot that the hook's built-in
+/// terminus reaches, once its lookup found one (`Solver::builtin`).
+#[derive(Clone, Copy)]
+struct HookLookup {
+    call: usize,
+    values: Option<Id>,
+    builtin: Option<Id>,
 }
 struct Solver {
     functions: FastMap<Id, usize>,
@@ -242,7 +253,10 @@ struct Solver {
     /// Lookup watches internal links with the original receiver, including
     /// candidates that arrive after the operation was first dispatched.
     prototypes: FastMap<Id, BTreeSet<(usize, Id)>>,
-    lookups: VecDeque<(usize, Id, Id)>,
+    /// Lookups to run: the operation, its receiver, the candidate on its
+    /// chain, and whether the candidate came from a prototype chain or a
+    /// `super` base rather than being the receiver itself.
+    lookups: VecDeque<(usize, Id, Id, bool)>,
     watches: Watches,
     called: FastSet<usize>,
     entered: FastSet<usize>,
@@ -276,11 +290,14 @@ struct Solver {
     /// Per conversion-hook callee of a key operand, its key-values slot and
     /// the hook call's value.
     key_hooks: FastMap<Id, Vec<(Id, Id)>>,
-    /// Per key-values slot, the value standing for any string, which a
-    /// built-in hook returns.
-    any_strings: FastMap<Id, Id>,
-    /// The built-in member reads' unknowns, by node.
-    terminus_nodes: FastSet<Id>,
+    /// Per conversion hook lookup, its hook (`Solver::builtin`).
+    hook_lookups: FastMap<usize, HookLookup>,
+    /// Per built-in callee slot of a hook, its conversion's key values, if
+    /// a key conversion.
+    builtin_hooks: FastMap<Id, Option<Id>>,
+    /// Per key values slot, the `computed` any-string origin that built-in
+    /// hooks found by their own lookups return.
+    builtin_strings: FastMap<Id, Id>,
     /// Per property operation (before key resolution) and reason, the
     /// unknown where its lookup may reach external code: R8a and row 36.
     lookup_unknowns: FastMap<(usize, Reason), Id>,
@@ -518,8 +535,9 @@ impl Solver {
             possible: FastMap::default(),
             key_readers: FastMap::default(),
             key_hooks: FastMap::default(),
-            any_strings: FastMap::default(),
-            terminus_nodes: FastSet::default(),
+            hook_lookups: FastMap::default(),
+            builtin_hooks: FastMap::default(),
+            builtin_strings: FastMap::default(),
             lookup_unknowns: FastMap::default(),
             deletion_receivers: FastMap::default(),
             deletion_keys: FastMap::default(),
@@ -707,7 +725,8 @@ impl Solver {
             // An origin that escaped changes every lookup that visited it.
             for owner in std::mem::take(&mut graph.escapes) {
                 for (property, receiver) in self.watches.escaped(owner) {
-                    self.lookups.push_back((property, receiver, owner));
+                    self.lookups
+                        .push_back((property, receiver, owner, owner != receiver));
                 }
             }
             // Property admission and initialization can request conversion after
@@ -738,9 +757,9 @@ impl Solver {
                         self.convert(graph, index, origin, control)?;
                     }
                 }
-            } else if let Some((property, receiver, owner)) = self.lookups.pop_front() {
+            } else if let Some((property, receiver, owner, chain)) = self.lookups.pop_front() {
                 self.tick(control)?;
-                self.access(graph, property, receiver, owner, control)?;
+                self.access(graph, property, receiver, owner, chain, control)?;
             } else if let Some((slot, origin)) = graph.pending.pop_front() {
                 self.tick(control)?;
                 // A store or return can expose a function or an object even
@@ -817,15 +836,15 @@ impl Solver {
                             .or_default()
                             .insert((property, origin));
                         for &candidate in &graph.values[base] {
-                            self.lookups.push_back((property, origin, candidate));
+                            self.lookups.push_back((property, origin, candidate, true));
                         }
                     } else {
-                        self.lookups.push_back((property, origin, origin));
+                        self.lookups.push_back((property, origin, origin, false));
                     }
                 }
                 for (property, receiver) in self.prototypes.get(&slot).cloned().unwrap_or_default()
                 {
-                    self.lookups.push_back((property, receiver, origin));
+                    self.lookups.push_back((property, receiver, origin, true));
                 }
                 for iteration in self.iterations.get(&slot).cloned().unwrap_or_default() {
                     self.iterate(graph, iteration, origin);
@@ -858,7 +877,8 @@ impl Solver {
             } else if let Some((owner, key, redefined)) = graph.next_public_change() {
                 self.tick(control)?;
                 for (property, receiver) in self.watches.replay(owner, key.as_ref(), redefined) {
-                    self.lookups.push_back((property, receiver, owner));
+                    self.lookups
+                        .push_back((property, receiver, owner, owner != receiver));
                 }
                 // V4e: an own property a copied value gains is copied too.
                 for copy in self.copy_owners.get(&owner).cloned().unwrap_or_default() {
@@ -921,21 +941,26 @@ impl Solver {
                 }
             }
         }
+        // A built-in hook found by its own lookup returns any string.
+        if let Some(&Some(values)) = self.builtin_hooks.get(&slot)
+            && graph.node_unknown(origin).is_some()
+        {
+            let any = *self.builtin_strings.entry(values).or_insert_with(|| {
+                let location = graph.location(values);
+                let any = graph.node(site("computed", None, None, location), Report::Internal);
+                graph.include(any, any);
+                any
+            });
+            graph.edge(any, values, None);
+        }
         for (values, call) in self.key_hooks.get(&slot).cloned().unwrap_or_default() {
             // ToPropertyKey passes on a hook's primitive return. A project
-            // hook's returns are its function's; a built-in one returns any
-            // string; any other unknown hook, any key.
+            // hook's returns are its function's; any unknown hook, any key.
+            // A hook its own lookup found on a built-in terminus returns any
+            // string (`Solver::builtin`), and never arrives here.
             if let Some(&function) = self.functions.get(&origin) {
                 let returns = graph.functions[function].call_value();
                 graph.transfer(returns, values, None, Filter::Primitives);
-            } else if self.terminus_nodes.contains(&origin) {
-                let location = graph.location(values);
-                let any = *self.any_strings.entry(values).or_insert_with(|| {
-                    let any = graph.node(site("computed", None, None, location), Report::Internal);
-                    graph.include(any, any);
-                    any
-                });
-                graph.edge(any, values, None);
             } else if graph.node_unknown(origin).is_some() {
                 graph.transfer(call, values, None, Filter::Unknowns);
             }
@@ -1006,6 +1031,66 @@ impl Solver {
             }
         }
         keys
+    }
+    /// Operation `property`'s lookup reached a built-in terminus (design
+    /// Part V, built-in terminus table): its value is the terminus, one
+    /// `external_code` unknown per read site. A conversion hook's own lookup
+    /// is decided by that site instead ("Possible keys": a hook found on a
+    /// built-in terminus returns any string; owner answer `b574756f` and
+    /// ruling `43bb32f2`). The terminus reaches a callee slot of its own
+    /// (`builtin_callee`), through the worklist as any value reaches a
+    /// callee, so the hook call is entered when it was before markers. That
+    /// slot's arrival gives a key conversion's values any string. A built-in
+    /// function that reaches a hook through storage arrives at the hook's
+    /// ordinary callee as a marker: an unknown hook, any key. No unknown's
+    /// identity selects this (design section 6).
+    fn builtin(&mut self, graph: &mut Graph, property: usize, message: &'static str) {
+        let at = StepAt::Property(property);
+        // One terminus per read site; a second rule reaching it offers its
+        // message (`Graph::offer_message`).
+        let builtin = match self.terminus.get(&property) {
+            Some(&builtin) => {
+                graph.offer_message_at(builtin, message);
+                builtin
+            }
+            None => {
+                let builtin = graph.unknown(graph.located(at), "external_code", message);
+                self.terminus.insert(property, builtin);
+                builtin
+            }
+        };
+        let target = match self.hook_lookups.get(&property).copied() {
+            Some(hook) => self.builtin_callee(graph, property, hook),
+            None => graph.properties[property].value,
+        };
+        graph.edge(builtin, target, None);
+    }
+    /// The callee slot of hook lookup `property` that its built-in terminus
+    /// reaches, made once: a second record of the same hook call, with the
+    /// same receiver, arguments and value, whose dispatch enters it as
+    /// external.
+    fn builtin_callee(&mut self, graph: &mut Graph, property: usize, hook: HookLookup) -> Id {
+        if let Some(callee) = hook.builtin {
+            return callee;
+        }
+        let location = graph.calls[hook.call].location.clone();
+        let callee = graph.node(site("callee", None, None, location), Report::Internal);
+        let call = graph.calls.len();
+        let record = Call {
+            callee,
+            ..graph.calls[hook.call].clone()
+        };
+        graph.calls.push(record);
+        self.calls.entry(callee).or_default().push(call);
+        self.builtin_hooks.insert(callee, hook.values);
+        self.hook_lookups.insert(
+            property,
+            HookLookup {
+                builtin: Some(callee),
+                ..hook
+            },
+        );
+        callee
     }
     /// The unknown where operation `property`'s lookup may reach external
     /// code: a candidate other than the receiver that escaped or is unknown
@@ -1136,13 +1221,22 @@ impl Solver {
                 class,
             });
             self.properties.entry(receiver).or_default().push(property);
-            if let Some(&values) = graph.key_values.get(&operand) {
+            let values = graph.key_values.get(&operand).copied();
+            if let Some(values) = values {
                 self.key_hooks
                     .entry(callee)
                     .or_default()
                     .push((values, result));
             }
             let call = graph.calls.len();
+            self.hook_lookups.insert(
+                property,
+                HookLookup {
+                    call,
+                    values,
+                    builtin: None,
+                },
+            );
             graph.calls.push(Call {
                 callee,
                 instance: None,
@@ -1276,10 +1370,11 @@ impl Solver {
         for &receiver in &graph.values[slot] {
             if let Some(&base) = graph.super_lookups.get(&slot) {
                 for &owner in &graph.values[base] {
-                    self.lookups.push_back((property, receiver, owner));
+                    self.lookups.push_back((property, receiver, owner, true));
                 }
             } else {
-                self.lookups.push_back((property, receiver, receiver));
+                self.lookups
+                    .push_back((property, receiver, receiver, false));
             }
         }
     }
@@ -1359,6 +1454,7 @@ impl Solver {
         property: usize,
         receiver: Id,
         owner: Id,
+        chain: bool,
         control: &Control,
     ) -> Result<(), AnalysisError> {
         let (value, access) = (
@@ -1390,9 +1486,11 @@ impl Solver {
                 let computed = self.computed_read(graph, property);
                 graph.edge(computed, value, None);
             }
-            let builtin = *self.terminus.entry(property).or_insert_with(|| graph.unknown(graph.located(at), "external_code", "dynamic property read may reach a built-in prototype member; external code is not examined"));
-            self.terminus_nodes.insert(builtin);
-            graph.edge(builtin, value, None);
+            self.builtin(
+                graph,
+                property,
+                "dynamic property read may reach a built-in prototype member; external code is not examined",
+            );
             // Row 14 (P32): a key that may be `__proto__` also takes the
             // standard getter, which reads the receiver's prototype links.
             if self.may_be_proto(graph, property) {
@@ -1448,7 +1546,7 @@ impl Solver {
             {
                 continue;
             }
-            self.access(graph, child, receiver, owner, control)?;
+            self.access(graph, child, receiver, owner, chain, control)?;
         }
         Ok(())
     }
@@ -2117,6 +2215,7 @@ impl Solver {
         property: usize,
         receiver: Id,
         origin: Id,
+        chain: bool,
         control: &Control,
     ) -> Result<(), AnalysisError> {
         // ECMA-262 OptionalExpression: only this access's own ?. token
@@ -2251,7 +2350,13 @@ impl Solver {
             // what the candidate gives, under the candidate's reason. A
             // HasProperty traversal hands a trap only its target and the key
             // (R7), never the original receiver.
-            if origin != receiver && !graph.memberships.contains_key(&written) {
+            //
+            // A chain candidate that is the receiver's own marker may be the
+            // receiver's unknown or another of its reason: one marker stands
+            // for both, so both branches apply, this one and the receiver's
+            // own below (design section 6; ruling `43bb32f2`, point 1).
+            let inherited = origin != receiver || chain && graph.reason(origin).is_some();
+            if inherited && !graph.memberships.contains_key(&written) {
                 let unknown = self.lookup_unknown(graph, written, Reason::ExternalCode);
                 let yielded = self.lookup_unknown(graph, written, reason);
                 let operation = &graph.properties[property];
@@ -2291,7 +2396,8 @@ impl Solver {
                         .or_default()
                         .insert((property, receiver));
                     for &candidate in &graph.values[links] {
-                        self.lookups.push_back((property, receiver, candidate));
+                        self.lookups
+                            .push_back((property, receiver, candidate, true));
                     }
                 }
             }
@@ -2325,15 +2431,7 @@ impl Solver {
                 graph.edge(computed, value, None);
             }
             if external {
-                let builtin = *self.terminus.entry(property).or_insert_with(|| {
-                    graph.unknown(
-                        graph.located(at),
-                        "external_code",
-                        "built-in prototype member; external code is not examined",
-                    )
-                });
-                self.terminus_nodes.insert(builtin);
-                graph.edge(builtin, value, None);
+                self.builtin(graph, property, BUILTIN_MEMBER);
             }
             return Ok(());
         }
@@ -2397,7 +2495,8 @@ impl Solver {
                 .or_default()
                 .insert((property, receiver));
             for &candidate in &graph.values[links] {
-                self.lookups.push_back((property, receiver, candidate));
+                self.lookups
+                    .push_back((property, receiver, candidate, true));
             }
         }
         // Rows 14 and 15: the chain may end here at a built-in prototype (no
@@ -2406,7 +2505,7 @@ impl Solver {
         let ends_builtin = prototype.is_none() || self.builtin_prototypes.contains(&origin);
         let ends_empty = prototype.is_some() && self.empty_chains.contains(&origin);
         if graph.properties[property].key.is_none() {
-            return self.dynamic_access(graph, property, receiver, origin, control);
+            return self.dynamic_access(graph, property, receiver, origin, chain, control);
         }
         // The standard array iterator's own elements are `iterate`'s; its
         // numeric read here follows the operand's prototype chain only.
@@ -2525,15 +2624,7 @@ impl Solver {
                     } else if terminus {
                         // One read site has one built-in read, whichever kinds
                         // reach it.
-                        let builtin = *self.terminus.entry(property).or_insert_with(|| {
-                            graph.unknown(
-                                graph.located(at),
-                                "external_code",
-                                "built-in prototype member; external code is not examined",
-                            )
-                        });
-                        self.terminus_nodes.insert(builtin);
-                        graph.edge(builtin, value, None);
+                        self.builtin(graph, property, BUILTIN_MEMBER);
                     }
                 }
                 (Member::Field { .. }, Access::Store) => {
@@ -2688,7 +2779,8 @@ impl Solver {
                 .or_default()
                 .insert((property, receiver));
             for &candidate in &graph.values[links] {
-                self.lookups.push_back((property, receiver, candidate));
+                self.lookups
+                    .push_back((property, receiver, candidate, true));
             }
         }
         // The standard accessor runs on the actual receiver, also when the
@@ -2720,15 +2812,7 @@ impl Solver {
                     }
                 }
                 if key.as_ref().is_none_or(super::facts::json_terminus) {
-                    let builtin = *self.terminus.entry(property).or_insert_with(|| {
-                        graph.unknown(
-                            graph.located(at),
-                            "external_code",
-                            "built-in prototype member; external code is not examined",
-                        )
-                    });
-                    self.terminus_nodes.insert(builtin);
-                    graph.edge(builtin, value, None);
+                    self.builtin(graph, property, BUILTIN_MEMBER);
                 }
             }
             Access::Store if receiver != origin => match key {
@@ -2800,15 +2884,7 @@ impl Solver {
         match links {
             Some(_) if !self.builtin_prototypes.contains(&receiver) => {}
             _ => {
-                let builtin = *self.terminus.entry(property).or_insert_with(|| {
-                    graph.unknown(
-                        graph.located(at),
-                        "external_code",
-                        "built-in prototype member; external code is not examined",
-                    )
-                });
-                self.terminus_nodes.insert(builtin);
-                graph.edge(builtin, value, None);
+                self.builtin(graph, property, BUILTIN_MEMBER);
             }
         }
     }
@@ -3085,7 +3161,8 @@ impl Solver {
     /// Run again every lookup that visited `owner`: its chain changed.
     fn relink(&mut self, owner: Id) {
         for (property, receiver) in self.watches.relinked(owner) {
-            self.lookups.push_back((property, receiver, owner));
+            self.lookups
+                .push_back((property, receiver, owner, owner != receiver));
         }
     }
     /// Row 30: a private operation that throws is a deferral at the
@@ -3771,7 +3848,7 @@ impl Solver {
             });
             self.probe_reads.insert(property, (resolution, bit));
             self.probes.insert(found, (resolution, origin));
-            self.lookups.push_back((property, origin, origin));
+            self.lookups.push_back((property, origin, origin, false));
         }
         self.undecided.push((resolution, origin));
     }
@@ -4371,13 +4448,12 @@ const q = new Q();
                         })
                         .expect("an operation on an external value")
                 };
+                // The marker an external receiver slot holds for its unknowns.
                 let unknown_of = |graph: &Graph, property: usize| {
                     graph.values[graph.properties[property].receiver]
                         .iter()
                         .copied()
-                        .filter(|&origin| {
-                            graph.node_unknown(origin).is_some() && !graph.is_marker(origin)
-                        })
+                        .filter(|&origin| graph.node_unknown(origin).is_some())
                         .max()
                         .expect("an external receiver")
                 };
@@ -4484,7 +4560,8 @@ const q = new Q();
                         "dynamic_access",
                         Box::new(move |s, g, c| {
                             let receiver = allocation(g, dynamic);
-                            s.dynamic_access(g, dynamic, receiver, receiver, c).unwrap()
+                            s.dynamic_access(g, dynamic, receiver, receiver, false, c)
+                                .unwrap()
                         }),
                     ),
                     (
@@ -4499,7 +4576,7 @@ const q = new Q();
                         "access on an external receiver",
                         Box::new(move |s, g, c| {
                             s.watches.unsee(ext_read, reader_outside, reader_outside);
-                            s.access(g, ext_read, reader_outside, reader_outside, c)
+                            s.access(g, ext_read, reader_outside, reader_outside, false, c)
                                 .unwrap()
                         }),
                     ),
@@ -4612,6 +4689,7 @@ const q = new Q();
                 false,
             )?;
             let solver = solve_with(&mut facts.graph, &control)?;
+            assert_markers(&facts.graph);
             Ok(inspect(solver, &mut facts.graph))
         })
         .unwrap();
@@ -6566,10 +6644,14 @@ const q = new Q();
         ]
     }
 
-    /// Recorded, not asserted linear (owner answer `97fef2e6`): the marker run
-    /// asserts it.
+    /// V4e-1's recorded shape, asserted linear (design section 6,
+    /// "Totals"): each call's unknown stays at its own node, and every slot
+    /// of the helper and of the callers holds the one `external_code`
+    /// marker. The answer is unchanged: every call's own unknown reaches
+    /// every caller (context insensitive), which is sound, and the two
+    /// reads of an external value add their own.
     #[test]
-    fn external_results_read_through_a_destructuring_helper_are_recorded() {
+    fn external_results_read_through_a_destructuring_helper_are_linear_work() {
         let name = "external results through a destructuring helper";
         let counts: Vec<_> = files_work(
             name,
@@ -6580,17 +6662,177 @@ const q = new Q();
                     .len()
             },
         );
-        for (size, (count, unknowns)) in SIZES.iter().zip(&counts) {
-            eprintln!(
-                "{name} at {size}: value inclusions {}, total edges {}, worklist steps {}, \
-                 watch replays {}, unknowns of s0 {unknowns}",
-                count.inclusions, count.edges, count.steps, count.replayed
+        assert_eq!(counts[0].1, SIZES[0] + 2, "{name}: the answer of s0");
+        let work: Vec<_> = counts.into_iter().map(|(work, _)| work).collect();
+        assert_linear_counts(name, &work, true);
+    }
+
+    /// Design section 6 ("Totals"): after solving, no slot holds a located
+    /// unknown as a value, an unknown's own node included (it holds its
+    /// reason's marker), and every slot holds at most one unknown marker
+    /// per reason. So no solver table keyed by arriving values can name a
+    /// located unknown. Every solve of these tests checks it
+    /// (`generated_files_mut`).
+    fn assert_markers(graph: &Graph) {
+        for (slot, values) in graph.values.iter().enumerate() {
+            let mut reasons = [0usize; 3];
+            for &value in values {
+                let Some(reason) = graph.reason(value) else {
+                    continue;
+                };
+                reasons[reason as usize] += 1;
+                assert!(
+                    graph.is_marker(value),
+                    "slot {slot} {:?} holds the located unknown {value} {:?}",
+                    graph.site(slot),
+                    graph.node_unknown(value)
+                );
+            }
+            assert!(
+                reasons.iter().all(|&count| count <= 1),
+                "slot {slot} {:?} holds {reasons:?} unknowns by reason",
+                graph.site(slot)
             );
-            // Every call's own unknown reaches every caller (context
-            // insensitive), which is sound; the two reads of an external
-            // value add their own.
-            assert_eq!(*unknowns, *size + 2, "{name} at {size}");
         }
+    }
+
+    /// Review finding (ac-2): a classic JSX element under `@jsx return` is a
+    /// deferral whose own node is an async function's returned operand. Its
+    /// arrival there is its reason's marker, so the resolution tables
+    /// (`resolved`, `deferred_pairs`, `decided`) never name a located
+    /// unknown.
+    #[test]
+    fn an_unknown_returned_by_an_async_function_keys_resolution_by_its_marker() {
+        let main = "/** @jsx return */\nexport {};\ndeclare function Panel(): any;\nasync function f() { <Panel />; }\nf();\n";
+        let named = generated_files(
+            "async-jsx-return",
+            1,
+            r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","jsx":"react","strict":true},"files":["main.tsx"]}"#,
+            &[("main.tsx", main)],
+            |solver, graph| {
+                let tables = [&solver.resolved, &solver.deferred_pairs, &solver.decided];
+                let mut pairs = 0;
+                let mut located = Vec::new();
+                for table in tables {
+                    #[allow(
+                        clippy::iter_over_hash_type,
+                        reason = "a count and a list sorted below"
+                    )]
+                    for &(_, origin) in table {
+                        pairs += 1;
+                        if graph.node_unknown(origin).is_some() && !graph.is_marker(origin) {
+                            located.push(origin);
+                        }
+                    }
+                }
+                located.sort_unstable();
+                (pairs, located)
+            },
+        );
+        assert!(named.0 > 0, "the program exercises async return resolution");
+        assert!(
+            named.1.is_empty(),
+            "located unknowns as keys: {:?}",
+            named.1
+        );
+    }
+
+    /// The representation of `assert_markers` on a program whose slots
+    /// receive unknowns of all three reasons from several sites each:
+    /// through bindings, a shared helper's pattern, a getter's receiver, an
+    /// escaped object's hubs, a dynamic read and an unrepresentable key.
+    #[test]
+    fn every_slot_holds_one_marker_per_reason_and_no_located_unknown() {
+        let main = r#"
+declare function ext1(): any;
+declare function ext2(): any;
+declare function keep(value: unknown): void;
+function* gen() { yield 1; }
+let v: any = ext1();
+v = ext2();
+v = gen();
+v = gen();
+const w = v;
+function helper(p: any) { const { a } = p; return a; }
+const h1 = helper(ext1());
+const h2 = helper(gen());
+const o = { get g() { let self: any = this; self = ext1(); return self; } };
+let r: any = o;
+r = ext2();
+const got = r.g;
+const inner: any = {};
+const outer = { a: inner, b: inner };
+keep(outer);
+keep(w);
+const y = inner.k;
+declare const k: string;
+const dynamic = (w as any)[k];
+const box = { item: 1 };
+const odd = (box as any)['\uD800'];
+let mixed: any = odd;
+mixed = dynamic;
+mixed = y;
+"#;
+        let main = format!("export {{}};\n{main}");
+        let held = generated("markers", 1, &main, |_, graph| {
+            // `generated` checked the representation; these count what the
+            // program exercised: slots, other than unknowns' own nodes, that
+            // hold a marker of each reason.
+            let mut held = [0usize; 3];
+            for (slot, values) in graph.values.iter().enumerate() {
+                for &value in values {
+                    if value != slot
+                        && let Some(reason) = graph.reason(value)
+                    {
+                        held[reason as usize] += 1;
+                    }
+                }
+            }
+            held
+        });
+        assert!(held.iter().all(|&slots| slots > 1), "{held:?}");
+    }
+
+    /// Owner answer `b574756f` (design Part V, "Possible keys"): a
+    /// conversion hook that its own lookup finds on a built-in terminus
+    /// returns any string, decided by that lookup's site
+    /// (`Solver::builtin`); an unknown hook, a built-in function stored on
+    /// the key included, gives any string or symbol. Each key below ends any
+    /// key, as before this change: a built-in or unknown hook's call is
+    /// external with the key as its receiver, so the key escapes there, and
+    /// its lookups then also read what external code may store on it or
+    /// delete from it. The direct key's values hold the site's any-string
+    /// origin. `tests/value_flow_markers.rs` pins the answers.
+    #[test]
+    fn a_built_in_hook_found_by_its_own_lookup_gives_any_string() {
+        let main = r#"export {};
+const direct = {};
+const stored = { toString: ({}).toString, valueOf: ({}).valueOf };
+const project = { toString() { return "t"; }, valueOf() { return "v"; } };
+const o1: any = {};
+o1[direct as any] = 1;
+const o2: any = {};
+o2[stored as any] = 2;
+const o3: any = {};
+o3[project as any] = 3;
+"#;
+        let keys = generated("built-in hooks", 1, main, |solver, graph| {
+            let mut keys = BTreeMap::new();
+            for (&property, &(slot, _, _)) in &graph.runtime_keys {
+                let line = graph.properties[property].location.start.line;
+                let values = graph.key_values[&slot];
+                let computed = graph.values[values].iter().any(|&value| {
+                    graph.node_unknown(value).is_none() && graph.kind(value) == "computed"
+                });
+                let bits = solver.possible.get(&values).copied().unwrap_or(0);
+                keys.insert(line, (computed, bits));
+            }
+            keys
+        });
+        let any = KEY_PROTO | KEY_THEN | KEY_CONSTRUCTOR | KEY_ITERATOR;
+        assert_eq!(keys[&6], (true, any), "the direct built-in hooks");
+        assert_eq!(keys[&8].1, any, "built-ins stored on the key");
+        assert_eq!(keys[&10].1, any, "project hooks");
     }
 
     /// Sizes of `a_self_spreading_accumulator_is_recorded`, small because its
