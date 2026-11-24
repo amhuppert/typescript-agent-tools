@@ -866,27 +866,45 @@ impl Property {
     }
 
     pub fn member(&self, graph: &Graph, owner: Id) -> Member {
+        Self::resolve(
+            graph,
+            owner,
+            self.key.as_ref().expect("exact member"),
+            self.access,
+            (self.object, self.array, self.function, self.class),
+        )
+    }
+    /// Whether `member` here is a language-created computed property that a
+    /// later own definition of its key replaces (`DefinedOrComputed`, not
+    /// defined yet): a read takes both, so the definition's value reaches it
+    /// without the read running again (`Solver::access`).
+    pub fn replaceable(&self, graph: &Graph, owner: Id) -> bool {
+        graph.allocations[&owner] == Allocation::Class
+            && self.class == Member::DefinedOrComputed
+            && !graph.defined(owner, self.key.as_ref().expect("exact member"))
+    }
+    /// The member under `key` of `owner`'s kind, from the classification of
+    /// the key on each kind (`facts::lookup`), resolved by the owner's own
+    /// definitions.
+    pub fn resolve(
+        graph: &Graph,
+        owner: Id,
+        key: &Key,
+        access: Access,
+        (object, array, function, class): (Member, Member, Member, Member),
+    ) -> Member {
         let member = match graph.allocations[&owner] {
-            Allocation::Object | Allocation::ClassPrototype => self.object,
-            Allocation::Array => self.array,
-            Allocation::Function => self.function,
-            Allocation::Class => self.class,
-            Allocation::RegExp => super::facts::regexp_member(
-                self.key.as_ref().expect("exact member"),
-                self.access,
-                self.object,
-            ),
-            Allocation::AsyncResult => super::facts::promise_member(
-                self.key.as_ref().expect("exact member"),
-                self.access,
-                self.object,
-            ),
+            Allocation::Object | Allocation::ClassPrototype => object,
+            Allocation::Array => array,
+            Allocation::Function => function,
+            Allocation::Class => class,
+            Allocation::RegExp => super::facts::regexp_member(key, access, object),
+            Allocation::AsyncResult => super::facts::promise_member(key, access, object),
             // `Solver::json_access` owns every read and store of a JSON
             // value, and `Solver::access` adds an enum's reverse mappings; a
             // probe or protocol lookup reads the own field.
-            Allocation::Json | Allocation::Enum => self.object,
+            Allocation::Json | Allocation::Enum => object,
         };
-        let key = self.key.as_ref().expect("exact member");
         match member {
             // OrdinarySet skips the standard `__proto__` setter only for an
             // own definition that is guaranteed present (P37).
@@ -1052,14 +1070,16 @@ pub(super) struct Graph {
     /// (row 18) stands for each module namespace that feeds it; search
     /// reports them through these, never the solver.
     pub report_sources: BTreeMap<Id, Vec<(Id, StepId)>>,
-    /// Newly created public storage requires replay of arbitrary-key lookups.
-    /// Only `next_public_change` consumes it, together with `redefined`.
+    /// Public changes of owners: a public name (None: arbitrary keys) whose
+    /// definitions, data or descriptors changed; creating a slot is none.
+    /// Only
+    /// `next_public_change` consumes them; they copy a gained own name into
+    /// the copies of its owner (`Solver::propagate`) and run no lookup.
     public_changes: VecDeque<(Id, Option<Key>)>,
-    /// Per owner, the names (None: arbitrary keys) whose definitions, data or
-    /// descriptors changed since that owner's last public change was taken.
-    /// Only `redefine` records them, with their public change; creating a
-    /// slot changes none.
-    redefined: FastMap<Id, HashSet<Option<Key>>>,
+    /// Private names newly defined on an owner, in definition order: a
+    /// private lookup that found none waits for its own (`Solver::propagate`).
+    /// Only `next_private_definition` consumes them.
+    private_definitions: VecDeque<(Id, Key)>,
     pub initializations: Vec<Initialization>,
     pub private_methods: HashSet<Key>,
     pub private_entries: FastMap<usize, RuntimeEntry>,
@@ -1114,9 +1134,14 @@ pub(super) struct Graph {
     storage: HashMap<(Id, Storage), Id>,
     owned: FastMap<Id, Vec<Id>>,
     public_names: FastMap<Id, BTreeSet<Key>>,
-    /// Each owner's public names in the order it gained them
-    /// (`Graph::public_names_since`).
-    public_order: FastMap<Id, Vec<Key>>,
+    /// Per owner, the one node every public own field of the owner flows
+    /// into, made at its first dynamic read (`Graph::own_fields`).
+    field_unions: FastMap<Id, Id>,
+    /// The fields joined to their owner's union (`Graph::join_union`).
+    union_members: FastSet<Id>,
+    /// Per owner, the names it gained under which a dynamic walk may need a
+    /// child, in order (`Graph::walk_name`).
+    walk_names: FastMap<Id, Vec<Key>>,
     prototypes: FastMap<Id, Id>,
     /// Each `{ __proto__: e }`: the slot of `e` and the literal (rows 14
     /// and 15; `Solver::watch_prototype`).
@@ -1211,7 +1236,7 @@ impl Graph {
             ("primitive_kinds", self.primitive_kinds.len()),
             ("unrepresentable_keys", self.unrepresentable_keys.len()),
             ("public_changes", self.public_changes.len()),
-            ("redefined", self.redefined.len()),
+            ("private_definitions", self.private_definitions.len()),
             ("initializations", self.initializations.len()),
             ("private_methods", self.private_methods.len()),
             ("private_entries", self.private_entries.len()),
@@ -1235,7 +1260,7 @@ impl Graph {
             ("storage", self.storage.len()),
             ("owned", self.owned.len()),
             ("public_names", self.public_names.len()),
-            ("public_order", self.public_order.len()),
+            ("field_unions", self.field_unions.len()),
             ("prototypes", self.prototypes.len()),
             ("descriptors", self.descriptors.len()),
             ("definitions", self.definitions.len()),
@@ -1441,37 +1466,112 @@ impl Graph {
             })
             .unwrap_or_default()
     }
-    /// Whether `key` is one of the own names of `owner`. Each name it gains
-    /// is also a named public change (`Graph::storage`,
-    /// `Graph::record_own_definition`), which `Solver::dynamic_access`
-    /// relies on to run the name's child.
+    /// Whether `owner` has an own property `key`: a definition, own data a
+    /// store or definition made, a descriptor or a collision. A slot that a
+    /// read reserved is none, so a copy does not copy it (V4p-1).
+    pub fn own_property(&self, owner: Id, key: &Key) -> bool {
+        self.defined(owner, key)
+            || self.has_own_data(owner, key)
+            || self.descriptor(owner, key).is_some()
+            || self.collided(owner, key)
+    }
+    /// Whether `key` is one of the own names of `owner`.
     pub fn has_public_name(&self, owner: Id, key: &Key) -> bool {
         self.public_names
             .get(&owner)
             .is_some_and(|names| names.contains(key))
     }
-    /// The public names of `owner` it gained after its first `seen`, in the
-    /// order it gained them, and how many it has: a name is never removed,
-    /// so a walk that saw `seen` names finds the new ones without examining
-    /// the others (`Solver::dynamic_access`).
-    pub fn public_names_since(&self, owner: Id, seen: usize) -> (&[Key], usize) {
-        let order = self.public_order.get(&owner).map_or(&[][..], Vec::as_slice);
-        (order.get(seen..).unwrap_or(&[]), order.len())
-    }
     /// Add `key` to the own names of `owner`.
     fn add_public_name(&mut self, owner: Id, key: &Key) {
-        if self
+        if !self
             .public_names
-            .entry(owner)
-            .or_default()
-            .insert(key.to_owned())
-            && !key.is_private()
+            .get(&owner)
+            .is_some_and(|names| names.contains(key))
         {
-            self.public_order
+            self.public_names
                 .entry(owner)
                 .or_default()
-                .push(key.to_owned());
+                .insert(key.to_owned());
+            if !key.is_private() && super::facts::special_names().any(|name| key.is_text(name)) {
+                self.walk_name(owner, key);
+            }
         }
+    }
+    /// The one node every public own data field of `owner` flows into: the
+    /// own properties it has (`Graph::own_property`), and each it gains
+    /// later (`Graph::join_union`). A dynamic-key load reads it once per
+    /// operation and owner (`Solver::dynamic_access`), so a name the owner
+    /// gains after the load first ran reaches it along an edge, and the load
+    /// never runs again for it. A slot that a read only reserved does not
+    /// join it (V4p-1). Elements, the unknown-key field and private names
+    /// are not fields here; the load reads the first two itself.
+    pub fn own_fields(&mut self, owner: Id) -> Id {
+        if let Some(&union) = self.field_unions.get(&owner) {
+            return union;
+        }
+        let location = self.location(owner);
+        let union = self.node(site("fields", None, None, location), Report::Internal);
+        self.field_unions.insert(owner, union);
+        let names: Vec<Key> = self
+            .public_names
+            .get(&owner)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter(|key| !key.is_private())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for key in names {
+            self.join_union(owner, &key);
+        }
+        union
+    }
+    /// Join the field `key` of `owner` to the owner's union, once it is an
+    /// own property and has a field and the union exists. Called where each
+    /// of the three becomes true: the union's creation, a field's creation
+    /// (`Graph::storage`) and a change of the name's own state
+    /// (`Graph::redefine`).
+    fn join_union(&mut self, owner: Id, key: &Key) {
+        let Some(&union) = self.field_unions.get(&owner) else {
+            return;
+        };
+        // An own `__proto__` field is read under a dynamic key only where
+        // the key may spell it (`Solver::dynamic_access`, row 14).
+        if key.is_private() || key == proto_key() || !self.own_property(owner, key) {
+            return;
+        }
+        let Some(&field) = self.storage.get(&(owner, Storage::Field(key.clone()))) else {
+            return;
+        };
+        if self.union_members.insert(field) {
+            self.edge(field, union, None);
+        }
+    }
+    /// The names whose fields joined `owner`'s union (tests).
+    #[cfg(test)]
+    pub fn union_keys(&self, owner: Id) -> Vec<Key> {
+        let Some(names) = self.public_names.get(&owner) else {
+            return Vec::new();
+        };
+        names
+            .iter()
+            .filter(|key| {
+                self.storage
+                    .get(&(owner, Storage::Field((*key).clone())))
+                    .is_some_and(|field| self.union_members.contains(field))
+            })
+            .cloned()
+            .collect()
+    }
+    /// An own data property that an allocation creates with its object, such
+    /// as RegExpAlloc's `lastIndex` or a template object's `raw`: own data
+    /// from the start (`Graph::own_property`), so copies and dynamic loads
+    /// take it. Returns its field, which the caller initializes.
+    pub fn initial_data(&mut self, owner: Id, key: &Key) -> Id {
+        self.data_definitions.insert((owner, Some(key.to_owned())));
+        self.field(owner, key)
     }
     /// The existing own data storage of `owner` under `key` (None: its
     /// unknown-key field), without making any.
@@ -1494,28 +1594,32 @@ impl Graph {
         }
         self.field(owner, key)
     }
-    /// A change of an own property's definition, data or descriptor state,
-    /// which exact lookups of that name read, is also a public change.
+    /// A change of an own property's definition, data or descriptor state
+    /// is a public change of its owner; a private name's is not.
     fn redefine(&mut self, owner: Id, key: Option<&Key>) {
-        self.public_changes.push_back((owner, key.cloned()));
-        self.redefined
-            .entry(owner)
-            .or_default()
-            .insert(key.cloned());
+        if !key.is_some_and(Key::is_private) {
+            self.public_changes.push_back((owner, key.cloned()));
+        }
+        if let Some(key) = key {
+            self.join_union(owner, key);
+        }
     }
-    /// The oldest public change, with the names whose definitions, data or
-    /// descriptors changed on its owner since that owner's previous change
-    /// was taken.
-    pub fn next_public_change(&mut self) -> Option<(Id, Option<Key>, HashSet<Option<Key>>)> {
-        let (owner, key) = self.public_changes.pop_front()?;
-        let redefined = self.redefined.remove(&owner).unwrap_or_default();
-        Some((owner, key, redefined))
+    /// The oldest public change.
+    pub fn next_public_change(&mut self) -> Option<(Id, Option<Key>)> {
+        self.public_changes.pop_front()
+    }
+    /// The oldest private name newly defined on its owner.
+    pub fn next_private_definition(&mut self) -> Option<(Id, Key)> {
+        self.private_definitions.pop_front()
     }
     /// Explicit definitions shadow inherited stores under the reviewed model.
     /// Candidate data stores are recorded separately: another prototype branch
     /// may still invoke a setter on this same receiver.
     fn record_own_definition(&mut self, owner: Id, key: &Key) {
         if self.definitions.insert((owner, key.to_owned())) {
+            if key.is_private() {
+                self.private_definitions.push_back((owner, key.to_owned()));
+            }
             self.redefine(owner, Some(key));
         }
         self.add_public_name(owner, key);
@@ -1771,6 +1875,15 @@ impl Graph {
             }
             Definition::Getter | Definition::Setter => {
                 let slot = self.storage(owner, Storage::Accessor(key.cloned(), definition));
+                if let Some(key) = key
+                    && !key.is_private()
+                    && !self
+                        .descriptors
+                        .get(&owner)
+                        .is_some_and(|descriptors| descriptors.contains_key(&Some(key.clone())))
+                {
+                    self.walk_name(owner, key);
+                }
                 let descriptor = self
                     .descriptors
                     .entry(owner)
@@ -1852,6 +1965,15 @@ impl Graph {
             if !key.is_private() {
                 self.definite(owner, key);
             }
+        }
+        if let Some(key) = key
+            && !key.is_private()
+            && !self
+                .descriptors
+                .get(&owner)
+                .is_some_and(|descriptors| descriptors.contains_key(&Some(key.clone())))
+        {
+            self.walk_name(owner, key);
         }
         let descriptor = self
             .descriptors
@@ -1935,6 +2057,23 @@ impl Graph {
             .get(&owner)
             .and_then(|descriptors| descriptors.get(&None))
             .cloned()
+    }
+    /// Record that `owner` gained `key`, a name under which a dynamic walk
+    /// may need an exact child: a special spelling (`facts::special_names`)
+    /// or a public descriptor's key.
+    fn walk_name(&mut self, owner: Id, key: &Key) {
+        self.walk_names
+            .entry(owner)
+            .or_default()
+            .push(key.to_owned());
+    }
+    /// The names a dynamic walk may need a child for (`Graph::walk_name`)
+    /// that `owner` gained after its first `seen`, in the order it gained
+    /// them, and how many it has: each is examined once per walk
+    /// (`Solver::complete_walks`).
+    pub fn walk_names_since(&self, owner: Id, seen: usize) -> (&[Key], usize) {
+        let names = self.walk_names.get(&owner).map_or(&[][..], Vec::as_slice);
+        (names.get(seen..).unwrap_or(&[]), names.len())
     }
     pub fn descriptors_for(&self, owner: Id, key: Option<&Key>) -> Vec<Descriptor> {
         let Some(descriptors) = self.descriptors.get(&owner) else {
@@ -2321,22 +2460,19 @@ impl Graph {
                 .is_some_and(|(keys, any)| *any || keys.contains(key))
             && !self.escaped(owner)
     }
-    /// A `delete` may remove `key` (None: any key) from `owner`. Lookups that
-    /// read the key run again: a definition may no longer be guaranteed.
+    /// A `delete` may remove `key` (None: any key) from `owner`: a
+    /// definition may no longer be guaranteed. Lookups that already ran are
+    /// not run again (adopted assumption 4: for the analysis, `delete`
+    /// removes nothing a read may still find).
     pub fn delete_key(&mut self, owner: Id, key: Option<&Key>) {
         let (keys, any) = self.deleted.entry(owner).or_default();
-        let changed = match key {
-            None => !std::mem::replace(any, true),
-            Some(key) => !*any && keys.insert(key.clone()),
-        };
-        if changed {
-            self.redefine(owner, key);
+        match key {
+            None => *any = true,
+            Some(key) if !*any => {
+                keys.insert(key.clone());
+            }
+            Some(_) => {}
         }
-    }
-    /// The possible keys of a computed or dynamic key on `owner` now include
-    /// `key`: lookups that read it run again.
-    pub fn key_may_be(&mut self, owner: Id, key: &Key) {
-        self.redefine(owner, Some(key));
     }
     /// The one elements slot of the array `owner`, located at its
     /// allocation, without a key.
@@ -2411,15 +2547,15 @@ impl Graph {
         if let Storage::Field(key) | Storage::Accessor(Some(key), _) = &storage {
             self.add_public_name(owner, key);
         }
+        let union_key = match &storage {
+            Storage::Field(key) if !key.is_private() && self.field_unions.contains_key(&owner) => {
+                Some(key.clone())
+            }
+            _ => None,
+        };
         let mut site = self.owned_site(owner, kind, key.clone());
         if matches!(storage, Storage::UnknownKey | Storage::Backing(_, None)) {
             site.role = Some("unknown_key".into());
-        }
-        if matches!(
-            storage,
-            Storage::Field(_) | Storage::Accessor(..) | Storage::Elements | Storage::UnknownKey
-        ) {
-            self.public_changes.push_back((owner, key));
         }
         let report = if matches!(
             storage,
@@ -2431,6 +2567,9 @@ impl Graph {
         };
         let slot = self.node(site, report);
         self.storage.insert((owner, storage), slot);
+        if let Some(key) = union_key {
+            self.join_union(owner, &key);
+        }
         self.owned.entry(owner).or_default().push(slot);
         if self.storage_linked(owner) {
             self.link_storage(owner, slot);

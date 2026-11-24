@@ -471,7 +471,7 @@ class receivers; ESNext native syntax and hoisting modes can use dynamic `this`.
 Missing backing/brand cases stay located unknowns after initialization propagation;
 late reads/writes replay when backing arrives. Normalized descriptor collisions
 and data definitions replacing an existing accessor are located unsupported
-effects; whole duplicate-member loader failures remain unchanged. See
+effects, seen by the lookups that run after them (V4p-1); whole duplicate-member loader failures remain unchanged. See
 [bounded support](docs/value-flow.md#public-auto-accessor-storage-v3r).
 
 Authored private members use declaring-class identity and actual initialization receivers. Private keys carry `key_kind: "private"` and `key_class` beside their exact name and storage owner. Public dynamic keys cannot address them. See [private-member behavior](docs/value-flow.md#authored-private-members-v3ab).

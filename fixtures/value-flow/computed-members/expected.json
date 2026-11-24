@@ -112,17 +112,6 @@
       "outcome": "complete"
     },
     {
-      "name": "dynamicAuto",
-      "origins": [
-        [
-          "main.ts",
-          "object_literal",
-          "{tag: \"payload\"}"
-        ]
-      ],
-      "outcome": "complete"
-    },
-    {
       "name": "computedProto",
       "origins": [
         [

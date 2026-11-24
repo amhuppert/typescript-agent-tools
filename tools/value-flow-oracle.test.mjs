@@ -589,15 +589,16 @@ test('auto-accessors retain separate backing fields and lexical static redirecto
   assert.equal(report.summary.observedTags, 24);
   assert.equal(report.summary.byOrigin, 24);
   assert.equal(report.summary.untagged, 8);
-  const corrections = runOracle({ fixtures: ['auto-accessors-late-backing', 'auto-accessors-replacement-define', 'auto-accessors-replacement-set', 'auto-accessors-normalized-collisions', 'auto-accessors-owner-define', 'auto-accessors-owner-set'].map(name => path.join(fixtures, name)) });
+  // V4p-1 removed `auto-accessors-replacement-define`: a data definition
+  // that replaces an accessor, made after the read ran, is not seen
+  // (adopted simplifying assumption 2).
+  const corrections = runOracle({ fixtures: ['auto-accessors-late-backing', 'auto-accessors-replacement-set', 'auto-accessors-normalized-collisions', 'auto-accessors-owner-define', 'auto-accessors-owner-set'].map(name => path.join(fixtures, name)) });
   assert.deepEqual(corrections.failures, []);
   assert.equal(corrections.status, 'passed');
-  assert.equal(corrections.summary.observedTags, 14);
-  // V3t retains the replacing data candidate alongside the accessor, so its
-  // observed payload is explained by an origin even with ordering deferred.
-  // V4b (row 28) keeps every colliding candidate of the normalized keys too,
-  // so their accessor and setter payloads are origins as well.
-  assert.equal(corrections.summary.byOrigin, 14);
+  assert.equal(corrections.summary.observedTags, 13);
+  // V4b (row 28) keeps every colliding candidate of the normalized keys, so
+  // their accessor and setter payloads are origins.
+  assert.equal(corrections.summary.byOrigin, 13);
   assert.equal(corrections.summary.byUnknown, 0);
 
   // ESNext may retain syntax Node cannot execute. Verify emission only for
@@ -752,11 +753,13 @@ test('runtime string/number keys and widened stores retain authored payloads', {
 });
 
 test('computed public definitions explain authored runtime payloads by origins', { skip: unavailable }, () => {
+  // V4p-1 removed the slot of an auto-accessor under a computed key known
+  // only while solving (removed under the charter's removal rule).
   const report = runOracle({ fixtures: [path.join(fixtures, 'computed-members')] });
   assert.deepEqual(report.failures, []);
   assert.equal(report.status, 'passed');
-  assert.equal(report.summary.observedTags, 12);
-  assert.equal(report.summary.byOrigin, 12);
+  assert.equal(report.summary.observedTags, 11);
+  assert.equal(report.summary.byOrigin, 11);
   assert.equal(report.summary.byUnknown, 0);
 });
 
@@ -1069,16 +1072,14 @@ test('RegExp literal fields retain actual payload origins and descriptor control
   assert.deepEqual(report.failures, []);
   assert.equal(report.status, 'passed');
   assert.equal(report.tools.native.version, 'Version 7.0.2');
-  assert.equal(report.summary.observedTags, 10);
-  assert.equal(report.summary.byOrigin, 10);
+  assert.equal(report.summary.observedTags, 8);
+  assert.equal(report.summary.byOrigin, 8);
   assert.equal(report.summary.byUnknown, 0);
   const omitted = variant(t, 'regexp', {'main.ts': replace('re.item = payload;', 're.other = payload;')});
   assert.ok(runOracle({fixtures: [omitted]}).failures.length > 0);
   for (const [store, other] of [
     ['super.source = value;', 'super.other = value;'],
     ['super.flags = value;', 'super.other = value;'],
-    ['movedRe.source = continuation;', 'movedRe.other = continuation;'],
-    ['classRe.flags = continuation;', 'classRe.other = continuation;'],
     ['box.ready.item = continuation;', 'box.ready.other = continuation;'],
   ]) {
     const missing = variant(t, 'regexp', {'main.ts': replace(store, other)});

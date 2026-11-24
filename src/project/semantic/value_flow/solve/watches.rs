@@ -1,28 +1,13 @@
-//! Lookup watches: which property lookups a public change of an allocation
-//! runs again, and which lookups have already run. Solver code records and
-//! replays lookups only through this owner, which keeps its tables and their
-//! indexes consistent.
-use super::super::graph::{Id, Key, Member};
+//! Lookup watches: which property lookups an allocation's escape or a new
+//! prototype link runs again, and which lookups have already run. A public
+//! change of an allocation, a name or a definition it gains, runs none
+//! (V4p-1): what such a change gives a lookup reaches it along edges or
+//! through its owner's field union (`Graph::own_fields`). Solver code records
+//! and forgets lookups only through this owner, which keeps its tables and
+//! their indexes consistent.
+use super::super::graph::{Id, Member};
 use crate::hash::{FastMap, FastSet};
-use std::collections::{BTreeSet, HashMap, HashSet};
-
-/// The state of its allocation that one lookup reads, which decides the public
-/// changes that run it again (`Solver::access`).
-pub(super) enum Reads {
-    /// Every public name: an arbitrary-key operation enumerates them.
-    Any,
-    /// One exact name's definitions, data and descriptors, and the
-    /// allocation's arbitrary-key descriptor.
-    Name(Key),
-    /// One exact name, and also the actual receiver's own descriptor and
-    /// definition of that name. OrdinarySet reached through a prototype creates
-    /// data on the receiver (`Solver::store_data`), but no watch on the
-    /// receiver runs this lookup again, so every change of the allocation does.
-    NameAndReceiver(Key),
-    /// No public state: only the allocation's escape runs it again (an `in`
-    /// traversal, which reads no property).
-    Escape,
-}
+use std::collections::BTreeSet;
 
 /// The owner state that the owner part of one lookup reads: the part of
 /// `Solver::access` that names only the operation and the visited owner, not
@@ -32,8 +17,9 @@ pub(super) enum Reads {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OwnerRead {
     /// A dynamic load's own reads (`Solver::dynamic_access`): the owner's
-    /// unknown-key field, elements, an enum's reverse mappings and the
-    /// built-in member. They read only the owner's allocation kind.
+    /// unknown-key field, its field union (`Graph::own_fields`), elements,
+    /// an enum's reverse mappings and the built-in member. They read only
+    /// the owner's allocation kind.
     Dynamic,
     /// An exact lookup's reads of the owner's field, unknown-key field,
     /// elements, computed value and built-in member, and a deferred write.
@@ -86,167 +72,24 @@ impl OwnerRead {
 /// The parts `OwnerRead::part` names.
 const PARTS: [u8; 4] = [0, 1, 2, 3];
 
-/// A dynamic-key lookup's walk of one owner's keys (`Solver::dynamic_access`),
-/// once per `(operation, owner)`. It names only the operation and the owner:
-/// each walked key's exact child operation, and which children's accesses
-/// have a receiver part. A further receiver visits only those; the owner
-/// parts of the others already ran, and their edges and records would be
-/// duplicates. A replay of a lookup on the owner marks what it changed
-/// (`Changed`), once per walk, and the next visit runs those children. A name
-/// the owner gains is such a change: each new own name is a named public
-/// change of its owner (`Graph::has_public_name`).
-#[derive(Default)]
+/// A dynamic lookup's walk of one owner (`Solver::dynamic_access`): its exact
+/// children, in key order, and how many of the names the owner gained under
+/// which a walk may need a child (`Graph::walk_names_since`) it has
+/// examined. The finishing pass examines the later ones, once each
+/// (`Solver::complete_walks`).
 pub(super) struct Walk {
-    /// The kinds of visit the walk ran every child for: bit 0 a visit of the
-    /// receiver's own storage, bit 1 an inherited one. They differ only on an
-    /// escaped owner, where R8a's owner parts run for an inherited visit; a
-    /// change of every key clears both.
-    pub visits: u8,
-    /// How many of the owner's public names the walk has seen
-    /// (`Graph::public_names_since`).
-    pub names: usize,
-    /// Every walked child, in the order walked.
-    children: Vec<usize>,
-    /// The members of `children`.
-    walked: FastSet<usize>,
-    /// The children whose access has a receiver part, in key order: all a
-    /// further receiver visits when nothing changed.
-    receivers: Vec<usize>,
-    /// What replays changed on the owner since the last visit.
-    pub changed: Changed,
-    /// Test-visible entries of the walk examined since the last
-    /// `take_examined`: every child or receiver the accessors below yield,
-    /// every child added and every probe of a receiver search. The walk's
-    /// collections are read only through them, so any pass over them is
-    /// counted, however a visit chooses its children.
-    #[cfg(test)]
-    examined: std::cell::Cell<usize>,
+    pub children: Vec<usize>,
+    pub events: usize,
 }
 
-impl Walk {
-    fn count(&self, entries: usize) {
-        #[cfg(test)]
-        self.examined.set(self.examined.get() + entries);
-        #[cfg(not(test))]
-        let _ = entries;
-    }
-    /// Add `child` to the walk; false if it is already walked.
-    pub fn add(&mut self, child: usize) -> bool {
-        self.count(1);
-        if !self.walked.insert(child) {
-            return false;
-        }
-        self.children.push(child);
-        true
-    }
-    /// Every walked child, in the order walked.
-    pub fn children(&self) -> impl Iterator<Item = usize> + '_ {
-        self.children.iter().map(|&child| {
-            self.count(1);
-            child
-        })
-    }
-    /// The children with a receiver part, in key order.
-    pub fn receivers(&self) -> impl Iterator<Item = usize> + '_ {
-        self.receivers.iter().map(|&child| {
-            self.count(1);
-            child
-        })
-    }
-    /// Record whether walked `child` has a receiver part, keeping the
-    /// receivers in key order (`order` compares two children by key).
-    pub fn set_receiver(
-        &mut self,
-        child: usize,
-        receiver: bool,
-        order: impl Fn(usize, usize) -> std::cmp::Ordering,
-    ) {
-        let found = self.receivers.binary_search_by(|&other| {
-            self.count(1);
-            order(other, child)
-        });
-        match (found, receiver) {
-            (Err(at), true) => self.receivers.insert(at, child),
-            (Ok(at), false) => {
-                self.receivers.remove(at);
-            }
-            (Ok(_), true) | (Err(_), false) => {}
-        }
-    }
-    /// Replace the children with a receiver part, given in key order.
-    pub fn set_receivers(&mut self, receivers: Vec<usize>) {
-        self.receivers = receivers;
-    }
-    /// The entries examined since the last call (tests).
-    #[cfg(test)]
-    pub fn take_examined(&self) -> usize {
-        self.examined.take()
-    }
-}
-
-/// What replays of lookups on an owner changed since a walk's last visit.
-#[derive(Default)]
-pub(super) enum Changed {
-    #[default]
-    Nothing,
-    /// The definitions, data or descriptors of these names
-    /// (`Watches::replay`): their children run again.
-    Names(BTreeSet<Key>),
-    /// A change without a name, of the arbitrary-key descriptor, an escape
-    /// or a relink: every child runs again.
-    Every,
-}
-
-impl Changed {
-    /// Add `change` to what changed.
-    fn add(&mut self, change: Change<'_>) {
-        match change {
-            Change::Every => *self = Self::Every,
-            Change::Names(name, redefined) => {
-                if let Self::Every = self {
-                    return;
-                }
-                if let Self::Nothing = self {
-                    *self = Self::Names(BTreeSet::new());
-                }
-                let Self::Names(names) = self else {
-                    unreachable!()
-                };
-                #[allow(clippy::disallowed_methods, reason = "unions into the ordered `names`")]
-                for key in std::iter::once(name).chain(redefined.iter().flatten()) {
-                    if !key.is_private() && !names.contains(key) {
-                        names.insert(key.clone());
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// What one replay of a lookup changed on its owner.
-#[derive(Clone, Copy)]
-enum Change<'k> {
-    /// A change of the name, beside these redefined names.
-    Names(&'k Key, &'k HashSet<Option<Key>>),
-    Every,
-}
-
-/// Lookups are `(property, receiver)` pairs on one allocation, replayed in this
-/// order.
+/// Lookups are `(property, receiver)` pairs on one allocation, run again in
+/// this order.
 pub(super) type Watchers = BTreeSet<(usize, Id)>;
 
-#[derive(Default)]
-struct OwnerWatches {
-    /// Replayed by every public change of the allocation.
-    every: Watchers,
-    /// Replayed by a change of the name and by every change without a name.
-    names: HashMap<Key, Watchers>,
-    /// Replayed only by the allocation's escape.
-    escape: Watchers,
-}
-
 pub(super) struct Watches {
-    owners: FastMap<Id, OwnerWatches>,
+    /// Per allocation, every lookup that visited it, which its escape or a
+    /// new prototype link runs again.
+    owners: FastMap<Id, Watchers>,
     /// `(property, receiver, origin)` lookups that ran since last forgotten.
     looked_up: FastSet<(usize, Id, Id)>,
     /// The looked-up `(receiver, origin)` pairs of each runtime-key operation,
@@ -260,14 +103,14 @@ pub(super) struct Watches {
     /// exact if a caller changes; weigh its memory before V7.
     runtime: FastMap<usize, FastSet<(Id, Id)>>,
     /// Per `(property, origin)`, the owner state its owner part last ran
-    /// with. Forgotten with any lookup of the pair, so that a replay caused by
-    /// a change on the owner runs the owner part again.
+    /// with. Forgotten with any lookup of the pair, so that a lookup run
+    /// again by the owner's escape or relink runs the owner part again.
     owner_parts: FastMap<(usize, Id, u8), OwnerRead>,
     /// `(property, receiver, identity)` reads and writes of generated
     /// backing already linked (`Watches::backing`).
     backing: FastSet<(usize, Id, Id)>,
-    /// Per dynamic `(property, origin)`, its walk of the owner's keys.
-    /// Forgotten with the pair's owner parts.
+    /// Per dynamic `(property, origin)`, the exact children of its key walk
+    /// (`Solver::dynamic_access`). Forgotten with the pair's owner parts.
     walks: FastMap<(usize, Id), Walk>,
     /// Forgetting events, so that a walk taken out while its children run
     /// is not put back after its pair was forgotten (`Watches::put_walk`).
@@ -277,18 +120,17 @@ pub(super) struct Watches {
     /// Test-visible runs of each `(property, origin)` owner part.
     #[cfg(test)]
     pub owner_part_runs: FastMap<(usize, Id), usize>,
-    /// Test switch: run every owner part, as before owner parts were shared.
+    /// Test switch: run every owner part, and walk every visit afresh, as
+    /// before owner parts and walks were shared.
     #[cfg(test)]
     pub every_owner_part: bool,
 }
 
 /// Test-visible watch work, which the solver's `work` ticks do not count.
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Counts {
-    /// Name tables visited to find one public change's watchers.
-    pub replay_examined: usize,
-    /// Lookups scheduled again by public changes.
+    /// Lookups scheduled again by escapes and relinks.
     pub replayed: usize,
     /// Per forgotten operation, its index lookup and the looked-up entries
     /// examined.
@@ -301,15 +143,39 @@ pub(super) struct Counts {
     pub key_visits: usize,
     /// Exact child accesses those visits started.
     pub child_accesses: usize,
-    /// Walked children a visit examined to choose the keys it visits.
-    pub walk_examined: usize,
-    /// Walks marked by replays (`Watches::forget_and_mark`).
-    pub walk_marks: usize,
-    /// Names those marks examined.
-    pub walk_mark_names: usize,
-    /// Visits of a walk that found names the owner gained since its last
-    /// visit (`Solver::dynamic_access`).
-    pub walk_new_name_visits: usize,
+    /// Lookups run: `(property, receiver, origin)` lookups past
+    /// `Watches::first`, a lookup run again after it was forgotten included.
+    pub lookups_run: usize,
+    /// Lookups queued while the solver processed a public change of an
+    /// object (`Solver::propagate`).
+    pub public_change_lookups: usize,
+    /// The slots whose arrivals the worklist has processed.
+    pub arrived: FastSet<Id>,
+    /// Accessor calls registered before any arrival at the accessor's slot
+    /// was processed (`Solver::accessor_call`), each as the slot's kind
+    /// (`getter` or `setter`), its key, its owner's kind and line, and the
+    /// receiver's line.
+    pub early_accessors: BTreeSet<(String, String, String, usize, usize)>,
+    /// Exact data-field loads run while the field held no value yet, by
+    /// owner and key.
+    pub early_field_reads: BTreeSet<(Id, String)>,
+    /// Whether the solver is processing a public change.
+    pub in_public_change: bool,
+    /// `(copy, origin, key)` names a copy has copied.
+    pub copied: FastSet<(usize, Id, super::super::graph::Key)>,
+    /// Names a copy first copied at a public change of their owner, after
+    /// it ran on the owner: each as the copy's line, the key and the owner's
+    /// line.
+    pub late_copied: BTreeSet<(usize, String, usize)>,
+    /// Per dynamic `(property, owner)`, the owner's own properties when the
+    /// lookup first visited it (`Solver::dynamic_access`).
+    pub first_visit_names: FastMap<(usize, Id), BTreeSet<String>>,
+    /// Names a dynamic lookup's walk examined to choose its children
+    /// (`Solver::dynamic_access`).
+    pub walk_names_examined: usize,
+    /// Of those, the names the finishing pass examined
+    /// (`Solver::complete_walks`).
+    pub finishing_names_examined: usize,
 }
 
 impl Watches {
@@ -342,6 +208,10 @@ impl Watches {
     pub fn first(&mut self, property: usize, receiver: Id, origin: Id) -> bool {
         if !self.looked_up.insert((property, receiver, origin)) {
             return false;
+        }
+        #[cfg(test)]
+        {
+            self.counts.lookups_run += 1;
         }
         if let Some(entries) = self.runtime.get_mut(&property) {
             entries.insert((receiver, origin));
@@ -394,11 +264,11 @@ impl Watches {
         }
         true
     }
-    /// Take out the walk of dynamic lookup `property` on `origin`, with the
-    /// forgetting count to hand back to `put_walk`; None if the pair has no
-    /// walk since it was last forgotten. Under the test switch
-    /// `every_owner_part` there is never one, so every visit walks every key,
-    /// as before walks were shared.
+    /// Take out the children of dynamic lookup `property`'s walk of
+    /// `origin`, with the forgetting count to hand back to `put_walk`; None
+    /// if the pair has no walk since it was last forgotten. Under the test
+    /// switch `every_owner_part` there is never one, so every visit walks the
+    /// owner's keys afresh, as before walks were shared.
     pub fn take_walk(&mut self, property: usize, origin: Id) -> (Option<Walk>, u64) {
         #[cfg(test)]
         if self.every_owner_part {
@@ -407,12 +277,33 @@ impl Watches {
         (self.walks.remove(&(property, origin)), self.forgets)
     }
     /// Put back the walk taken out by `take_walk`, unless something was
-    /// forgotten since: a child may relink or replay, and a forgotten pair
-    /// must walk again.
+    /// forgotten since: a child may relink, and a forgotten pair must walk
+    /// again. Under the test switch the walk is kept too, so that
+    /// `Solver::complete_walks` finds the same walks in both modes.
     pub fn put_walk(&mut self, property: usize, origin: Id, walk: Walk, taken: u64) {
         if self.forgets == taken {
             self.walks.insert((property, origin), walk);
         }
+    }
+    /// Every kept walk's `(property, origin)`, in order.
+    pub fn walk_pairs(&self) -> Vec<(usize, Id)> {
+        #[allow(clippy::disallowed_methods, reason = "sorted next")]
+        let mut pairs: Vec<_> = self.walks.keys().copied().collect();
+        pairs.sort_unstable();
+        pairs
+    }
+    /// The kept walk of `(property, origin)`.
+    pub fn walk_mut(&mut self, property: usize, origin: Id) -> Option<&mut Walk> {
+        self.walks.get_mut(&(property, origin))
+    }
+    /// The receivers whose lookup `property` visited `owner`, in order.
+    pub fn receivers(&self, owner: Id, property: usize) -> Vec<Id> {
+        self.owners.get(&owner).map_or_else(Vec::new, |watchers| {
+            watchers
+                .range((property, 0)..(property + 1, 0))
+                .map(|&(_, receiver)| receiver)
+                .collect()
+        })
     }
     /// Forget that one lookup ran, so that a test can run it again.
     #[cfg(test)]
@@ -420,6 +311,14 @@ impl Watches {
         self.looked_up.remove(&(property, receiver, origin));
         self.forget_owner_part(property, origin);
         self.walks.remove(&(property, origin));
+    }
+    /// Forget that the private lookup `property` ran on `receiver`, which
+    /// found no definition of its name there and waited for one
+    /// (`Solver::private_access`): the definition arrived, and the lookup
+    /// completes now. It ran once without a result, so this runs it at most
+    /// once more.
+    pub fn wake(&mut self, property: usize, receiver: Id) {
+        self.forget_lookup(property, receiver, receiver);
     }
     /// Forget every owner part of `(property, origin)`.
     fn forget_owner_part(&mut self, property: usize, origin: Id) {
@@ -475,27 +374,11 @@ impl Watches {
         }
         self.forgets += 1;
     }
-    /// Watch the allocation `owner` for this lookup, which reads `reads`.
-    pub fn watch(&mut self, owner: Id, property: usize, receiver: Id, reads: Reads) {
-        let watches = self.owners.entry(owner).or_default();
-        let name = match reads {
-            Reads::Any => {
-                watches.every.insert((property, receiver));
-                return;
-            }
-            Reads::Escape => {
-                watches.escape.insert((property, receiver));
-                return;
-            }
-            Reads::Name(name) => name,
-            Reads::NameAndReceiver(name) => {
-                watches.every.insert((property, receiver));
-                name
-            }
-        };
-        watches
-            .names
-            .entry(name)
+    /// Record that lookup `(property, receiver)` visited the allocation
+    /// `owner`, whose escape or relink runs it again.
+    pub fn watch(&mut self, owner: Id, property: usize, receiver: Id) {
+        self.owners
+            .entry(owner)
             .or_default()
             .insert((property, receiver));
     }
@@ -516,145 +399,25 @@ impl Watches {
     pub fn relinked(&mut self, owner: Id) -> Watchers {
         self.visited(owner)
     }
-    /// Every lookup that visited `owner`, forgotten so that it runs again.
+    /// Every lookup that visited `owner`, forgotten so that it runs again,
+    /// with its operation's walk of `owner`.
     fn visited(&mut self, owner: Id) -> Watchers {
-        let Some(watches) = self.owners.get(&owner) else {
+        let Some(lookups) = self.owners.get(&owner).cloned() else {
             return Watchers::new();
         };
-        let mut lookups = watches.every.clone();
-        for &watcher in &watches.escape {
-            lookups.insert(watcher);
-        }
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "unions into the ordered `lookups`"
-        )]
-        watches.names.values().for_each(|watchers| {
-            for &watcher in watchers {
-                lookups.insert(watcher);
-            }
-        });
         #[cfg(test)]
         {
             self.counts.replayed += lookups.len();
         }
-        self.forget_and_mark(owner, &lookups, Change::Every);
-        lookups
-    }
-    /// Forget `lookups` on `owner`, and mark the walk of each of their
-    /// operations once with `change`, however many receivers it has.
-    fn forget_and_mark(&mut self, owner: Id, lookups: &Watchers, change: Change<'_>) {
         let mut last = None;
-        for &(property, receiver) in lookups {
+        for &(property, receiver) in &lookups {
             self.forget_lookup(property, receiver, owner);
             // Watchers are ordered by operation first.
-            if last == Some(property) {
-                continue;
-            }
-            last = Some(property);
-            if let Some(walk) = self.walks.get_mut(&(property, owner)) {
-                #[cfg(test)]
-                {
-                    self.counts.walk_marks += 1;
-                    if let Change::Names(_, redefined) = change {
-                        self.counts.walk_mark_names += 1 + redefined.len();
-                    }
-                }
-                walk.changed.add(change);
-                if let Change::Every = change {
-                    walk.visits = 0;
-                }
+            if last != Some(property) {
+                last = Some(property);
+                self.walks.remove(&(property, owner));
             }
         }
-    }
-    /// The lookups on `owner` that the public change `(owner, name)` runs
-    /// again, in replay order, forgotten so that they run. `redefined` holds the
-    /// names (None: the arbitrary-key descriptor) whose definitions, data or
-    /// descriptors on `owner` changed since the last replay of `owner`
-    /// (`Graph::next_public_change`).
-    ///
-    /// A change without a name runs every watcher. A change of one name runs
-    /// the watchers that read every public name or receiver state, those of
-    /// the changed name, and those of each public name in `redefined`.
-    /// Another public name's watcher cannot observe the change: an exact
-    /// lookup reads only its own name's state and the arbitrary-key
-    /// descriptor. If neither changed since it last ran, running it again adds
-    /// nothing. Including `redefined` names runs such a watcher in the same
-    /// replay as before, rather than at its own name's later change.
-    pub fn replay(
-        &mut self,
-        owner: Id,
-        name: Option<&Key>,
-        redefined: HashSet<Option<Key>>,
-    ) -> Watchers {
-        let Some(watches) = self.owners.get(&owner) else {
-            return Watchers::new();
-        };
-        let mut lookups = watches.every.clone();
-        let mut add = |watchers: Option<&Watchers>| {
-            if let Some(watchers) = watchers {
-                for &watcher in watchers {
-                    lookups.insert(watcher);
-                }
-            }
-        };
-        match name {
-            None => {
-                #[cfg(test)]
-                {
-                    self.counts.replay_examined += watches.names.len();
-                }
-                #[allow(
-                    clippy::disallowed_methods,
-                    reason = "unions into the ordered `lookups`"
-                )]
-                watches
-                    .names
-                    .values()
-                    .for_each(|watchers| add(Some(watchers)));
-            }
-            Some(name) if redefined.contains(&None) => {
-                #[cfg(test)]
-                {
-                    self.counts.replay_examined += watches.names.len();
-                }
-                add(watches.names.get(name));
-                #[allow(
-                    clippy::iter_over_hash_type,
-                    reason = "unions into the ordered `lookups`"
-                )]
-                for (other, watchers) in &watches.names {
-                    if !other.is_private() {
-                        add(Some(watchers));
-                    }
-                }
-            }
-            Some(name) => {
-                #[cfg(test)]
-                {
-                    self.counts.replay_examined += 1 + redefined.len();
-                }
-                add(watches.names.get(name));
-                #[allow(
-                    clippy::disallowed_methods,
-                    reason = "unions into the ordered `lookups`"
-                )]
-                for other in redefined.iter().flatten() {
-                    if !other.is_private() {
-                        add(watches.names.get(other));
-                    }
-                }
-            }
-        }
-        #[cfg(test)]
-        {
-            self.counts.replayed += lookups.len();
-        }
-        let change = match name {
-            Some(name) if !redefined.contains(&None) => Change::Names(name, &redefined),
-            _ => Change::Every,
-        };
-        self.forget_and_mark(owner, &lookups, change);
         lookups
     }
 }
@@ -663,80 +426,45 @@ impl Watches {
 #[allow(clippy::disallowed_methods, reason = "test assertions build no answer")]
 mod tests {
     use super::*;
-    use crate::references::Location;
-    use crate::source::SourcePosition;
 
-    fn private(name: &str) -> Key {
-        let position = SourcePosition { line: 1, column: 1 };
-        Key::Private {
-            class: Location {
-                file: "app.ts".into(),
-                start: position,
-                end: position,
-            },
-            name: name.into(),
-        }
-    }
-
-    /// Owner 100 is watched by an arbitrary-key lookup (1), exact lookups of
-    /// `a` (2), `b` (3) and `#p` (4), and a store of `c` through a prototype
-    /// (5). Owner 200's watcher (6) never replays for owner 100.
+    /// Owner 100 is watched by lookups 1 to 5 of receiver 7, where 1 is a
+    /// runtime-key operation. Owner 200's watcher (6) never runs again for
+    /// owner 100.
     fn watched() -> Watches {
         let mut watches = Watches::new([1]);
-        for (owner, property, reads) in [
-            (100, 1, Reads::Any),
-            (100, 2, Reads::Name("a".into())),
-            (100, 3, Reads::Name("b".into())),
-            (100, 4, Reads::Name(private("#p"))),
-            (100, 5, Reads::NameAndReceiver("c".into())),
-            (200, 6, Reads::Name("a".into())),
-        ] {
-            watches.watch(owner, property, 7, reads);
+        for (owner, property) in [(100, 1), (100, 2), (100, 3), (100, 4), (100, 5), (200, 6)] {
+            watches.watch(owner, property, 7);
             assert!(watches.first(property, 7, owner));
         }
         watches
     }
-    fn properties(lookups: Watchers) -> Vec<usize> {
-        lookups.into_iter().map(|(property, _)| property).collect()
-    }
 
     #[test]
-    fn a_change_replays_and_forgets_exactly_the_lookups_that_can_observe_it() {
-        let none = HashSet::new;
-        type Case = (Option<Key>, HashSet<Option<Key>>, &'static [usize]);
-        let cases: [Case; 6] = [
-            // Every watcher of the owner, including private names.
-            (None, none(), &[1, 2, 3, 4, 5]),
-            // The changed name, plus arbitrary-key and receiver readers.
-            (Some("a".into()), none(), &[1, 2, 5]),
-            (Some(private("#p")), none(), &[1, 4, 5]),
-            // A public name redefined since the last replay joins it; a
-            // private name never joins another name's change.
-            (
-                Some("a".into()),
-                [Some("b".into()), Some(private("#p"))].into(),
-                &[1, 2, 3, 5],
-            ),
-            // A redefined arbitrary-key descriptor joins every public name.
-            (Some("a".into()), [None].into(), &[1, 2, 3, 5]),
-            (Some("z".into()), none(), &[1, 5]),
-        ];
-        for (name, redefined, expected) in cases {
+    fn an_escape_or_a_relink_forgets_exactly_the_lookups_that_visited_the_owner() {
+        for change in [Watches::escaped, Watches::relinked] {
             let mut watches = watched();
-            assert_eq!(
-                properties(watches.replay(100, name.as_ref(), redefined)),
-                expected
-            );
+            let lookups: Vec<_> = change(&mut watches, 100).into_iter().collect();
+            assert_eq!(lookups, [(1, 7), (2, 7), (3, 7), (4, 7), (5, 7)]);
             for property in 1..=6 {
                 let owner = if property == 6 { 200 } else { 100 };
                 assert_eq!(
                     watches.first(property, 7, owner),
-                    expected.contains(&property),
-                    "{name:?}: lookup {property}"
+                    property != 6,
+                    "lookup {property}"
                 );
             }
+            assert!(change(&mut watches, 300).is_empty());
         }
-        assert!(watched().replay(300, None, HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn a_woken_private_lookup_runs_once_more() {
+        let mut watches = Watches::new([]);
+        assert!(watches.first(2, 7, 7));
+        assert!(!watches.first(2, 7, 7));
+        watches.wake(2, 7);
+        assert!(watches.first(2, 7, 7));
+        assert!(!watches.first(2, 7, 7));
     }
 
     #[test]
@@ -773,13 +501,8 @@ mod tests {
         };
         type Forget = fn(&mut Watches);
         // The exact lookup 2 of `a`, and the runtime-key operation 1.
-        let forgets: [(&str, usize, Forget); 6] = [
-            ("a change of a", 2, |w| {
-                drop(w.replay(100, Some(&"a".into()), HashSet::new()))
-            }),
-            ("a change without a name", 2, |w| {
-                drop(w.replay(100, None, HashSet::new()))
-            }),
+        let forgets: [(&str, usize, Forget); 5] = [
+            ("a woken private lookup", 2, |w| w.wake(2, 100)),
             ("an escape", 2, |w| drop(w.escaped(100))),
             ("a relink", 2, |w| drop(w.relinked(100))),
             ("a forgotten runtime key", 1, |w| w.forget(1)),
@@ -790,10 +513,9 @@ mod tests {
             forget(&mut watches);
             assert_eq!(parts(&mut watches, property), [true; 4], "{label}");
         }
-        // A change of another name, or of another owner, forgets nothing.
+        // Another owner's escape forgets nothing.
         let mut watches = fresh(2);
-        drop(watches.replay(100, Some(&"z".into()), HashSet::new()));
-        drop(watches.replay(200, None, HashSet::new()));
+        drop(watches.escaped(200));
         assert_eq!(parts(&mut watches, 2), [false; 4]);
         // A backing link is made once, whatever the receiver reaching it.
         assert!(watches.backing(2, 100, 5));
@@ -802,66 +524,42 @@ mod tests {
     }
 
     #[test]
-    fn a_replay_marks_what_it_changed_on_a_walk_and_a_forgotten_key_drops_it() {
-        // The arbitrary-key lookup 1 walked owner 100 for receiver 7
-        // (`watched`), and its walk is put back.
+    fn a_walk_is_kept_until_its_pair_is_forgotten() {
         let walked = || {
             let mut watches = watched();
             let (walk, taken) = watches.take_walk(1, 100);
             assert!(walk.is_none(), "a fresh pair has no walk");
-            watches.put_walk(1, 100, Walk::default(), taken);
+            watches.put_walk(
+                1,
+                100,
+                Walk {
+                    children: vec![9],
+                    events: 0,
+                },
+                taken,
+            );
             watches
         };
-        let changed = |watches: &mut Watches| {
-            let (walk, taken) = watches.take_walk(1, 100);
-            let walk = walk.expect("the walk is kept");
-            let changed = match &walk.changed {
-                Changed::Nothing => vec![],
-                Changed::Names(names) => names.iter().map(|key| format!("{key:?}")).collect(),
-                Changed::Every => vec!["every".to_string()],
-            };
-            watches.put_walk(1, 100, walk, taken);
-            changed
-        };
         let mut watches = walked();
-        assert!(changed(&mut watches).is_empty());
-        // A change of `a`, beside redefined `b` and a private name, marks
-        // their public names; another owner's change marks nothing.
-        let redefined: HashSet<_> = [Some("b".into()), Some(private("p"))].into();
-        drop(watches.replay(100, Some(&"a".into()), redefined));
-        drop(watches.replay(200, None, HashSet::new()));
-        assert_eq!(
-            changed(&mut watches),
-            [
-                format!("{:?}", Key::from("a")),
-                format!("{:?}", Key::from("b"))
-            ]
-        );
-        type Change = fn(&mut Watches);
-        let every: [(&str, Change); 4] = [
-            ("a change without a name", |w| {
-                drop(w.replay(100, None, HashSet::new()))
-            }),
-            ("a change of the arbitrary-key descriptor", |w| {
-                drop(w.replay(100, Some(&"a".into()), [None].into()))
-            }),
+        let (walk, taken) = watches.take_walk(1, 100);
+        assert_eq!(walk.as_ref().map(|walk| &walk.children[..]), Some(&[9][..]));
+        watches.put_walk(1, 100, walk.unwrap(), taken);
+        // An escape, a relink and a forgotten runtime key drop it.
+        type Forget = fn(&mut Watches);
+        let forgets: [(&str, Forget); 3] = [
             ("an escape", |w| drop(w.escaped(100))),
             ("a relink", |w| drop(w.relinked(100))),
+            ("a forgotten runtime key", |w| w.forget(1)),
         ];
-        for (label, change) in every {
+        for (label, forget) in forgets {
             let mut watches = walked();
-            drop(watches.replay(100, Some(&"a".into()), HashSet::new()));
-            change(&mut watches);
-            assert_eq!(changed(&mut watches), ["every"], "{label}");
+            forget(&mut watches);
+            assert!(watches.take_walk(1, 100).0.is_none(), "{label}");
         }
-        // A forgotten runtime key drops the walk.
-        let mut watches = walked();
-        watches.forget(1);
-        assert!(watches.take_walk(1, 100).0.is_none());
         // A walk taken out while something is forgotten is not put back.
         let mut watches = walked();
         let (walk, taken) = watches.take_walk(1, 100);
-        drop(watches.replay(100, Some(&"a".into()), HashSet::new()));
+        drop(watches.escaped(100));
         watches.put_walk(1, 100, walk.unwrap(), taken);
         assert!(watches.take_walk(1, 100).0.is_none());
     }
@@ -874,9 +572,9 @@ mod tests {
         assert!(watches.first(1, 7, 100));
         assert!(watches.first(1, 8, 100));
         assert!(!watches.first(2, 7, 100));
-        // A replay that forgets a lookup also removes it from the index.
+        // An escape that forgets a lookup also removes it from the index.
         let mut watches = watched();
-        watches.replay(100, None, HashSet::new());
+        drop(watches.escaped(100));
         watches.forget(1);
         assert!(watches.first(1, 7, 100));
         assert!(!watches.first(1, 7, 100));

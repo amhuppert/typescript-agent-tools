@@ -301,7 +301,15 @@ fn keys_dispatch_without_refining_dynamic_identity_or_losing_operand_effects() {
         let got = selected(&p, named("got"), Direction::Sources);
         assert_eq!(functions(&got), [1], "{operation}: {got:?}");
         let result = selected(&p, named("result"), Direction::Sources);
-        assert_eq!(functions(&result), [1], "{operation}: {result:?}");
+        // V4p-1, dropped: a getter under a computed key, installed while
+        // solving after the read visited the prototype (removed under the
+        // charter's removal rule). The conversion itself still runs the key's hook.
+        let expected: &[usize] = if operation.contains("get [operand]") {
+            &[]
+        } else {
+            &[1]
+        };
+        assert_eq!(functions(&result), expected, "{operation}: {result:?}");
         assert!(
             !result
                 .coverage

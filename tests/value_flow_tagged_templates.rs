@@ -902,3 +902,18 @@ fn the_tagged_templates_fixture_answers_its_frozen_projection() {
         assert_eq!(json!(result.coverage.assumptions), expected["assumptions"]);
     }
 }
+
+#[test]
+fn a_spread_copies_a_template_objects_own_raw() {
+    // GetTemplateObject defines `raw` on the strings array, an own
+    // property a copy takes (V4p-1's copies follow own properties only).
+    let text = "function tag(s: any) { return { ...s }; }\nconst got = tag`a`.raw;\n";
+    let fixture = support::module_project(&[("main.ts", text)]);
+    let project = fixture.load();
+    let result = sources(&project, "got");
+    assert_eq!(result.outcome, Outcome::Complete, "{result:?}");
+    assert!(
+        result.results.iter().any(|r| r.site.kind == "template_raw"),
+        "{result:?}"
+    );
+}

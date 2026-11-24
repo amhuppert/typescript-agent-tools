@@ -27,8 +27,6 @@ new Derived();
 const replaced = replacement.item;
 const dynamicDescriptor = {get [dynamicKey]() { return payload; }};
 const dynamicGetter = dynamicDescriptor.other;
-class DynamicAuto { accessor [dynamicKey] = payload; }
-const dynamicAuto = new DynamicAuto().other;
 const protoObject = {["__proto__"]: payload};
 const computedProto = protoObject.__proto__;
 const arrayReplacement: any = [];

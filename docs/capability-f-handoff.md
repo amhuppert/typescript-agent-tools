@@ -546,6 +546,19 @@ For an architectural continuation, read
 before repeating a rejected experiment. Scope a new hypothesis rather than
 automatically launching another profile or another small container replacement.
 
+## Lead for the value-set increment (V4p-1 review round 2, 2026-11-24)
+
+Reported by the V4p-1 reviewer and not measured in this repository's
+records: a program with *n* distinct `new C()` values assigned to one
+`let`, and no property access, costs about 1.5 G / 5.4 G / 20.2 G
+instructions at *n* = 1,024 / 2,048 / 4,096, on the key-walk bytes and on
+V4p-1's candidate alike and whatever the query: fourfold per doubling,
+quadratic in the origins one slot holds. It is value-set work, outside
+V4p-1's scope, and it is why the V4p-1 scaling shape's whole-program cost
+still grows faster than linearly in receivers at large *n* although its
+lookups do not. Measure it again before the value-set increment (V7) and
+treat it as one of that increment's targets.
+
 ## Measurement continuation, only if selected as the next task
 
 The fixed requests are in

@@ -415,6 +415,33 @@ const REGEXP_PROTOTYPE: &[(&str, bool)] = &[
     ("compile", false),
 ];
 const REGEXP_SYMBOLS: &[&str] = &["match", "matchAll", "replace", "search", "split"];
+
+/// Every text key that `lookup`, `regexp_member` or `promise_member` may
+/// classify as other than plain data or elements on some receiver kind:
+/// a function's or class's `name`, `length`, `caller`, `arguments` and
+/// `prototype`, an array's `length`, a RegExp's `lastIndex` and its
+/// prototype's accessors, and `__proto__`. Beside an owner's descriptor
+/// keys, these are the only names under which a dynamic walk can need an
+/// exact child (`Solver::complete_walks`); whether it does, those
+/// functions decide.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "constant arrays, collected into an ordered set"
+)]
+pub(super) fn special_names() -> impl Iterator<Item = &'static str> {
+    FUNCTION_COMPUTED
+        .iter()
+        .copied()
+        .chain([
+            "caller",
+            "arguments",
+            "prototype",
+            LENGTH,
+            REGEXP_LAST_INDEX,
+            PROTO,
+        ])
+        .chain(REGEXP_PROTOTYPE.iter().map(|&(name, _)| name))
+}
 pub(super) const REGEXP_LAST_INDEX: &str = "lastIndex";
 
 /// OrdinaryGet / OrdinarySetWithOwnDescriptor for RegExp instances.
@@ -5809,7 +5836,7 @@ impl Facts {
                         Report::Internal,
                     );
                     self.allocation(raw, "template_raw", Allocation::Array);
-                    let raw_field = self.graph.field(strings, &"raw".into());
+                    let raw_field = self.graph.initial_data(strings, &"raw".into());
                     self.graph.edge(
                         raw,
                         raw_field,
@@ -6112,7 +6139,9 @@ impl Facts {
                                 ),
                                 Report::Origin,
                             );
-                            let field = self.graph.field(current, &Key::from(REGEXP_LAST_INDEX));
+                            let field = self
+                                .graph
+                                .initial_data(current, &Key::from(REGEXP_LAST_INDEX));
                             self.graph.edge(initial, field, None);
                         }
                     }

@@ -634,7 +634,19 @@ fn super_created_own_data_accepts_distinct_continuation_stores() {
                 "const initial = {{first: true}}; const payload = {{second: true}}; const re: any = /x/; const before = re.{key}; {create} const late = (value: any) => value; late(re)['{key}'] = payload; const result = re.{key};"
             ));
             let p = f.load();
-            let got = has_payload(&p, "result");
+            // V4p-1, dropped: the continuation store `late(re)[key] =
+            // payload` ran before the `super` store gave `re` its own data
+            // under the key, which admits it; it does not run again (the
+            // own-data cutoff of a store that changes after it ran, adopted
+            // assumption 2).
+            let got = selected(&p, named("result"), Direction::Sources);
+            let payload = selected(&p, named("payload"), Direction::Sources);
+            assert!(
+                !got.results
+                    .iter()
+                    .any(|r| r.site == payload.results[0].site),
+                "{got:?}"
+            );
             let initial = selected(&p, named("initial"), Direction::Sources);
             assert!(
                 got.results
@@ -655,14 +667,6 @@ fn super_created_own_data_accepts_distinct_continuation_stores() {
                     .iter()
                     .any(|u| u.reason == "unsupported_semantic_form"),
                 "{got:?}"
-            );
-            let sinks = selected(&p, named("payload"), Direction::Sinks);
-            assert!(
-                sinks
-                    .results
-                    .iter()
-                    .any(|r| r.site.name.as_deref() == Some("result")),
-                "{sinks:?}"
             );
         }
     }
@@ -741,4 +745,53 @@ fn function_replacement_special_writes_keep_their_boundary() {
             "missing retained function-property write boundary for {key}: {sinks:?}"
         );
     }
+}
+
+#[test]
+fn a_spread_copies_the_initial_last_index_of_a_regexp_literal() {
+    // RegExpAlloc defines the own data property `lastIndex`, which
+    // CopyDataProperties copies (it copies own properties; the analysis does
+    // not test enumerability). V4p-1's copies follow own properties only, so
+    // the allocation's own `lastIndex` must count as one.
+    let f = fixture("const copy = { .../x/g };\nconst got = copy.lastIndex;");
+    let got = selected(&f.load(), named("got"), Direction::Sources);
+    assert_eq!(
+        got.outcome,
+        typescript_parser::value_flow::Outcome::Complete,
+        "{got:?}"
+    );
+    assert!(
+        got.results
+            .iter()
+            .any(|r| r.site.kind == "computed" && r.site.role.as_deref() == Some("initial_value")),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_dynamic_store_meets_a_special_write_a_later_read_names() {
+    // The dynamic store runs before the read of `flags`, which reaches the
+    // RegExp only through a later dynamic import; the store's walk still
+    // takes `flags`, a getter-only accessor of `RegExp.prototype`, as it did
+    // before V4p-1 (`Solver::complete_walks`).
+    let f = support::module_project(&[
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"lib":["esnext"],"target":"ES2022","module":"esnext","moduleResolution":"bundler"}}"#,
+        ),
+        ("pattern.ts", "export const re = /x/g;\n"),
+        (
+            "app.ts",
+            "import { re } from \"./pattern\";\nconst target: any = re;\nlet key = \"tag\";\nkey = \"label\";\nconst payload = 1;\ntarget[key] = payload;\nasync function inspect() { const mod = await import(\"./pattern\"); const flags = mod.re.flags; }\ninspect();\n",
+        ),
+    ]);
+    let sinks = selected(&f.load(), named("payload"), Direction::Sinks);
+    assert!(
+        sinks
+            .coverage
+            .unknowns
+            .iter()
+            .any(|u| u.reason == "unsupported_semantic_form" && u.location.start.line == 6),
+        "{sinks:?}"
+    );
 }

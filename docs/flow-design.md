@@ -794,6 +794,62 @@ All three assumptions appear in every result, whatever the flow reaches, as
 "source_semantics"]` in JSON, and as `closed project, unmodified built-ins,
 source semantics` after the universe in the text header.
 
+**Adopted simplifying assumptions (note of 2026-11-23, V4p-1).** Beside the
+three coverage assumptions, the charter ("Pragmatic correctness", "Adopted
+simplifying assumptions") adopts six about code that ordinary projects
+almost never contain. Where they and this Part disagree, they govern. A
+result may be incomplete or wrong where a program relies on one; results do
+not list them.
+
+1. An object's prototype chain is fixed when it is created: a class
+   instance follows its class's `extends` chain, and an object literal or an
+   array has only built-in prototypes.
+2. Getters and setters come only from class or object-literal syntax, and a
+   data property is never later replaced by an accessor.
+3. A computed key reads or writes the object's own properties, its elements
+   and its class's members; it never names a special property such as
+   `__proto__`, `constructor`, `then` or a well-known symbol.
+4. `delete` does not remove a property for the analysis: a deleted property
+   may still be read.
+5. Only real promises are awaited or returned from async functions, so an
+   object's own `then` is never called by `await` or by an async `return`.
+6. Converting an object to a string, a number or a property key runs no
+   project code.
+
+Since V4p-1 the solver relies on assumptions 2, 4, 5 and 6, and not on 1
+or 3. A public change of an object runs no lookup again
+([evidence](value-flow-property-replay-evidence.md)), so a lookup does not
+see:
+- a data definition that later replaces an accessor, or own data that
+  later shadows the inherited accessor or special write a store reached,
+  including own data a computed-key member defines after the store
+  traversed its owner (assumption 2 read in both directions, as the V4p-1
+  brief's dropped list does: the charter's text names only data replaced
+  by an accessor);
+- a `delete` that ran after it (4);
+- an `async_result` definition after its resolution was decided (5);
+- a conversion hook installed as an accessor later (2, 6).
+
+A `then`, `constructor` or iterator that a computed key may spell after the
+probe or protocol read ran, including through external code after an
+escape, still reaches it: a waiting list completes it without running it
+again (`Solver::keys_arrived`), so nothing here relies on assumption 3.
+
+One drop is a **removal under the charter's rule**, not an assumption: an
+accessor declared under a computed key (`get [key]()`, `set [key](v)`,
+`accessor [key]`) is installed when its key is resolved, while solving, and
+a lookup that visited its owner before then does not find it. Assumption 2
+does not cover it, since such an accessor is class or object-literal
+syntax. It meets both conditions of the rule for removing existing
+behavior: the reference corpus's `src` has no accessor under a computed key
+(text search, 2026-11-24), and supplying it needs the replay of lookups
+that V4p-1 removes. Its effect is silent: a read can be `complete` with no
+result.
+
+A prototype link made by a `__proto__` store still runs the lookups that
+visited the object again, as an escape does; assumption 1 removes that in a
+later increment.
+
 The universe and the assumptions are part of every result's coverage.
 
 ### Values and slots

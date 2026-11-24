@@ -113,36 +113,6 @@
       ]
     },
     {
-      "name": "movedContinuation",
-      "file": "main.ts",
-      "line": "const movedContinuation = movedRe.source;",
-      "binding": "movedContinuation",
-      "observe": [
-        {
-          "after": "const movedContinuation = movedRe.source;",
-          "value": "movedContinuation"
-        }
-      ],
-      "tags": [
-        "continuation"
-      ]
-    },
-    {
-      "name": "classContinuation",
-      "file": "main.ts",
-      "line": "const classContinuation = classRe.flags;",
-      "binding": "classContinuation",
-      "observe": [
-        {
-          "after": "const classContinuation = classRe.flags;",
-          "value": "classContinuation"
-        }
-      ],
-      "tags": [
-        "continuation"
-      ]
-    },
-    {
       "name": "setterContinuation",
       "file": "main.ts",
       "line": "const setterContinuation = box.seen;",

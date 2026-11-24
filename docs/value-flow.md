@@ -613,6 +613,25 @@ Every answer declares `coverage.assumptions: ["closed_project",
 - `source_semantics`: the build preserves the source's semantics; lowered forms,
   emit helpers and module-format interop are not modeled.
 
+Beside these, the analysis adopts six simplifying assumptions about code that
+ordinary projects almost never contain, which results do not list
+([design, Part V, "Examined universe"](flow-design.md#examined-universe)): an object's
+prototype chain is fixed when it is created; getters and setters come only
+from class or object-literal syntax, and a data property is never later
+replaced by an accessor (nor, here, an accessor by a data property); a computed key never names a special property such
+as `__proto__`, `constructor`, `then` or a well-known symbol; `delete` removes
+nothing a read may still find; only real promises are awaited or returned
+from async functions; and converting an object to a string, a number or a
+key runs no project code. A result may be incomplete or wrong where a program
+relies on one of them. Since V4p-1 the solver relies on the second,
+fourth, fifth and sixth: a lookup that already ran does not see a property
+deleted after it ran, an accessor and a data property replacing each other
+later, or a definition on a promise after its `await` was decided. It also
+sets aside accessors declared under a computed key (`get [key]()`,
+`accessor [key]`), which the reference corpus does not use: a read that ran
+before the key was resolved does not find them, and its answer can be
+`complete` with no result.
+
 The universe
 is the project's searched files. Declaration files and `declare`
 declarations emit nothing: their bindings are external values, and each access
@@ -738,7 +757,8 @@ V4b-1 locates the solver's former effects (uncertainty design, section 5):
   an implicit constructor's `super(…)` is located at the class declaration
   (row 24);
 - descriptor collisions keep every candidate and exchange one unknown with the
-  colliding field only, which a store onto the key also writes; a field initialized on an external receiver escapes at
+  colliding field only (a replacement made after a lookup ran, such as a later
+  data definition over an accessor, is not seen by that lookup: V4p-1), which a store onto the key also writes; a field initialized on an external receiver escapes at
   the initializer; private-element failures and rejected special writes are
   deferrals at their operation; invalid heritage feeds only the class's
   prototype links (rows 28 to 31);
@@ -1320,8 +1340,9 @@ an authored property. Getter-only prototype accessors such as `source` cannot
 be replaced by direct assignment; class own definitions can shadow them.
 A resolved `super` data store checks only the actual receiver’s own descriptor:
 it can create an own field despite that receiver’s inherited RegExp accessor.
-Successful data stores record candidate own-data existence and replay dependent
-stores, retaining earlier and later candidates. These candidates do not prune
+Successful data stores record candidate own-data existence. A store that ran
+before that own data existed is not run again (V4p-1), so it can miss the own
+field it would then have written. These candidates do not prune
 alternative inherited setters; explicit definitions retain their shadowing rule. Reserving a field for a read
 does not define it; getter-only rejection waits for descriptor propagation.
 Own data does not exempt a write that the storage classifier still defers,

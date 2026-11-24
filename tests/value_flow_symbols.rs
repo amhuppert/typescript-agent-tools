@@ -258,7 +258,15 @@ fn mixed_late_keys_receivers_and_unknown_stores_retain_symbol_payloads() {
     ] {
         let text = format!("function payload() {{}}\n{text}");
         let answer = selected(&fixture(&text).load(), named("result"), Direction::Sources);
-        assert_eq!(payloads(&answer), [1], "{text}: {answer:?}");
+        // V4p-1, dropped: a getter whose computed key is resolved while
+        // solving, after the read visited its owner (removed under the
+        // charter's removal rule, `docs/flow-design.md`, Part V).
+        let expected: &[usize] = if text.contains("get [key]") {
+            &[]
+        } else {
+            &[1]
+        };
+        assert_eq!(payloads(&answer), expected, "{text}: {answer:?}");
     }
 }
 

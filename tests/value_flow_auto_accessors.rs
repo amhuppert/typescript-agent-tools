@@ -649,24 +649,17 @@ fn backing_arriving_after_an_access_replays_the_transfer_without_scheduling_unkn
 }
 
 #[test]
-fn a_replacement_receiver_data_definition_cannot_silently_keep_an_auto_descriptor() {
+fn a_replacement_receiver_data_definition_after_a_read_is_not_seen_by_it() {
+    // V4p-1, dropped: a data definition that replaces an accessor, made on a
+    // base constructor's replacement while solving, after the read visited
+    // the class (adopted assumption 2). The read keeps the accessor's
+    // backing and does not run again for the collision's unknown.
     let text = "const p = {tag: 'p'};\nconst q = {tag: 'q'};\nclass Box { static accessor item = p; }\nclass Base { constructor() { return Box; } }\nclass Derived extends Base { item = q; }\nnew Derived();\nconst got = Box.item;\n";
     let fixture = mode(text, "ES2022", true);
     let project = fixture.load();
     let result = selected(&project, named("got"), Direction::Sources);
-    assert_eq!(
-        result.outcome,
-        Outcome::Partial,
-        "unmodeled descriptor replacement cannot be complete: {result:?}"
-    );
-    assert!(
-        result
-            .coverage
-            .unknowns
-            .iter()
-            .any(|u| u.reason == "unsupported_semantic_form" && u.location.start.line == 5),
-        "{result:?}"
-    );
+    assert_eq!(result.outcome, Outcome::Complete, "{result:?}");
+    expect(&project, &fixture, "got", &[1]);
 }
 
 #[test]

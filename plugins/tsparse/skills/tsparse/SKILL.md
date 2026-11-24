@@ -164,7 +164,19 @@ coverage assumptions, in `coverage.assumptions` and the text header:
 - `source_semantics` (`source semantics`): the build preserves the source's
   semantics; down-leveling, module-format conversion and emit helpers are not
   modeled.
-A `complete` answer can be wrong only where one of these fails.
+A `complete` answer can be wrong only where one of these fails, or where the
+program relies on code that the analysis sets aside as almost never seen.
+Results do not list these simplifying assumptions: prototype chains are fixed
+when an object is created; getters and setters come only from class or
+object-literal syntax, and a data property is never later replaced by an
+accessor, nor an accessor by a data property; a computed key never names
+`__proto__`, `constructor`, `then` or a well-known symbol; `delete` removes
+nothing the analysis may still read; only real promises are awaited or
+returned from async functions; and converting an object to a string, number
+or key runs no project code. The analysis also sets aside accessors declared
+under a computed key (`get [key]()`): reads that ran before the key was
+resolved do not find them, and such an answer can be `complete` with no
+result. Check such code with the compiler or by reading it.
 
 Examined ordinary functions own exact-key fields while keeping their callable
 and receiver identity; numeric keys remain separate. Ordinary declarations and
@@ -241,7 +253,7 @@ inspect its parameter or assignment. Setter-only roots are empty implicit
 undefined, with existing uncertainty preserved. Selection creates no call or
 receiver. Computed brackets select the field, interiors the key expression;
 computed names have no catalog entry. Computed public definitions use the shared runtime-key rules, including ordinary computed `__proto__` keys.
-Collisions and descriptor replacement remain staged (every candidate kept, one unknown at the colliding field), noncomputed object-literal prototype initializers set prototype links; existing duplicate-member load failures
+Collisions remain staged (every candidate kept, one unknown at the colliding field); a descriptor replacement made after a lookup ran, such as a later data definition over an accessor, is not seen by that lookup (V4p-1); noncomputed object-literal prototype initializers set prototype links; existing duplicate-member load failures
 remain whole failures. Built-in terminus uncertainty still applies, including
 an own getter named `toString`. Exported accessor functions use existing
 external entry; escaped objects retain located uncertainty at their escape sites.
@@ -633,8 +645,9 @@ an authored property. Getter-only prototype accessors such as `source` cannot
 be replaced by direct assignment; class own definitions can shadow them.
 A resolved `super` data store checks only the actual receiver’s own descriptor:
 it can create an own field despite that receiver’s inherited RegExp accessor.
-Successful data stores record candidate own-data existence and replay dependent
-stores, retaining earlier and later candidates. These candidates do not prune
+Successful data stores record candidate own-data existence. A store that ran
+before that own data existed is not run again (V4p-1), so it can miss the own
+field it would then have written. These candidates do not prune
 alternative inherited setters; explicit definitions retain their shadowing rule. Reserving a field for a read
 does not define it; getter-only rejection waits for descriptor propagation.
 Own data does not exempt a write that the storage classifier still defers,

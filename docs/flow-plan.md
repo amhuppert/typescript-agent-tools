@@ -5732,6 +5732,64 @@ ordinary edges, and nothing runs again because an object changed later.*
   members are on their owner before a lookup can visit it, and a dynamic
   read, spread or rest learns a later name of its owner without being
   run again. Measured on `module-const`, then on the six roots.
+- **Status of V4p-1 (2026-11-24, uncommitted, candidate 7 after review
+  round 6; owner ruling 3 closes the finishing pass's review).** A public change of an object runs no lookup again; a dynamic
+  load reads its owner's field union, and the union and copies follow own
+  properties only; a private lookup that finds no definition waits for one;
+  and a class's `name` and `length` read both the computed value and the
+  field; late key bits of promises and iterators and late special-write
+  names of a dynamic walk are completed without a replay. `module-const`
+  answers on candidate 4's release bytes: 146 s, 711 G instructions,
+  11.57 GB peak (candidate 1: 236 s, 774 G, 11.57 GB), the spike's answer
+  exactly (36 results, 220 unknowns). Against the
+  pre-change bytes, 5 of the 3,144 strict requests and 36 of the 9,962
+  token requests differ, each on a program with a computed-key accessor
+  installed while solving, a later data definition over an accessor, or a
+  store whose own-data cutoff changed after it ran. The other five roots
+  are the run owner's. Record:
+  [V4p-1 evidence](value-flow-property-replay-evidence.md).
+  **Removed under the charter's removal rule, not an adopted assumption:**
+  accessors declared under a computed key resolved while solving. The
+  corpus's `src` has none, and keeping them needs the lookup replays V4p-1
+  removes; a read that ran first can answer `complete` with no result
+  ([design note](flow-design.md#examined-universe)). Candidate 3 (review
+  round 2) supplies late key bits of promises and iterators (ledger row
+  L10) and late special-write names of a dynamic walk (L2) without a
+  replay; candidate 4 (review round 3) completes the key bits after lookups
+  and arrivals drain, as the replay did, so an escaped promise keeps its
+  deferral reasons. Owner ruling 1 (2026-11-24) keeps need 3's copy rule as
+  a correction ("a read reserves no name", ledger row L19), widens how
+  acceptance criterion 4 is read to admit corrections, and bounds the review
+  from round 4: further counterexamples are listed here as obligations for
+  V4p-2. Owner ruling 2 (2026-11-24) grants two attempts on round 4's two
+  findings; candidate 5 closed the second, and candidate 6 the first. **Obligations for V4p-2:**
+  1. *Deferral-reason order* (review round 4, present since candidate 1).
+     When two deferral reasons reach one (`await` site, object) pair,
+     `Solver::defer_resolution` keeps only the first reason's escape, and
+     V4p-1 can change which arrives first. Smallest program:
+     `export {}; let k: string = "f0"; k = "f1"; async function later(x: any) { return x; } const v0: any = { f2: { lit: 0 }, h(a: any) { return [this, a]; } }; const { f0: v4, ...v3 } = v0; const v11 = v0.h({ arg: 1 }); async function lateStores() { const t0 = await later(v0); const t1 = await later(v3); (t1 as any)[k] = { lit: 8 }; }`.
+     `v3 --sinks`: the unknown at 4:32 is `external_code` on the pre-change
+     bytes and `unsupported_semantic_form` on the candidate; `k --sinks` and
+     `v0 --sinks` lose `external_code` at 4:32 and keep
+     `unsupported_semantic_form`; `t0` and `t1 --sources` report both
+     reasons there on both. Removing any one ingredient removes it, and four
+     natural variants and the corpus sample show none.
+  2. *A dynamic store into a RegExp that a later read of a special name
+     reaches* (review advice after candidate 7; since candidate 3's
+     finishing pass). `export {}; declare const input: string; const re: any = /x/g; const payload = { onRe: 1 }; re[input] = payload; const flags = re.flags;`
+     `payload --sinks` and `re --sinks` are `complete` on the pre-change
+     bytes and `partial` on the candidate: the walk completion gives the
+     store a `flags` child (the getter-only accessor's deferral at 5:1) and
+     with it `external_code` at 5:1 and 6:15; `flags --sources` gains both
+     at 5:1. With a key of two literals both binaries report the deferral.
+     Only a RegExp showed it; functions, classes and arrays with a late
+     special-name read showed none. Decide in V4p-2, which replaces the
+     walks, whether an unknown key reaches a getter-only built-in accessor.
+  3. *Pin the class-walk test's setup* (review advice after candidate 7).
+     `a_class_walk_does_not_examine_again_the_names_its_reads_reserved`
+     asserts at least two recorded names, which the class's `prototype`
+     entry can satisfy alone; if the test is kept, assert `name` and
+     `length` among them explicitly.
 - **V4p-2 onward. Remove the machinery.** A reviewed design,
   `docs/value-flow-property-model-design.md`, states the property rules
   under the assumptions (static chains, accessors by syntax, computed keys,

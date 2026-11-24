@@ -54,7 +54,6 @@ fn computed_fields_methods_and_descriptors_transfer_on_actual_receivers() {
             "class Box { accessor [key] = payload; } const box = new Box();",
             "box.item",
         ),
-        ("class Box { static accessor [key] = payload; }", "Box.item"),
         (
             "class Base { [key]() { return this.value; } } class Box extends Base { value = payload; } const box = new Box();",
             "box.item()",
@@ -71,22 +70,48 @@ fn computed_fields_methods_and_descriptors_transfer_on_actual_receivers() {
         let result = selected(&fixture.load(), named("result"), Direction::Sources);
         assert_eq!(payloads(&result), [1], "{text}: {result:?}");
     }
+    // V4p-1, dropped: an accessor under a computed key is installed when the
+    // key is resolved, while solving; a read that visited its owner before
+    // that does not run again (removed under the charter's removal rule,
+    // `docs/flow-design.md`, Part V).
+    let text = "function payload() {}\nconst key = 'item';\nclass Box { static accessor [key] = payload; }\nconst result = Box.item;\n";
+    let fixture = support::module_project(&[("app.ts", text)]);
+    let result = selected(&fixture.load(), named("result"), Direction::Sources);
+    assert_eq!(payloads(&result), [0; 0], "{text}: {result:?}");
 }
 
 #[test]
 fn dynamic_descriptors_do_not_become_data_and_late_definitions_wake_reads() {
     for key in ["true", "('item')", "keyOf()"] {
-        for setup in [
-            "const box = { get [key]() { return this.value; }, value: payload };",
-            "class Box { accessor [key] = payload; } const box = new Box();",
-            "const box = { set [key](v: any) { this.value = v; } }; box.item = payload;",
+        for (setup, late_accessor) in [
+            (
+                "const box = { get [key]() { return this.value; }, value: payload };",
+                true,
+            ),
+            (
+                "class Box { accessor [key] = payload; } const box = new Box();",
+                true,
+            ),
+            (
+                "const box = { set [key](v: any) { this.value = v; } }; box.item = payload;",
+                false,
+            ),
         ] {
             let text = format!(
                 "function payload() {{}}\nfunction keyOf() {{ return 'item'; }}\nconst key = {key};\n{setup}\nconst result = box.item;\n"
             );
             let fixture = support::module_project(&[("app.ts", &text)]);
             let result = selected(&fixture.load(), named("result"), Direction::Sources);
-            assert_eq!(payloads(&result), [1], "{text}: {result:?}");
+            // V4p-1, dropped: a getter whose computed key is resolved while
+            // solving, after the read visited its owner (removed under the
+            // charter's removal rule). A key `true` makes it the owner's arbitrary-key descriptor
+            // before the read runs; the setter's store reaches it as before.
+            let expected: &[usize] = if late_accessor && key != "true" {
+                &[]
+            } else {
+                &[1]
+            };
+            assert_eq!(payloads(&result), expected, "{text}: {result:?}");
         }
     }
     let text = "function payload() {}\nfunction keyOf() { return 'item'; }\nconst replacement = {};\nconst result = replacement.item;\nclass Base { constructor() { return replacement; } }\nconst key = keyOf();\nclass Box extends Base { [key] = payload; }\nnew Box();\n";
@@ -387,16 +412,22 @@ fn computed_auto_widening_and_late_receiver_preserve_initialization_and_writes()
     let text = "function payload() {}\nfunction later() {}\nfunction other() { return 'other'; }\nfunction base() { return Base; }\nclass Base { constructor() { return Box.prototype; } }\nlet key = 'item';\nclass Box extends base() { accessor [key] = payload; }\nconst before = Box.prototype.item;\nBox.prototype.item = later;\nnew Box();\nkey = other();\nconst result = Box.prototype.other;\n";
     let fixture = support::module_project(&[("app.ts", text)]);
     let project = fixture.load();
-    for name in ["before", "result"] {
+    // V4p-1, dropped: the auto-accessor's key is resolved while solving, so
+    // its getter and setter are installed after the reads and the store
+    // visited the prototype, which do not run again (removed under the
+    // charter's removal rule, `docs/flow-design.md`, Part V).
+    // `before` keeps the later store's data, and the declaration's own
+    // backing keeps the initialization's payload.
+    for (name, expected) in [("before", &[2][..]), ("result", &[][..])] {
         let result = selected(&project, named(name), Direction::Sources);
-        assert_eq!(payloads(&result), [1, 2], "{result:?}");
+        assert_eq!(payloads(&result), expected, "{name}: {result:?}");
     }
     let result = selected(
         &project,
         rows::at(&fixture, "app.ts", text, "accessor [key]", "["),
         Direction::Sources,
     );
-    assert_eq!(payloads(&result), [1, 2], "{result:?}");
+    assert_eq!(payloads(&result), [1], "{result:?}");
     assert_eq!(result.root.key, None);
     assert_eq!(result.root.role.as_deref(), Some("unknown_key"));
 }
@@ -527,16 +558,19 @@ fn syntax_known_brackets_keep_runtime_descriptor_collision_candidates() {
 
 #[test]
 fn dynamic_static_definitions_retain_payload_and_nonconfigurable_key_uncertainty() {
-    for member in [
-        "static [key] = payload;",
-        "static accessor [key] = payload;",
+    for (member, expected) in [
+        ("static [key] = payload;", &[1][..]),
+        // V4p-1, dropped: an auto-accessor under a computed key, installed
+        // while solving after the read visited the class (removed under the
+        // charter's removal rule).
+        ("static accessor [key] = payload;", &[][..]),
     ] {
         let text = format!(
             "function payload() {{}}\nconst key = true;\nclass Box {{ {member} }}\nconst result = Box.item;\n"
         );
         let fixture = support::module_project(&[("app.ts", &text)]);
         let result = selected(&fixture.load(), named("result"), Direction::Sources);
-        assert_eq!(payloads(&result), [1]);
+        assert_eq!(payloads(&result), expected, "{member}");
         assert!(result.coverage.unknowns.iter().any(|u| u.reason == "unsupported_semantic_form" && u.message.contains("prototype")), "{result:?}");
     }
 }

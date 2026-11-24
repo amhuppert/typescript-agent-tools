@@ -659,3 +659,19 @@ fn dynamic_primitive_prototypes_remain_filtered_and_invalid_heritage_is_explicit
         );
     }
 }
+
+#[test]
+fn a_dynamic_read_whose_key_cannot_spell_proto_skips_an_own_proto_field() {
+    // `{ __proto__ }` shorthand defines an own data field `__proto__`; the
+    // key takes only "left" and "right", so the read does not reach it.
+    let text = "const __proto__ = { hidden: true };\nconst bag: Record<string, unknown> = { __proto__, left: 1, right: 2 };\nlet key = \"left\";\nkey = \"right\";\nconst result = bag[key];\n";
+    let fixture = support::module_project(&[("app.ts", text)]);
+    let result = selected(&fixture.load(), named("result"), Direction::Sources);
+    assert!(
+        !result
+            .results
+            .iter()
+            .any(|r| r.site.kind == "object_literal"),
+        "{result:?}"
+    );
+}

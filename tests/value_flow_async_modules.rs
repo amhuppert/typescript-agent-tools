@@ -2423,3 +2423,98 @@ fn a_namespace_is_one_object_per_merged_declaration_whose_exports_are_its_fields
     modules_sinks_complete(&files, Pick::Name("ret"), None);
     modules_unrelated_complete(&files);
 }
+
+#[test]
+fn a_promise_that_escapes_after_its_await_was_decided_stays_a_deferral() {
+    // `p` reaches external code (`console.log` in `observe`) only after
+    // `await p` was decided, since the call depends on `mod`. The escape lets
+    // external code give `p` a `constructor`; that key arrives after the
+    // probe ran, and the await is a deferral of both reasons, as before
+    // V4p-1 (`Solver::keys_arrived`).
+    let fixture = support::module_project(&[
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"lib":["esnext"],"target":"ES2022","module":"esnext","moduleResolution":"bundler"}}"#,
+        ),
+        (
+            "logger.ts",
+            "export function observe(x: unknown) { console.log(x); }\n",
+        ),
+        (
+            "app.ts",
+            "const p = import(\"./logger\");\nasync function run() { const mod = await p; mod.observe(p); }\nrun();\n",
+        ),
+    ]);
+    let result = rows::selected(&fixture.load(), rows::named("mod"), Direction::Sources);
+    let mut reasons: Vec<_> = result
+        .coverage
+        .unknowns
+        .iter()
+        .map(|u| {
+            (
+                u.reason.as_str(),
+                u.location.start.line,
+                u.location.start.column,
+            )
+        })
+        .collect();
+    reasons.sort();
+    assert_eq!(
+        reasons,
+        [
+            ("external_code", 2, 36),
+            ("unsupported_semantic_form", 2, 36)
+        ],
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_escaped_promise_defers_under_the_escape_reason_first() {
+    // The promises of `get` and `timed` escape through the exported
+    // `createStorage`, and external code may then give them a
+    // `constructor`. That key's deferral comes after the escape's own, as
+    // the replay that a new key ran used to, so each `await` keeps the
+    // reasons it had before V4p-1 (expected answers of `96335f3`).
+    let text = "async function timed(fn: any) { const result = await fn(); return result; }\nexport function createStorage() {\n  async function get(id: any) { return timed(async () => ({ id })); }\n  async function update(id: any) { const existing = await get(id); return existing; }\n  return { get, update };\n}\n";
+    let fixture = support::module_project(&[
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"lib":["esnext"],"target":"ES2022","module":"esnext","moduleResolution":"bundler"}}"#,
+        ),
+        ("app.ts", text),
+    ]);
+    let project = fixture.load();
+    let reasons = |name: &str, direction| {
+        let result = rows::selected(&project, rows::named(name), direction);
+        let mut reasons: Vec<_> = result
+            .coverage
+            .unknowns
+            .iter()
+            .map(|u| {
+                (
+                    u.reason.clone(),
+                    u.location.start.line,
+                    u.location.start.column,
+                )
+            })
+            .collect();
+        reasons.sort();
+        reasons
+    };
+    let e = |line, column| ("external_code".to_string(), line, column);
+    let u = |line, column| ("unsupported_semantic_form".to_string(), line, column);
+    assert_eq!(
+        reasons("existing", Direction::Sources),
+        [e(1, 60), e(4, 53), u(4, 53)]
+    );
+    assert_eq!(
+        reasons("existing", Direction::Sinks),
+        [e(2, 1), e(4, 3), e(4, 68), u(4, 68)]
+    );
+    assert_eq!(reasons("result", Direction::Sources), [e(3, 58)]);
+    assert_eq!(
+        reasons("result", Direction::Sinks),
+        [e(1, 60), e(2, 1), e(4, 3), e(4, 53), e(4, 68)]
+    );
+}

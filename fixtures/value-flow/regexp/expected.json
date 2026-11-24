@@ -69,11 +69,6 @@
           "main.ts",
           "object_literal",
           "{tag: \"payload\"}"
-        ],
-        [
-          "main.ts",
-          "object_literal",
-          "{tag: \"continuation\"}"
         ]
       ],
       "outcome": "partial"
@@ -85,43 +80,6 @@
           "main.ts",
           "object_literal",
           "{tag: \"payload\"}"
-        ],
-        [
-          "main.ts",
-          "object_literal",
-          "{tag: \"continuation\"}"
-        ]
-      ],
-      "outcome": "partial"
-    },
-    {
-      "name": "movedContinuation",
-      "origins": [
-        [
-          "main.ts",
-          "object_literal",
-          "{tag: \"payload\"}"
-        ],
-        [
-          "main.ts",
-          "object_literal",
-          "{tag: \"continuation\"}"
-        ]
-      ],
-      "outcome": "partial"
-    },
-    {
-      "name": "classContinuation",
-      "origins": [
-        [
-          "main.ts",
-          "object_literal",
-          "{tag: \"payload\"}"
-        ],
-        [
-          "main.ts",
-          "object_literal",
-          "{tag: \"continuation\"}"
         ]
       ],
       "outcome": "partial"

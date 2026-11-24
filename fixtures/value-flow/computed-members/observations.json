@@ -143,21 +143,6 @@
       ]
     },
     {
-      "name": "dynamicAuto",
-      "file": "main.ts",
-      "line": "const dynamicAuto = new DynamicAuto().other;",
-      "binding": "dynamicAuto",
-      "observe": [
-        {
-          "after": "const dynamicAuto = new DynamicAuto().other;",
-          "value": "dynamicAuto"
-        }
-      ],
-      "tags": [
-        "payload"
-      ]
-    },
-    {
       "name": "computedProto",
       "file": "main.ts",
       "line": "const computedProto = protoObject.__proto__;",
