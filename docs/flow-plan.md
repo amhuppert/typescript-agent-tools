@@ -5682,6 +5682,63 @@ of a property access runs once per owner
 ends in `SemanticDeadline` at 600 s (2.72 T instructions, 12.4 GB peak), so
 the other roots were not run. No claim on the 30 s or 2 GiB limits.
 
+#### Order and scope of the remaining V4 and V5 work (2026-11-23)
+
+Charter version 8 ("Scope of new work", "Pragmatic correctness") and
+version 9 ("Adopted simplifying assumptions", 1 to 6) change the order of
+the remaining increments and what they cover. Where this entry and the task
+texts of V4e, V4f, V4g and V5 disagree, this entry governs.
+
+**Order.**
+
+1. V4p (new, below): rebuild the solver's property access on the adopted
+   assumptions and remove the watch-and-replay machinery. No other increment
+   starts before the corpus root `module-const` answers again.
+2. V4e-2, V4f and V5, each cut as in the table; then V6 to V8 as planned.
+
+**Cuts.** They follow a census of the corpus's production code (3,035
+files; text searches with the hits inspected; counts in
+[the handoff](capability-f-handoff.md)).
+
+| Increment | Kept | Deferred to the later breadth session |
+| --- | --- | --- |
+| V4e-2 | array patterns, array rest and array spread over arrays and rest arrays; `for … of` over arrays (2,020 loops; 881 array patterns) | project definitions of `Symbol.iterator` and `Symbol.asyncIterator` (4 uses); `for … in` (none); `for await` (18 loops) beyond an array of async results |
+| V4e-3 | nothing | `using` and `await using` (none) |
+| V4f | `throw` and `catch` across functions (1,913 and 1,556); rejection through `await` and async `return`; an unawaited rejection; a field initializer's throw; a module top-level throw | `using` scopes as handlers (P24) |
+| V4g | nothing | every recorded obligation. Each still needs closing or the user's acceptance before D (charter, "review bound") |
+| V5 | the rows for constructs the corpus uses | the rows for `eval`, `new.target`, `__proto__`, in-universe thenables (assumption 5), an overridden `toString` (assumption 6) and iteration through a project iterator |
+
+A deferred construct keeps its current treatment until the breadth session:
+its interim located deferral, or the request failure for syntax without a
+row.
+
+#### V4p. Property access under the adopted assumptions
+
+*Thesis: a property operation is resolved once for each receiver into
+ordinary edges, and nothing runs again because an object changed later.*
+
+- **Depends on:** the six adopted assumptions (charter version 9).
+- **Owner spike (2026-11-23).** With a throwaway switch that makes a public
+  change replay no lookup, `module-const` answers on the key-walk bytes:
+  380 s, 1.01 T instructions, 14.3 GB peak, with V4d's 33 results and the
+  three destructured variables V4e-1 adds (V4d's bytes: 426 G, 8.3 GB).
+  Replaying only every-name watchers ends in `SemanticMemoryLimit` at
+  2.53 T instructions. The switch is not a fix: a dynamic read misses the
+  names its owner gains later, and a lookup that ran before a syntactic
+  accessor was recorded misses it. Record:
+  `.cc/temp/perf-investigation/replay-spike-notes.md`.
+- **V4p-1. A public change replays no lookup.** What ordinary code needed
+  from a replay is supplied without running a lookup again: syntactic
+  members are on their owner before a lookup can visit it, and a dynamic
+  read, spread or rest learns a later name of its owner without being
+  run again. Measured on `module-const`, then on the six roots.
+- **V4p-2 onward. Remove the machinery.** A reviewed design,
+  `docs/value-flow-property-model-design.md`, states the property rules
+  under the assumptions (static chains, accessors by syntax, computed keys,
+  `delete`, `await`, conversions), lists the removed mechanisms, tests and
+  fixtures, and splits the removal into increments. It is written after
+  V4p-1's measurement.
+
 #### V4f. Exceptions
 
 - **Moves:** row 7 to the Part V `throw` row. That brings in:

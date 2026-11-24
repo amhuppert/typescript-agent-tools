@@ -280,12 +280,70 @@ Progress since then:
   reorders the solver; requiring it cost the marker run three rounds.
 - **Reviewer 1 is GPT-6.2 Astra xhigh since the marker run** (user
   instruction of 2026-11-22).
-- **Next: a sequencing decision for the user.** The corpus has not answered
-  since V4e-1, after three solver corrections. The open question is whether
-  to pull V7's solver-core work forward (compact value sets with batched
-  difference propagation, cycle collapsing, a per-owner summary for dynamic
-  reads) before V4e-2, or to continue the feature increments without a
-  corpus diagnostic. Do not start V4e-2 before that is decided.
+- **Key walk accepted (2026-11-23), commit `96335f3`.** Run
+  `run-535ae827-21df-41e8-b79e-51ac6c7d3273`, six candidates, bounded review
+  after four failed rounds. A dynamic-key lookup walks an owner's keys once
+  per (operation, owner); key visits per dynamic run fell from about 87 to
+  1.7. The root still stops at the 900 s deadline (3.39 T instructions,
+  12.5 GB). The upstream sweep on its bytes is clean (11,657 units, no
+  `Internal`). See [the evidence](value-flow-dynamic-walk-evidence.md).
+- **Charter version 8 (2026-11-23): scope and pragmatic correctness.**
+  - New work supports only constructs that occur in the Command Center
+    corpus; anything else is deferred to a later breadth session unless
+    trivial.
+  - A result may be incomplete or wrong on valid code almost never seen in
+    real projects, when that buys speed or simplicity. Each such assumption
+    needs the user's sign-off. In review, a counterexample built on such
+    code is advice.
+  - The plan's entry "Order and scope of the remaining V4 and V5 work"
+    applies both to V4e-2, V4e-3, V4f, V4g and V5.
+- **Charter version 9 (2026-11-23): six adopted assumptions.** Prototype
+  chains are fixed at creation; accessors come only from class or
+  object-literal syntax; a computed key never names a special property;
+  `delete` removes nothing for the analysis; only real promises are awaited;
+  conversions run no project code. Property access is to be rebuilt on them
+  and the watch-and-replay machinery removed.
+- **Removal rule (user, 2026-11-23; proposed as a charter decision).**
+  Existing functionality may be removed when it both serves only code
+  outside pragmatic correctness that the corpus does not need, and causes
+  performance problems that are hard to overcome or repeated review
+  failures. Record each removal with the evidence for both.
+- **tsz (user, 2026-11-23).** Before designing, look for an existing
+  solution in tsz (`~/gitlab/tsz`, commit `0b4641a`, read only; do not build
+  or run it). `AGENTS.md` carries the instruction; the survey is the project
+  memory note `tsz-survey-2026-11`. Worth taking: compact nodes with side
+  tables, sorted-vector value sets, cycle collapsing, a prototype-chain
+  summary, parsed trees kept across service requests, parallel per-file
+  facts with an ordered merge. Its performance claims are asserted, not
+  measured: treat them as hypotheses.
+- **Corpus census (production code, 3,035 files; text searches, hits
+  inspected).**
+  - Absent: enums, namespaces, `import x =`, `export =`, `using`, private
+    `#names`, static blocks, `eval`, `with`, `new.target`, `__proto__`,
+    `setPrototypeOf`, `Object.create`, prototype assignment, `for … in`,
+    definitions of `toString`, `valueOf`, `then` or `Symbol.toPrimitive`.
+  - Rare: decorators 7, `Symbol.iterator` 4, `arguments` 4,
+    `Object.defineProperty` 6 or 7, getters and setters about 70,
+    `new Proxy` 1, `call`/`apply`/`bind` 43, `for await` 18, generators 32.
+  - Common: `for … of` 2,020, array destructuring 881, spreads 4,634,
+    `throw` 1,913, `catch` 1,556, dynamic `import()` 500, classes 243,
+    `instanceof` 666, `delete` 242, computed-key access about 2,100.
+- **Replays are what keeps the corpus root from answering (owner spike,
+  2026-11-23).** With a throwaway switch that makes a public change replay
+  no lookup, `module-const` answers: 380 s, 1.01 T instructions, 14.3 GB
+  peak, V4d's 33 results plus the three destructured variables V4e-1 adds.
+  Replaying only every-name watchers runs out of memory at 2.53 T
+  instructions. The fixpoint holds 69.8 M values and 24.4 M edges. Notes,
+  patches and binaries: `.cc/temp/perf-investigation/replay-spike-notes.md`.
+- **This machine distorts corpus timings.** It has 17 GB of RAM and is in
+  use. Above about 10 GB of footprint a run swaps: one replay-off run took
+  902 s and did not finish, and the same request finished in 380 s an hour
+  later. Compare instructions retired, not wall time, and read `user` and
+  `sys` from `/usr/bin/time -l`.
+- **Next: V4p in the plan.** Rebuild property access in increments, the
+  first being "a public change replays no lookup", so that the corpus
+  diagnostic works again before anything else is built. Do not start V4e-2
+  before the corpus root answers.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
