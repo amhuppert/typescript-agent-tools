@@ -1114,6 +1114,9 @@ pub(super) struct Graph {
     storage: HashMap<(Id, Storage), Id>,
     owned: FastMap<Id, Vec<Id>>,
     public_names: FastMap<Id, BTreeSet<Key>>,
+    /// Each owner's public names in the order it gained them
+    /// (`Graph::public_names_since`).
+    public_order: FastMap<Id, Vec<Key>>,
     prototypes: FastMap<Id, Id>,
     /// Each `{ __proto__: e }`: the slot of `e` and the literal (rows 14
     /// and 15; `Solver::watch_prototype`).
@@ -1232,6 +1235,7 @@ impl Graph {
             ("storage", self.storage.len()),
             ("owned", self.owned.len()),
             ("public_names", self.public_names.len()),
+            ("public_order", self.public_order.len()),
             ("prototypes", self.prototypes.len()),
             ("descriptors", self.descriptors.len()),
             ("definitions", self.definitions.len()),
@@ -1437,6 +1441,38 @@ impl Graph {
             })
             .unwrap_or_default()
     }
+    /// Whether `key` is one of the own names of `owner`. Each name it gains
+    /// is also a named public change (`Graph::storage`,
+    /// `Graph::record_own_definition`), which `Solver::dynamic_access`
+    /// relies on to run the name's child.
+    pub fn has_public_name(&self, owner: Id, key: &Key) -> bool {
+        self.public_names
+            .get(&owner)
+            .is_some_and(|names| names.contains(key))
+    }
+    /// The public names of `owner` it gained after its first `seen`, in the
+    /// order it gained them, and how many it has: a name is never removed,
+    /// so a walk that saw `seen` names finds the new ones without examining
+    /// the others (`Solver::dynamic_access`).
+    pub fn public_names_since(&self, owner: Id, seen: usize) -> (&[Key], usize) {
+        let order = self.public_order.get(&owner).map_or(&[][..], Vec::as_slice);
+        (order.get(seen..).unwrap_or(&[]), order.len())
+    }
+    /// Add `key` to the own names of `owner`.
+    fn add_public_name(&mut self, owner: Id, key: &Key) {
+        if self
+            .public_names
+            .entry(owner)
+            .or_default()
+            .insert(key.to_owned())
+            && !key.is_private()
+        {
+            self.public_order
+                .entry(owner)
+                .or_default()
+                .push(key.to_owned());
+        }
+    }
     /// The existing own data storage of `owner` under `key` (None: its
     /// unknown-key field), without making any.
     pub fn existing_storage(&self, owner: Id, key: Option<&Key>) -> Option<Id> {
@@ -1482,10 +1518,7 @@ impl Graph {
         if self.definitions.insert((owner, key.to_owned())) {
             self.redefine(owner, Some(key));
         }
-        self.public_names
-            .entry(owner)
-            .or_default()
-            .insert(key.to_owned());
+        self.add_public_name(owner, key);
     }
     /// The same Part V numeric-key classification used by property operations
     /// also applies when DefineField receives an array replacement object.
@@ -2376,10 +2409,7 @@ impl Graph {
             Storage::Accessor(_, Definition::Data) => unreachable!(),
         };
         if let Storage::Field(key) | Storage::Accessor(Some(key), _) = &storage {
-            self.public_names
-                .entry(owner)
-                .or_default()
-                .insert(key.clone());
+            self.add_public_name(owner, key);
         }
         let mut site = self.owned_site(owner, kind, key.clone());
         if matches!(storage, Storage::UnknownKey | Storage::Backing(_, None)) {

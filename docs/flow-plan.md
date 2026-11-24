@@ -5989,6 +5989,65 @@ Left for V7, with the cost above:
 - the replay schedule, which replays every-name watchers once per queued
   public change of their owner.
 
+#### A dynamic lookup walks an owner's keys once per operation and owner (2026-11-23)
+
+A solver complexity correction with unchanged answers
+([evidence](value-flow-dynamic-walk-evidence.md)). A dynamic-key load or
+store keeps one walk per (operation, owner) (`Watches::take_walk`). The
+walk holds each key's child, and which children's accesses have a receiver
+part: an accessor, the owner's arbitrary-key descriptor for a load, or a
+key a store does not skip on every receiver.
+
+A fresh walk runs every child. A later receiver runs only:
+- the children with a receiver part;
+- the children of the names a replay marked as changed.
+
+A replay marks each walk once, however many receivers the operation has
+(`Watches::forget_and_mark`). A name the owner gains joins the walk at the
+next visit, found at the end of `Graph::public_order` in constant time. Its
+child runs then if it has a receiver part, and otherwise at the replay of
+its own named public change. On an escaped owner the first own and the
+first inherited visit each run every child, for R8a's owner parts. A change
+of every key resets that.
+
+So a receiver that needs nothing per key does no per-key work. The
+operation's own parts still run once per (operation, receiver, owner):
+`first`, its watch, its prototype walk, its arbitrary-key descriptor calls
+and R8a's transfer. `__proto__` and a store's keys of the receiver's kind
+are decided at each visit.
+
+Every strict and token-differential request equals the pre-change binary
+in all three layers. The 15 fingerprint programs give the same graph in the
+same order with sharing as with every key walked on every visit. Two
+existing shapes' worklist steps fell from quadratic to linear, and they now
+assert them.
+
+On `module-const`, the counters before the change found:
+- 141 M child accesses from dynamic lookups after minute 8;
+- 0.1% of them first for their (operation, owner, key);
+- none adding an edge or a call while its owner part did not run;
+- no key with a descriptor.
+
+The first candidate's release binary still ends in `SemanticDeadline` at
+900 s (3.39 T instructions, 12.5 GB peak). In its counter window from 127 s
+to 282 s:
+- a dynamic run visits 1.7 keys, against 87 before;
+- processing popped exact and dynamic lookups took 73% of wall time;
+- 99.8% of the dynamic runs repeat a lookup that already ran;
+- each public change pushes 15.8 lookups.
+
+Left for V7, with the cost above: the replay schedule.
+
+Review advice recorded for V7 (owner ruling 1 of the key-walk run; not
+blocking):
+- `a_change_on_a_shared_prototype_after_its_receivers_reaches_every_read`
+  (owner-sharing run) builds its late key by awaiting one async function
+  three times. Every call of one async function shares its result, so the
+  key may arrive in the same round as the receivers, and the test may not
+  be late. The key-walk run's late tests now use three distinct async
+  functions and assert a visit that finds a new name; that test's read is
+  exact, so it needs its own check.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

@@ -16,7 +16,7 @@ use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
 use crate::resources::Control;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use watches::{OwnerRead, Reads, Watches};
+use watches::{Changed, OwnerRead, Reads, Watches};
 
 mod watches;
 
@@ -1521,25 +1521,212 @@ impl Solver {
         } else {
             self.unknown_store(graph, property, receiver);
         }
-        let mut keys = graph.public_keys(owner);
+        // The key walk, owner work: each key's child runs once per operation
+        // and owner, and again for what a replay of a lookup on the owner
+        // marked as changed (`Watches::take_walk`, `watches::Changed`), a
+        // new own name included. A further receiver visits only the children
+        // whose access has a receiver part. A child's owner parts, its watch
+        // and its walk of the owner's prototypes need no further receiver:
+        // the operation's own watch replays the walk at any change of the
+        // owner, its own prototype walk visits the same candidates with each
+        // receiver, and a child's R8a transfer of the receiver is the
+        // operation's own edge. On an escaped owner a child's R8a owner parts
+        // run only for an inherited visit, so there each kind of visit runs
+        // every child once.
+        let inherited = owner != receiver || chain && graph.reason(owner).is_some();
+        let escaped = graph.escaped(owner);
+        let kind = if escaped && inherited { 2 } else { 1 };
+        let (taken, forgets) = self.watches.take_walk(property, owner);
+        let fresh = taken.is_none();
+        let mut walk = taken.unwrap_or_default();
+        let changed = std::mem::take(&mut walk.changed);
+        let every_changed = matches!(changed, Changed::Every);
+        let every = walk.visits & kind == 0;
+        let changed_names = match changed {
+            Changed::Names(names) => names,
+            Changed::Nothing | Changed::Every => BTreeSet::new(),
+        };
+        // Whether a child's access has a receiver part: an accessor under its
+        // key, the owner's arbitrary-key descriptor for a load, or for a
+        // store, a key it does not skip on every receiver (below).
+        let named = graph.public_names_since(owner, walk.names).1;
+        let arbitrary = (fresh || every_changed || !changed_names.is_empty() || named > walk.names)
+            && graph.unknown_descriptor(owner).is_some();
+        let receiver_part = |graph: &Graph, child: usize| {
+            let operation = &graph.properties[child];
+            operation
+                .key
+                .as_ref()
+                .is_some_and(|key| graph.descriptor(owner, key).is_some())
+                || match access {
+                    Access::Load => arbitrary,
+                    Access::Store => {
+                        operation.array == Member::ArrayLength
+                            || !matches!(
+                                operation.member(graph, owner),
+                                Member::Field { .. } | Member::Elements
+                            )
+                    }
+                }
+        };
+        // The children this visit runs, in key order. The walk's children
+        // and receivers are read only through `Walk`, which counts every
+        // entry examined for the scaling tests; `examined` adds the names
+        // this visit looks at.
+        #[cfg(test)]
+        let mut examined = 0;
+        let mut visits = Vec::new();
+        let by_key = |graph: &Graph, a: usize, b: usize| {
+            graph.properties[a].key.cmp(&graph.properties[b].key)
+        };
+        if fresh {
+            // Every own public name and the owner kind's own keys. The
+            // `__proto__` setter branch is decided at each visit, below.
+            let mut keys = graph.public_keys(owner);
+            for key in super::facts::dynamic_keys(graph.allocations[&owner], access) {
+                keys.insert(Key::from(key));
+            }
+            keys.remove(proto_key());
+            let mut receivers = Vec::new();
+            for key in keys {
+                let child = self.exact_property(graph, property, key);
+                walk.add(child);
+                if receiver_part(graph, child) {
+                    receivers.push(child);
+                }
+                visits.push(child);
+            }
+            walk.set_receivers(receivers);
+        } else {
+            // A name the owner gained since the last visit joins the walk
+            // now, as when every receiver walked every key; the names a visit
+            // finds are taken in key order, as that walk created their
+            // children. Its child runs now if it has a receiver part, and
+            // otherwise when the name's own public change replays the walk,
+            // below.
+            let mut dirty = Vec::new();
+            let mut added = graph.public_names_since(owner, walk.names).0.to_vec();
+            #[cfg(test)]
+            if !added.is_empty() {
+                self.watches.counts.walk_new_name_visits += 1;
+            }
+            added.sort();
+            for key in added {
+                #[cfg(test)]
+                {
+                    examined += 1;
+                }
+                if key.is_text("__proto__") {
+                    continue;
+                }
+                let child = self.exact_property(graph, property, key);
+                if walk.add(child) && receiver_part(graph, child) {
+                    dirty.push(child);
+                }
+            }
+            #[allow(clippy::disallowed_methods, reason = "an ordered set")]
+            for name in changed_names {
+                #[cfg(test)]
+                {
+                    examined += 1;
+                }
+                if name.is_text("__proto__") || !graph.has_public_name(owner, &name) {
+                    continue;
+                }
+                let child = self.exact_property(graph, property, name);
+                walk.add(child);
+                dirty.push(child);
+            }
+            dirty.sort_by(|&a, &b| by_key(graph, a, b));
+            dirty.dedup();
+            if every_changed {
+                // Every child is classified again.
+                let mut receivers: Vec<_> = walk
+                    .children()
+                    .filter(|&child| receiver_part(graph, child))
+                    .collect();
+                receivers.sort_by(|&a, &b| by_key(graph, a, b));
+                walk.set_receivers(receivers);
+            } else {
+                for &child in &dirty {
+                    let receiver = receiver_part(graph, child);
+                    walk.set_receiver(child, receiver, |a, b| by_key(graph, a, b));
+                }
+            }
+            if every || every_changed {
+                #[allow(clippy::disallowed_methods, reason = "a vector, sorted next")]
+                visits.extend(walk.children());
+                visits.sort_by(|&a, &b| by_key(graph, a, b));
+            } else {
+                // The receivers' children and the changed ones, merged.
+                #[allow(clippy::disallowed_methods, reason = "a vector in key order")]
+                let mut changed = dirty.into_iter().peekable();
+                for child in walk.receivers() {
+                    while let Some(other) =
+                        changed.next_if(|&other| by_key(graph, other, child).is_lt())
+                    {
+                        visits.push(other);
+                    }
+                    changed.next_if_eq(&child);
+                    visits.push(child);
+                }
+                #[allow(clippy::disallowed_methods, reason = "a vector in key order")]
+                visits.extend(changed);
+            }
+        }
+        #[cfg(test)]
+        {
+            self.watches.counts.walk_examined += examined + walk.take_examined();
+        }
+        // Keys of this visit only, merged into key order: a store's keys of
+        // the receiver's kind, and `__proto__` where the key may spell it.
+        let mut extra = BTreeSet::new();
         if access == Access::Store
             && let Some(&kind) = graph.allocations.get(&receiver)
         {
             for key in super::facts::dynamic_keys(kind, access) {
-                keys.insert(Key::from(key));
+                if key != "__proto__" {
+                    extra.insert(Key::from(key));
+                }
             }
         }
-        for key in super::facts::dynamic_keys(graph.allocations[&owner], access) {
-            keys.insert(Key::from(key));
+        if self.may_be_proto(graph, property)
+            && (access == Access::Store || graph.has_public_name(owner, proto_key()))
+        {
+            extra.insert(proto_key().clone());
         }
-        // The `__proto__` setter branch only for a key that may spell it.
-        if !self.may_be_proto(graph, property) {
-            keys.remove(&Key::from("__proto__"));
+        if !extra.is_empty() {
+            let mut merged = Vec::with_capacity(visits.len() + extra.len());
+            #[allow(clippy::disallowed_methods, reason = "a vector in key order")]
+            let mut walked = visits.into_iter().peekable();
+            for key in extra {
+                while let Some(child) =
+                    walked.next_if(|&child| graph.properties[child].key.as_ref() < Some(&key))
+                {
+                    merged.push(child);
+                }
+                if walked
+                    .peek()
+                    .is_some_and(|&child| graph.properties[child].key.as_ref() == Some(&key))
+                {
+                    continue;
+                }
+                merged.push(self.exact_property(graph, property, key));
+            }
+            #[allow(clippy::disallowed_methods, reason = "a vector in key order")]
+            merged.extend(walked);
+            visits = merged;
         }
-        for key in keys {
+        for child in visits {
             self.tick(control)?;
-            let descriptor = graph.descriptor(owner, &key).is_some();
-            let child = self.exact_property(graph, property, key);
+            #[cfg(test)]
+            {
+                self.watches.counts.key_visits += 1;
+            }
+            let descriptor = graph.properties[child]
+                .key
+                .as_ref()
+                .is_some_and(|key| graph.descriptor(owner, key).is_some());
             if access == Access::Store
                 && !descriptor
                 && !graph.allocations.get(&receiver).is_some_and(|_| {
@@ -1552,8 +1739,16 @@ impl Solver {
             {
                 continue;
             }
+            #[cfg(test)]
+            {
+                self.watches.counts.child_accesses += 1;
+            }
             self.access(graph, child, receiver, owner, chain, control)?;
         }
+        // Away from an escaped owner both kinds of visit read the same.
+        walk.visits |= if escaped { kind } else { 3 };
+        walk.names = named;
+        self.watches.put_walk(property, owner, walk, forgets);
         Ok(())
     }
     /// Whether the dynamic operation `property`'s key may be `__proto__`
@@ -4747,8 +4942,12 @@ const q = new Q();
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone can repeat across threads, so a counter keeps two
+        // concurrent tests of one name and size apart.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let directory = std::env::temp_dir().join(format!(
-            "tsparse-solver-{name}-{size}-{}-{nonce}",
+            "tsparse-solver-{name}-{size}-{}-{nonce}-{serial}",
             std::process::id()
         ));
         std::fs::create_dir_all(&directory).unwrap();
@@ -6223,6 +6422,502 @@ const q = new Q();
         });
     }
 
+    /// The counted work of a dynamic-key lookup's key walk
+    /// (`Solver::dynamic_access`): keys visited on an owner, the walked
+    /// children examined to choose them, the exact child accesses they
+    /// started, and the accessor calls made.
+    struct WalkWork {
+        key_visits: usize,
+        examined: usize,
+        child_accesses: usize,
+        accessor_calls: usize,
+    }
+    fn walk_work(name: &str, size: usize, main: &str) -> WalkWork {
+        let main = format!("export {{}};\n{main}");
+        generated(name, size, &main, |solver, graph| {
+            assert!(
+                graph.boundaries.is_empty(),
+                "{name}: solving made a boundary"
+            );
+            WalkWork {
+                key_visits: solver.watches.counts.key_visits,
+                examined: solver.watches.counts.walk_examined,
+                child_accesses: solver.watches.counts.child_accesses,
+                accessor_calls: solver.implicit.len(),
+            }
+        })
+    }
+    /// `receivers` objects `r0`, `r1`, … whose prototypes are `owners`
+    /// objects `s0`, `s1`, … in turn (`r{i}` is `{ __proto__: s{i % owners} }`),
+    /// each owner with `fields` data fields `a0`, `a1`, … holding an object,
+    /// and with `getter`, also a getter `g` that returns its receiver. `o`
+    /// holds every receiver. In an async function, `x` receives them through
+    /// one `await`, so after the owners' definitions, and `access` follows,
+    /// under the dynamic key `key`, `"a0"` or `"a1"`.
+    fn shared_owners(
+        receivers: usize,
+        owners: usize,
+        fields: usize,
+        getter: bool,
+        access: &str,
+    ) -> String {
+        shared_owners_with(receivers, owners, fields, getter, false, access)
+    }
+    /// The same; with `direct`, `o` also holds each owner itself, so the
+    /// access visits each owner as its own receiver beside the inherited
+    /// visits.
+    fn shared_owners_with(
+        receivers: usize,
+        owners: usize,
+        fields: usize,
+        getter: bool,
+        direct: bool,
+        access: &str,
+    ) -> String {
+        let mut main = String::from("let key = \"a0\";\nkey = \"a1\";\n");
+        for owner in 0..owners {
+            main.push_str(&format!("const s{owner} = {{\n"));
+            if getter {
+                main.push_str("  get g(): any { return this; },\n");
+            }
+            for field in 0..fields {
+                main.push_str(&format!("  a{field}: {{ v: {field} }},\n"));
+            }
+            main.push_str("};\n");
+        }
+        main.push_str("let o: any = {};\n");
+        if direct {
+            for owner in 0..owners {
+                main.push_str(&format!("o = s{owner};\n"));
+            }
+        }
+        for receiver in 0..receivers {
+            main.push_str(&format!(
+                "const r{receiver} = {{ __proto__: s{} }};\no = r{receiver};\n",
+                receiver % owners
+            ));
+        }
+        main.push_str("async function pass(v: any) { return v; }\nasync function late() {\n  const x = await pass(o);\n");
+        main.push_str(access);
+        main.push_str("}\nlate();\n");
+        main
+    }
+    /// Counted key visits, examined walk children and child accesses of
+    /// `input(receivers, fields)` linear as receivers and fields double
+    /// together, as receivers double at a fixed number of fields, and as
+    /// fields double at a fixed number of receivers. A store starts no child
+    /// access for a data key (`stores`): there they are none at every size.
+    fn assert_walk_linear(name: &str, stores: bool, input: impl Fn(usize, usize) -> String) {
+        let fixed = SIZES[0];
+        for (shape, sizes) in [
+            ("together", SIZES.map(|size| (size, size))),
+            ("receivers", SIZES.map(|size| (size, fixed))),
+            ("fields", SIZES.map(|size| (fixed, size))),
+        ] {
+            let work: Vec<_> = sizes
+                .iter()
+                .map(|&(receivers, fields)| walk_work(name, receivers, &input(receivers, fields)))
+                .collect();
+            let label = format!("{name}, {shape}");
+            assert_linear(
+                &format!("{label}: key visits"),
+                &SIZES,
+                &work.iter().map(|w| w.key_visits).collect::<Vec<_>>(),
+            );
+            assert_linear(
+                &format!("{label}: walked children examined"),
+                &SIZES,
+                &work.iter().map(|w| w.examined).collect::<Vec<_>>(),
+            );
+            let children: Vec<_> = work.iter().map(|w| w.child_accesses).collect();
+            eprintln!("{label}: child accesses {children:?}");
+            if stores {
+                assert_eq!(children, [0; 3], "{label}: child accesses");
+            } else {
+                assert_linear(&format!("{label}: child accesses"), &SIZES, &children);
+            }
+        }
+    }
+    /// Sources of the binding `name` in `main`, each as its site kind and
+    /// line, and the reasons of its unknowns, both sorted.
+    fn walk_sources(main: &str, name: &str) -> (Vec<(String, usize)>, Vec<String>) {
+        let main = format!("export {{}};\n{main}");
+        generated("walk sources", 4, &main, |_, graph| {
+            let (results, unknowns) =
+                search_binding(graph, name, crate::value_flow::Direction::Sources);
+            let mut sites: Vec<_> = results
+                .into_iter()
+                .map(|r| (r.site.kind, r.site.location.start.line))
+                .collect();
+            sites.sort();
+            let mut reasons: Vec<_> = unknowns.into_iter().map(|u| u.reason).collect();
+            reasons.sort();
+            (sites, reasons)
+        })
+    }
+    /// The 1-based lines of `main`, as `walk_sources` reports them, that
+    /// start with each of `prefixes`.
+    fn lines_of(main: &str, prefixes: &[String]) -> Vec<usize> {
+        prefixes
+            .iter()
+            .map(|prefix| {
+                main.lines()
+                    .position(|text| text.trim_start().starts_with(prefix.as_str()))
+                    .unwrap_or_else(|| panic!("no line {prefix}"))
+                    + 2
+            })
+            .collect()
+    }
+    /// The lines of the field values `a{field}` of every owner.
+    fn field_lines(main: &str, fields: usize) -> Vec<(String, usize)> {
+        let mut lines = Vec::new();
+        for (index, text) in main.lines().enumerate() {
+            for field in 0..fields {
+                if text.trim_start().starts_with(&format!("a{field}: ")) {
+                    lines.push(("object_literal".to_string(), index + 2));
+                }
+            }
+        }
+        lines
+    }
+    /// After a dynamic store `x[key] = w` in `main`, every receiver `r{i}`
+    /// holds `w` in its own unknown-key storage. An owner `s{j}` holds it
+    /// exactly when `x` also holds the owner itself (`direct`).
+    fn assert_stored_on_receivers(main: &str, receivers: usize, owners: usize, direct: bool) {
+        let main = format!("export {{}};\n{main}");
+        generated("stored on receivers", receivers, &main, |_, graph| {
+            let binding = |name: &str| {
+                (0..graph.nodes.len())
+                    .find(|&node| {
+                        let site = graph.site(node);
+                        site.kind == "variable" && site.name.as_deref() == Some(name)
+                    })
+                    .unwrap_or_else(|| panic!("binding {name}"))
+            };
+            let only = |name: &str| {
+                let values: Vec<_> = graph.values[binding(name)].iter().copied().collect();
+                assert_eq!(values.len(), 1, "{name} holds {values:?}");
+                values[0]
+            };
+            let stored = only("w");
+            let holds = |owner: Id| {
+                graph
+                    .existing_storage(owner, None)
+                    .is_some_and(|slot| graph.values[slot].contains(&stored))
+            };
+            for receiver in 0..receivers {
+                assert!(holds(only(&format!("r{receiver}"))), "r{receiver} lacks w");
+            }
+            for owner in 0..owners {
+                let held = holds(only(&format!("s{owner}")));
+                if direct {
+                    assert!(held, "s{owner}, itself a receiver, lacks w");
+                } else {
+                    assert!(!held, "s{owner} holds w");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn receivers_of_one_shared_owner_read_its_data_keys_once_per_operation() {
+        let access = "  const d = x[key];\n";
+        assert_walk_linear("one owner read", false, |receivers, fields| {
+            shared_owners(receivers, 1, fields, false, access)
+        });
+        // Each field's value and the built-in member.
+        let main = shared_owners(4, 1, 4, false, access);
+        assert_eq!(
+            walk_sources(&main, "d"),
+            (field_lines(&main, 4), vec!["external_code".to_string()])
+        );
+    }
+
+    #[test]
+    fn receivers_of_distinct_owners_read_each_owners_data_keys_once_per_operation() {
+        let access = "  const d = x[key];\n";
+        assert_walk_linear("four owners read", false, |receivers, fields| {
+            shared_owners_with(receivers, 4, fields, false, true, access)
+        });
+        let main = shared_owners(4, 2, 4, false, access);
+        let (sources, reasons) = walk_sources(&main, "d");
+        assert_eq!(sources, field_lines(&main, 4));
+        assert_eq!(sources.len(), 8);
+        assert_eq!(reasons, ["external_code"]);
+    }
+
+    #[test]
+    fn receivers_of_one_shared_owner_store_dynamically_without_visiting_its_data_keys() {
+        let access = "  const w = { stored: 1 };\n  x[key] = w;\n";
+        assert_walk_linear("one owner store", true, |receivers, fields| {
+            shared_owners(receivers, 1, fields, false, access)
+        });
+        assert_stored_on_receivers(&shared_owners(4, 1, 4, false, access), 4, 1, false);
+    }
+
+    #[test]
+    fn receivers_of_distinct_owners_store_dynamically_without_visiting_their_data_keys() {
+        let access = "  const w = { stored: 1 };\n  x[key] = w;\n";
+        assert_walk_linear("four owners store", true, |receivers, fields| {
+            shared_owners_with(receivers, 4, fields, false, true, access)
+        });
+        assert_stored_on_receivers(
+            &shared_owners_with(8, 4, 4, false, true, access),
+            8,
+            4,
+            true,
+        );
+    }
+
+    #[test]
+    fn a_getter_beside_shared_data_keys_is_called_once_per_receiver_without_visiting_them() {
+        let access = "  const d = x[key];\n";
+        assert_walk_linear(
+            "shared getter beside data keys",
+            false,
+            |receivers, fields| shared_owners(receivers, 1, fields, true, access),
+        );
+        // Each further receiver costs the same whatever the number of data
+        // fields: its own names and the getter's key, visited again by the
+        // replay that the owners' unknown-key storage causes, and one call,
+        // never a visit of a data key.
+        let mut added = Vec::new();
+        for fields in [SIZES[0], SIZES[1]] {
+            let work: Vec<_> = [SIZES[0], SIZES[1]]
+                .iter()
+                .map(|&receivers| {
+                    walk_work(
+                        "getter per receiver",
+                        receivers,
+                        &shared_owners(receivers, 1, fields, true, access),
+                    )
+                })
+                .collect();
+            for (receivers, work) in [SIZES[0], SIZES[1]].iter().zip(&work) {
+                eprintln!(
+                    "getter per receiver at {receivers} receivers and {fields} fields: key \
+                     visits {}, walked children examined {}, child accesses {}, accessor \
+                     calls {}",
+                    work.key_visits, work.examined, work.child_accesses, work.accessor_calls
+                );
+                assert_eq!(
+                    work.accessor_calls, *receivers,
+                    "one getter call per receiver"
+                );
+            }
+            added.push((
+                work[1].key_visits - work[0].key_visits,
+                work[1].examined - work[0].examined,
+                work[1].child_accesses - work[0].child_accesses,
+            ));
+        }
+        assert_eq!(
+            added[0], added[1],
+            "the cost of {} more receivers grew with the fields: {added:?}",
+            SIZES[0]
+        );
+        // The getter's receivers, each field's value and the built-in member.
+        let main = shared_owners(4, 1, 4, true, access);
+        let receivers: Vec<_> = (0..4).map(|r| format!("const r{r} = ")).collect();
+        let mut expected = field_lines(&main, 4);
+        expected.extend(
+            lines_of(&main, &receivers)
+                .into_iter()
+                .map(|line| ("object_literal".to_string(), line)),
+        );
+        expected.sort();
+        assert_eq!(
+            walk_sources(&main, "d"),
+            (expected, vec!["external_code".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_direct_and_an_inherited_visit_of_an_owner_walk_its_data_keys_once() {
+        // Each owner is visited as its own receiver, then as the prototype
+        // of the receivers; on an owner that did not escape, both kinds of
+        // visit read the same, so its data keys are walked once. Holding the
+        // owners as receivers too costs the same at 64 and at 128 fields.
+        let access = "  const d = x[key];\n";
+        let extra: Vec<_> = [SIZES[0], SIZES[1]]
+            .iter()
+            .map(|&fields| {
+                let work = |direct| {
+                    walk_work(
+                        "direct and inherited",
+                        fields,
+                        &shared_owners_with(SIZES[0], 4, fields, false, direct, access),
+                    )
+                };
+                let (inherited, both) = (work(false), work(true));
+                eprintln!(
+                    "direct and inherited at {fields} fields: child accesses {} inherited \
+                     only, {} with the owners as receivers",
+                    inherited.child_accesses, both.child_accesses
+                );
+                both.child_accesses - inherited.child_accesses
+            })
+            .collect();
+        assert_eq!(
+            extra[0], extra[1],
+            "the owners' own visits walked their keys again"
+        );
+        // Each owner also reads its own fields.
+        let main = shared_owners_with(4, 2, 4, false, true, access);
+        let (sources, reasons) = walk_sources(&main, "d");
+        assert_eq!(sources, field_lines(&main, 4));
+        assert_eq!(reasons, ["external_code"]);
+    }
+
+    /// Two distinct async functions. Every call of one async function shares
+    /// its result, so a value awaited through `later` alone arrives in the
+    /// same round as `x`; awaited through these in turn, it arrives after.
+    const LATER: &str = "async function l1(v: any) { return v; }\nasync function l2(v: any) { return v; }\nasync function l3(v: any) { return v; }\n";
+
+    /// The one-owner shape at four fields, where `t` receives the owner
+    /// through two distinct async functions and stores `fields` new data
+    /// fields `b0`, `b1`, … on it in one wave. The scaling and fingerprint
+    /// tests that use it count, or require, visits that find those names
+    /// after the owner's first walk.
+    fn late_owner_stores(receivers: usize, fields: usize) -> String {
+        let mut late = String::from("  const d = x[key];\n  const t = await l2(await l1(s0));\n");
+        for field in 0..fields {
+            late.push_str(&format!("  t.b{field} = {{ late: {field} }};\n"));
+        }
+        format!("{LATER}{}", shared_owners(receivers, 1, 4, false, &late))
+    }
+
+    #[test]
+    fn definitions_queued_on_a_shared_owner_mark_its_walk_once_per_replay() {
+        // `t` receives the owner itself late and stores `fields` new data
+        // fields on it in one wave, so one replay carries them all as
+        // redefined. However many receivers the read has, each replay marks
+        // the read's walk of the owner once. The walk finds the new names
+        // after its first visit (asserted below).
+        let input = late_owner_stores;
+        let marks: Vec<_> = SIZES
+            .iter()
+            .map(|&size| {
+                let main = format!("export {{}};\n{}", input(size, size));
+                generated("walk marks", size, &main, |solver, graph| {
+                    assert!(graph.boundaries.is_empty());
+                    let counts = solver.watches.counts;
+                    eprintln!(
+                        "walk marks at {size} receivers and late fields: marks {}, names {}, \
+                         visits finding a new name {}",
+                        counts.walk_marks, counts.walk_mark_names, counts.walk_new_name_visits
+                    );
+                    assert!(
+                        counts.walk_new_name_visits >= 1,
+                        "the stores ran before the owner's first walk"
+                    );
+                    counts.walk_mark_names
+                })
+            })
+            .collect();
+        assert_linear("names examined by walk marks", &SIZES, &marks);
+        // Every late field's value reaches the read.
+        let main = input(4, 3);
+        let (sources, _) = walk_sources(&main, "d");
+        for line in lines_of(
+            &main,
+            &["t.b0 = ".into(), "t.b1 = ".into(), "t.b2 = ".into()],
+        ) {
+            assert!(
+                sources.contains(&("object_literal".to_string(), line)),
+                "{sources:?}"
+            );
+        }
+    }
+
+    /// The one-owner shape at four receivers and four fields, whose owner
+    /// gains `member` under the key `h`, which arrives through three
+    /// distinct async functions. The tests that use it require a visit of
+    /// the dynamic read's or store's walk that finds the name after the
+    /// owner's first walk. The key `key` may also be `"h"`; the setter, if
+    /// any, records its receiver in `seen`.
+    fn late_owner_member(member: &str) -> String {
+        let access = "  const d = x[key];\n  const w = { stored: 1 };\n  x[key] = w;\n  H = await l3(await l2(await l1(\"h\")));\n";
+        format!(
+            "let H: any;\nlet seen: any;\n{LATER}{}",
+            shared_owners(4, 1, 4, false, access)
+                .replace("key = \"a1\";\n", "key = \"a1\";\nkey = \"h\";\n")
+                .replace("const s0 = {\n", &format!("const s0 = {{\n{member}"))
+        )
+    }
+
+    #[test]
+    fn a_data_field_defined_on_a_shared_owner_after_its_receivers_reaches_their_dynamic_accesses() {
+        let main = late_owner_member("  [H]: { late: 1 },\n");
+        // The late field's value beside the others, `w` from each receiver's
+        // own unknown-key storage, and the built-in member.
+        let mut expected = field_lines(&main, 4);
+        expected.extend(
+            lines_of(&main, &["[H]: ".to_string(), "const w = ".to_string()])
+                .into_iter()
+                .map(|line| ("object_literal".to_string(), line)),
+        );
+        expected.sort();
+        assert_eq!(
+            walk_sources(&main, "d"),
+            (expected, vec!["external_code".to_string()])
+        );
+        // The store still creates on every receiver, not on the owner.
+        assert_stored_on_receivers(&main, 4, 1, false);
+        let main = format!("export {{}};\n{main}");
+        generated("late data field", 4, &main, |solver, graph| {
+            assert!(graph.boundaries.is_empty());
+            // The field is defined after the owner's first walk.
+            let late = solver.watches.counts.walk_new_name_visits;
+            eprintln!("late data field: visits finding a new name {late}");
+            assert!(
+                late >= 1,
+                "the field was defined before the owner's first walk"
+            );
+        });
+    }
+
+    #[test]
+    fn an_accessor_defined_on_a_shared_owner_after_its_receivers_is_called_for_each() {
+        let main = late_owner_member(
+            "  get [H](): any { return this; },\n  set [H](v: any) { seen = this; },\n",
+        );
+        let receivers: Vec<_> = (0..4).map(|r| format!("const r{r} = ")).collect();
+        let receiver_sites: Vec<_> = lines_of(&main, &receivers)
+            .into_iter()
+            .map(|line| ("object_literal".to_string(), line))
+            .collect();
+        // The getter's receivers beside the fields' values and `w`, from
+        // each receiver's own unknown-key storage.
+        let mut expected = field_lines(&main, 4);
+        expected.extend(receiver_sites.iter().cloned());
+        expected.extend(
+            lines_of(&main, &["const w = ".to_string()])
+                .into_iter()
+                .map(|line| ("object_literal".to_string(), line)),
+        );
+        expected.sort();
+        assert_eq!(
+            walk_sources(&main, "d"),
+            (expected, vec!["external_code".to_string()])
+        );
+        // The setter, called by each receiver's store.
+        assert_eq!(walk_sources(&main, "seen"), (receiver_sites, vec![]));
+        let main = format!("export {{}};\n{main}");
+        generated("late accessor", 4, &main, |solver, graph| {
+            assert!(graph.boundaries.is_empty());
+            // The accessors are defined after the owner's first walk.
+            let late = solver.watches.counts.walk_new_name_visits;
+            eprintln!("late accessor: visits finding a new name {late}");
+            assert!(
+                late >= 1,
+                "the accessors were defined before the owner's first walk"
+            );
+            // One getter and one setter call per receiver.
+            assert_eq!(solver.implicit.len(), 8);
+        });
+    }
+
     /// The declarations of `count` distinct external functions `x0`, `x1`,
     /// …, each called once by the shapes below. A module, so no binding is
     /// script-global; one use per declaration, so no use's unknown reaches
@@ -6350,9 +7045,10 @@ const q = new Q();
             );
             main
         };
-        // Its worklist steps grow quadratically before V4a1 as well: the
-        // dynamic read's term, not escape work (V4a1 evidence).
-        assert_linear_escape_work("alias of routes", input, false);
+        // Its worklist steps grew quadratically until a dynamic read walked
+        // an owner's keys once per operation and owner: each replay of the
+        // read walked every key again (dynamic-walk evidence).
+        assert_linear_escape_work("alias of routes", input, true);
     }
 
     /// Search work for `--sources` of the binding `name` in a generated
@@ -6430,9 +7126,9 @@ const q = new Q();
             }
             main
         };
-        // Worklist steps are printed only: the dynamic read's term, as in the
-        // alias-of-routes shape.
-        assert_linear_escape_work("shared value through aliases", input, false);
+        // Its worklist steps are linear since the dynamic read's walk was
+        // shared, as in the alias-of-routes shape.
+        assert_linear_escape_work("shared value through aliases", input, true);
     }
 
     #[test]
@@ -6476,9 +7172,11 @@ const q = new Q();
 
     #[test]
     fn skipping_repeated_owner_parts_creates_the_same_graph_in_the_same_order() {
-        // An owner part a receiver skips would only have found existing
-        // edges and records: running every one of them gives the same nodes,
-        // edges, values and boundaries in the same order. The inputs reach
+        // An owner part a receiver skips, and a dynamic key a further
+        // receiver does not visit, would only have found existing edges and
+        // records: running every one of them, and walking every key for every
+        // receiver, gives the same nodes, edges, values and boundaries in the
+        // same order. The inputs reach
         // shared owners through every access kind, on escaped owners too.
         let shapes = [
             "  const d = x[key];\n",
@@ -6525,6 +7223,31 @@ const q = new Q();
                 "  get g(): any { return this; }\n  get [H](): any { return this; }\n",
             )
         )));
+        // Dynamic reads and stores of receivers sharing owners with data
+        // keys and a getter; the same with a data field and with accessors
+        // defined on the shared owner after the receivers arrived; and an
+        // escaped shared owner with a prototype of its own, which each
+        // data key's child walks for one receiver (`Solver::dynamic_access`).
+        let dynamic = "  const d = x[key];\n  const w = { stored: 1 };\n  x[key] = w;\n";
+        inputs.push(main(format!(
+            "export {{}};\n{}",
+            shared_owners(6, 2, 5, true, dynamic)
+        )));
+        for member in [
+            "  [H]: { late: 1 },\n",
+            "  get [H](): any { return this; },\n  set [H](v: any) { seen = this; },\n",
+        ] {
+            inputs.push(main(format!("export {{}};\n{}", late_owner_member(member))));
+        }
+        inputs.push(main(format!(
+            "export {{}};\ndeclare function inspect(v: unknown): void;\nconst base = {{ b0: {{ b: 0 }}, a1: {{ b: 1 }} }};\n{}",
+            shared_owners(6, 2, 5, true, &format!("{dynamic}  inspect(s0);\n"))
+                .replace("const s0 = {\n", "const s0 = {\n  __proto__: base,\n")
+        )));
+        // One visit finds twelve new names at once, gained as `b0` … `b11`,
+        // which is not their key order (`b10` sorts before `b2`): their
+        // children are made in key order, as walking every key did.
+        inputs.push(main(format!("export {{}};\n{}", late_owner_stores(6, 12))));
         for (index, (config, files)) in inputs.iter().enumerate() {
             let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
             let solve = |every| {
@@ -6534,7 +7257,16 @@ const q = new Q();
                     config,
                     &files,
                     every,
-                    |solver, graph| (solver.watches.counts.owner_parts, fingerprint(graph)),
+                    |solver, graph| {
+                        // The operations in creation order, so that the
+                        // children a walk makes are numbered as before.
+                        let operations: Vec<_> =
+                            graph.properties.iter().map(|p| p.key.clone()).collect();
+                        (
+                            solver.watches.counts.owner_parts,
+                            format!("{}\noperations {operations:?}", fingerprint(graph)),
+                        )
+                    },
                 )
             };
             let ((skipping, skipped), (every, all)) = (solve(false), solve(true));
