@@ -5790,6 +5790,24 @@ ordinary edges, and nothing runs again because an object changed later.*
      asserts at least two recorded names, which the class's `prototype`
      entry can satisfy alone; if the test is kept, assert `name` and
      `length` among them explicitly.
+- **V4p-1 accepted (2026-11-24), commit `d7e7067`.** Run
+  `run-a61f82f1-6592-42fe-9b3e-7d44cb6f55e0`, eight candidates, a bounded
+  review after three failed rounds, three owner rulings. Owner checks on the
+  accepted bytes (release `22c03228…`):
+  - **All six corpus roots answer:** 716 to 725 G instructions, 137 to
+    142 s wall, 129 to 130 s user, 11.5 to 11.6 GB peak each.
+    `observe-target`, `gateway-returns`, `predicate-mode` and `factory-deps`
+    equal V4d's recorded answers. `class-returns` and `module-const` differ
+    as the evidence describes for `module-const`: three destructured
+    variables more, and 7 unknowns fewer and 15 more at uses of
+    `deps.gitClient`. Reduced answers:
+    `.cc/temp/v4p1/corpus-answers/accepted-*.json`.
+  - **Token differential:** the reviewed candidates' result, request by
+    request (9,152 of 9,218 and 744 of 744 byte-identical; 36 differing,
+    30 in paths only, no `Internal`).
+  - **Upstream sweep:** unchanged (11,657 units, no `Internal`).
+
+  No claim on the 30 s or 2 GiB limits.
 - **V4p-2 onward. Remove the machinery.** A reviewed design,
   `docs/value-flow-property-model-design.md`, states the property rules
   under the assumptions (static chains, accessors by syntax, computed keys,

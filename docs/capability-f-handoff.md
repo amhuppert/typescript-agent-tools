@@ -303,11 +303,14 @@ Progress since then:
   `delete` removes nothing for the analysis; only real promises are awaited;
   conversions run no project code. Property access is to be rebuilt on them
   and the watch-and-replay machinery removed.
-- **Removal rule (user, 2026-11-23; proposed as a charter decision).**
+- **Charter version 10 (2026-11-24): removing existing functionality.**
   Existing functionality may be removed when it both serves only code
   outside pragmatic correctness that the corpus does not need, and causes
   performance problems that are hard to overcome or repeated review
-  failures. Record each removal with the evidence for both.
+  failures. It is a standing rule: the run owner decides, records the
+  evidence for both conditions in the plan, lists the dropped behavior in
+  the coverage documentation and reports it. First use: accessors under a
+  computed key (V4p-1).
 - **tsz (user, 2026-11-23).** Before designing, look for an existing
   solution in tsz (`~/gitlab/tsz`, commit `0b4641a`, read only; do not build
   or run it). `AGENTS.md` carries the instruction; the survey is the project
@@ -340,10 +343,45 @@ Progress since then:
   902 s and did not finish, and the same request finished in 380 s an hour
   later. Compare instructions retired, not wall time, and read `user` and
   `sys` from `/usr/bin/time -l`.
-- **Next: V4p in the plan.** Rebuild property access in increments, the
-  first being "a public change replays no lookup", so that the corpus
-  diagnostic works again before anything else is built. Do not start V4e-2
-  before the corpus root answers.
+- **V4p-1 accepted (2026-11-24), commit `d7e7067`.** Run
+  `run-a61f82f1-6592-42fe-9b3e-7d44cb6f55e0`, eight candidates, bounded
+  review after three failed rounds, three owner rulings. A public change of
+  an object runs no lookup again. A dynamic-key load reads one per-owner
+  union of own data fields; literal-key members are installed before
+  solving; copies follow stored or defined names only. Accessors under a
+  computed key are removed under charter version 10. All six corpus roots
+  answer again: 716 to 725 G instructions, about 140 s and 11.6 GB peak
+  each. The token differential and the upstream sweep on the accepted bytes
+  are clean. See [the evidence](value-flow-property-replay-evidence.md) and
+  the plan's V4p entry, which lists three obligations for V4p-2.
+- **What V4p-1's review taught.**
+  - An answer-changing increment needs three kinds of accepted difference
+    from the baseline: an adopted assumption, a recorded removal, and a
+    correction. The brief allowed only the first and lost a round to it.
+  - State a ruling's requirement as the measurable property. "Examined once"
+    was held literally against two constant re-examinations; "does not grow
+    with later names" was what mattered.
+  - The real regressions the review caught were on ordinary code (an escaped
+    promise's unknowns, a spread losing an initialized field, a private
+    lookup not run again on escape). Keep both blocking reviewers.
+- **Where the time goes now (profile of `d7e7067`, 2026-11-24).** One root
+  takes about 135 s of CPU: `Solver::propagate` 79%, fact collection 12%,
+  dropping the graph 8%. Inside the solve, value-set inserts
+  (`BTreeSet<Id>`), the allocator, per-arrival overhead in `propagate` and
+  edge creation dominate; `Solver::access` is 21%. Notes:
+  `.cc/temp/perf-investigation/v4p1-profile-notes.md`. To symbolize a
+  `sample` report of the release binary, use
+  `.cc/temp/perf-investigation/symbolize-sample.py`.
+- **The limits are far away.** The six-root limits judged at V7 are 30 s and
+  2 GiB of request growth; a root now takes about 140 s and 11.6 GB. V4d's
+  bytes took 211 s and 8.3 GB with less modeled. Constant-factor work on the
+  solver core will not close a gap of that size alone; whether the limits
+  need a different architecture (solving on demand for the selected value,
+  or a solution kept by the service) is an open design question.
+- **Next.** In this order: solver-core cost with unchanged answers (the
+  per-arrival overhead and the value sets first, measured before anything
+  larger); V4p-2, the reviewed design and removal of the remaining property
+  machinery; then V4e-2 and later increments as re-scoped in the plan.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
