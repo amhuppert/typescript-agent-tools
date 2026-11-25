@@ -5808,12 +5808,51 @@ ordinary edges, and nothing runs again because an object changed later.*
   - **Upstream sweep:** unchanged (11,657 units, no `Internal`).
 
   No claim on the 30 s or 2 GiB limits.
-- **V4p-2 onward. Remove the machinery.** A reviewed design,
-  `docs/value-flow-property-model-design.md`, states the property rules
-  under the assumptions (static chains, accessors by syntax, computed keys,
-  `delete`, `await`, conversions), lists the removed mechanisms, tests and
-  fixtures, and splits the removal into increments. It is written after
-  V4p-1's measurement.
+- **V4p-2: no separate design; removals follow measurement (owner,
+  2026-11-25).** A design run
+  (`run-54898c23-f066-4956-94c8-cae91caa5d67`) was cancelled without
+  acceptance after six review rounds and 57 blocking findings. Its first
+  four rounds failed on a new static model of chains and constructors that
+  the design had added; cut to six plain removals, it failed two more on
+  how each removal meets conversions, `import()` and RegExp names in the
+  code. A paper design of solver semantics does not converge under
+  adversarial review; a removal is to be proposed, measured and reviewed as
+  code, one at a time. The draft, with every counterexample, is kept
+  locally in `.cc/temp/v4p2-design/`.
+
+  Its measurement stands (counter build on `f96e33a`, `module-const`,
+  timers on, busy machine: 670 G instructions, solve 231 s):
+
+  | Lookups queued by | Queued | Ran | Time |
+  | --- | ---: | ---: | ---: |
+  | a receiver's arrival | 4.07 M | 3.69 M | 34.6 s |
+  | a chain walk inside a lookup | 5.23 M | 1.36 M | 18.7 s |
+  | a prototype candidate's arrival | 1.85 M | 0.47 M | 8.7 s |
+  | an escape | 0.35 M | 0.34 M | 3.4 s |
+  | a relink (`__proto__` store) | 0.09 M | 0.08 M | 1.4 s |
+  | a runtime key | 0.04 M | 0.04 M | 1.5 s |
+  | a resolution probe | 0.06 M | 0.06 M | 1.1 s |
+
+  - Conversion hooks cost 1.7 s and about 17 MB; resolution probes 1.1 s
+    and 15 MB; key bits and late walk names under 0.2 s and 15 MB; `delete`
+    nothing measurable. Removing them (the draft's 2b to 2e) buys no time,
+    so they wait: assumptions 4 to 6 permit their removal but do not
+    require it.
+  - 784 object literals and 143 arrays have a prototype link slot, 727 of
+    them with several candidates (up to 530). The corpus writes no
+    `__proto__`: the slots come from dynamic stores whose key might spell
+    it. Under assumption 3 such a store links no prototype (the draft's
+    2a). How much of the 27 s of chain walks and candidate lookups that
+    removes was not measured; measure it before briefing it.
+  - The watch tables (`looked_up`, owner parts, watcher sets, walks) hold
+    about 0.77 GB. Removing them needs the static-chain model, which is not
+    adopted.
+  - All 175 `extends` clauses of the corpus name a class, and no `new` site
+    constructs more than one class.
+  - Deferred by the owner: whether a named read stops at an overriding
+    member, so that `new Derived().greet()` reports only the override. It
+    can miss a value after a `delete`; today's answer, both results, stays.
+  - The three obligations recorded above stay open.
 
 #### V4f. Exceptions
 
