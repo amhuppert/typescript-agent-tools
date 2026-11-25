@@ -378,17 +378,49 @@ Progress since then:
   solver core will not close a gap of that size alone; whether the limits
   need a different architecture (solving on demand for the selected value,
   or a solution kept by the service) is an open design question.
-- **Next.** In this order: solver-core cost with unchanged answers (the
-  per-arrival overhead and the value sets first, measured before anything
-  larger); V4p-2, the reviewed design and removal of the remaining property
-  machinery; then V4e-2 and later increments as re-scoped in the plan.
+- **V7a accepted (2026-11-24), commit `f96e33a`.** Run
+  `run-ecfff39d-9ad7-4b87-ac25-35d02a8754dd`, five candidates, bounded
+  review after four failed rounds, three owner rulings. An arrival reads
+  only the per-slot tables marked for its slot (`Marks`, set only by
+  `SlotTable`'s own operations) and copies no edge list; `ValueSet`
+  replaces `BTreeSet<Id>` in the same order. Every output is byte-identical.
+  On `module-const`: 618 G instructions and 10.4 GB peak, against 720 G and
+  11.6 GB. Owner checks on the accepted bytes: all six roots give their
+  recorded answers, the token differential is byte-identical, the upstream
+  sweep is unchanged. Freeing the graph at exit (7 to 8 s) stays: skipping
+  it needs a switch in the public session interface. See
+  [the evidence](value-flow-solver-core-evidence.md).
+- **Where the values sit (V7a's counter run).** 73.7 M values in 7.45 M
+  slots; 5.3 M slots hold one value; 68% of all values are in the 34,215
+  slots holding more than 1,024, the largest in
+  `src/lib/shared/deep-equal.ts` (about 23 K each). Unfiltered cycles join
+  up to 21.8 M values (450 K groups, the largest 1.24 M slots), and
+  single-source chains another 7.8 M.
+- **A cap on value-set size halves the cost without changing a corpus
+  answer (owner spike, 2026-11-24).** Dropping values beyond 256 per slot,
+  all six roots give their recorded answers in 323 to 331 G instructions,
+  about 62 s and 8.5 GB each. At 1,024 `module-const` takes 476 G; at 64 it
+  loses one unknown. Below 256 the remaining cost is fact collection, the
+  graph's memory, load and teardown. The spike drops values silently; a
+  design would leave one located unknown in a slot that fills up, which
+  changes answers on ordinary code and so needs the user's sign-off. Notes:
+  `.cc/temp/perf-investigation/value-cap-spike-notes.md`.
+- **Next.** V4p-2's reviewed design (static chains, removal of the watcher
+  sets, owner parts, walks, probes and hooks), then its increments. In
+  parallel, the user's decision on the value-set cap; if adopted it is the
+  next solver-core increment, before collapsing cycles. After that the
+  memory floor (fact collection builds about 5.5 GB before solving starts)
+  is the largest remaining distance to the 2 GiB limit.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
   prototype value is storage of its owner but no lookup candidate.
-- **Disk.** Debug builds in this worktree add tens of gigabytes of object files
-  a day under `target/debug/deps`. Between runs, delete the `*.rcgu.o` files
-  and extensionless test binaries there that are older than a day.
+- **Disk.** Debug builds in this worktree add up to 50 GB of object files a
+  day under `target/debug/deps` during a multi-candidate run. V7a halted on
+  a full disk on 2026-11-24, with every tool call failing. Check `df -h .`
+  before launching a run, and delete `*.rcgu.o` files there older than
+  twelve hours (`-mmin +720`) when space is short; a brief should let the
+  implementer prune them itself under 15 GB free.
 - **Next increments**, from the amended V4 and V5 tasks in
   [the plan](flow-plan.md): V4a1 (new escape representation, answers
   unchanged), V4a2 (remove the pairwise boundary relations, add the

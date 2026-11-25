@@ -6237,6 +6237,23 @@ Left for later V7 increments, with the counts in the evidence:
   to +2.3% on three programs and about 2 G of `module-const`'s 618 G.
   Owner ruling 3 left this for the next solver-core increment.
 
+**V7a accepted (2026-11-24), commit `f96e33a`.** Run
+`run-ecfff39d-9ad7-4b87-ac25-35d02a8754dd`, five candidates, bounded review
+after four failed rounds. Owner checks on the accepted bytes (release
+`6d442bbd…`): all six corpus roots give the answers recorded after V4p-1
+(`.cc/temp/v4p1/corpus-answers/accepted-*.json`), at a 10.4 GB peak; the two
+roots measured while the machine was quiet took 623 and 636 G instructions.
+The token differential is byte-identical to the pre-change records, and the
+upstream sweep is unchanged (11,657 units, no `Internal`).
+
+**Owner spike (2026-11-24): a cap on value-set size.** With values beyond
+256 per slot dropped, all six roots give their recorded answers in 323 to
+331 G instructions, about 62 s and 8.5 GB each; at 1,024 `module-const`
+takes 476 G, and at 64 it loses one unknown. A design that leaves one
+located unknown in a slot that fills up changes answers on ordinary code,
+so it waits for the user's sign-off. Record:
+`.cc/temp/perf-investigation/value-cap-spike-notes.md`.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
