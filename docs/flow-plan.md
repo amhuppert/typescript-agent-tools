@@ -6181,6 +6181,62 @@ blocking):
   functions and assert a visit that finds a new name; that test's read is
   exact, so it needs its own check.
 
+#### Solver-core cost 1: per-arrival overhead and value sets (V7a, 2026-11-24)
+
+The first solver-core increment. Every answer is unchanged
+([evidence](value-flow-solver-core-evidence.md)). A counter run on
+`module-const` supported the reading of the V4p-1 profile:
+- 38.6% of the 73.7 M arrivals reached a slot with nothing registered;
+- the 28 M arrivals at a slot with outgoing edges copied its edge list,
+  357 M ids in all;
+- dropping the graph took 11 s.
+
+Two changes are kept, each measured on `module-const` before the next:
+- **An arrival costs what is registered on its slot.** `Marks` records which
+  per-slot tables hold work for a slot, including the `super` lookup bases,
+  which every solver reader takes from that one table.
+  Only `SlotTable`'s changing operations set it, so every registration path
+  marks its slot, and each table checks its own mark. An arrival reads only
+  the marked tables and copies no edge list: lists only grow, so it reads
+  them by index. −11.1% instructions.
+- **Value sets.** `ValueSet` replaces `BTreeSet<Id>`, in the same ascending
+  order. It keeps up to 3 values in place, up to 256 in a sorted vector and
+  more in a B-tree, as 32-bit ids. −4.0% instructions and −1.28 GB peak.
+
+Teardown was measured and reverted. Skipping the free on the direct CLI path
+needs a switch in the library's public session API, through which a library
+caller would keep one graph per request. Freeing still takes 7 to 8 s at
+exit (11 s before the value sets).
+
+On `module-const`, changes 1 and 2 took 614.6 G instructions against the
+pre-change binary's 720.0 G, with a 10.38 GB peak against 11.62 GB. The
+final bytes took 618.4 G (−14.1%) and a 10.37 GB peak, with the same
+answer. The strict 3,144-request set and the
+9,962-request token sample are byte-identical, and so is every counted-work
+line of the existing scaling shapes, the ignored one included. No
+distribution surface changes. No claim on the 30 s or 2 GiB limits.
+
+Owner ruling 2 (2026-11-24): the registration tests of DefaultReceivers,
+DefaultValues, BuiltinHooks and KeyHooks compare the solved graphs of two
+solves, because no answer was found to depend on their arrival work. That
+search is input for V4p-2, which removes the conversion and key hooks.
+
+Left for later V7 increments, with the counts in the evidence:
+- 68% of values sit in the 34 K slots that hold more than 1,024;
+- unfiltered cycles join up to 21.8 M values, the largest group 1.24 M
+  slots; single-source chains add 7.8 M;
+- teardown at exit;
+- value-set clones per new edge and per snapshot;
+- node layout and adjacency width;
+- a variable assigned *n* times costs about *n*² (third review), before and
+  after this increment; no scaling test names it;
+- inline the mark check of `initialize` (fourth review): an `#[inline]`
+  guard over an out-of-line body keeps the check in one place for all
+  three callers and lets an arrival at an unmarked slot skip the call
+  again. The reviewer estimates about 27 instructions per arrival, +0.5%
+  to +2.3% on three programs and about 2 G of `module-const`'s 618 G.
+  Owner ruling 3 left this for the next solver-core increment.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

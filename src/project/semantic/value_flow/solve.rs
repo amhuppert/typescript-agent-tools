@@ -18,7 +18,9 @@ use crate::resources::Control;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use watches::{OwnerRead, Watches};
 
+mod registry;
 mod watches;
+use registry::{Marks, SlotTable, Table};
 
 pub(super) fn solve(graph: &mut Graph, control: &Control) -> Result<(), AnalysisError> {
     solve_with(graph, control).map(drop)
@@ -40,7 +42,7 @@ fn run(mut solver: Solver, graph: &mut Graph, control: &Control) -> Result<Solve
     // construction's `new.target` arrives from each of them).
     let mut holders: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
     for &slot in &graph.exports {
-        for &value in &graph.values[slot] {
+        for value in &graph.values[slot] {
             exported.insert(value);
             holders.entry(value).or_default().push(slot);
         }
@@ -56,7 +58,7 @@ fn run(mut solver: Solver, graph: &mut Graph, control: &Control) -> Result<Solve
             held.push(graph.functions[function].call_value());
         }
         for slot in held {
-            for &value in &graph.values[slot] {
+            for value in &graph.values[slot] {
                 if graph.node_unknown(value).is_some() {
                     continue;
                 }
@@ -148,10 +150,12 @@ struct HookLookup {
     builtin: Option<Id>,
 }
 struct Solver {
+    /// Which per-slot tables below hold work for each slot.
+    marks: Marks,
     functions: FastMap<Id, usize>,
     /// Derived classes of each base slot, inherited in ascending origin order.
-    heritage: FastMap<Id, BTreeSet<Id>>,
-    heritage_prototypes: FastMap<Id, Vec<Id>>,
+    heritage: SlotTable<Vec<Id>>,
+    heritage_prototypes: SlotTable<Vec<Id>>,
     heritage_unknowns: FastMap<Id, Id>,
     /// Allocations whose chain may still end at a built-in prototype beside
     /// their links: links a `__proto__` store created (the prototype was a
@@ -168,7 +172,7 @@ struct Solver {
     empty_chains: BTreeSet<Id>,
     /// Per value slot stored as a prototype, its owners and whether by a
     /// literal (`watch_prototype`); the pairs watched.
-    prototype_values: FastMap<Id, Vec<(Id, bool)>>,
+    prototype_values: SlotTable<Vec<(Id, bool)>>,
     prototype_watched: FastSet<(Id, Id)>,
     /// Per prototype owner, the slot of the `null` values stored as its
     /// prototype; per prototype value slot, the null slots it feeds; per
@@ -193,16 +197,16 @@ struct Solver {
     /// usize`), looked up with the record's own location.
     initializer_unknowns: HashMap<crate::references::Location, [Option<Id>; 3]>,
     forwarded: HashSet<(Id, Vec<(Id, bool)>)>,
-    calls: FastMap<Id, Vec<usize>>,
-    receivers: FastMap<Id, Vec<usize>>,
+    calls: SlotTable<Vec<usize>>,
+    receivers: SlotTable<Vec<usize>>,
     receiver_targets: FastMap<usize, Vec<Id>>,
     receiver_unknowns: FastMap<usize, Id>,
-    properties: FastMap<Id, Vec<usize>>,
-    keys: FastMap<Id, Vec<usize>>,
+    properties: SlotTable<Vec<usize>>,
+    keys: SlotTable<Vec<usize>>,
     ready_keys: FastSet<usize>,
     resolved_keys: FastMap<usize, usize>,
     widened_keys: FastSet<usize>,
-    conversions: FastMap<Id, Vec<(usize, bool)>>,
+    conversions: SlotTable<Vec<(usize, bool)>>,
     enabled_conversions: FastSet<usize>,
     /// Per conversion, the receiver of each real origin, and one receiver
     /// per unknown reason.
@@ -218,7 +222,7 @@ struct Solver {
     keyed_operations: HashMap<(usize, Key), usize>,
     /// Per exact operation of a runtime key, the operation as written.
     written: FastMap<usize, usize>,
-    initializations: FastMap<Id, Vec<usize>>,
+    initializations: SlotTable<Vec<usize>>,
     initialized: FastSet<(usize, Id)>,
     /// Actual generated-backing initialization, independent of slot creation.
     initialized_backing: FastSet<(Id, Id)>,
@@ -231,11 +235,11 @@ struct Solver {
     missing_private: FastSet<(usize, Id)>,
     empty_private: FastSet<usize>,
     external_deletions: FastSet<usize>,
-    iterations: FastMap<Id, Vec<usize>>,
+    iterations: SlotTable<Vec<usize>>,
     /// Copies (`graph.copies`, V4e) by source slot, and by each source
     /// origin they copy from, into which a public change of it copies the
     /// changed own name.
-    copy_sources: FastMap<Id, Vec<usize>>,
+    copy_sources: SlotTable<Vec<usize>>,
     copy_owners: FastMap<Id, Vec<usize>>,
     /// `(copy, origin)` pairs already copied from.
     copy_registered: FastSet<(usize, Id)>,
@@ -252,14 +256,14 @@ struct Solver {
     /// whose arrivals decide them (`decide_default`); and the defaults
     /// applied.
     default_reads: FastMap<Id, usize>,
-    default_receivers: FastMap<Id, Vec<usize>>,
-    default_values: FastMap<Id, Vec<usize>>,
+    default_receivers: SlotTable<Vec<usize>>,
+    default_values: SlotTable<Vec<usize>>,
     applied_defaults: FastSet<usize>,
     dispatched: FastSet<(usize, usize)>,
     implicit: FastSet<(usize, Id, Id)>,
     /// Lookup watches internal links with the original receiver, including
     /// candidates that arrive after the operation was first dispatched.
-    prototypes: FastMap<Id, BTreeSet<(usize, Id)>>,
+    prototypes: SlotTable<BTreeSet<(usize, Id)>>,
     /// Lookups to run: the operation, its receiver, the candidate on its
     /// chain, and whether the candidate came from a prototype chain or a
     /// `super` base rather than being the receiver itself.
@@ -293,15 +297,15 @@ struct Solver {
     /// Per slot whose possible keys a decision reads, the `KEY_*` bits of
     /// its values so far, and its readers.
     possible: FastMap<Id, u8>,
-    key_readers: FastMap<Id, Vec<KeyReader>>,
+    key_readers: SlotTable<Vec<KeyReader>>,
     /// Per conversion-hook callee of a key operand, its key-values slot and
     /// the hook call's value.
-    key_hooks: FastMap<Id, Vec<(Id, Id)>>,
+    key_hooks: SlotTable<Vec<(Id, Id)>>,
     /// Per conversion hook lookup, its hook (`Solver::builtin`).
     hook_lookups: FastMap<usize, HookLookup>,
-    /// Per built-in callee slot of a hook, its conversion's key values, if
-    /// a key conversion.
-    builtin_hooks: FastMap<Id, Option<Id>>,
+    /// Per built-in callee slot of a key conversion's hook, the
+    /// conversion's key values.
+    builtin_hooks: SlotTable<Id>,
     /// Per key values slot, the `computed` any-string origin that built-in
     /// hooks found by their own lookups return.
     builtin_strings: FastMap<Id, Id>,
@@ -310,25 +314,29 @@ struct Solver {
     lookup_unknowns: FastMap<(usize, Reason), Id>,
     /// Deletions by receiver slot and by key operand slot (guaranteed
     /// presence, P37).
-    deletion_receivers: FastMap<Id, Vec<usize>>,
-    deletion_keys: FastMap<Id, Vec<usize>>,
+    deletion_receivers: SlotTable<Vec<usize>>,
+    deletion_keys: SlotTable<Vec<usize>>,
     /// The iteration protocol (rows 6 and 8): each iteration's
     /// `Symbol.iterator` lookup and its numeric read, by operation, and the
     /// iteration of each lookup's value slot.
     protocols: FastMap<usize, usize>,
-    protocol_values: FastMap<Id, usize>,
+    protocol_values: SlotTable<usize>,
     iteration_reads: FastMap<usize, usize>,
     /// Per iteration and reason, its deferral unknown.
     deferred_iterations: FastMap<(usize, Reason), Id>,
     /// The resolution row (V4c): resolution sites by operand slot; the
     /// (resolution, origin) pairs already resolved or probed.
-    resolution_operands: FastMap<Id, Vec<usize>>,
+    resolution_operands: SlotTable<Vec<usize>>,
+    /// `graph.super_lookups` as a table an arrival consults, and the one
+    /// holder of these bases while solving (`super_base`): per receiver
+    /// slot of a `super` property, the slot of its home object's base.
+    super_bases: SlotTable<Id>,
     resolved: FastSet<(usize, Id)>,
     /// The watched `then` and `constructor` lookups: per probe operation, its
     /// resolution and the possible-key bit of its name; per probe value slot,
     /// the (resolution, origin) pair whose lookup found its values.
     probe_reads: FastMap<usize, (usize, u8)>,
-    probes: FastMap<Id, (usize, Id)>,
+    probes: SlotTable<(usize, Id)>,
     /// Per owner, the protocol and resolution lookups that ran on it before
     /// its keys could spell their name, with the possible-key bit they wait
     /// for (`Solver::keys_arrived`); the pairs recorded.
@@ -374,8 +382,12 @@ impl Solver {
         // ECMA-262 GetIterator over each spread argument's operand: one full
         // `Symbol.iterator` lookup, then the standard array iterator's
         // `Get(O, index)`, a numeric known-key read (rows 6 and 8).
-        let (mut protocols, mut protocol_values, mut iteration_reads) =
-            (FastMap::default(), FastMap::default(), FastMap::default());
+        let mut marks = Marks::default();
+        let (mut protocols, mut protocol_values, mut iteration_reads) = (
+            FastMap::default(),
+            SlotTable::new(Table::ProtocolValues),
+            FastMap::default(),
+        );
         for iteration in 0..graph.iterations.len() {
             let (operand, yielded, location) = (
                 graph.iterations[iteration].operand,
@@ -388,7 +400,7 @@ impl Solver {
             );
             let field = Member::Field { terminus: false };
             protocols.insert(graph.properties.len(), iteration);
-            protocol_values.insert(found, iteration);
+            protocol_values.insert(&mut marks, found, iteration);
             graph.properties.push(super::graph::Property {
                 receiver: operand,
                 key: Some(Key::Symbol("iterator")),
@@ -415,24 +427,23 @@ impl Solver {
                 class,
             });
         }
-        let mut properties: FastMap<Id, Vec<usize>> = FastMap::default();
+        let mut properties: SlotTable<Vec<usize>> = SlotTable::new(Table::Properties);
         for (index, property) in graph.properties.iter().enumerate() {
-            properties.entry(property.receiver).or_default().push(index);
+            properties.entry(&mut marks, property.receiver).push(index);
         }
-        let mut initializations: FastMap<Id, Vec<usize>> = FastMap::default();
+        let mut initializations: SlotTable<Vec<usize>> = SlotTable::new(Table::Initializations);
         for (index, initialization) in graph.initializations.iter().enumerate() {
             initializations
-                .entry(initialization.receiver)
-                .or_default()
+                .entry(&mut marks, initialization.receiver)
                 .push(index);
         }
-        let mut iterations: FastMap<Id, Vec<usize>> = FastMap::default();
+        let mut iterations: SlotTable<Vec<usize>> = SlotTable::new(Table::Iterations);
         for (index, iteration) in graph.iterations.iter().enumerate() {
-            iterations.entry(iteration.operand).or_default().push(index);
+            iterations.entry(&mut marks, iteration.operand).push(index);
         }
-        let mut copy_sources: FastMap<Id, Vec<usize>> = FastMap::default();
+        let mut copy_sources: SlotTable<Vec<usize>> = SlotTable::new(Table::CopySources);
         for (index, copy) in graph.copies.iter().enumerate() {
-            copy_sources.entry(copy.source).or_default().push(index);
+            copy_sources.entry(&mut marks, copy.source).push(index);
         }
         let reads: FastSet<Id> = graph
             .pattern_defaults
@@ -446,34 +457,46 @@ impl Solver {
             }
         }
         let (mut default_receivers, mut default_values): (
-            FastMap<Id, Vec<usize>>,
-            FastMap<Id, Vec<usize>>,
-        ) = (FastMap::default(), FastMap::default());
+            SlotTable<Vec<usize>>,
+            SlotTable<Vec<usize>>,
+        ) = (
+            SlotTable::new(Table::DefaultReceivers),
+            SlotTable::new(Table::DefaultValues),
+        );
         for (index, default) in graph.pattern_defaults.iter().enumerate() {
-            default_values.entry(default.read).or_default().push(index);
+            default_values.entry(&mut marks, default.read).push(index);
             if let Some(&property) = default_reads.get(&default.read) {
                 default_receivers
-                    .entry(graph.properties[property].receiver)
-                    .or_default()
+                    .entry(&mut marks, graph.properties[property].receiver)
                     .push(index);
             }
         }
-        let mut resolution_operands: FastMap<Id, Vec<usize>> = FastMap::default();
+        let mut resolution_operands: SlotTable<Vec<usize>> =
+            SlotTable::new(Table::ResolutionOperands);
         for (index, resolution) in graph.resolutions.iter().enumerate() {
             resolution_operands
-                .entry(resolution.operand)
-                .or_default()
+                .entry(&mut marks, resolution.operand)
                 .push(index);
         }
+        let mut super_bases = SlotTable::new(Table::SuperBases);
+        #[allow(
+            clippy::iter_over_hash_type,
+            reason = "inserts into a table keyed by slot; no order reaches the graph"
+        )]
+        for (&slot, &base) in &graph.super_lookups {
+            super_bases.insert(&mut marks, slot, base);
+        }
         let mut solver = Self {
+            marks,
+            super_bases,
             functions: graph
                 .functions
                 .iter()
                 .enumerate()
                 .map(|(index, function)| (function.origin, index))
                 .collect(),
-            heritage: FastMap::default(),
-            heritage_prototypes: FastMap::default(),
+            heritage: SlotTable::new(Table::Heritage),
+            heritage_prototypes: SlotTable::new(Table::HeritagePrototypes),
             heritage_unknowns: FastMap::default(),
             initializer_unknowns: HashMap::new(),
             builtin_prototypes: BTreeSet::new(),
@@ -481,7 +504,7 @@ impl Solver {
             new_calls: FastMap::default(),
             derived_of: FastMap::default(),
             empty_chains: BTreeSet::new(),
-            prototype_values: FastMap::default(),
+            prototype_values: SlotTable::new(Table::PrototypeValues),
             prototype_watched: FastSet::default(),
             null_slots: FastMap::default(),
             prototype_reads: FastMap::default(),
@@ -494,16 +517,16 @@ impl Solver {
             edges_examined: 0,
             implicit_supers: FastSet::default(),
             forwarded: HashSet::new(),
-            calls: FastMap::default(),
-            receivers: FastMap::default(),
+            calls: SlotTable::new(Table::Calls),
+            receivers: SlotTable::new(Table::Receivers),
             receiver_targets: FastMap::default(),
             receiver_unknowns: FastMap::default(),
             properties,
-            keys: FastMap::default(),
+            keys: SlotTable::new(Table::Keys),
             ready_keys: FastSet::default(),
             resolved_keys: FastMap::default(),
             widened_keys: FastSet::default(),
-            conversions: FastMap::default(),
+            conversions: SlotTable::new(Table::Conversions),
             enabled_conversions: FastSet::default(),
             conversion_receivers: FastMap::default(),
             conversion_hints: FastMap::default(),
@@ -536,7 +559,7 @@ impl Solver {
             applied_defaults: FastSet::default(),
             dispatched: FastSet::default(),
             implicit: FastSet::default(),
-            prototypes: FastMap::default(),
+            prototypes: SlotTable::new(Table::Prototypes),
             lookups: VecDeque::new(),
             watches: Watches::new(graph.runtime_keys.keys().copied()),
             called: FastSet::default(),
@@ -555,14 +578,14 @@ impl Solver {
             into_unknowns: 0,
             work: 0,
             possible: FastMap::default(),
-            key_readers: FastMap::default(),
-            key_hooks: FastMap::default(),
+            key_readers: SlotTable::new(Table::KeyReaders),
+            key_hooks: SlotTable::new(Table::KeyHooks),
             hook_lookups: FastMap::default(),
-            builtin_hooks: FastMap::default(),
+            builtin_hooks: SlotTable::new(Table::BuiltinHooks),
             builtin_strings: FastMap::default(),
             lookup_unknowns: FastMap::default(),
-            deletion_receivers: FastMap::default(),
-            deletion_keys: FastMap::default(),
+            deletion_receivers: SlotTable::new(Table::DeletionReceivers),
+            deletion_keys: SlotTable::new(Table::DeletionKeys),
             protocols,
             protocol_values,
             iteration_reads,
@@ -570,7 +593,7 @@ impl Solver {
             resolution_operands,
             resolved: FastSet::default(),
             probe_reads: FastMap::default(),
-            probes: FastMap::default(),
+            probes: SlotTable::new(Table::Probes),
             key_waiting: FastMap::default(),
             key_waiting_set: FastSet::default(),
             key_changes: VecDeque::new(),
@@ -585,7 +608,7 @@ impl Solver {
             delayed: None,
         };
         for (&property, &(slot, _, _)) in &graph.runtime_keys {
-            solver.keys.entry(slot).or_default().push(property);
+            solver.keys.entry(&mut solver.marks, slot).push(property);
         }
         // Possible keys (row 38): what each key operand may pass on, read by
         // its operation's `__proto__` branch and the keys slots it reaches.
@@ -598,8 +621,7 @@ impl Solver {
             let values = graph.key_value_slot(slot);
             solver
                 .key_readers
-                .entry(values)
-                .or_default()
+                .entry(&mut solver.marks, values)
                 .push(KeyReader::Property(property));
         }
         let memberships: Vec<_> = graph.memberships.values().copied().collect();
@@ -610,25 +632,33 @@ impl Solver {
             let (receiver, key) = (graph.deletions[index].receiver, graph.deletions[index].key);
             solver
                 .deletion_receivers
-                .entry(receiver)
-                .or_default()
+                .entry(&mut solver.marks, receiver)
                 .push(index);
             if let Some(key) = key {
                 graph.key_value_slot(key);
-                solver.deletion_keys.entry(key).or_default().push(index);
+                solver
+                    .deletion_keys
+                    .entry(&mut solver.marks, key)
+                    .push(index);
             }
         }
         for property in graph.runtime_keys.keys().copied().collect::<Vec<_>>() {
             solver.resolve_key(graph, property, None, control)?;
         }
+        let mut heritage: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
         #[allow(
             clippy::iter_over_hash_type,
             reason = "set inserts; `heritage` orders each base's classes"
         )]
         for (&origin, class) in &graph.classes {
             if let Some(base) = class.base {
-                solver.heritage.entry(base).or_default().insert(origin);
+                heritage.entry(base).or_default().insert(origin);
             }
+        }
+        for (base, classes) in heritage {
+            solver
+                .heritage
+                .insert(&mut solver.marks, base, classes.iter().copied().collect());
         }
         // Install known static definitions before any dispatch can observe
         // their shape. Instance definitions use the same operation at entry.
@@ -657,9 +687,9 @@ impl Solver {
         control: &Control,
     ) -> Result<(), AnalysisError> {
         let callee = graph.calls[call].callee;
-        self.calls.entry(callee).or_default().push(call);
+        self.calls.entry(&mut self.marks, callee).push(call);
         if let Some(receiver) = graph.calls[call].receiver {
-            self.receivers.entry(receiver).or_default().push(call);
+            self.receivers.entry(&mut self.marks, receiver).push(call);
         }
         for origin in graph.values[callee].clone() {
             self.dispatch(graph, call, origin, control)?;
@@ -685,7 +715,7 @@ impl Solver {
             && reference.guards.iter().all(|guard| {
                 graph.values[*guard]
                     .iter()
-                    .any(|origin| !graph.nullish_origins.contains(origin))
+                    .any(|origin| !graph.nullish_origins.contains(&origin))
             })
     }
     /// [[Delete]] / DeleteExpression: ordinary objects (including
@@ -714,7 +744,7 @@ impl Solver {
             };
             let external = graph.values[receiver]
                 .iter()
-                .any(|&origin| graph.node_unknown(origin).is_some());
+                .any(|origin| graph.node_unknown(origin).is_some());
             if external && self.external_deletions.insert(index) {
                 added = true;
                 let unknown = graph.unknown(
@@ -766,19 +796,17 @@ impl Solver {
                 let conversion = &graph.conversions[index];
                 let (operand, opposite) = (conversion.operand, conversion.opposite);
                 self.conversions
-                    .entry(operand)
-                    .or_default()
+                    .entry(&mut self.marks, operand)
                     .push((index, false));
                 if let Some(opposite) = opposite {
                     self.conversions
-                        .entry(opposite)
-                        .or_default()
+                        .entry(&mut self.marks, opposite)
                         .push((index, true));
                 }
                 if opposite.is_none_or(|slot| {
                     graph.values[slot]
                         .iter()
-                        .any(|origin| graph.permits_equality_conversion(*origin))
+                        .any(|origin| graph.permits_equality_conversion(origin))
                 }) {
                     self.enabled_conversions.insert(index);
                     for origin in graph.values[operand].clone() {
@@ -812,7 +840,10 @@ impl Solver {
                 {
                     self.edges_examined += graph.outgoing[slot].len();
                 }
-                for edge in graph.outgoing[slot].clone() {
+                // The edges that left the slot when the arrival began, by
+                // index: lists only grow, and crossing an edge may add one.
+                for index in 0..graph.outgoing[slot].len() {
+                    let edge = graph.outgoing[slot][index];
                     if !graph.transfers(edge, origin) {
                         continue;
                     }
@@ -823,96 +854,128 @@ impl Solver {
                         graph.include(to, origin);
                     }
                 }
-                for class in self.heritage.get(&slot).cloned().unwrap_or_default() {
-                    self.inherit(graph, class, origin);
-                }
-                for class in self
-                    .heritage_prototypes
-                    .get(&slot)
-                    .cloned()
-                    .unwrap_or_default()
-                {
-                    self.inherit_prototype(graph, class, origin);
-                }
-                for call in self.calls.get(&slot).cloned().unwrap_or_default() {
-                    self.dispatch(graph, call, origin, control)?;
-                }
-                for call in self.receivers.get(&slot).cloned().unwrap_or_default() {
-                    if graph.super_calls.contains_key(&call) {
-                        // SuperCall becomes reachable only after construction
-                        // supplies an incoming receiver. Callee and receiver
-                        // arrivals may occur in either order.
-                        for candidate in graph.values[graph.calls[call].callee].clone() {
-                            self.dispatch(graph, call, candidate, control)?;
-                        }
-                    } else if !graph.receiver_identity(origin) {
-                        self.deferred_receiver(graph, call);
+                // Only the tables that hold work for the slot are read. Each
+                // table's mark is read when its work begins, as each table
+                // was read before: earlier work may register on the slot.
+                if self.heritage.holds(&self.marks, slot) {
+                    for index in 0..self.heritage.count(slot) {
+                        let class = self.heritage.at(slot, index);
+                        self.inherit(graph, class, origin);
                     }
                 }
-                for (conversion, gate) in self.conversions.get(&slot).cloned().unwrap_or_default() {
-                    if gate {
-                        // IsLooselyEqual: known null/undefined cannot
-                        // enable object conversion. An empty slot represents
-                        // implicit undefined; unknowns may hold other primitives.
-                        if graph.permits_equality_conversion(origin)
-                            && self.enabled_conversions.insert(conversion)
-                        {
-                            let operand = graph.conversions[conversion].operand;
-                            for candidate in graph.values[operand].clone() {
-                                self.convert(graph, conversion, candidate, control)?;
+                if self.heritage_prototypes.holds(&self.marks, slot) {
+                    for index in 0..self.heritage_prototypes.count(slot) {
+                        let class = self.heritage_prototypes.at(slot, index);
+                        self.inherit_prototype(graph, class, origin);
+                    }
+                }
+                if self.calls.holds(&self.marks, slot) {
+                    for index in 0..self.calls.count(slot) {
+                        let call = self.calls.at(slot, index);
+                        self.dispatch(graph, call, origin, control)?;
+                    }
+                }
+                if self.receivers.holds(&self.marks, slot) {
+                    for index in 0..self.receivers.count(slot) {
+                        let call = self.receivers.at(slot, index);
+                        if graph.super_calls.contains_key(&call) {
+                            // SuperCall becomes reachable only after construction
+                            // supplies an incoming receiver. Callee and receiver
+                            // arrivals may occur in either order.
+                            for candidate in graph.values[graph.calls[call].callee].clone() {
+                                self.dispatch(graph, call, candidate, control)?;
                             }
+                        } else if !graph.receiver_identity(origin) {
+                            self.deferred_receiver(graph, call);
                         }
-                    } else if self.enabled_conversions.contains(&conversion) {
-                        self.convert(graph, conversion, origin, control)?;
+                    }
+                }
+                if self.conversions.holds(&self.marks, slot) {
+                    for index in 0..self.conversions.count(slot) {
+                        let (conversion, gate) = self.conversions.at(slot, index);
+                        if gate {
+                            // IsLooselyEqual: known null/undefined cannot
+                            // enable object conversion. An empty slot represents
+                            // implicit undefined; unknowns may hold other primitives.
+                            if graph.permits_equality_conversion(origin)
+                                && self.enabled_conversions.insert(conversion)
+                            {
+                                let operand = graph.conversions[conversion].operand;
+                                for candidate in graph.values[operand].clone() {
+                                    self.convert(graph, conversion, candidate, control)?;
+                                }
+                            }
+                        } else if self.enabled_conversions.contains(&conversion) {
+                            self.convert(graph, conversion, origin, control)?;
+                        }
                     }
                 }
                 self.initialize(graph, slot, origin, control)?;
-                for property in self.keys.get(&slot).cloned().unwrap_or_default() {
-                    self.resolve_key(graph, property, Some(origin), control)?;
-                }
-                for property in self.properties.get(&slot).cloned().unwrap_or_default() {
-                    if let Some(&base) = graph.super_lookups.get(&slot) {
-                        self.prototypes
-                            .entry(base)
-                            .or_default()
-                            .insert((property, origin));
-                        for &candidate in &graph.values[base] {
-                            self.lookups.push_back((property, origin, candidate, true));
-                        }
-                    } else {
-                        self.lookups.push_back((property, origin, origin, false));
+                if self.keys.holds(&self.marks, slot) {
+                    for index in 0..self.keys.count(slot) {
+                        let property = self.keys.at(slot, index);
+                        self.resolve_key(graph, property, Some(origin), control)?;
                     }
                 }
-                for (property, receiver) in self.prototypes.get(&slot).cloned().unwrap_or_default()
+                // Queues lookups and records watched links; registers no
+                // property operation, so the list is read in place.
+                if self.properties.holds(&self.marks, slot)
+                    && let Some(properties) = self.properties.get(slot)
                 {
-                    self.lookups.push_back((property, receiver, origin, true));
+                    // A `super` property's receiver slot has its home
+                    // object's base; any other has none.
+                    let base = self.super_base(slot);
+                    for &property in properties {
+                        if let Some(base) = base {
+                            self.prototypes
+                                .entry(&mut self.marks, base)
+                                .insert((property, origin));
+                            for candidate in &graph.values[base] {
+                                self.lookups.push_back((property, origin, candidate, true));
+                            }
+                        } else {
+                            self.lookups.push_back((property, origin, origin, false));
+                        }
+                    }
                 }
-                for iteration in self.iterations.get(&slot).cloned().unwrap_or_default() {
-                    self.iterate(graph, iteration, origin);
-                }
-                for copy in self.copy_sources.get(&slot).cloned().unwrap_or_default() {
-                    self.copy(graph, copy, origin, control)?;
-                }
-                for default in self
-                    .default_receivers
-                    .get(&slot)
-                    .cloned()
-                    .unwrap_or_default()
+                if self.prototypes.holds(&self.marks, slot)
+                    && let Some(watched) = self.prototypes.get(slot)
                 {
-                    self.decide_default(graph, default, Some(origin));
+                    for &(property, receiver) in watched {
+                        self.lookups.push_back((property, receiver, origin, true));
+                    }
                 }
-                if graph.node_unknown(origin).is_some() {
-                    for default in self.default_values.get(&slot).cloned().unwrap_or_default() {
+                if self.iterations.holds(&self.marks, slot) {
+                    for index in 0..self.iterations.count(slot) {
+                        let iteration = self.iterations.at(slot, index);
+                        self.iterate(graph, iteration, origin);
+                    }
+                }
+                if self.copy_sources.holds(&self.marks, slot) {
+                    for index in 0..self.copy_sources.count(slot) {
+                        let copy = self.copy_sources.at(slot, index);
+                        self.copy(graph, copy, origin, control)?;
+                    }
+                }
+                if self.default_receivers.holds(&self.marks, slot) {
+                    for index in 0..self.default_receivers.count(slot) {
+                        let default = self.default_receivers.at(slot, index);
+                        self.decide_default(graph, default, Some(origin));
+                    }
+                }
+                if self.default_values.holds(&self.marks, slot)
+                    && graph.node_unknown(origin).is_some()
+                {
+                    for index in 0..self.default_values.count(slot) {
+                        let default = self.default_values.at(slot, index);
                         self.decide_default(graph, default, None);
                     }
                 }
-                for resolution in self
-                    .resolution_operands
-                    .get(&slot)
-                    .cloned()
-                    .unwrap_or_default()
-                {
-                    self.resolve(graph, resolution, origin);
+                if self.resolution_operands.holds(&self.marks, slot) {
+                    for index in 0..self.resolution_operands.count(slot) {
+                        let resolution = self.resolution_operands.at(slot, index);
+                        self.resolve(graph, resolution, origin);
+                    }
                 }
                 self.arrived(graph, slot, origin);
             } else if let Some((owner, key)) = graph.next_public_change() {
@@ -984,14 +1047,16 @@ impl Solver {
     /// The V4a relations an arrival at `slot` feeds: possible keys, key
     /// conversion hooks, deletions and the iteration protocol.
     fn arrived(&mut self, graph: &mut Graph, slot: Id, origin: Id) {
-        if self.key_readers.contains_key(&slot) {
+        // As in `propagate`: each table is read only if it holds work for
+        // the slot, and each table's mark when its work begins.
+        if self.key_readers.holds(&self.marks, slot) {
             let bits = graph.possible_key(origin);
             let known = self.possible.entry(slot).or_default();
             let new = bits & !*known;
             *known |= new;
             if new != 0 {
-                for reader in self.key_readers[&slot].clone() {
-                    match reader {
+                for index in 0..self.key_readers.count(slot) {
+                    match self.key_readers.at(slot, index) {
                         KeyReader::Property(property) if new & KEY_PROTO != 0 => {
                             self.replay_property(graph, property);
                         }
@@ -1005,7 +1070,8 @@ impl Solver {
             }
         }
         // A built-in hook found by its own lookup returns any string.
-        if let Some(&Some(values)) = self.builtin_hooks.get(&slot)
+        if self.builtin_hooks.holds(&self.marks, slot)
+            && let Some(&values) = self.builtin_hooks.get(slot)
             && graph.node_unknown(origin).is_some()
         {
             let any = *self.builtin_strings.entry(values).or_insert_with(|| {
@@ -1016,48 +1082,60 @@ impl Solver {
             });
             graph.edge(any, values, None);
         }
-        for (values, call) in self.key_hooks.get(&slot).cloned().unwrap_or_default() {
-            // ToPropertyKey passes on a hook's primitive return. A project
-            // hook's returns are its function's; any unknown hook, any key.
-            // A hook its own lookup found on a built-in terminus returns any
-            // string (`Solver::builtin`), and never arrives here.
-            if let Some(&function) = self.functions.get(&origin) {
-                let returns = graph.functions[function].call_value();
-                graph.transfer(returns, values, None, Filter::Primitives);
-            } else if graph.node_unknown(origin).is_some() {
-                graph.transfer(call, values, None, Filter::Unknowns);
+        // Adds edges only, so the list is read in place.
+        if self.key_hooks.holds(&self.marks, slot)
+            && let Some(hooks) = self.key_hooks.get(slot)
+        {
+            for &(values, call) in hooks {
+                // ToPropertyKey passes on a hook's primitive return. A project
+                // hook's returns are its function's; any unknown hook, any key.
+                // A hook its own lookup found on a built-in terminus returns any
+                // string (`Solver::builtin`), and never arrives here.
+                if let Some(&function) = self.functions.get(&origin) {
+                    let returns = graph.functions[function].call_value();
+                    graph.transfer(returns, values, None, Filter::Primitives);
+                } else if graph.node_unknown(origin).is_some() {
+                    graph.transfer(call, values, None, Filter::Unknowns);
+                }
             }
         }
-        for deletion in self
-            .deletion_receivers
-            .get(&slot)
-            .cloned()
-            .unwrap_or_default()
-        {
-            self.delete_from(graph, deletion, origin);
+        if self.deletion_receivers.holds(&self.marks, slot) {
+            for index in 0..self.deletion_receivers.count(slot) {
+                let deletion = self.deletion_receivers.at(slot, index);
+                self.delete_from(graph, deletion, origin);
+            }
         }
-        for deletion in self.deletion_keys.get(&slot).cloned().unwrap_or_default() {
-            let receiver = graph.deletions[deletion].receiver;
-            for owner in graph.values[receiver].clone() {
-                self.delete_from(graph, deletion, owner);
+        if self.deletion_keys.holds(&self.marks, slot) {
+            for index in 0..self.deletion_keys.count(slot) {
+                let deletion = self.deletion_keys.at(slot, index);
+                let receiver = graph.deletions[deletion].receiver;
+                for owner in graph.values[receiver].clone() {
+                    self.delete_from(graph, deletion, owner);
+                }
             }
         }
         // A JSON value is never callable (ECMA-262 `ParseJSONModule` makes
         // only objects, arrays and primitives), so as an iterator or `then`
         // it runs no code: GetIterator throws, and thenable resolution
         // fulfills with the value itself (V4d).
-        let json = graph.allocations.get(&origin) == Some(&Allocation::Json);
-        if !json && let Some(&iteration) = self.protocol_values.get(&slot) {
+        let json = |graph: &Graph| graph.allocations.get(&origin) == Some(&Allocation::Json);
+        if self.protocol_values.holds(&self.marks, slot)
+            && let Some(&iteration) = self.protocol_values.get(slot)
+            && !json(graph)
+        {
             self.defer_iteration(graph, iteration, origin);
         }
-        if !json && let Some(&(resolution, resolved)) = self.probes.get(&slot) {
+        if self.probes.holds(&self.marks, slot)
+            && let Some(&(resolution, resolved)) = self.probes.get(slot)
+            && !json(graph)
+        {
             // A `then` or `constructor` candidate other than the built-in.
             let reason = graph
                 .node_unknown(origin)
                 .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
             self.defer_resolution(graph, resolution, resolved, reason);
         }
-        if self.prototype_values.contains_key(&slot) {
+        if self.prototype_values.holds(&self.marks, slot) {
             self.prototype_value(graph, slot, origin);
         }
     }
@@ -1117,7 +1195,7 @@ impl Solver {
     /// dynamic store may have installed its iterator.
     fn keys_slot(&mut self, graph: &mut Graph, owner: Id) -> Id {
         let keys = graph.keys(owner);
-        let readers = self.key_readers.entry(keys).or_default();
+        let readers = self.key_readers.entry(&mut self.marks, keys);
         if readers.is_empty() {
             readers.push(KeyReader::Keys(owner));
             for value in graph.values[keys].clone() {
@@ -1175,8 +1253,13 @@ impl Solver {
             ..graph.calls[hook.call].clone()
         };
         graph.calls.push(record);
-        self.calls.entry(callee).or_default().push(call);
-        self.builtin_hooks.insert(callee, hook.values);
+        self.calls.entry(&mut self.marks, callee).push(call);
+        // Only a key conversion's hook has work at its callee: the key
+        // values its built-in returns reach. A numeric or string
+        // conversion's has none, and is not registered.
+        if let Some(values) = hook.values {
+            self.builtin_hooks.insert(&mut self.marks, callee, values);
+        }
         self.hook_lookups.insert(
             property,
             HookLookup {
@@ -1314,12 +1397,13 @@ impl Solver {
                 function,
                 class,
             });
-            self.properties.entry(receiver).or_default().push(property);
+            self.properties
+                .entry(&mut self.marks, receiver)
+                .push(property);
             let values = graph.key_values.get(&operand).copied();
             if let Some(values) = values {
                 self.key_hooks
-                    .entry(callee)
-                    .or_default()
+                    .entry(&mut self.marks, callee)
                     .push((values, result));
             }
             let call = graph.calls.len();
@@ -1368,7 +1452,10 @@ impl Solver {
             return Ok(());
         }
         let exact = if singleton && values.len() == 1 && !self.widened_keys.contains(&property) {
-            graph.literal_keys.get(values.first().unwrap()).cloned()
+            graph
+                .literal_keys
+                .get(&values.iter().next().unwrap())
+                .cloned()
         } else {
             None
         };
@@ -1377,7 +1464,7 @@ impl Solver {
         // on every arrival, and this work shares the request check cadence.
         let arrivals = match arrived {
             Some(origin) => vec![origin],
-            None => values.iter().copied().collect(),
+            None => values.iter().collect(),
         };
         for origin in arrivals {
             self.tick(control)?;
@@ -1458,12 +1545,22 @@ impl Solver {
                 index
             })
     }
+    /// The base slot of a `super` property's receiver slot, read from the
+    /// marked table, the one holder of these bases while solving.
+    fn super_base(&self, slot: Id) -> Option<Id> {
+        if self.super_bases.holds(&self.marks, slot) {
+            self.super_bases.get(slot).copied()
+        } else {
+            None
+        }
+    }
     fn replay_property(&mut self, graph: &Graph, property: usize) {
         self.watches.forget(property);
         let slot = graph.properties[property].receiver;
-        for &receiver in &graph.values[slot] {
-            if let Some(&base) = graph.super_lookups.get(&slot) {
-                for &owner in &graph.values[base] {
+        let base = self.super_base(slot);
+        for receiver in &graph.values[slot] {
+            if let Some(base) = base {
+                for owner in &graph.values[base] {
                     self.lookups.push_back((property, receiver, owner, true));
                 }
             } else {
@@ -1494,10 +1591,9 @@ impl Solver {
                         self.entry_entered(graph, reference.entry.as_ref())
                             && self.reference_required(graph, reference)
                     });
-            let empty_base = graph
-                .super_lookups
-                .get(&receiver)
-                .is_some_and(|base| graph.values[*base].is_empty());
+            let empty_base = self
+                .super_base(receiver)
+                .is_some_and(|base| graph.values[base].is_empty());
             if empty_key || empty_receiver || empty_base {
                 if empty_key {
                     self.ready_keys.insert(property);
@@ -1872,8 +1968,7 @@ impl Solver {
                 Filter::Objects,
             ) {
                 self.heritage_prototypes
-                    .entry(inherited)
-                    .or_default()
+                    .entry(&mut self.marks, inherited)
                     .push(class);
                 for candidate in graph.values[inherited].clone() {
                     self.inherit_prototype(graph, class, candidate);
@@ -2060,7 +2155,7 @@ impl Solver {
                 graph.receiver_edge(receiver, target, step(StepName::Receiver, at));
                 if graph.values[receiver]
                     .iter()
-                    .any(|&origin| !graph.receiver_identity(origin))
+                    .any(|origin| !graph.receiver_identity(origin))
                 {
                     self.deferred_receiver(graph, call);
                 }
@@ -2160,6 +2255,9 @@ impl Solver {
     /// Preinstallation at construction entry makes own definitions available
     /// before any read/store dispatch; the worklist also handles external and
     /// late receiver arrivals. Value edges remain live for late initializers.
+    /// Every caller (an arrival, a construction's dispatch, solver start)
+    /// comes through here, so a receiver with no initialization reads no
+    /// table.
     fn initialize(
         &mut self,
         graph: &mut Graph,
@@ -2167,12 +2265,11 @@ impl Solver {
         origin: Id,
         control: &Control,
     ) -> Result<(), AnalysisError> {
-        for index in self
-            .initializations
-            .get(&receiver)
-            .cloned()
-            .unwrap_or_default()
-        {
+        if !self.initializations.holds(&self.marks, receiver) {
+            return Ok(());
+        }
+        for index in 0..self.initializations.count(receiver) {
+            let index = self.initializations.at(receiver, index);
             self.tick(control)?;
             if !self.initialized.insert((index, origin)) {
                 continue;
@@ -2700,10 +2797,9 @@ impl Solver {
                 self.watches.watch(origin, property, receiver);
                 if let Some(links) = graph.prototype_of(origin) {
                     self.prototypes
-                        .entry(links)
-                        .or_default()
+                        .entry(&mut self.marks, links)
                         .insert((property, receiver));
-                    for &candidate in &graph.values[links] {
+                    for candidate in &graph.values[links] {
                         self.lookups
                             .push_back((property, receiver, candidate, true));
                     }
@@ -2798,10 +2894,9 @@ impl Solver {
         };
         if let Some(links) = prototype {
             self.prototypes
-                .entry(links)
-                .or_default()
+                .entry(&mut self.marks, links)
                 .insert((property, receiver));
-            for &candidate in &graph.values[links] {
+            for candidate in &graph.values[links] {
                 self.lookups
                     .push_back((property, receiver, candidate, true));
             }
@@ -3139,10 +3234,9 @@ impl Solver {
         };
         if let Some(links) = graph.prototype_of(origin) {
             self.prototypes
-                .entry(links)
-                .or_default()
+                .entry(&mut self.marks, links)
                 .insert((property, receiver));
-            for &candidate in &graph.values[links] {
+            for candidate in &graph.values[links] {
                 self.lookups
                     .push_back((property, receiver, candidate, true));
             }
@@ -3410,7 +3504,7 @@ impl Solver {
         self.count_prototype_work();
         // The slot's kinds of value and its `null` values are found once per
         // slot; each owner then takes them in constant work.
-        if !self.prototype_values.contains_key(&slot) {
+        if !self.prototype_values.contains(slot) {
             let location = graph.location(slot);
             let nulls = graph.node(
                 site("prototype_link", Some("null"), None, location),
@@ -3429,15 +3523,15 @@ impl Solver {
                 )),
                 Filter::Nulls,
             );
-            self.prototype_values.insert(slot, Vec::new());
+            self.prototype_values
+                .insert(&mut self.marks, slot, Vec::new());
             for value in graph.values[slot].clone() {
                 self.count_prototype_work();
                 self.prototype_value(graph, slot, value);
             }
         }
         self.prototype_values
-            .get_mut(&slot)
-            .expect("watched slot")
+            .entry(&mut self.marks, slot)
             .push((owner, literal));
         let kinds = self.slot_kinds.get(&slot).copied().unwrap_or(0);
         self.prototype_kinds(owner, literal, kinds);
@@ -3516,12 +3610,8 @@ impl Solver {
             return;
         }
         *known |= new;
-        for (owner, literal) in self
-            .prototype_values
-            .get(&slot)
-            .cloned()
-            .unwrap_or_default()
-        {
+        for index in 0..self.prototype_values.count(slot) {
+            let (owner, literal) = self.prototype_values.at(slot, index);
             self.count_prototype_work();
             self.prototype_kinds(owner, literal, new);
         }
@@ -4142,7 +4232,7 @@ impl Solver {
         if graph.runtime_keys.contains_key(&property)
             || graph.values[read]
                 .iter()
-                .any(|&value| graph.node_unknown(value).is_some())
+                .any(|value| graph.node_unknown(value).is_some())
         {
             return true;
         }
@@ -4172,9 +4262,7 @@ impl Solver {
         };
         match origin {
             Some(origin) => undefined(origin),
-            None => graph.values[operation.receiver]
-                .iter()
-                .any(|&origin| undefined(origin)),
+            None => graph.values[operation.receiver].iter().any(undefined),
         }
     }
     /// Whether the `async_result` `owner`'s own lookup of `key` may stop
@@ -4272,7 +4360,8 @@ impl Solver {
             if promise {
                 self.owner_probes.entry(origin).or_default().push(property);
             }
-            self.probes.insert(found, (resolution, origin));
+            self.probes
+                .insert(&mut self.marks, found, (resolution, origin));
             self.lookups.push_back((property, origin, origin, false));
         }
         self.undecided.push((resolution, origin));
@@ -4659,6 +4748,7 @@ impl Solver {
 #[allow(clippy::disallowed_methods, reason = "test assertions build no answer")]
 mod tests {
     use super::super::graph::Property;
+    use super::super::value_set::ValueSet;
     use super::*;
     use crate::references::Location;
     use crate::resources::Limits;
@@ -4671,6 +4761,38 @@ mod tests {
             start: position,
             end: position,
         }
+    }
+
+    /// One slot receives `n` origins, which arrive in descending order, the
+    /// sorted vector's worst case. The steps its set takes per arrival stay
+    /// bounded (`value_set`): a set that moved every held value for each new
+    /// one would quadruple the count at each doubling.
+    #[test]
+    fn one_slot_receiving_many_values_takes_linear_steps() {
+        let sizes = [2048, 4096, 8192];
+        let counts: Vec<usize> = sizes
+            .iter()
+            .map(|&size| {
+                let mut graph = Graph::default();
+                let slot = graph.node(site("expression", None, None, at(1)), Report::Internal);
+                let origins: Vec<Id> = (0..size)
+                    .map(|index| {
+                        graph.node(site("literal", None, None, at(index + 2)), Report::Origin)
+                    })
+                    .collect();
+                let before = super::super::value_set::steps();
+                for &origin in origins.iter().rev() {
+                    graph.include(origin, origin);
+                    graph.edge(origin, slot, None);
+                }
+                solve(&mut graph, &Control::new(Limits::default(), None)).unwrap();
+                let taken = super::super::value_set::steps() - before;
+                assert_eq!(graph.values[slot].len(), size);
+                assert_eq!(graph.values[slot].iter().collect::<Vec<_>>(), origins);
+                taken
+            })
+            .collect();
+        assert_linear("one slot's value steps", &sizes, &counts);
     }
 
     #[test]
@@ -4820,7 +4942,6 @@ const q = new Q();
                 let allocation = |graph: &Graph, property: usize| {
                     graph.values[graph.properties[property].receiver]
                         .iter()
-                        .copied()
                         .filter(|origin| graph.allocations.contains_key(origin))
                         .max()
                         .expect("an allocated receiver")
@@ -4855,8 +4976,9 @@ const q = new Q();
                     .into_iter()
                     .find(|class| graph.classes[class].base.is_some())
                     .expect("a derived class");
-                let base = *graph.values[graph.classes[&derived].base.unwrap()]
-                    .first()
+                let base = graph.values[graph.classes[&derived].base.unwrap()]
+                    .iter()
+                    .next()
                     .expect("its base");
                 let call = (0..graph.calls.len())
                     .find(|&call| graph.calls[call].instance.is_some())
@@ -4879,7 +5001,6 @@ const q = new Q();
                 let unknown_of = |graph: &Graph, property: usize| {
                     graph.values[graph.properties[property].receiver]
                         .iter()
-                        .copied()
                         .filter(|&origin| graph.node_unknown(origin).is_some())
                         .max()
                         .expect("an external receiver")
@@ -5267,7 +5388,7 @@ const q = new Q();
             assert!(!graph.boundaries.is_empty(), "{name}: no external code");
             EscapeWork {
                 links: graph.escape_counts.links,
-                inclusions: graph.values.iter().map(BTreeSet::len).sum(),
+                inclusions: graph.values.iter().map(ValueSet::len).sum(),
                 edges: graph.edges.len(),
                 steps: solver.work,
                 replayed: solver.watches.counts.replayed,
@@ -5530,10 +5651,7 @@ const q = new Q();
             .iter()
             .map(|&size| {
                 let (solver, _) = solved("heritage", size, &input(size), true);
-                assert_eq!(
-                    solver.heritage.values().map(BTreeSet::len).sum::<usize>(),
-                    size
-                );
+                assert_eq!(solver.heritage.values().map(Vec::len).sum::<usize>(), size);
                 solver.work
             })
             .collect();
@@ -5784,7 +5902,7 @@ const q = new Q();
                     assert!(!graph.boundaries.is_empty(), "no external code");
                     EscapeWork {
                         links: graph.escape_counts.links,
-                        inclusions: graph.values.iter().map(BTreeSet::len).sum(),
+                        inclusions: graph.values.iter().map(ValueSet::len).sum(),
                         edges: graph.edges.len(),
                         steps: solver.work,
                         replayed: solver.watches.counts.replayed,
@@ -6019,7 +6137,7 @@ const q = new Q();
                     [
                         solver.prototype_work,
                         graph.edges.len(),
-                        graph.values.iter().map(BTreeSet::len).sum(),
+                        graph.values.iter().map(ValueSet::len).sum(),
                         solver.work,
                         graph.escape_counts.transfer_examined,
                         solver.edges_examined,
@@ -6509,13 +6627,13 @@ const q = new Q();
                     site.kind == "variable" && site.name.as_deref() == Some("w")
                 })
                 .expect("binding w");
-            let stored: Vec<_> = graph.values[binding].iter().copied().collect();
+            let stored: Vec<_> = graph.values[binding].iter().collect();
             assert_eq!(stored.len(), 1, "{store}: w holds {stored:?}");
             let key = key.map(Key::from);
             let holds = |owner: Id| {
                 graph
                     .existing_storage(owner, key.as_ref())
-                    .is_some_and(|slot| graph.values[slot].contains(&stored[0]))
+                    .is_some_and(|slot| graph.values[slot].contains(stored[0]))
             };
             let instances: Vec<_> = (0..graph.nodes.len())
                 .filter(|&node| graph.site(node).kind == "instance")
@@ -6745,7 +6863,7 @@ const q = new Q();
                     .unwrap_or_else(|| panic!("binding {name}"))
             };
             let only = |name: &str| {
-                let values: Vec<_> = graph.values[binding(name)].iter().copied().collect();
+                let values: Vec<_> = graph.values[binding(name)].iter().collect();
                 assert_eq!(values.len(), 1, "{name} holds {values:?}");
                 values[0]
             };
@@ -6753,7 +6871,7 @@ const q = new Q();
             let holds = |owner: Id| {
                 graph
                     .existing_storage(owner, None)
-                    .is_some_and(|slot| graph.values[slot].contains(&stored))
+                    .is_some_and(|slot| graph.values[slot].contains(stored))
             };
             for receiver in 0..receivers {
                 assert!(holds(only(&format!("r{receiver}"))), "r{receiver} lacks w");
@@ -6942,7 +7060,7 @@ const q = new Q();
                 site.kind == "variable" && site.name.as_deref() == Some(name)
             })
             .unwrap_or_else(|| panic!("binding {name}"));
-        let values: Vec<_> = graph.values[slot].iter().copied().collect();
+        let values: Vec<_> = graph.values[slot].iter().collect();
         assert_eq!(values.len(), 1, "{name} holds {values:?}");
         values[0]
     }
@@ -7453,7 +7571,7 @@ const q = new Q();
                     (
                         EscapeWork {
                             links: graph.escape_counts.links,
-                            inclusions: graph.values.iter().map(BTreeSet::len).sum::<usize>(),
+                            inclusions: graph.values.iter().map(ValueSet::len).sum::<usize>(),
                             edges: graph.edges.len(),
                             steps: solver.work,
                             replayed: solver.watches.counts.replayed,
@@ -7597,7 +7715,7 @@ const q = new Q();
             .map(|property| {
                 graph.values[property.value]
                     .iter()
-                    .filter(|&&origin| graph.node_unknown(origin).is_none())
+                    .filter(|&origin| graph.node_unknown(origin).is_none())
                     .count()
             })
             .sum()
@@ -8055,7 +8173,7 @@ const q = new Q();
                     assert!(!graph.boundaries.is_empty(), "{name}: no external code");
                     EscapeWork {
                         links: graph.escape_counts.links,
-                        inclusions: graph.values.iter().map(BTreeSet::len).sum::<usize>(),
+                        inclusions: graph.values.iter().map(ValueSet::len).sum::<usize>(),
                         edges: graph.edges.len(),
                         steps: solver.work,
                         replayed: solver.watches.counts.replayed,
@@ -8185,7 +8303,7 @@ const q = new Q();
     fn assert_markers(graph: &Graph) {
         for (slot, values) in graph.values.iter().enumerate() {
             let mut reasons = [0usize; 3];
-            for &value in values {
+            for value in values {
                 let Some(reason) = graph.reason(value) else {
                     continue;
                 };
@@ -8289,7 +8407,7 @@ mixed = y;
             // hold a marker of each reason.
             let mut held = [0usize; 3];
             for (slot, values) in graph.values.iter().enumerate() {
-                for &value in values {
+                for value in values {
                     if value != slot
                         && let Some(reason) = graph.reason(value)
                     {
@@ -8330,7 +8448,7 @@ o3[project as any] = 3;
             for (&property, &(slot, _, _)) in &graph.runtime_keys {
                 let line = graph.properties[property].location.start.line;
                 let values = graph.key_values[&slot];
-                let computed = graph.values[values].iter().any(|&value| {
+                let computed = graph.values[values].iter().any(|value| {
                     graph.node_unknown(value).is_none() && graph.kind(value) == "computed"
                 });
                 let bits = solver.possible.get(&values).copied().unwrap_or(0);
@@ -8342,6 +8460,25 @@ o3[project as any] = 3;
         assert_eq!(keys[&6], (true, any), "the direct built-in hooks");
         assert_eq!(keys[&8].1, any, "built-ins stored on the key");
         assert_eq!(keys[&10].1, any, "project hooks");
+    }
+
+    /// Only a key conversion's built-in hook registers work on its callee:
+    /// a numeric or string conversion's built-in hook has no key values to
+    /// reach, so its arrivals read no table (`Solver::builtin_callee`).
+    #[test]
+    fn only_a_key_conversion_registers_its_built_in_hook() {
+        let registered = |main: &str| {
+            generated("built-in hook registration", 1, main, |solver, _| {
+                solver.builtin_hooks.values().count()
+            })
+        };
+        assert_eq!(
+            registered("export {};\nconst n = +({});\nconst s = `${{}}`;\n"),
+            0
+        );
+        assert!(
+            registered("export {};\nconst o: any = {};\nconst k = {};\no[k as any] = 1;\n") > 0
+        );
     }
 
     /// Sizes of `a_self_spreading_accumulator_is_recorded`, small because its
@@ -8370,7 +8507,7 @@ o3[project as any] = 3;
                     let (results, unknowns) =
                         search_binding(graph, "got", crate::value_flow::Direction::Sources);
                     (
-                        graph.values.iter().map(BTreeSet::len).sum::<usize>(),
+                        graph.values.iter().map(ValueSet::len).sum::<usize>(),
                         graph.edges.len(),
                         solver.work,
                         results.len(),
@@ -8756,7 +8893,6 @@ later();
                 })
                 .expect("x")]
             .iter()
-            .copied()
             .collect();
             assert_eq!(instances.len(), 3);
             for &instance in &instances {
@@ -9070,5 +9206,340 @@ later();
             // The finishing passes examined neither name again.
             assert_eq!(solver.watches.counts.finishing_names_examined, 0);
         });
+    }
+
+    /// Every binding's answer in both directions, keyed by name, file, line
+    /// and direction, and the solved graph's fingerprint under `GRAPH`, for
+    /// the project of `config` solved with `skipped`'s arrival work skipped.
+    fn answers_skipping(
+        config: &std::path::Path,
+        skipped: Option<Table>,
+    ) -> BTreeMap<String, String> {
+        let project = crate::project::Project::load(config).unwrap();
+        crate::project::semantic::worker(&project, None, |parser, control| {
+            let file = project
+                .sources
+                .ids()
+                .find(|&file| project.bindings.reference_file_is_searched(file))
+                .unwrap();
+            let mut source = crate::project::semantic::Source::new(
+                crate::project::semantic::CheckerInputs::from_project(&project, Some(&control)),
+                parser,
+            );
+            let mut facts = super::super::facts::Facts::collect(
+                &project,
+                &mut source,
+                &control,
+                (file, crate::Span { start: 0, end: 0 }),
+                false,
+            )?;
+            let mut solver = Solver::new(&mut facts.graph, &control)?;
+            solver.marks.skipped = skipped;
+            run(solver, &mut facts.graph, &control)?;
+            let graph = &facts.graph;
+            let mut answers = BTreeMap::from([(GRAPH.to_string(), fingerprint(graph))]);
+            for node in 0..graph.nodes.len() {
+                let site = graph.site(node);
+                if site.kind != "variable" || site.role.as_deref() != Some("binding") {
+                    continue;
+                }
+                for direction in [
+                    crate::value_flow::Direction::Sources,
+                    crate::value_flow::Direction::Sinks,
+                ] {
+                    let answer = super::super::search::search(graph, node, direction, &control)?;
+                    answers.insert(
+                        format!(
+                            "{} {}:{} {direction:?}",
+                            site.name.clone().unwrap_or_default(),
+                            site.location.file,
+                            site.location.start.line
+                        ),
+                        format!("{answer:?}"),
+                    );
+                }
+            }
+            Ok(answers)
+        })
+        .unwrap()
+    }
+    /// Per per-slot table, the reads that found nothing for their slot
+    /// (`SlotTable::misses`) while solving the project of `config`.
+    fn table_misses(config: &std::path::Path) -> Vec<(&'static str, usize)> {
+        let project = crate::project::Project::load(config).unwrap();
+        crate::project::semantic::worker(&project, None, |parser, control| {
+            let file = project
+                .sources
+                .ids()
+                .find(|&file| project.bindings.reference_file_is_searched(file))
+                .unwrap();
+            let mut source = crate::project::semantic::Source::new(
+                crate::project::semantic::CheckerInputs::from_project(&project, Some(&control)),
+                parser,
+            );
+            let mut facts = super::super::facts::Facts::collect(
+                &project,
+                &mut source,
+                &control,
+                (file, crate::Span { start: 0, end: 0 }),
+                false,
+            )?;
+            let solver = run(
+                Solver::new(&mut facts.graph, &control)?,
+                &mut facts.graph,
+                &control,
+            )?;
+            Ok(vec![
+                ("heritage", solver.heritage.misses()),
+                ("heritage_prototypes", solver.heritage_prototypes.misses()),
+                ("prototype_values", solver.prototype_values.misses()),
+                ("calls", solver.calls.misses()),
+                ("receivers", solver.receivers.misses()),
+                ("properties", solver.properties.misses()),
+                ("keys", solver.keys.misses()),
+                ("conversions", solver.conversions.misses()),
+                ("initializations", solver.initializations.misses()),
+                ("iterations", solver.iterations.misses()),
+                ("copy_sources", solver.copy_sources.misses()),
+                ("default_receivers", solver.default_receivers.misses()),
+                ("default_values", solver.default_values.misses()),
+                ("prototypes", solver.prototypes.misses()),
+                ("key_readers", solver.key_readers.misses()),
+                ("key_hooks", solver.key_hooks.misses()),
+                ("builtin_hooks", solver.builtin_hooks.misses()),
+                ("deletion_receivers", solver.deletion_receivers.misses()),
+                ("deletion_keys", solver.deletion_keys.misses()),
+                ("protocol_values", solver.protocol_values.misses()),
+                ("resolution_operands", solver.resolution_operands.misses()),
+                ("super_bases", solver.super_bases.misses()),
+                ("probes", solver.probes.misses()),
+            ])
+        })
+        .unwrap()
+    }
+    /// An arrival reads a per-slot table only for a slot the table holds
+    /// work for: no read in any fixture project, or in the programs below,
+    /// finds nothing. The programs are a construction whose class
+    /// initializes nothing, reached through a call, and conversions that are
+    /// not key conversions.
+    #[test]
+    fn no_arrival_reads_a_table_that_holds_nothing_for_its_slot() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/value-flow");
+        // Every project under the fixtures, at any depth (`indexed-replay`
+        // keeps two), but the corpus snapshot's.
+        let mut configs = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(directory) = pending.pop() {
+            if directory == root.join("command-center-c-v0") {
+                continue;
+            }
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.file_name().is_some_and(|name| name == "tsconfig.json") {
+                    configs.push(path);
+                }
+            }
+        }
+        configs.sort();
+        let fixtures = configs.len();
+        let directory = std::env::temp_dir().join(format!(
+            "tsparse-solver-table-misses-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for (name, main) in [
+            (
+                "construction",
+                "export {};\nclass C { constructor() {} }\nfunction id(x: any) { return x; }\nconst D = id(C);\nnew D();\n",
+            ),
+            (
+                "conversions",
+                "export {};\nconst n = +({});\nconst s = `${{}}`;\nconst o: any = {};\nconst k = {};\no[k as any] = 1;\n",
+            ),
+        ] {
+            let program = directory.join(name);
+            std::fs::create_dir_all(&program).unwrap();
+            std::fs::write(
+                program.join("tsconfig.json"),
+                r#"{"compilerOptions":{"lib":["esnext"],"target":"ES2022","module":"ESNext","strict":false},"files":["main.ts"]}"#,
+            )
+            .unwrap();
+            std::fs::write(program.join("main.ts"), main).unwrap();
+            configs.push(program.join("tsconfig.json"));
+        }
+        assert!(fixtures > 50, "{configs:?}");
+        eprintln!(
+            "projects solved: {} ({fixtures} fixture projects and {} programs)",
+            configs.len(),
+            configs.len() - fixtures
+        );
+        let mut missed = Vec::new();
+        for config in &configs {
+            for (table, misses) in table_misses(config) {
+                if misses > 0 {
+                    missed.push(format!("{}: {table} {misses}", config.display()));
+                }
+            }
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(missed.is_empty(), "{missed:#?}");
+    }
+    const GRAPH: &str = "solved graph";
+    /// A program for one table's test: a fixture family, or one `main.ts`.
+    enum Program {
+        Fixture(&'static str),
+        Main(&'static str),
+        /// A configuration and one source file, both whole.
+        File {
+            config: &'static str,
+            name: &'static str,
+            text: &'static str,
+        },
+    }
+    /// Solve `program` normally and with `table`'s arrival work skipped,
+    /// as if its registrations had not marked their slots, and assert that
+    /// `observed` (a binding's answer, or `GRAPH`) differs. A registration
+    /// path that did not mark its slot would skip the same work.
+    fn assert_table_work_observed(table: Table, program: Program, observed: &str) {
+        let solve = |skipped| match &program {
+            Program::Fixture(family) => answers_skipping(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("fixtures/value-flow")
+                    .join(family)
+                    .join("tsconfig.json"),
+                skipped,
+            ),
+            Program::Main(_) | Program::File { .. } => {
+                let main;
+                let (config, name, text) = match &program {
+                    Program::Main(text) => {
+                        main = format!("export {{}};\n{text}");
+                        (
+                            r#"{"compilerOptions":{"lib":["esnext"],"target":"ES2022","module":"ESNext","strict":false},"files":["main.ts"]}"#,
+                            "main.ts",
+                            main.as_str(),
+                        )
+                    }
+                    Program::File { config, name, text } => (*config, *name, *text),
+                    Program::Fixture(_) => unreachable!(),
+                };
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let directory = std::env::temp_dir().join(format!(
+                    "tsparse-solver-table-{table:?}-{}-{nonce}",
+                    std::process::id()
+                ));
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join("tsconfig.json"), config).unwrap();
+                std::fs::write(directory.join(name), text).unwrap();
+                let answers = answers_skipping(&directory.join("tsconfig.json"), skipped);
+                std::fs::remove_dir_all(&directory).unwrap();
+                answers
+            }
+        };
+        let (normal, without) = (solve(None), solve(Some(table)));
+        let answer = normal
+            .get(observed)
+            .unwrap_or_else(|| panic!("{table:?}: no answer {observed}"));
+        assert_ne!(
+            Some(answer),
+            without.get(observed),
+            "{table:?}: {observed} does not need the table's work"
+        );
+        // Skipping one table's arrival work stays deterministic: the same
+        // run again gives the same answers.
+        assert_eq!(normal, solve(None), "{table:?}");
+    }
+    /// One test per table an arrival consults (`registry::Table`): a
+    /// program whose answer needs the table's work. For four tables
+    /// (DefaultReceivers, DefaultValues, BuiltinHooks, KeyHooks) no program
+    /// searched had an answer that needs it alone; for the two default
+    /// tables the finishing passes decide each pattern default the arrivals
+    /// did not. Those four compare the solved graph (`GRAPH`) of two solves
+    /// of the same program, with and without the table's work (owner ruling
+    /// 2 of V7a).
+    macro_rules! table_work_tests {
+        ($($name:ident: $table:ident, $program:expr, $observed:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_table_work_observed(Table::$table, $program, $observed);
+                }
+            )*
+        };
+    }
+    table_work_tests! {
+        arrivals_do_heritage_work: Heritage,
+            Program::Fixture("class-inheritance"), "Base main.ts:4 Sinks";
+        arrivals_do_heritage_prototype_work: HeritagePrototypes,
+            Program::Main("function id(x: any) { return x; }\nfunction F(this: any) {}\nF.prototype = id(5);\nclass D extends (F as any) {}\nconst r = new D().m;\n"),
+            "D main.ts:5 Sinks";
+        arrivals_do_call_work: Calls,
+            Program::Fixture("accessors"), "box main.ts:4 Sinks";
+        arrivals_do_receiver_work: Receivers,
+            Program::Main("function id(x: any) { return x; }\nclass B { constructor() { } }\nclass D extends B { constructor() { super(); } }\nconst C = id(id(D));\nconst made = new C();\n"),
+            "B main.ts:3 Sinks";
+        arrivals_do_conversion_work: Conversions,
+            Program::Fixture("conversions"), "Base main.ts:16 Sinks";
+        arrivals_do_initialization_work: Initializations,
+            Program::Fixture("class-inheritance"), "fromReplacement main.ts:39 Sources";
+        arrivals_do_key_work: Keys,
+            Program::Fixture("dynamic-keys"), "element main.ts:14 Sources";
+        arrivals_do_property_work: Properties,
+            Program::Fixture("classes"), "Box main.ts:4 Sinks";
+        arrivals_do_prototype_work: Prototypes,
+            Program::Fixture("construction"), "first main.ts:2 Sinks";
+        arrivals_do_iteration_work: Iterations,
+            Program::Fixture("spread-arguments"), "aliasValue main.ts:51 Sources";
+        arrivals_do_copy_work: CopySources,
+            Program::Fixture("async-return"), "copy main.ts:26 Sinks";
+        arrivals_do_default_receiver_work: DefaultReceivers,
+            Program::Main("declare const e: any;\nfunction id(x: any) { return x; }\nconst source = id(e);\nconst { a = 2 } = source;\nconst b = a;\n"),
+            GRAPH;
+        arrivals_do_default_value_work: DefaultValues,
+            Program::Main("declare function ext(x: any): void;\nfunction id(x: any) { return x; }\nconst src = { a: 1 };\nconst { a = 2 } = src;\nconst b: any = a;\nconst later = id(id(id(ext)));\nlater(src);\nconst c = b.foo;\nconst d = c.bar(b);\n"),
+            GRAPH;
+        arrivals_do_resolution_work: ResolutionOperands,
+            Program::Fixture("async-await"), "awaited main.ts:13 Sinks";
+        arrivals_do_key_reader_work: KeyReaders,
+            Program::File {
+                config: r#"{ "compilerOptions": { "noLib": true } }"#,
+                name: "app.ts",
+                text: "const p = {tag: 'p'};\nconst key = {item: p, toString() {this.seen = this.item; return 'item';}};\nconst home = {put(k: any, v: any) {super[k] = v;}};\nhome.put(key, p);\nconst converted = key.seen;\nconst got = home.item;\nexport {};\n",
+            },
+            "got app.ts:6 Sources";
+        arrivals_do_builtin_hook_work: BuiltinHooks,
+            Program::Main("function id(x: any) { return x; }\nconst o: any = { a: 1, b: 2 };\nconst got = o[id({})];\n"),
+            GRAPH;
+        arrivals_do_key_hook_work: KeyHooks,
+            Program::Main("function id(x: any) { return x; }\nconst o: any = { a: 1, b: 2 };\nconst key: any = { toString: id(function () { return \"b\"; }) };\nconst got = o[key];\n"),
+            GRAPH;
+        arrivals_do_deletion_receiver_work: DeletionReceivers,
+            Program::Main("function id(x: any) { return x; }\nconst o = { a: 1 };\nconst p = id(o);\ndelete p.a;\nconst { a = 2 } = o;\nconst got = a;\n"),
+            "a main.ts:6 Sources";
+        arrivals_do_deletion_key_work: DeletionKeys,
+            Program::Main("function id(x: any) { return x; }\nconst o: any = { a: 1 };\nconst key = id(\"a\");\ndelete o[key];\nconst { a = 2 } = o;\nconst got = a;\n"),
+            "a main.ts:6 Sources";
+        arrivals_do_protocol_work: ProtocolValues,
+            Program::Main("function f(...a: any[]) { return a; }\nfunction id(x: any) { return x; }\nconst arr: any = [1, 2];\narr[Symbol.iterator] = id(function () { return [3][Symbol.iterator](); });\nconst r = f(...arr);\n"),
+            "arr main.ts:4 Sinks";
+        arrivals_do_probe_work: Probes,
+            Program::Fixture("async-return"), "copy main.ts:26 Sinks";
+        arrivals_do_prototype_value_work: PrototypeValues,
+            Program::File {
+                config: r#"{"compilerOptions":{"lib":["esnext"],"target":"ES2022","strict":true}}"#,
+                name: "main.ts",
+                text: "export {};\nconst handler = {};\nconst proxy = new Proxy({}, handler);\nconst lit: any = { __proto__: proxy };\nconst k = Symbol.iterator;\nconst viaIn = k in lit;\nconst viaGet = lit[k];\nlit[k] = 1;\nconst word = \"probe\";\nconst wordIn = word in lit;\nconst other = { p: 2 };\nconst unrelated = other.p;\n",
+            },
+            "viaGet main.ts:7 Sources";
+        arrivals_do_super_base_work: SuperBases,
+            Program::Fixture("object-super"), "absent main.ts:7 Sources";
     }
 }

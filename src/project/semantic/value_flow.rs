@@ -8,6 +8,7 @@ mod facts;
 mod graph;
 mod search;
 mod solve;
+mod value_set;
 use super::{
     CheckerInputs,
     source::{DeclarationKind, SelectedSyntax, Source},

@@ -287,7 +287,7 @@ fn neighbors(
         for (origin, target, step) in edges {
             *work += 1;
             let narrowed = graph.intersect(filter, Filter::Origin(*origin));
-            if narrowed != Filter::Empty && graph.values[root].contains(origin) {
+            if narrowed != Filter::Empty && graph.values[root].contains(*origin) {
                 found.push((*target, narrowed, reasons, vec![*step]));
             }
         }
@@ -316,7 +316,7 @@ fn neighbors(
             && filter != Filter::All
             && !graph.values[root]
                 .iter()
-                .any(|&origin| graph.accepts(filter, origin))
+                .any(|origin| graph.accepts(filter, origin))
         {
             continue;
         }
@@ -352,7 +352,7 @@ pub(super) fn guard(
 ) -> Result<(), AnalysisError> {
     let missing: BTreeSet<&str> = graph.values[root]
         .iter()
-        .filter_map(|&origin| graph.node_unknown(origin))
+        .filter_map(|origin| graph.node_unknown(origin))
         .map(|unknown| unknown.reason.as_str())
         .filter(|reason| !reported.iter().any(|unknown| unknown.reason == *reason))
         .collect();
@@ -418,7 +418,7 @@ mod tests {
         graph.edge(parameter, returns, None);
         graph.edge(returns, a, None);
         // The call's unknown stays at its node; `a` holds its marker.
-        assert!(!graph.values[a].contains(&external));
+        assert!(!graph.values[a].contains(external));
         assert_eq!(graph.marker_reasons(a), 1 << Reason::ExternalCode as u8);
         a
     }
@@ -466,7 +466,7 @@ mod tests {
         let field = graph.field(object, &"f".into());
         let read = slot(&mut graph, 3);
         // Selecting the marker as an accessor receiver does: by its reason.
-        let marker = *graph.values[field].iter().next().unwrap();
+        let marker = graph.values[field].iter().next().unwrap();
         let filter = graph.origin_filter(marker);
         assert!(filter == Filter::Reason(Reason::ExternalCode));
         graph.transfer(field, read, None, filter);
@@ -503,7 +503,7 @@ mod tests {
         let mut markers = BTreeSet::new();
         for &(field, _, _) in &reads {
             #[allow(clippy::disallowed_methods, reason = "an ordered value set")]
-            markers.extend(graph.values[field].iter().copied());
+            markers.extend(graph.values[field].iter());
         }
         assert_eq!(markers.len(), 1, "one marker per reason");
         let marker = *markers.iter().next().unwrap();
@@ -527,7 +527,7 @@ mod tests {
         let deferred = graph.unknown(at(6), "unsupported_semantic_form", "deferred");
         graph.include(inbound, deferred);
         let orphan = slot(&mut graph, 7);
-        let held = *graph.values[inbound].iter().next().unwrap();
+        let held = graph.values[inbound].iter().next().unwrap();
         assert!(graph.is_marker(held));
         graph.include(orphan, held);
         let error = search(&graph, orphan, Direction::Sources, &control()).unwrap_err();
@@ -553,7 +553,7 @@ mod tests {
         );
         graph.edge(first, near, None);
         graph.edge(second, far, None);
-        graph.values[far].clear();
+        graph.values[far] = Default::default();
         graph.edge(near, root, None);
         graph.edge(far, root, None);
         let (_, unknowns) = search(&graph, root, Direction::Sources, &control()).unwrap();

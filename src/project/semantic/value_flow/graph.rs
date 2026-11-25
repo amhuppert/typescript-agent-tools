@@ -1,4 +1,5 @@
 //! Request-local identities and edges. No syntax, dispatch or rendering policy.
+use super::value_set::ValueSet;
 use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
 use crate::references::Location;
@@ -250,7 +251,7 @@ impl Edge {
 /// A graph id stored in 32 bits. Exceeding them is a checked failure (a
 /// panic, which the semantic worker reports as `Internal`), never a
 /// wrapped id.
-fn narrow(id: usize) -> u32 {
+pub(super) fn narrow(id: usize) -> u32 {
     u32::try_from(id).expect("value-flow graph outgrew 32-bit ids")
 }
 /// The names of witness steps: the one owner of each public `step` text.
@@ -1124,7 +1125,7 @@ pub(super) struct Graph {
     /// MakeSuperPropertyReference: actual receiver slot -> lexical lookup base.
     pub super_lookups: FastMap<Id, Id>,
     pub exports: BTreeSet<Id>,
-    pub values: Vec<BTreeSet<Id>>,
+    pub values: Vec<ValueSet>,
     pub pending: VecDeque<(Id, Id)>,
     /// Edges into unknown nodes, in creation order, for escape propagation.
     pub into_unknowns: Vec<usize>,
@@ -1211,7 +1212,7 @@ impl Graph {
         let bytes = self.nodes.capacity() * std::mem::size_of::<Node>()
             + self.outgoing.capacity() * std::mem::size_of::<Vec<usize>>()
             + self.incoming.capacity() * std::mem::size_of::<Vec<usize>>()
-            + self.values.capacity() * std::mem::size_of::<BTreeSet<Id>>();
+            + self.values.capacity() * std::mem::size_of::<ValueSet>();
         let collections = [
             ("nodes", self.nodes.len()),
             ("node_text", self.node_text.len()),
@@ -1437,7 +1438,7 @@ impl Graph {
         });
         self.outgoing.push(Vec::new());
         self.incoming.push(Vec::new());
-        self.values.push(BTreeSet::new());
+        self.values.push(ValueSet::default());
         if report == Report::Origin {
             self.include(id, id);
         }
@@ -2179,7 +2180,7 @@ impl Graph {
                     let returns: Vec<_> = self
                         .functions
                         .iter()
-                        .filter(|function| self.values[getter].contains(&function.origin))
+                        .filter(|function| self.values[getter].contains(function.origin))
                         .map(|f| f.returns)
                         .collect();
                     match returns.as_slice() {
@@ -2258,7 +2259,9 @@ impl Graph {
         let owners = if property.instances {
             self.values[property.owner].clone()
         } else {
-            BTreeSet::from([property.owner])
+            let mut owners = ValueSet::default();
+            owners.insert(property.owner);
+            owners
         };
         let mut targets = BTreeSet::new();
         // An owner's marker stands for the external owners whose unknowns
@@ -2296,7 +2299,7 @@ impl Graph {
                     if let Some(getter) = descriptor.getter {
                         for function in &self.functions {
                             control.check().map_err(super::super::resource_failure)?;
-                            if self.values[getter].contains(&function.origin) {
+                            if self.values[getter].contains(function.origin) {
                                 targets.insert(function.returns);
                             }
                         }
@@ -3070,7 +3073,7 @@ impl Graph {
         }
         let mut reasons = 0;
         for (index, marker) in self.markers.iter().enumerate() {
-            if marker.is_some_and(|marker| self.values[node].contains(&marker)) {
+            if marker.is_some_and(|marker| self.values[node].contains(marker)) {
                 reasons |= 1 << index;
             }
         }
