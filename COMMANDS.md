@@ -429,6 +429,13 @@ automatic data branch can coexist with replacement accessors. Receiver/return
 slots still merge calls to the same constructor. Object-literal `super`,
 bound/native construction and `new.target` remain deferred.
 
+A slot that more than 256 distinct values reach (counted by where each is
+created), such as a generic helper's parameter or a callback registry, keeps
+256 and reports one `too_many_values` unknown at its own location. A value that arrives later is not followed past
+it; an answer through the slot is `partial` and names it, and calls, reads,
+stores and awaits that meet its values name it too. Select a value nearer the
+point of interest, or read the helper.
+
 This query scans the whole searched universe on each request. It has no
 measured cost claim or `--limit`; do not issue it in loops. The dynamic oracle
 checks the repository's authored fixtures (V2, V3a, V3b, V3e, V3g, V3h, V3i, V3j, V3k, V3m, V3n, V3o, V3p, V3q). The

@@ -6293,6 +6293,139 @@ located unknown in a slot that fills up changes answers on ordinary code,
 so it waits for the user's sign-off. Record:
 `.cc/temp/perf-investigation/value-cap-spike-notes.md`.
 
+#### Solver-core cost 2: the value-set limit (V7b, 2026-11-25)
+
+Adopted assumption 7 (signed off 2026-11-24), implemented with a located
+unknown ([evidence](value-flow-value-cap-evidence.md);
+[design](flow-design.md#examined-universe)):
+- A slot counts its values other than markers against `VALUE_LIMIT` = 256,
+  whose one owner is `Graph::admits`.
+- The value that would exceed it makes the slot full: one
+  `too_many_values` unknown at the slot's location, whose marker the slot
+  holds. The values it holds stay, and markers are always taken.
+- A value that arrives at a full slot is not stored. It reaches the slot's
+  unknown through `Solver::reach`, the code a value reaching an exit
+  unknown already took, under the new reason: an object that escaped only
+  there is not external, and its class's methods are entered with the
+  unknown.
+- An operation that meets the marker (a call, read, store, call spread,
+  iteration, `await`, field initializer) relays to the full slots behind
+  its operands, which an answer names instead of the operation.
+- Any walk through a full slot names it. A path carries the root's values
+  still alive past the full slots it crossed: results must hold one, and
+  `--sinks` stops where none is left. A view of a full slot names it. A
+  query never fills a slot.
+
+**Measured before the implementation.** A throwaway build of the honest
+treatment at 256 took 337.6 G instructions on `module-const`, 5.1% more
+than the silent drop's 321 G, with the recorded answer: 2,365 slots filled
+and 1.35 M arrivals were turned away. Limits 128, 512 and 1,024 took
+346.6 G, 392.7 G and 476.9 G. 256 is the cheapest; that build named fewer
+full slots than the final rule does.
+
+**Reviews.** Round 1 (seven blocking findings on candidate 1): witnesses
+that crossed the cap, operations that named themselves or external code,
+views of full slots answering `complete`, unchecked equality under and at
+the limit, a scaling test that allowed replay. Round 2 (eight on
+candidate 2): a query filling a slot, a getter, a merged callee, a mixed
+argument, a marker stopped with a refused value, a false Proxy trap on a
+key, an `await` that named itself, and search cost that turned 0.4 s into
+a 60 s deadline. Round 3 (six on candidate 3): methods of turned-away
+class instances never entered, because candidate 3 no longer exposed their
+prototype; a value kept by one full slot and refused by the next still
+listed past both; a false Proxy trap on a computed `delete`; a computed
+field initializer naming itself; and two contradictory corpus counts in the
+evidence. Each was fixed with a test that failed on the candidate before.
+
+**Review round 4 (2026-11-25), owner ruling 1** (`d824ef58`): two
+attempts to close the round, the review bounded from here. Fixed: the
+witness search kept one state per exact set of the root's values still
+alive, exponential in a chain of branching full slots; it now keeps, per
+node, filter and reasons, the union of the values alive on the paths that
+reached it (candidate 5). The second attempt (candidate 6) fixed the one
+blocking finding on candidate 5: past a full slot, `--sources` carried
+every value the slot held, so a one-value root could gather hundreds at a
+shared binding; it now carries only the root's values the walk's
+restriction admits. The rest is recorded below as obligations.
+
+**Results, candidate 6** (candidate 4's, with the two search changes). See the
+evidence's "The corpus root" and
+"Comparisons" for the numbers:
+- `module-const` keeps every recorded result and unknown and adds
+  `too_many_values` unknowns, full slots the selected flow crosses or that
+  a relay on it stands for.
+- The strict set and the token sample are byte-identical to the pre-change
+  binary: none of their programs fills a slot.
+- Requests on programs that fill a slot give the same bytes run to run.
+  The review's class programs take about five times the pre-change
+  instructions, 1.0 s to 2.4 s each (`bisect2`'s two requests 2.2 s and
+  2.4 s), and the mixed program about twice; the
+  escape treatment of turned-away instances and their classes costs it.
+- Answers under and at the limit are byte-identical to the pre-change
+  binary's on checked-in fixtures.
+- Thirteen scaling shapes that funnel every receiver into one slot run
+  below the limit; their lines at 64 and 128 equal V7a's. One shape's
+  counts change at 256, where a slot fills. New counted tests show
+  constant solver work beyond a full slot, linear search work through full
+  slots and relays, and linear work for the third V7a review's assigned
+  variable, which was quadratic.
+- The new reason is on every agent surface.
+- No claim on the 30 s or 2 GiB limits.
+
+Left for the owner: the other five corpus roots, compared with the
+recorded answers. Each may gain `too_many_values` unknowns for full slots
+its walk crosses or its relays stand for.
+
+Left for later:
+- **A relay none of whose operands holds the marker** is reported at its
+  operation; the operands are the slots where the operation met the
+  marker, which a lookup through a prototype chain deeper than the
+  receiver's own link does not record.
+- **Programs that fill slots cost two to five times the pre-change
+  instructions** on the review's shapes, in the solver's escape treatment of
+  turned-away instances and their classes.
+
+Obligations from review round 4 (owner ruling 1, point 3; not fixed in
+V7b). Each over-reports or mislabels on a rare shape; none answers
+`complete` where a full slot cut the selected flow:
+- **A witness can report an unknown that only a turned-away root value
+  reaches on its path** (review 4, finding 1): an extra unknown, no missed
+  flow. Program: `pass(v)` keeps 256 plain objects with a data field `tag`,
+  `x` among them; `mixed` holds `x` and a late `y` whose `tag` getter calls
+  an external `inspect(this)`; `joined` is initialized with `y` and `x`,
+  then `joined = pass(mixed)`, and `joined.tag` is read. `--sinks mixed`
+  reports `external_code` at `inspect(this)`, because the getter edge's
+  filter is tested against the root, which holds `y`, not against the
+  values still alive.
+- **A class a full slot turned away, or a derived class one of whose
+  instances was, makes `super(…)`, lookups and calls on it report
+  `external_code`** (review 4, finding 2, and its advice): the solver's
+  existing treatment of an escaped derived class, with the wrong reason.
+  Programs: local `Base` and `class Child extends Base` whose constructor
+  calls `super(p)`; `take(v)` receives 256 objects, then `Child`; `new
+  Child(payload)`: `--sinks payload` names `external_code` at `super(p)`.
+  And `class Base { id: object = { base: 1 }; }`, `class Derived extends
+  Base { name(): object { const mine = this.id; return mine; } }`,
+  `keep(x)` called with 255 objects, then `keep(new Derived())`, and
+  `new Derived().name()`: `--sources` of the second call's result is
+  `partial` with seven `external_code` unknowns beside `too_many_values` at
+  `x`. Remedies the review proposed: let the prototype link escape outward
+  only, or relay a `super(…)` through the marker as other calls are.
+- **A dynamic `import()` summary a full slot kept loses the namespaces it
+  stands for in `--sources` downstream** (review 3 and 4 advice):
+  `await import(spec)` reaches an identity helper before it fills; the
+  concrete namespaces are report-only origins the root does not hold, and
+  the search drops them past the full slot.
+- **A witness through a join can show a path that did not carry the
+  reported value** (review 4, second attempt, advice): `a(mixed)` carries
+  only `x` and `b(mixed)` only `y` to one binding; both arrivals queue
+  before it is visited, so the search keeps the union `{x, y}` with the
+  later path. If the binding feeds two full helpers, one keeping only `x`
+  and the other only `y`, both destinations are found, but one witness
+  crosses a helper that refused its value. Keeping, per value, the
+  predecessor that carried it would let each witness explain its
+  destination.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

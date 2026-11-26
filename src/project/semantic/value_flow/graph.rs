@@ -93,13 +93,19 @@ pub(super) enum Reason {
     ExternalCode,
     UnsupportedSemanticForm,
     UnrepresentableIdentity,
+    /// A slot that more distinct values reach than `VALUE_LIMIT` (adopted
+    /// assumption 7): `Graph::admits`.
+    TooManyValues,
 }
+/// How many reasons there are: the length of every reason-indexed table.
+pub(super) const REASONS: usize = 4;
 impl Reason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ExternalCode => "external_code",
             Self::UnsupportedSemanticForm => "unsupported_semantic_form",
             Self::UnrepresentableIdentity => "unrepresentable_identity",
+            Self::TooManyValues => "too_many_values",
         }
     }
     pub fn of(reason: &str) -> Self {
@@ -107,6 +113,7 @@ impl Reason {
             "external_code" => Self::ExternalCode,
             "unsupported_semantic_form" => Self::UnsupportedSemanticForm,
             "unrepresentable_identity" => Self::UnrepresentableIdentity,
+            "too_many_values" => Self::TooManyValues,
             _ => panic!("unknown reason {reason:?}"),
         }
     }
@@ -147,6 +154,11 @@ const MESSAGE_PRECEDENCE: &[&str] = &[
     "free-call this or receiver coercion is not modeled",
     "field initialization on an unexamined receiver: the initial value escapes here",
 ];
+/// Adopted assumption 7: how many distinct values, markers aside, a slot
+/// tracks one by one (`Graph::admits`, its one owner).
+pub(super) const VALUE_LIMIT: usize = 256;
+/// The message of a full slot's unknown (`Graph::fill`).
+const TOO_MANY_VALUES: &str = "too many distinct values reach this point to track each one; values that arrive beyond the limit are this unknown from here on";
 /// The rank of `message` in `MESSAGE_PRECEDENCE`; a smaller rank wins.
 pub(super) fn message_precedence(message: &str) -> (usize, &str) {
     let rank = MESSAGE_PRECEDENCE
@@ -1020,7 +1032,7 @@ pub(super) struct Graph {
     /// Per location and reason, the message every unknown there reports:
     /// the precedence winner among the messages of the rules that report
     /// there (`Graph::offer_message`).
-    messages: HashMap<Location, [Option<String>; 3]>,
+    messages: HashMap<Location, [Option<String>; REASONS]>,
     /// Only node path/kind text is shared. This pool dies with the request;
     /// allocation identities are node IDs, never text or pointer identities.
     node_text: HashSet<Arc<str>>,
@@ -1170,17 +1182,42 @@ pub(super) struct Graph {
     /// Per hub node, the hub pair it belongs to. Lookup only.
     hub_owners: FastMap<Id, HubKey>,
     /// The marker of each reason (`marker`), created on first use.
-    markers: [Option<Id>; 3],
+    markers: [Option<Id>; REASONS],
+    /// Per full slot, its `too_many_values` unknown and the step of the
+    /// edge that gives the slot the unknown's marker (`Graph::admits`).
+    full: FastMap<Id, (Id, StepId)>,
+    /// Values a full slot turned away, with the slot, for the solver to
+    /// send to the slot's unknown (`Solver::reach`). Taken in order.
+    pub turned_away: VecDeque<(Id, Id)>,
+    /// The first node made after the solver finished: views and
+    /// projections a search builds from there on hold every value they are
+    /// given (`Graph::admits`). Slots made before keep the limit.
+    settled_at: Option<Id>,
+    /// Per view or projection that stands for full slots (`copy_outgoing`),
+    /// their unknowns and steps, as `full` gives them.
+    standing: FastMap<Id, Vec<(Id, StepId)>>,
+    /// Per unknown that an operation made from a `too_many_values` marker,
+    /// the operand slots that may hold the marker (`Graph::reason_unknown`).
+    relays: FastMap<Id, Vec<Id>>,
     /// (origin, exit) direct links and (holder, held) pairs, each linked
     /// once.
     direct_escapes: FastSet<(Id, Id)>,
     held_escapes: FastSet<(HubKey, HubKey)>,
+    /// Per escaped origin, the reasons of the exits it escaped to, directly
+    /// or through a holder (`Graph::escaped_externally`), as
+    /// `marker_reasons` bits; per holder, what it holds.
+    escape_reasons: FastMap<HubKey, u8>,
+    held_of: FastMap<HubKey, Vec<HubKey>>,
     /// Edges out of outbound hubs, in creation order, for the solver to carry
     /// what already reached their source across them (`Solver::hold`).
     pub outbound_links: Vec<(Id, Id)>,
     /// Test-visible escape links: edges made by escape linking.
     #[cfg(test)]
     pub escape_counts: EscapeCounts,
+    /// Test-visible: per slot, how many values were offered to it
+    /// (`Graph::include`), stored or not.
+    #[cfg(test)]
+    pub offered: FastMap<Id, usize>,
     pub immutable_bindings: BTreeSet<Id>,
     /// The key class of each `computed` origin whose operator has a narrower
     /// one than any string (`possible_key`).
@@ -2405,6 +2442,11 @@ impl Graph {
     /// key; an object only what its conversion hooks return, which reach the
     /// key-values slot separately; a primitive its own spelling or class.
     pub fn possible_key(&self, origin: Id) -> u8 {
+        // A full slot's marker stands for project values, which never spell
+        // a special key (adopted assumptions 3 and 7).
+        if self.reason(origin) == Some(Reason::TooManyValues) {
+            return 0;
+        }
         if self.node_unknown(origin).is_some() {
             return KEY_STRINGS | KEY_ITERATOR;
         }
@@ -2445,6 +2487,44 @@ impl Graph {
     /// may read, write, delete and enumerate it.
     pub fn escaped(&self, origin: Id) -> bool {
         self.storage_linked(origin)
+    }
+    /// Whether `origin` escaped to code that may install accessors or
+    /// proxies on it: an exit other than a full slot's unknown. A value a
+    /// full slot turned away escapes to that slot's unknown (adopted
+    /// assumption 7), which stands for project code the analysis does not
+    /// follow it through, where accessors come only from syntax (adopted
+    /// assumption 2); its storage still carries the unknown's marker.
+    pub fn escaped_externally(&self, origin: Id) -> bool {
+        self.escaped(origin)
+            && self
+                .escape_reasons
+                .get(&origin)
+                .is_none_or(|&bits| bits & !(1 << Reason::TooManyValues as u8) != 0)
+    }
+    /// `key` escaped to exits of the `bits` reasons. What it holds did too.
+    /// An origin whose storage is already linked and that first escapes
+    /// externally here has the lookups that visited it run again, as at its
+    /// first escape (`escapes`).
+    fn add_escape_reasons(&mut self, key: HubKey, bits: u8) {
+        let tmv = 1 << Reason::TooManyValues as u8;
+        let mut pending = vec![key];
+        while let Some(key) = pending.pop() {
+            let old = self.escape_reasons.get(&key).copied().unwrap_or(0);
+            let new = old | bits;
+            if new == old {
+                continue;
+            }
+            self.escape_reasons.insert(key, new);
+            if old != 0 && old & !tmv == 0 && new & !tmv != 0 && self.storage_linked(key) {
+                self.escapes.push(key);
+            }
+            // In holding order; the bits a key ends with do not depend on it.
+            if let Some(held) = self.held_of.get(&key) {
+                for &held in held {
+                    pending.push(held);
+                }
+            }
+        }
     }
     /// Record a definition that exists before any code can reach `owner`.
     pub fn definite(&mut self, owner: Id, key: &Key) {
@@ -2607,6 +2687,10 @@ impl Graph {
     /// located unknown. Search recovers the located sites from the edges
     /// (`search::sites`).
     pub fn include(&mut self, slot: Id, origin: Id) {
+        #[cfg(test)]
+        {
+            *self.offered.entry(slot).or_default() += 1;
+        }
         // A terminal: its arrivals are escapes, which the solver processes.
         if self.nodes[slot].role == Role::Outbound {
             return;
@@ -2622,11 +2706,121 @@ impl Graph {
             None if self.nodes[slot].role == Role::Inbound => return,
             _ => origin,
         };
+        if !self.admits(slot, origin) {
+            return;
+        }
         // A slot holding an unknown is no exit of it: a value external code
         // supplies is an entry where it arrives (uncertainty design, R5).
         if self.values[slot].insert(origin) {
             self.pending.push_back((slot, origin));
         }
+    }
+    /// Adopted assumption 7 (`docs/flow-design.md`, Part V): the one owner
+    /// of the value-set limit and of a slot's fullness. A slot counts the
+    /// values it holds that are not markers. A value that arrives at a slot
+    /// already holding `VALUE_LIMIT` of them is not stored: the slot becomes
+    /// full, with one `too_many_values` unknown at its own location whose
+    /// marker it holds from then on, and the value is turned away to that
+    /// unknown, which the solver treats as a value reaching an exit
+    /// (`Solver::reach`). Markers are always stored. Which values a full
+    /// slot keeps follows the order of arrival. After the solver has
+    /// finished, a slot keeps the limit, and a value it turns away is not
+    /// sent anywhere: it got its treatment when it first arrived. A view or
+    /// projection a search builds then holds what it is given, since it
+    /// stands for solved slots (`copy_outgoing` records the full ones).
+    fn admits(&mut self, slot: Id, origin: Id) -> bool {
+        if self.values[slot].len() < VALUE_LIMIT || self.is_marker(origin) {
+            return true;
+        }
+        if self.settled_at.is_some_and(|first| slot >= first) {
+            return true;
+        }
+        if self.values[slot].contains(origin) {
+            return true;
+        }
+        // After solving, a query may replay a view's values into a solved
+        // slot (`copy_outgoing`); a slot that did not fill while solving
+        // takes them as it did before the limit, and never fills then.
+        if self.settled_at.is_some() && !self.full.contains_key(&slot) {
+            return true;
+        }
+        if !self.full.contains_key(&slot) {
+            let markers = self
+                .markers
+                .iter()
+                .filter(|marker| marker.is_some_and(|marker| self.values[slot].contains(marker)))
+                .count();
+            if self.values[slot].len() - markers < VALUE_LIMIT {
+                return true;
+            }
+            self.fill(slot);
+        }
+        if self.settled_at.is_none() {
+            self.turned_away.push_back((slot, origin));
+        }
+        false
+    }
+    /// `slot` becomes full: its own `too_many_values` unknown, whose marker
+    /// it holds, so flows onward from it carry the unknown.
+    fn fill(&mut self, slot: Id) {
+        let location = self.location(slot);
+        let unknown = self.unknown(location, Reason::TooManyValues.as_str(), TOO_MANY_VALUES);
+        let step = node_step(StepName::Escape, unknown);
+        let witness = self.step_id(step);
+        self.full.insert(slot, (unknown, witness));
+        self.edge(unknown, slot, Some(step));
+    }
+    /// The `too_many_values` unknown of a full slot, with the step that
+    /// reaches it from the slot (`Graph::admits`).
+    pub fn full(&self, slot: Id) -> Option<(Id, StepId)> {
+        if self.values[slot].len() < VALUE_LIMIT {
+            return None;
+        }
+        self.full.get(&slot).copied()
+    }
+    /// The full slots that the view or projection `node` stands for
+    /// (`copy_outgoing`), with their unknowns and steps.
+    pub fn standing(&self, node: Id) -> &[(Id, StepId)] {
+        self.standing.get(&node).map_or(&[], Vec::as_slice)
+    }
+    /// The solver has finished (`Graph::admits`).
+    pub fn settle(&mut self) {
+        self.settled_at = Some(self.nodes.len());
+    }
+    /// The unknown of `reason` that an operation at `location` makes from a
+    /// marker its `operand` slot holds. For `too_many_values` it is a relay:
+    /// it stands for the full slots whose marker reached `operand`, which a
+    /// search reports in its place (`search::walk`), so that the answer
+    /// names where values were turned away, not the operation that met
+    /// their marker.
+    pub fn reason_unknown(
+        &mut self,
+        location: Location,
+        reason: Reason,
+        message: &str,
+        operand: Option<Id>,
+    ) -> Id {
+        let unknown = self.unknown(location, reason.as_str(), message);
+        if reason == Reason::TooManyValues
+            && let Some(operand) = operand
+        {
+            self.relays.insert(unknown, vec![operand]);
+        }
+        unknown
+    }
+    /// The relay `unknown` also stands for the full slots whose marker
+    /// reached `operand`.
+    pub fn add_relay_operand(&mut self, unknown: Id, operand: Id) {
+        if let Some(operands) = self.relays.get_mut(&unknown)
+            && !operands.contains(&operand)
+        {
+            operands.push(operand);
+        }
+    }
+    /// The operand slots whose full slots the relay `unknown` stands for;
+    /// empty for any other node.
+    pub fn relay_operands(&self, unknown: Id) -> &[Id] {
+        self.relays.get(&unknown).map_or(&[], Vec::as_slice)
     }
     pub fn edge(&mut self, from: Id, to: Id, step: Option<StepSpec<'_>>) {
         self.transfer(from, to, step, Filter::All);
@@ -2646,6 +2840,21 @@ impl Graph {
             || self.edges.iter().any(|edge| edge.to() == slot)
     }
     pub fn copy_outgoing(&mut self, from: Id, to: Id) {
+        // A view of a full slot stands for it: `--sinks` from the view
+        // reports the slot's unknown (adopted assumption 7).
+        let mut inherited = Vec::new();
+        if let Some(entry) = self.full(from) {
+            inherited.push(entry);
+        }
+        inherited.extend_from_slice(self.standing(from));
+        if !inherited.is_empty() {
+            let standing = self.standing.entry(to).or_default();
+            for entry in inherited {
+                if !standing.contains(&entry) {
+                    standing.push(entry);
+                }
+            }
+        }
         for edge in self.outgoing[from].clone() {
             let edge = self.edges[edge];
             self.link(to, edge.to(), edge.step, edge.filter);
@@ -2959,7 +3168,7 @@ impl Graph {
     /// `offer_message` on the table alone, so that a node's location can be
     /// borrowed; an offer at a known location allocates only a new winner.
     fn offer_into(
-        messages: &mut HashMap<Location, [Option<String>; 3]>,
+        messages: &mut HashMap<Location, [Option<String>; REASONS]>,
         location: &Location,
         reason: Reason,
         message: &str,
@@ -2975,7 +3184,7 @@ impl Graph {
             }
             return;
         }
-        let mut slots: [Option<String>; 3] = Default::default();
+        let mut slots: [Option<String>; REASONS] = Default::default();
         slots[reason as usize] = Some(message.into());
         messages.insert(location.clone(), slots);
     }
@@ -3162,6 +3371,9 @@ impl Graph {
         if !self.direct_escapes.insert((origin, unknown)) {
             return;
         }
+        if let Some(reason) = self.reason(unknown) {
+            self.add_escape_reasons(origin, 1 << reason as u8);
+        }
         let (inbound, outbound) = self.hub(origin);
         let witness = Some(node_step(StepName::Escape, unknown));
         self.escape_edge(outbound, unknown, witness);
@@ -3174,6 +3386,11 @@ impl Graph {
         if !self.held_escapes.insert((holder, held)) {
             return;
         }
+        self.held_of.entry(holder).or_default().push(held);
+        // A holder that escaped by an unrecorded route (an export, a
+        // search's projection) counts as external.
+        let bits = self.escape_reasons.get(&holder).copied().unwrap_or(1);
+        self.add_escape_reasons(held, bits);
         let (holder_inbound, holder_outbound) = self.hub(holder);
         let (inbound, outbound) = self.hub(held);
         self.escape_edge(holder_inbound, inbound, None);

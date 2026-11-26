@@ -28,7 +28,18 @@ pub(super) fn solve(graph: &mut Graph, control: &Control) -> Result<(), Analysis
 fn solve_with(graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
     run(Solver::new(graph, control)?, graph, control)
 }
-fn run(mut solver: Solver, graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
+/// Solve, then settle the graph: what a search builds afterwards holds
+/// every value it is given (`Graph::admits`).
+fn run(solver: Solver, graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
+    let solver = propagate_all(solver, graph, control)?;
+    graph.settle();
+    Ok(solver)
+}
+fn propagate_all(
+    mut solver: Solver,
+    graph: &mut Graph,
+    control: &Control,
+) -> Result<Solver, AnalysisError> {
     for (slot, owner) in graph.prototype_initializers.clone() {
         solver.watch_prototype(graph, slot, owner, true);
     }
@@ -195,7 +206,7 @@ struct Solver {
     /// Per field initializer and receiver reason, its unknown (row 29).
     /// Per initializer location, its unknown of each reason (`Reason as
     /// usize`), looked up with the record's own location.
-    initializer_unknowns: HashMap<crate::references::Location, [Option<Id>; 3]>,
+    initializer_unknowns: HashMap<crate::references::Location, [Option<Id>; super::graph::REASONS]>,
     forwarded: HashSet<(Id, Vec<(Id, bool)>)>,
     calls: SlotTable<Vec<usize>>,
     receivers: SlotTable<Vec<usize>>,
@@ -272,6 +283,8 @@ struct Solver {
     called: FastSet<usize>,
     entered: FastSet<usize>,
     external: FastMap<usize, Id>,
+    /// Per call through a full slot's marker, its relay (`enter_relay`).
+    relay_calls: FastMap<usize, Id>,
     /// Escaped functions entered through their own hubs.
     hub_entered: FastSet<usize>,
     /// The outbound hubs a function reached through a holder. Each exit
@@ -363,6 +376,9 @@ struct Solver {
     /// is pending.
     #[cfg(test)]
     delayed: Option<FastSet<Id>>,
+    /// Test-visible: per slot, the arrivals the worklist processed there.
+    #[cfg(test)]
+    arrivals: FastMap<Id, usize>,
 }
 /// Test-visible work of the finishing passes, which classify pending state
 /// after propagation settles.
@@ -565,6 +581,7 @@ impl Solver {
             called: FastSet::default(),
             entered: FastSet::default(),
             external: FastMap::default(),
+            relay_calls: FastMap::default(),
             hub_entered: FastSet::default(),
             held: FastSet::default(),
 
@@ -606,6 +623,8 @@ impl Solver {
             finish_counts: FinishCounts::default(),
             #[cfg(test)]
             delayed: None,
+            #[cfg(test)]
+            arrivals: FastMap::default(),
         };
         for (&property, &(slot, _, _)) in &graph.runtime_keys {
             solver.keys.entry(&mut solver.marks, slot).push(property);
@@ -742,9 +761,12 @@ impl Solver {
             let Some(key) = key else {
                 continue;
             };
-            let external = graph.values[receiver]
-                .iter()
-                .any(|origin| graph.node_unknown(origin).is_some());
+            // A full slot's marker stands for project values, never a Proxy
+            // (adopted assumption 7).
+            let external = graph.values[receiver].iter().any(|origin| {
+                graph.node_unknown(origin).is_some()
+                    && graph.reason(origin) != Some(Reason::TooManyValues)
+            });
             if external && self.external_deletions.insert(index) {
                 added = true;
                 let unknown = graph.unknown(
@@ -831,6 +853,10 @@ impl Solver {
                 self.tick(control)?;
                 #[cfg(test)]
                 self.watches.counts.arrived.insert(slot);
+                #[cfg(test)]
+                {
+                    *self.arrivals.entry(slot).or_default() += 1;
+                }
                 // A store or return can expose a function or an object even
                 // without an explicit external call. Unknown destinations are
                 // terminals for real origins, so their incoming edges carry
@@ -1021,6 +1047,13 @@ impl Solver {
                     self.watches.wake(property, owner);
                     self.lookups.push_back((property, owner, owner, false));
                 }
+            } else if let Some((slot, origin)) = graph.turned_away.pop_front() {
+                // Adopted assumption 7: a value a full slot turned away
+                // reaches the slot's unknown, as a value reaching an exit
+                // does (`Graph::admits`).
+                self.tick(control)?;
+                let (unknown, _) = graph.full(slot).expect("a full slot");
+                self.reach(graph, slot, unknown, origin);
             } else if self.into_unknowns < graph.into_unknowns.len() {
                 // An edge into an unknown created after its source already held
                 // origins: those functions and objects escape there too.
@@ -1124,6 +1157,15 @@ impl Solver {
             && !json(graph)
         {
             self.defer_iteration(graph, iteration, origin);
+            // The protocol read found the marker here, so the relay stands
+            // for the full slots behind this slot too.
+            if let Some(&unknown) = self
+                .deferred_iterations
+                .get(&(iteration, Reason::TooManyValues))
+                && graph.reason(origin) == Some(Reason::TooManyValues)
+            {
+                graph.add_relay_operand(unknown, slot);
+            }
         }
         if self.probes.holds(&self.marks, slot)
             && let Some(&(resolution, resolved)) = self.probes.get(slot)
@@ -1134,6 +1176,14 @@ impl Solver {
                 .node_unknown(origin)
                 .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
             self.defer_resolution(graph, resolution, resolved, reason);
+            // The probe found the marker here, for instance on a promise a
+            // full slot turned away: the relay stands for the full slots
+            // behind this slot too.
+            if reason == Reason::TooManyValues
+                && let Some(&unknown) = self.deferred_resolutions.get(&(resolution, reason))
+            {
+                graph.add_relay_operand(unknown, slot);
+            }
         }
         if self.prototype_values.holds(&self.marks, slot) {
             self.prototype_value(graph, slot, origin);
@@ -1286,10 +1336,11 @@ impl Solver {
                 // The operation's external boundary, which a read of an
                 // external receiver shares.
                 Reason::ExternalCode => graph.boundary_at(StepAt::Property(property), message),
-                _ => graph.unknown(
+                _ => graph.reason_unknown(
                     graph.located(StepAt::Property(property)),
-                    reason.as_str(),
+                    reason,
                     message,
+                    Some(graph.properties[property].receiver),
                 ),
             })
     }
@@ -1309,10 +1360,11 @@ impl Solver {
             graph.iterations[iteration].yielded,
             graph.iterations[iteration].location.clone(),
         );
-        let unknown = graph.unknown(
+        let unknown = graph.reason_unknown(
             location.clone(),
-            reason.as_str(),
+            reason,
             "the iterated array's own or inherited iterator may be project or external code, which this analysis does not run; its yields are unknown",
+            Some(operand),
         );
         self.deferred_iterations
             .insert((iteration, reason), unknown);
@@ -2046,7 +2098,7 @@ impl Solver {
             // IsConstructor: known nonconstructors throw without entering a
             // body or producing a value, even after an own prototype store.
             if graph.node_unknown(origin).is_some() {
-                self.enter_external(graph, call);
+                self.enter_unknown(graph, call, origin);
             }
             return Ok(());
         }
@@ -2055,7 +2107,7 @@ impl Solver {
             return Ok(());
         }
         let Some(&function) = self.functions.get(&origin) else {
-            self.enter_external(graph, call);
+            self.enter_unknown(graph, call, origin);
             return Ok(());
         };
         if !self.dispatched.insert((call, function)) {
@@ -2398,10 +2450,18 @@ impl Solver {
             return unknown;
         }
         let location = graph.located(at);
-        let unknown = graph.unknown(
+        // The receiver slot that held the marker: an initialization's, or a
+        // computed field's, which initializes as a property operation.
+        let receiver = match at {
+            StepAt::Initialization(index) => Some(graph.initializations[index].receiver),
+            StepAt::Property(property) => Some(graph.properties[property].receiver),
+            _ => None,
+        };
+        let unknown = graph.reason_unknown(
             location.clone(),
-            reason.as_str(),
+            reason,
             "field initialization on an unexamined receiver: the initial value escapes here",
+            receiver,
         );
         self.initializer_unknowns.entry(location).or_default()[index] = Some(unknown);
         unknown
@@ -2654,7 +2714,7 @@ impl Solver {
         if !self.watches.first(property, receiver, origin) {
             return Ok(());
         }
-        let external = graph.node_unknown(origin).is_some() || graph.escaped(origin);
+        let external = graph.node_unknown(origin).is_some() || graph.escaped_externally(origin);
         let reason = graph
             .node_unknown(origin)
             .map_or(Reason::ExternalCode, |u| Reason::of(&u.reason));
@@ -2676,7 +2736,11 @@ impl Solver {
             }
             // Row 36: a definition on a possibly unknown receiver may reach
             // a Proxy's defineProperty trap.
-            if graph.node_unknown(origin).is_some() {
+            // Adopted assumption 7: a full slot's marker stands for project
+            // values, never a Proxy.
+            if graph.node_unknown(origin).is_some()
+                && graph.reason(origin) != Some(Reason::TooManyValues)
+            {
                 self.key_escape(graph, property);
             }
             match operation {
@@ -2737,9 +2801,12 @@ impl Solver {
             // Row 36 (P17): a lookup that visits an unknown or escaped origin
             // may reach a Proxy trap, which receives the key. It names only
             // the operation (`OwnerRead::KeyEscape`).
-            if self
-                .watches
-                .owner_part(property, origin, OwnerRead::KeyEscape)
+            // Adopted assumption 7: a full slot's marker stands for project
+            // values, never a Proxy.
+            if graph.reason(origin) != Some(Reason::TooManyValues)
+                && self
+                    .watches
+                    .owner_part(property, origin, OwnerRead::KeyEscape)
             {
                 self.key_escape(graph, property);
             }
@@ -2762,8 +2829,21 @@ impl Solver {
                 let owner_part = self
                     .watches
                     .owner_part(property, origin, OwnerRead::Inherited);
-                let unknown = self.lookup_unknown(graph, written, Reason::ExternalCode);
                 let yielded = self.lookup_unknown(graph, written, reason);
+                // Adopted assumption 7: a chain candidate that is a full
+                // slot's marker stands for objects that slot turned away,
+                // which escaped to its unknown. The receiver and a stored
+                // value go there too, and the marker came through the
+                // receiver's prototype link.
+                let unknown = if reason == Reason::TooManyValues {
+                    if graph.allocations.contains_key(&receiver) {
+                        let links = graph.prototype_links(receiver);
+                        graph.add_relay_operand(yielded, links);
+                    }
+                    yielded
+                } else {
+                    self.lookup_unknown(graph, written, Reason::ExternalCode)
+                };
                 let operation = &graph.properties[property];
                 let (slot, value, access) = (operation.receiver, operation.value, operation.access);
                 if graph.node_unknown(receiver).is_none() {
@@ -3683,7 +3763,9 @@ impl Solver {
         // whichever origin the lookup started from (a super store starts at
         // the home object's prototype), and a Proxy receiver's
         // defineProperty trap receives the key.
-        if receiver_reason.is_some() {
+        // A full slot's marker stands for project values, never a Proxy
+        // (adopted assumption 7).
+        if receiver_reason.is_some_and(|reason| reason != Reason::TooManyValues) {
             self.key_escape(graph, property);
         }
         let reason = receiver_reason.unwrap_or(Reason::UnsupportedSemanticForm);
@@ -3691,7 +3773,12 @@ impl Solver {
             let message = "property write to an unknown value or one without modeled own storage: the stored value escapes here";
             match reason {
                 Reason::ExternalCode => graph.boundary_at(at, message),
-                _ => graph.unknown(graph.located(at), reason.as_str(), message),
+                _ => graph.reason_unknown(
+                    graph.located(at),
+                    reason,
+                    message,
+                    Some(graph.properties[property].receiver),
+                ),
             }
         });
         let witness = Some(if keyed {
@@ -3902,13 +3989,14 @@ impl Solver {
             if let Some(&unknown) = self.iterated.get(&(iteration, reason.clone())) {
                 unknown
             } else {
-                let unknown = graph.unknown(
+                let operand = graph.iterations[iteration].operand;
+                let unknown = graph.reason_unknown(
                     graph.located(at),
-                    &reason,
+                    Reason::of(&reason),
                     "iteration of a value other than an array literal or rest array is not modeled; its iterator may run code, so the values it yields are unknown",
+                    Some(operand),
                 );
                 self.iterated.insert((iteration, reason), unknown);
-                let operand = graph.iterations[iteration].operand;
                 graph.edge(operand, unknown, Some(step(StepName::Escape, at)));
                 unknown
             }
@@ -4459,7 +4547,8 @@ impl Solver {
             }
         };
         let location = graph.resolutions[resolution].location.clone();
-        let unknown = graph.unknown(location, reason.as_str(), message);
+        let operand = graph.resolutions[resolution].operand;
+        let unknown = graph.reason_unknown(location, reason, message, Some(operand));
         self.deferred_resolutions
             .insert((resolution, reason), unknown);
         let value = graph.resolutions[resolution].value;
@@ -4471,6 +4560,54 @@ impl Solver {
     /// An external construction (row 24) has the same bounded domain, and
     /// a `super(…)` to an external base also hands out the derived class as
     /// `newTarget`, so its prototype's methods are entered by external code.
+    /// `call`'s callee may be `origin`, which is no examined function. A
+    /// `too_many_values` marker stands for the functions a full slot turned
+    /// away, which were entered where they were turned away
+    /// (`Solver::reach`): the call relays to that slot's unknown
+    /// (`enter_relay`). Anything else is a call of external code.
+    fn enter_unknown(&mut self, graph: &mut Graph, call: usize, origin: Id) {
+        if graph.reason(origin) == Some(Reason::TooManyValues)
+            && !graph.super_calls.contains_key(&call)
+        {
+            self.enter_relay(graph, call);
+        } else {
+            self.enter_external(graph, call);
+        }
+    }
+    /// Adopted assumption 7: a call whose callee holds a full slot's
+    /// marker. Its value takes, and its arguments and receiver escape to,
+    /// one relay at the call, which a search reports as the full slots
+    /// whose marker reached the callee (`Graph::reason_unknown`).
+    fn enter_relay(&mut self, graph: &mut Graph, call: usize) {
+        if self.relay_calls.contains_key(&call) {
+            return;
+        }
+        let at = StepAt::Call(call);
+        let callee = graph.calls[call].callee;
+        let unknown = graph.reason_unknown(
+            graph.located(at),
+            Reason::TooManyValues,
+            "the callee may be a function too many values reach to track; the call's arguments and receiver escape here and its value is unknown",
+            Some(callee),
+        );
+        self.relay_calls.insert(call, unknown);
+        let value = graph.calls[call].value;
+        graph.edge(unknown, value, Some(node_step(StepName::Escape, unknown)));
+        for argument in graph.calls[call].arguments.clone() {
+            graph.edge(
+                argument.value,
+                unknown,
+                Some(node_step(StepName::Escape, unknown)),
+            );
+        }
+        if let Some(receiver) = graph.calls[call].receiver {
+            graph.edge(
+                receiver,
+                unknown,
+                Some(node_step(StepName::Escape, unknown)),
+            );
+        }
+    }
     fn enter_external(&mut self, graph: &mut Graph, call: usize) {
         if self.external.contains_key(&call) {
             return;
@@ -4544,6 +4681,13 @@ impl Solver {
     /// Graph links storage created later; new values replay through the
     /// worklist.
     fn cross(&mut self, graph: &mut Graph, edge: usize, origin: Id) {
+        let (from, to) = (graph.edges[edge].from(), graph.edges[edge].to());
+        self.reach(graph, from, to, origin);
+    }
+    /// `origin` reaches the terminal `to` from `from`: across an edge
+    /// (`cross`), or turned away by the full slot `from` whose unknown `to`
+    /// is (`Graph::admits`).
+    fn reach(&mut self, graph: &mut Graph, from: Id, to: Id, origin: Id) {
         // Pseudo-origins carry uncertainty, never an examined callable or
         // allocation to enter/escape. They remain terminal in Graph::include.
         if graph.node_unknown(origin).is_some() {
@@ -4552,18 +4696,15 @@ impl Solver {
         // Row 21: external code may construct an escaped constructor, which
         // then is its own `new.target`.
         if let Some(&function) = self.functions.get(&origin) {
-            let (from, exit) = (graph.edges[edge].from(), graph.edges[edge].to());
-            self.store_new_target(graph, function, from, StepAt::Node(exit));
+            self.store_new_target(graph, function, from, StepAt::Node(to));
         }
-        let to = graph.edges[edge].to();
         if let Some(holder) = graph.outbound_owner(to) {
             self.escape_held(graph, holder, origin);
         } else if graph.node_unknown(to).is_some() {
-            self.escape_direct(graph, edge, origin);
+            self.escape_direct(graph, to, origin);
         }
     }
-    fn escape_direct(&mut self, graph: &mut Graph, edge: usize, origin: Id) {
-        let unknown = graph.edges[edge].to();
+    fn escape_direct(&mut self, graph: &mut Graph, unknown: Id, origin: Id) {
         if let Some(&function) = self.functions.get(&origin) {
             // A function entered at an external exit makes it a boundary.
             self.register(graph, unknown);
@@ -4747,7 +4888,7 @@ impl Solver {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test assertions build no answer")]
 mod tests {
-    use super::super::graph::Property;
+    use super::super::graph::{Property, VALUE_LIMIT};
     use super::super::value_set::ValueSet;
     use super::*;
     use crate::references::Location;
@@ -4766,7 +4907,9 @@ mod tests {
     /// One slot receives `n` origins, which arrive in descending order, the
     /// sorted vector's worst case. The steps its set takes per arrival stay
     /// bounded (`value_set`): a set that moved every held value for each new
-    /// one would quadruple the count at each doubling.
+    /// one would quadruple the count at each doubling. Since V7b the slot
+    /// keeps the first `VALUE_LIMIT` arrivals, the highest ids, and its
+    /// unknown's marker; the rest are turned away (`Graph::admits`).
     #[test]
     fn one_slot_receiving_many_values_takes_linear_steps() {
         let sizes = [2048, 4096, 8192];
@@ -4787,8 +4930,13 @@ mod tests {
                 }
                 solve(&mut graph, &Control::new(Limits::default(), None)).unwrap();
                 let taken = super::super::value_set::steps() - before;
-                assert_eq!(graph.values[slot].len(), size);
-                assert_eq!(graph.values[slot].iter().collect::<Vec<_>>(), origins);
+                let kept: Vec<_> = graph.values[slot]
+                    .iter()
+                    .filter(|&value| !graph.is_marker(value))
+                    .collect();
+                assert_eq!(kept, origins[size - VALUE_LIMIT..]);
+                assert_eq!(graph.values[slot].len(), VALUE_LIMIT + 1);
+                assert!(graph.full(slot).is_some());
                 taken
             })
             .collect();
@@ -5410,7 +5558,7 @@ const q = new Q();
     }
     /// The same; with `steps` false, worklist steps are printed only.
     fn assert_linear_escape_work(name: &str, input: impl Fn(usize) -> String, steps: bool) {
-        let counts: Vec<_> = SIZES
+        let counts: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| escape_work(name, size, &input(size)))
             .collect();
@@ -5418,7 +5566,7 @@ const q = new Q();
     }
     /// Linear growth of each count across `SIZES`, printed first.
     fn assert_linear_counts(name: &str, counts: &[EscapeWork], steps: bool) {
-        for (size, count) in SIZES.iter().zip(counts) {
+        for (size, count) in scaling_sizes().iter().zip(counts) {
             eprintln!(
                 "{name} at {size}: escape links {}, value inclusions {}, total edges {}, \
                  worklist steps {}, watch replays {}",
@@ -5428,7 +5576,7 @@ const q = new Q();
         let measure = |label: &str, of: fn(&EscapeWork) -> usize, required: bool| {
             let values: Vec<_> = counts.iter().map(of).collect();
             if required || values[0] > 0 {
-                assert_linear(&format!("{name} {label}"), &SIZES, &values);
+                assert_linear(&format!("{name} {label}"), &scaling_sizes(), &values);
             } else {
                 assert!(values.iter().all(|&v| v == 0), "{name} {label}: {values:?}");
             }
@@ -5494,13 +5642,421 @@ const q = new Q();
         }
     }
 
+    /// The sizes of the generated scaling inputs, for the test's thread.
     const SIZES: [usize; 3] = [64, 128, 256];
+    /// Sizes for a shape that funnels its inputs into one slot: at 256 that
+    /// slot would hold more than `VALUE_LIMIT` values and fill (adopted
+    /// assumption 7, V7b), which is not what the shape measures. Such a
+    /// test calls `below_limit` first. The guard holds for the test's own
+    /// thread; a closure the solver's worker runs reads sizes taken before
+    /// it.
+    const BELOW_LIMIT: [usize; 3] = [32, 64, 128];
+    /// The same for a shape whose read takes both its receivers and its
+    /// fields, about twice the size.
+    const BELOW_HALF_LIMIT: [usize; 3] = [16, 32, 64];
+    thread_local! {
+        static CURRENT_SIZES: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new(SIZES) };
+    }
+    fn scaling_sizes() -> [usize; 3] {
+        CURRENT_SIZES.with(std::cell::Cell::get)
+    }
+    /// `BELOW_LIMIT` for the test's thread until the guard drops.
+    #[must_use]
+    fn below_limit() -> BelowLimit {
+        CURRENT_SIZES.with(|sizes| sizes.set(BELOW_LIMIT));
+        BelowLimit
+    }
+    /// `BELOW_HALF_LIMIT` for the test's thread until the guard drops.
+    #[must_use]
+    fn below_half_limit() -> BelowLimit {
+        CURRENT_SIZES.with(|sizes| sizes.set(BELOW_HALF_LIMIT));
+        BelowLimit
+    }
+    struct BelowLimit;
+    impl Drop for BelowLimit {
+        fn drop(&mut self) {
+            CURRENT_SIZES.with(|sizes| sizes.set(SIZES));
+        }
+    }
+
+    /// Adopted assumption 7 (V7b): sizes above the value-set limit, so one
+    /// slot fills in each generated input.
+    const ABOVE: [usize; 3] = [512, 1024, 2048];
+    /// What `size` distinct objects in one array literal cost, whose
+    /// element is read through a chain of eight copies.
+    struct LimitWork {
+        /// Values held by the full slot and every slot its edges reach.
+        held: usize,
+        full: usize,
+        /// Arrivals the worklist processed, and values offered, at the slots
+        /// beyond the full one: what replaying a turned-away value onward
+        /// would add to.
+        beyond_arrivals: usize,
+        beyond_offered: usize,
+        /// Values offered to the full slot itself, each arriving once.
+        offered_at_full: usize,
+        steps: usize,
+        edges: usize,
+    }
+    fn value_limit_work(size: usize) -> LimitWork {
+        let mut main = String::from("const all = [\n");
+        for index in 0..size {
+            main.push_str(&format!("  {{ n: {index} }},\n"));
+        }
+        main.push_str("];\nconst c0 = all[0];\n");
+        for copy in 1..8 {
+            main.push_str(&format!("const c{copy} = c{};\n", copy - 1));
+        }
+        generated("value-limit", size, &main, |solver, graph| {
+            let full: Vec<_> = (0..graph.nodes.len())
+                .filter(|&slot| graph.full(slot).is_some())
+                .collect();
+            let mut reached: BTreeSet<Id> = full.iter().copied().collect();
+            let mut pending = full.clone();
+            while let Some(slot) = pending.pop() {
+                for &edge in &graph.outgoing[slot] {
+                    let to = graph.edges[edge].to();
+                    if reached.insert(to) {
+                        pending.push(to);
+                    }
+                }
+            }
+            let beyond: Vec<_> = reached.iter().filter(|slot| !full.contains(slot)).collect();
+            let count = |table: &FastMap<Id, usize>, slots: &[&Id]| -> usize {
+                slots
+                    .iter()
+                    .map(|slot| table.get(slot).copied().unwrap_or(0))
+                    .sum()
+            };
+            let full_slots: Vec<_> = full.iter().collect();
+            LimitWork {
+                held: reached.iter().map(|&slot| graph.values[slot].len()).sum(),
+                full: full.len(),
+                beyond_arrivals: count(&solver.arrivals, &beyond),
+                beyond_offered: count(&graph.offered, &beyond),
+                offered_at_full: count(&graph.offered, &full_slots),
+                steps: solver.work,
+                edges: graph.edges.len(),
+            }
+        })
+    }
+    /// Once a slot is full, the work beyond it does not grow with the
+    /// values that arrive: what it and every slot its edges reach hold, the
+    /// arrivals processed beyond it and the values offered there are the
+    /// same at every size, so no value turned away is replayed onward. Each
+    /// turned-away value still costs its own arrival at the slot and its
+    /// escape, so the values offered to the full slot, worklist steps and
+    /// edges grow linearly.
+    #[test]
+    fn a_full_slot_passes_on_no_more_values_as_more_arrive() {
+        let counts: Vec<_> = ABOVE.iter().map(|&size| value_limit_work(size)).collect();
+        for (size, count) in ABOVE.iter().zip(&counts) {
+            eprintln!(
+                "value limit at {size}: values held from the full slot on {}, full slots {}, \
+                 arrivals beyond it {}, values offered beyond it {}, values offered to it {}, \
+                 worklist steps {}, edges {}",
+                count.held,
+                count.full,
+                count.beyond_arrivals,
+                count.beyond_offered,
+                count.offered_at_full,
+                count.steps,
+                count.edges
+            );
+        }
+        let same = |label: &str, of: fn(&LimitWork) -> usize| {
+            let values: Vec<_> = counts.iter().map(of).collect();
+            assert!(
+                values[0] > 0 && values.iter().all(|&value| value == values[0]),
+                "{label} grew: {values:?}"
+            );
+        };
+        same("values held from the full slot on", |c| c.held);
+        same("arrivals beyond the full slot", |c| c.beyond_arrivals);
+        same("values offered beyond the full slot", |c| c.beyond_offered);
+        let full: Vec<_> = counts.iter().map(|count| count.full).collect();
+        assert_eq!(full, [1; 3], "full slots");
+        let linear = |label: &str, of: fn(&LimitWork) -> usize| {
+            let values: Vec<_> = counts.iter().map(of).collect();
+            assert_linear(label, &ABOVE, &values);
+        };
+        linear("values offered to the full slot", |c| c.offered_at_full);
+        linear("value limit worklist steps", |c| c.steps);
+        linear("value limit edges", |c| c.edges);
+    }
+    /// The second V7b review's shape: `size` callbacks, each stored into one
+    /// registry field and each building a class instance, dispatched through
+    /// the field and unwrapped. The field and the method receivers fill, and
+    /// the callee read and the `unwrap` reads meet their markers, so the
+    /// searches cross full slots and relays. Counted search work (each node
+    /// taken and each edge examined, `search_counted`) of `--sources` of
+    /// `u0` and `--sinks` of `p0` grows linearly, and both answers name a
+    /// full slot. Candidate 2 of V7b expanded relays inside relays, which at
+    /// 256 callbacks did not finish in 60 s.
+    #[test]
+    fn searches_through_full_slots_and_relays_take_linear_work() {
+        let counts: Vec<_> = ABOVE
+            .iter()
+            .map(|&size| {
+                let mut main = String::from(
+                    "export {};\nclass Result { value: object; constructor(value: object) { this.value = value; } unwrap(): object { return this.value; } }\n\
+const registry: { handler: (event: object) => Result } = { handler: (ev) => new Result(ev) };\n\
+function dispatch(event: object): Result { const handler = registry.handler; const result = handler(event); return result; }\n",
+                );
+                for index in 0..size {
+                    main.push_str(&format!(
+                        "const p{index} = {{ p: {index} }};\nregistry.handler = (ev{index}: object) => {{ return new Result(ev{index}); }};\nconst r{index} = dispatch(p{index});\nconst u{index} = r{index}.unwrap();\n"
+                    ));
+                }
+                generated("value-limit-search", size, &main, |_, graph| {
+                    let search = |name: &str, direction| {
+                        let root = (0..graph.nodes.len())
+                            .find(|&node| {
+                                let site = graph.site(node);
+                                site.kind == "variable" && site.name.as_deref() == Some(name)
+                            })
+                            .unwrap_or_else(|| panic!("binding slot {name}"));
+                        let mut work = 0;
+                        let (_, unknowns) = super::super::search::search_counted(
+                            graph,
+                            root,
+                            direction,
+                            &Control::new(Limits::default(), None),
+                            &mut work,
+                        )
+                        .unwrap();
+                        assert!(
+                            unknowns.iter().any(|unknown| unknown.reason == "too_many_values"),
+                            "{name}: {unknowns:?}"
+                        );
+                        work
+                    };
+                    (
+                        search("u0", crate::value_flow::Direction::Sources),
+                        search("p0", crate::value_flow::Direction::Sinks),
+                    )
+                })
+            })
+            .collect();
+        for (size, count) in ABOVE.iter().zip(&counts) {
+            eprintln!(
+                "searches at {size}: --sources of u0 {}, --sinks of p0 {}",
+                count.0, count.1
+            );
+        }
+        let sources: Vec<_> = counts.iter().map(|count| count.0).collect();
+        assert_linear("value limit --sources search work", &ABOVE, &sources);
+        let sinks: Vec<_> = counts.iter().map(|count| count.1).collect();
+        assert_linear("value limit --sinks search work", &ABOVE, &sinks);
+    }
+    /// The fourth V7b review's shape (owner ruling 1, point 1): `depth`
+    /// stages, each a direct assignment and a path through a full identity
+    /// helper that turned away a different one of the root's 256 values,
+    /// rejoining at a binding. There are 257 objects: the root keeps the
+    /// first 256, each helper every object but its stage's, and every join
+    /// the root's 256, turning the last away. So the two paths into a join
+    /// carry different sets of the root's values still alive. A
+    /// search keyed by the exact set visits each join once per set, 2^depth
+    /// times; one that keeps the union of what arrived visits it once per
+    /// growth. Counted search work of `--sinks` of the root and `--sources`
+    /// of the last join grows no faster than linearly in depth.
+    #[test]
+    fn searches_through_branching_full_slots_take_linear_work_in_depth() {
+        const DEPTHS: [usize; 3] = [4, 8, 16];
+        let counts: Vec<_> = DEPTHS
+            .iter()
+            .map(|&depth| {
+                let mut main = String::from("export {};\n");
+                for value in 0..257 {
+                    main.push_str(&format!("const v{value} = {{ v: {value} }};\n"));
+                }
+                for stage in 0..depth {
+                    // Ten copies inside the helper: what it returns reaches the
+                    // join after the direct assignment's values, so the join
+                    // keeps the root's values (the worklist is first in, first
+                    // out).
+                    main.push_str(&format!(
+                        "function f{stage}(x: object): object {{ const c0 = x; const c1 = c0; const c2 = c1; const c3 = c2; const c4 = c3; const c5 = c4; const c6 = c5; const c7 = c6; const c8 = c7; const c9 = c8; return c9; }}\n"
+                    ));
+                    for value in (0..257).filter(|&value| value != stage) {
+                        main.push_str(&format!("f{stage}(v{value});\n"));
+                    }
+                }
+                main.push_str("let b0: object = v0;\n");
+                for value in 1..257 {
+                    main.push_str(&format!("b0 = v{value};\n"));
+                }
+                for stage in 0..depth {
+                    main.push_str(&format!(
+                        "let b{next}: object = b{stage};\nb{next} = f{stage}(b{stage});\n",
+                        next = stage + 1
+                    ));
+                }
+                main.push_str(&format!("const last = b{depth};\n"));
+                generated("value-limit-branching", depth, &main, |_, graph| {
+                    let search = |name: &str, direction| {
+                        let root = (0..graph.nodes.len())
+                            .find(|&node| {
+                                let site = graph.site(node);
+                                site.kind == "variable" && site.name.as_deref() == Some(name)
+                            })
+                            .unwrap_or_else(|| panic!("binding slot {name}"));
+                        let mut work = 0;
+                        let (_, unknowns) = super::super::search::search_counted(
+                            graph,
+                            root,
+                            direction,
+                            &Control::new(Limits::default(), None),
+                            &mut work,
+                        )
+                        .unwrap();
+                        assert!(
+                            unknowns.iter().any(|unknown| unknown.reason == "too_many_values"),
+                            "{name}: {unknowns:?}"
+                        );
+                        work
+                    };
+                    (
+                        search("b0", crate::value_flow::Direction::Sinks),
+                        search("last", crate::value_flow::Direction::Sources),
+                    )
+                })
+            })
+            .collect();
+        for (depth, count) in DEPTHS.iter().zip(&counts) {
+            eprintln!(
+                "branching at depth {depth}: --sinks of b0 {}, --sources of last {}",
+                count.0, count.1
+            );
+        }
+        let sinks: Vec<_> = counts.iter().map(|count| count.0).collect();
+        assert_linear("value limit branching --sinks search work", &DEPTHS, &sinks);
+        let sources: Vec<_> = counts.iter().map(|count| count.1).collect();
+        assert_linear(
+            "value limit branching --sources search work",
+            &DEPTHS,
+            &sources,
+        );
+    }
+    /// The fifth V7b review's shape: an object `shared` whose `tag` getter
+    /// saves `this` into `seen`, passed to `helpers` identity readers. Each
+    /// reader's parameter is full, keeping `shared` and 255 objects of its
+    /// own. Only `shared` can reach `seen`, so `--sources` of `seen` carries
+    /// only that value: its alive sets hold exactly one value at every size
+    /// (they held 1 + 255k at the shared binding, and quadratically many in
+    /// all, on candidate 5), and its search work grows linearly.
+    #[test]
+    fn a_one_value_search_through_full_slots_carries_only_the_roots_values() {
+        const HELPERS: [usize; 3] = [2, 4, 8];
+        let counts: Vec<_> = HELPERS
+            .iter()
+            .map(|&helpers| {
+                let mut main = String::from(
+                    "export {};\nlet seen: object = {};\nconst shared = { get tag(): object { seen = this; return {}; } };\n",
+                );
+                for helper in 0..helpers {
+                    main.push_str(&format!(
+                        "function read{helper}(p: {{ tag: object }}): object {{ return p.tag; }}\nread{helper}(shared);\n"
+                    ));
+                    // Through bindings, so that the objects arrive in source
+                    // order, `shared` first.
+                    for value in 0..256 {
+                        main.push_str(&format!(
+                            "const o{helper}x{value} = {{ tag: {{ h: {helper}, v: {value} }} }};\nread{helper}(o{helper}x{value});\n"
+                        ));
+                    }
+                }
+                generated("value-limit-one-value", helpers, &main, |_, graph| {
+                    let root = (0..graph.nodes.len())
+                        .find(|&node| {
+                            let site = graph.site(node);
+                            site.kind == "variable" && site.name.as_deref() == Some("seen")
+                        })
+                        .expect("binding slot seen");
+                    let before = super::super::search::alive_interned();
+                    let mut work = 0;
+                    let (_, unknowns) = super::super::search::search_counted(
+                        graph,
+                        root,
+                        crate::value_flow::Direction::Sources,
+                        &Control::new(Limits::default(), None),
+                        &mut work,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        unknowns
+                            .iter()
+                            .filter(|unknown| unknown.reason == "too_many_values")
+                            .count(),
+                        helpers,
+                        "{unknowns:?}"
+                    );
+                    (super::super::search::alive_interned() - before, work)
+                })
+            })
+            .collect();
+        for (helpers, count) in HELPERS.iter().zip(&counts) {
+            eprintln!(
+                "one value through {helpers} full readers: alive values interned {}, search work {}",
+                count.0, count.1
+            );
+        }
+        // The one value the root holds, at every size: a set that also kept
+        // one unrelated value per reader would still grow only linearly.
+        let interned: Vec<_> = counts.iter().map(|count| count.0).collect();
+        assert_eq!(
+            interned, [1; 3],
+            "value limit one-value alive values interned"
+        );
+        let work: Vec<_> = counts.iter().map(|count| count.1).collect();
+        assert_linear("value limit one-value search work", &HELPERS, &work);
+    }
+    /// The third V7a review's shape: a variable assigned `size` distinct
+    /// objects, read through a chain of eight copies. Each assignment's
+    /// target reads the variable, so before the limit the work was
+    /// quadratic; with it, every slot holds at most the limit's values and
+    /// the work is linear.
+    #[test]
+    fn a_variable_assigned_more_values_than_the_limit_costs_linear_work() {
+        let counts: Vec<_> = ABOVE
+            .iter()
+            .map(|&size| {
+                let mut main = String::from("let big: any = {};\n");
+                for index in 0..size {
+                    main.push_str(&format!("big = {{ n: {index} }};\n"));
+                }
+                main.push_str("const c0 = big;\n");
+                for copy in 1..8 {
+                    main.push_str(&format!("const c{copy} = c{};\n", copy - 1));
+                }
+                generated("value-limit-assigned", size, &main, |solver, graph| {
+                    let held: usize = graph.values.iter().map(ValueSet::len).sum();
+                    let full = (0..graph.nodes.len())
+                        .filter(|&slot| graph.full(slot).is_some())
+                        .count();
+                    (held, full, solver.work)
+                })
+            })
+            .collect();
+        for (size, count) in ABOVE.iter().zip(&counts) {
+            eprintln!(
+                "assigned at {size}: values held {}, full slots {}, worklist steps {}",
+                count.0, count.1, count.2
+            );
+        }
+        let full: Vec<_> = counts.iter().map(|count| count.1).collect();
+        assert_eq!(full, [1; 3], "full slots");
+        let held: Vec<_> = counts.iter().map(|count| count.0).collect();
+        assert_linear("assigned values held", &ABOVE, &held);
+        let steps: Vec<_> = counts.iter().map(|count| count.2).collect();
+        assert_linear("assigned worklist steps", &ABOVE, &steps);
+    }
 
     /// The lookups `counts` ran grow linearly, and no public change queued
     /// one (V4p-1).
     fn assert_public_changes_run_no_lookup(name: &str, counts: &[watches::Counts]) {
         let run: Vec<_> = counts.iter().map(|c| c.lookups_run).collect();
-        assert_linear(&format!("{name}: lookups run"), &SIZES, &run);
+        assert_linear(&format!("{name}: lookups run"), &scaling_sizes(), &run);
         let queued: Vec<_> = counts.iter().map(|c| c.public_change_lookups).collect();
         assert_eq!(queued, [0; 3], "{name}: lookups queued by a public change");
     }
@@ -5520,7 +6076,7 @@ const q = new Q();
             }
             main
         };
-        let counts: Vec<_> = SIZES
+        let counts: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| counted("unknown-key", size, &input(size)))
             .collect();
@@ -5541,7 +6097,7 @@ const q = new Q();
             }
             main
         };
-        let counts: Vec<_> = SIZES
+        let counts: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| counted("fields", size, &input(size)))
             .collect();
@@ -5561,11 +6117,11 @@ const q = new Q();
             }
             main
         };
-        let counts: Vec<_> = SIZES
+        let counts: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| counted("runtime-keys", size, &input(size)).forget_examined)
             .collect();
-        assert_linear("runtime key resolution", &SIZES, &counts);
+        assert_linear("runtime key resolution", &scaling_sizes(), &counts);
     }
 
     #[test]
@@ -5601,7 +6157,7 @@ const q = new Q();
         ];
         let (mut rounds, mut descriptors, mut references, mut work) =
             (vec![], vec![], vec![], vec![]);
-        for size in SIZES {
+        for size in scaling_sizes() {
             let main = format!("export {{}};\n{}", input(size));
             let (solver, unknowns) = generated("finishing", size, &main, |solver, graph| {
                 let unknowns: Vec<_> = (0..graph.nodes.len())
@@ -5626,13 +6182,20 @@ const q = new Q();
             references.push(counts.reference_examined);
             work.push(solver.work);
         }
-        eprintln!("finishing: sizes {SIZES:?}, rounds {rounds:?}, solver work {work:?}");
+        eprintln!(
+            "finishing: sizes {:?}, rounds {rounds:?}, solver work {work:?}",
+            scaling_sizes()
+        );
         assert!(
             rounds.iter().all(|&count| count == rounds[0]),
             "finish_descriptors passes grew with the input: {rounds:?}"
         );
-        assert_linear("finish_descriptors examined", &SIZES, &descriptors);
-        assert_linear("finish_references examined", &SIZES, &references);
+        assert_linear(
+            "finish_descriptors examined",
+            &scaling_sizes(),
+            &descriptors,
+        );
+        assert_linear("finish_references examined", &scaling_sizes(), &references);
     }
 
     #[test]
@@ -5647,7 +6210,7 @@ const q = new Q();
             }
             main
         };
-        let work: Vec<_> = SIZES
+        let work: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
                 let (solver, _) = solved("heritage", size, &input(size), true);
@@ -5655,7 +6218,7 @@ const q = new Q();
                 solver.work
             })
             .collect();
-        assert_linear("derived class heritage", &SIZES, &work);
+        assert_linear("derived class heritage", &scaling_sizes(), &work);
     }
 
     /// L1 (design section 6): `size` calls of a declared external function
@@ -5721,25 +6284,30 @@ const q = new Q();
         assert_linear_escape("moved families", moved_families_beside_unrelated_reads);
         // The stated answer at one size: an unrelated read is the literal,
         // complete.
-        let main = moved_families_beside_unrelated_reads(SIZES[0]);
-        generated("moved-families-answer", SIZES[0], &main, |_, graph| {
-            let root = (0..graph.nodes.len())
-                .find(|&node| {
-                    let site = graph.site(node);
-                    site.kind == "variable" && site.name.as_deref() == Some("v0")
-                })
-                .expect("binding slot");
-            let (results, unknowns) = super::super::search::search(
-                graph,
-                root,
-                crate::value_flow::Direction::Sources,
-                &Control::new(Limits::default(), None),
-            )
-            .unwrap();
-            assert!(unknowns.is_empty(), "{unknowns:?}");
-            assert_eq!(results.len(), 1);
-            assert_eq!(results[0].site.kind, "literal");
-        });
+        let main = moved_families_beside_unrelated_reads(scaling_sizes()[0]);
+        generated(
+            "moved-families-answer",
+            scaling_sizes()[0],
+            &main,
+            |_, graph| {
+                let root = (0..graph.nodes.len())
+                    .find(|&node| {
+                        let site = graph.site(node);
+                        site.kind == "variable" && site.name.as_deref() == Some("v0")
+                    })
+                    .expect("binding slot");
+                let (results, unknowns) = super::super::search::search(
+                    graph,
+                    root,
+                    crate::value_flow::Direction::Sources,
+                    &Control::new(Limits::default(), None),
+                )
+                .unwrap();
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].site.kind, "literal");
+            },
+        );
     }
 
     /// L1 with the facts-side families V4b-2 moves (design section 6):
@@ -5781,25 +6349,30 @@ const q = new Q();
     #[test]
     fn facts_families_beside_unrelated_reads_are_linear_work_and_leave_reads_complete() {
         assert_linear_escape("facts families", facts_families_beside_unrelated_reads);
-        let main = facts_families_beside_unrelated_reads(SIZES[0]);
-        generated("facts-families-answer", SIZES[0], &main, |_, graph| {
-            let root = (0..graph.nodes.len())
-                .find(|&node| {
-                    let site = graph.site(node);
-                    site.kind == "variable" && site.name.as_deref() == Some("v0")
-                })
-                .expect("binding slot");
-            let (results, unknowns) = super::super::search::search(
-                graph,
-                root,
-                crate::value_flow::Direction::Sources,
-                &Control::new(Limits::default(), None),
-            )
-            .unwrap();
-            assert!(unknowns.is_empty(), "{unknowns:?}");
-            assert_eq!(results.len(), 1);
-            assert_eq!(results[0].site.kind, "literal");
-        });
+        let main = facts_families_beside_unrelated_reads(scaling_sizes()[0]);
+        generated(
+            "facts-families-answer",
+            scaling_sizes()[0],
+            &main,
+            |_, graph| {
+                let root = (0..graph.nodes.len())
+                    .find(|&node| {
+                        let site = graph.site(node);
+                        site.kind == "variable" && site.name.as_deref() == Some("v0")
+                    })
+                    .expect("binding slot");
+                let (results, unknowns) = super::super::search::search(
+                    graph,
+                    root,
+                    crate::value_flow::Direction::Sources,
+                    &Control::new(Limits::default(), None),
+                )
+                .unwrap();
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].site.kind, "literal");
+            },
+        );
     }
 
     /// L5, the deferred constructs V4b-2 moves (design section 6): `size`
@@ -5823,7 +6396,7 @@ const q = new Q();
     /// Search `v0`'s sources in a generated input; assert it is the literal,
     /// `complete`.
     fn assert_unrelated_read_complete(name: &str, main: &str) {
-        generated(name, SIZES[0], main, |_, graph| {
+        generated(name, scaling_sizes()[0], main, |_, graph| {
             let root = (0..graph.nodes.len())
                 .find(|&node| {
                     let site = graph.site(node);
@@ -5886,6 +6459,7 @@ const q = new Q();
 
     #[test]
     fn jsx_elements_beside_unrelated_reads_are_linear_work_and_leave_reads_complete() {
+        let _sizes = below_limit();
         let run =
             |name: &str, size: usize, inspect: &(dyn Fn(Solver, &Graph) -> EscapeWork + Sync)| {
                 let files = jsx_elements_beside_unrelated_reads(size);
@@ -5895,7 +6469,7 @@ const q = new Q();
                     inspect(solver, graph)
                 })
             };
-        let counts: Vec<_> = SIZES
+        let counts: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
                 run("jsx elements", size, &|solver, graph| {
@@ -5914,7 +6488,9 @@ const q = new Q();
         // The stated answer at one size: `v0` is the literal, `complete`, and
         // the classic factory's props parameter reports each classic
         // element's props origin, `complete`.
-        run("jsx-elements-answer", SIZES[0], &|_, graph| {
+        // The worker thread that inspects the graph has its own sizes.
+        let first = scaling_sizes()[0];
+        run("jsx-elements-answer", first, &|_, graph| {
             let search = |name: &str| {
                 let root = (0..graph.nodes.len())
                     .find(|&node| {
@@ -5943,9 +6519,9 @@ const q = new Q();
                     .filter(|result| result.site.kind == kind)
                     .count()
             };
-            assert_eq!(kinds("object_literal"), SIZES[0]);
-            assert_eq!(kinds("literal"), SIZES[0]);
-            assert_eq!(results.len(), 2 * SIZES[0]);
+            assert_eq!(kinds("object_literal"), first);
+            assert_eq!(kinds("literal"), first);
+            assert_eq!(results.len(), 2 * first);
             EscapeWork {
                 links: 0,
                 inclusions: 0,
@@ -5962,7 +6538,7 @@ const q = new Q();
         // L5's stated answer at one size: the unrelated reads are complete.
         assert_unrelated_read_complete(
             "deferred-calls-answer",
-            &deferred_calls_beside_unrelated_reads(SIZES[0]),
+            &deferred_calls_beside_unrelated_reads(scaling_sizes()[0]),
         );
     }
 
@@ -5994,8 +6570,8 @@ const q = new Q();
         // leaf literal, `complete`.
         generated(
             "async-chain-answer",
-            SIZES[0],
-            &async_chain(SIZES[0]),
+            scaling_sizes()[0],
+            &async_chain(scaling_sizes()[0]),
             |_, graph| {
                 let root = (0..graph.nodes.len())
                     .find(|&node| {
@@ -6042,7 +6618,7 @@ const q = new Q();
         );
         assert_unrelated_read_complete(
             "generator-returns-answer",
-            &generator_returns_beside_unrelated_reads(SIZES[0]),
+            &generator_returns_beside_unrelated_reads(scaling_sizes()[0]),
         );
     }
 
@@ -6072,7 +6648,7 @@ const q = new Q();
         );
         // A per-origin transfer on the shared callee or escape slot would
         // examine each of its edges for each arriving class.
-        let examined: Vec<_> = SIZES
+        let examined: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
                 let input = shared_constructions_beside_a_new_target_read(size);
@@ -6081,10 +6657,14 @@ const q = new Q();
                 })
             })
             .collect();
-        assert_linear("shared constructions edges examined", &SIZES, &examined);
+        assert_linear(
+            "shared constructions edges examined",
+            &scaling_sizes(),
+            &examined,
+        );
         assert_unrelated_read_complete(
             "shared-constructions-answer",
-            &shared_constructions_beside_a_new_target_read(SIZES[0]),
+            &shared_constructions_beside_a_new_target_read(scaling_sizes()[0]),
         );
     }
 
@@ -6130,7 +6710,7 @@ const q = new Q();
             main.push_str("export const unrelated = 1;\n");
             main
         };
-        let counts: Vec<_> = SIZES
+        let counts: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
                 generated("null-prototypes", size, &input(size), |solver, graph| {
@@ -6157,7 +6737,11 @@ const q = new Q();
         .enumerate()
         {
             let values: Vec<_> = counts.iter().map(|count| count[index]).collect();
-            assert_linear(&format!("null prototypes {label}"), &SIZES, &values);
+            assert_linear(
+                &format!("null prototypes {label}"),
+                &scaling_sizes(),
+                &values,
+            );
         }
     }
 
@@ -6312,11 +6896,11 @@ const q = new Q();
     /// in their product; and owner part runs per `(operation, owner)` that do
     /// not grow with the receivers at a fixed number of fields.
     fn assert_owner_part_once(name: &str, access: &str) {
-        let together: Vec<_> = SIZES
+        let together: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| shared_owner_work(name, size, &shared_prototype(size, size, access)))
             .collect();
-        for (size, work) in SIZES.iter().zip(&together) {
+        for (size, work) in scaling_sizes().iter().zip(&together) {
             // Watch replays (escapes and relinks only since V4p-1) are
             // printed only.
             eprintln!(
@@ -6329,15 +6913,23 @@ const q = new Q();
             |of: fn(&SharedOwnerWork) -> usize| together.iter().map(of).collect::<Vec<_>>();
         assert_linear(
             &format!("{name} owner parts"),
-            &SIZES,
+            &scaling_sizes(),
             &values(|w| w.owner_parts),
         );
-        assert_linear(&format!("{name} link calls"), &SIZES, &values(|w| w.links));
-        let most: Vec<_> = SIZES
+        assert_linear(
+            &format!("{name} link calls"),
+            &scaling_sizes(),
+            &values(|w| w.links),
+        );
+        let most: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
-                shared_owner_work(name, size, &shared_prototype(size, SIZES[0], access))
-                    .owner_part_most
+                shared_owner_work(
+                    name,
+                    size,
+                    &shared_prototype(size, scaling_sizes()[0], access),
+                )
+                .owner_part_most
             })
             .collect();
         assert!(
@@ -6404,11 +6996,11 @@ const q = new Q();
         owner: Allocation,
         input: impl Fn(usize, usize) -> Vec<(&'static str, String)>,
     ) {
-        let work: Vec<_> = SIZES
+        let work: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| files_owner_work(name, size, config, &input(size, size), owner))
             .collect();
-        for (size, work) in SIZES.iter().zip(&work) {
+        for (size, work) in scaling_sizes().iter().zip(&work) {
             eprintln!(
                 "{name} at {size} receivers and fields: owner parts {}, link calls {}, \
                  watch replays {}",
@@ -6418,14 +7010,19 @@ const q = new Q();
         let values = |of: fn(&SharedOwnerWork) -> usize| work.iter().map(of).collect::<Vec<_>>();
         assert_linear(
             &format!("{name} owner parts"),
-            &SIZES,
+            &scaling_sizes(),
             &values(|w| w.owner_parts),
         );
-        assert_linear(&format!("{name} link calls"), &SIZES, &values(|w| w.links));
-        let most: Vec<_> = SIZES
+        assert_linear(
+            &format!("{name} link calls"),
+            &scaling_sizes(),
+            &values(|w| w.links),
+        );
+        let most: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
-                files_owner_work(name, size, config, &input(size, SIZES[0]), owner).owner_part_most
+                files_owner_work(name, size, config, &input(size, scaling_sizes()[0]), owner)
+                    .owner_part_most
             })
             .collect();
         assert!(
@@ -6522,6 +7119,7 @@ const q = new Q();
 
     #[test]
     fn derived_classes_reading_fixed_static_accessors_link_each_backing_once() {
+        let _sizes = below_half_limit();
         assert_files_linear(
             "fixed static accessors",
             STATIC_ACCESSORS,
@@ -6565,6 +7163,7 @@ const q = new Q();
 
     #[test]
     fn objects_sharing_a_json_prototype_read_it_once_per_operation() {
+        let _sizes = below_limit();
         assert_files_linear(
             "json prototype",
             JSON_PROTOTYPE,
@@ -6589,6 +7188,7 @@ const q = new Q();
 
     #[test]
     fn many_receivers_of_one_prototype_run_its_dynamic_read_once_per_field() {
+        let _sizes = below_half_limit();
         let access = "  const d = x[key];\n";
         assert_owner_part_once("shared dynamic read", access);
         // Each method, the constructor, the getter's receivers and the
@@ -6603,6 +7203,7 @@ const q = new Q();
 
     #[test]
     fn many_receivers_of_one_prototype_run_its_exact_read_once() {
+        let _sizes = below_limit();
         let access = "  const d = x.m0;\n";
         assert_owner_part_once("shared exact read", access);
         let (sources, reasons) = shared_sources(access, "d");
@@ -6664,28 +7265,34 @@ const q = new Q();
 
     #[test]
     fn many_receivers_of_one_prototype_store_dynamically_each_into_its_own_storage() {
+        let _sizes = below_limit();
         assert_stored_per_receiver("x[key] = w;", None);
     }
 
     #[test]
     fn many_receivers_of_one_prototype_store_exactly_each_into_its_own_storage() {
+        let _sizes = below_limit();
         assert_stored_per_receiver("x.m0 = w; x.m1 = w;", Some("m0"));
     }
 
     #[test]
     fn a_getter_on_a_shared_prototype_is_called_once_per_receiver() {
+        let _sizes = below_limit();
         let access = "  const d = x.g;\n";
         assert_owner_part_once("shared getter", access);
-        let calls: Vec<_> = SIZES
+        let calls: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
-                let main = format!("export {{}};\n{}", shared_prototype(size, SIZES[0], access));
+                let main = format!(
+                    "export {{}};\n{}",
+                    shared_prototype(size, scaling_sizes()[0], access)
+                );
                 generated("shared getter calls", size, &main, |solver, _| {
                     solver.implicit.len()
                 })
             })
             .collect();
-        assert_eq!(calls, SIZES, "one getter call per receiver");
+        assert_eq!(calls, scaling_sizes(), "one getter call per receiver");
         let (sources, reasons) = shared_sources(access, "d");
         assert_eq!(sources, sites(&[("instance", 4)]));
         assert!(reasons.is_empty(), "{reasons:?}");
@@ -6779,11 +7386,11 @@ const q = new Q();
     /// (V4p-1): without an accessor (`getter`) key visits and child accesses
     /// are none at every size.
     fn assert_walk_linear(name: &str, getter: bool, input: impl Fn(usize, usize) -> String) {
-        let fixed = SIZES[0];
+        let fixed = scaling_sizes()[0];
         for (shape, sizes) in [
-            ("together", SIZES.map(|size| (size, size))),
-            ("receivers", SIZES.map(|size| (size, fixed))),
-            ("fields", SIZES.map(|size| (fixed, size))),
+            ("together", scaling_sizes().map(|size| (size, size))),
+            ("receivers", scaling_sizes().map(|size| (size, fixed))),
+            ("fields", scaling_sizes().map(|size| (fixed, size))),
         ] {
             let work: Vec<_> = sizes
                 .iter()
@@ -6796,10 +7403,18 @@ const q = new Q();
             eprintln!(
                 "{label}: names examined {names:?}, key visits {visits:?}, child accesses {children:?}"
             );
-            assert_linear(&format!("{label}: names examined"), &SIZES, &names);
+            assert_linear(
+                &format!("{label}: names examined"),
+                &scaling_sizes(),
+                &names,
+            );
             if getter {
-                assert_linear(&format!("{label}: key visits"), &SIZES, &visits);
-                assert_linear(&format!("{label}: child accesses"), &SIZES, &children);
+                assert_linear(&format!("{label}: key visits"), &scaling_sizes(), &visits);
+                assert_linear(
+                    &format!("{label}: child accesses"),
+                    &scaling_sizes(),
+                    &children,
+                );
             } else {
                 assert_eq!(visits, [0; 3], "{label}: key visits");
                 assert_eq!(children, [0; 3], "{label}: child accesses");
@@ -6889,6 +7504,7 @@ const q = new Q();
 
     #[test]
     fn receivers_of_one_shared_owner_read_its_data_keys_once_per_operation() {
+        let _sizes = below_limit();
         let access = "  const d = x[key];\n";
         assert_walk_linear("one owner read", false, |receivers, fields| {
             shared_owners(receivers, 1, fields, false, access)
@@ -6903,6 +7519,7 @@ const q = new Q();
 
     #[test]
     fn receivers_of_distinct_owners_read_each_owners_data_keys_once_per_operation() {
+        let _sizes = below_limit();
         let access = "  const d = x[key];\n";
         assert_walk_linear("four owners read", false, |receivers, fields| {
             shared_owners_with(receivers, 4, fields, false, true, access)
@@ -6916,6 +7533,7 @@ const q = new Q();
 
     #[test]
     fn receivers_of_one_shared_owner_store_dynamically_without_visiting_its_data_keys() {
+        let _sizes = below_limit();
         let access = "  const w = { stored: 1 };\n  x[key] = w;\n";
         assert_walk_linear("one owner store", false, |receivers, fields| {
             shared_owners(receivers, 1, fields, false, access)
@@ -6925,6 +7543,7 @@ const q = new Q();
 
     #[test]
     fn receivers_of_distinct_owners_store_dynamically_without_visiting_their_data_keys() {
+        let _sizes = below_limit();
         let access = "  const w = { stored: 1 };\n  x[key] = w;\n";
         assert_walk_linear("four owners store", false, |receivers, fields| {
             shared_owners_with(receivers, 4, fields, false, true, access)
@@ -6939,6 +7558,7 @@ const q = new Q();
 
     #[test]
     fn a_getter_beside_shared_data_keys_is_called_once_per_receiver_without_visiting_them() {
+        let _sizes = below_limit();
         let access = "  const d = x[key];\n";
         assert_walk_linear(
             "shared getter beside data keys",
@@ -6949,8 +7569,8 @@ const q = new Q();
         // fields: the getter's key and one call, never a visit of a data
         // key.
         let mut added = Vec::new();
-        for fields in [SIZES[0], SIZES[1]] {
-            let work: Vec<_> = [SIZES[0], SIZES[1]]
+        for fields in [scaling_sizes()[0], scaling_sizes()[1]] {
+            let work: Vec<_> = [scaling_sizes()[0], scaling_sizes()[1]]
                 .iter()
                 .map(|&receivers| {
                     walk_work(
@@ -6960,7 +7580,7 @@ const q = new Q();
                     )
                 })
                 .collect();
-            for (receivers, work) in [SIZES[0], SIZES[1]].iter().zip(&work) {
+            for (receivers, work) in [scaling_sizes()[0], scaling_sizes()[1]].iter().zip(&work) {
                 eprintln!(
                     "getter per receiver at {receivers} receivers and {fields} fields: key \
                      visits {}, child accesses {}, accessor calls {}",
@@ -6977,9 +7597,10 @@ const q = new Q();
             ));
         }
         assert_eq!(
-            added[0], added[1],
+            added[0],
+            added[1],
             "the cost of {} more receivers grew with the fields: {added:?}",
-            SIZES[0]
+            scaling_sizes()[0]
         );
         // The getter's receivers, each field's value and the built-in member.
         let main = shared_owners(4, 1, 4, true, access);
@@ -7004,14 +7625,14 @@ const q = new Q();
         // so holding the owners as receivers too costs the same at 64 and at
         // 128 fields.
         let access = "  const d = x[key];\n";
-        let extra: Vec<_> = [SIZES[0], SIZES[1]]
+        let extra: Vec<_> = [scaling_sizes()[0], scaling_sizes()[1]]
             .iter()
             .map(|&fields| {
                 let work = |direct| {
                     walk_work(
                         "direct and inherited",
                         fields,
-                        &shared_owners_with(SIZES[0], 4, fields, false, direct, access),
+                        &shared_owners_with(scaling_sizes()[0], 4, fields, false, direct, access),
                     )
                 };
                 let (inherited, both) = (work(false), work(true));
@@ -7319,11 +7940,11 @@ const q = new Q();
     fn a_traversed_escaped_chain_is_searched_in_linear_work() {
         // `--sources` of `v` reaches every field through hub chains: each
         // hub must be expanded once per search, not once per node beside it.
-        let work: Vec<_> = SIZES
+        let work: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| search_work("traversed-search", size, &traversed_chain(size), "v"))
             .collect();
-        assert_linear("traversed chain search", &SIZES, &work);
+        assert_linear("traversed chain search", &scaling_sizes(), &work);
     }
 
     /// One value is held by `size` escaped routes, so a read of it through
@@ -7534,7 +8155,7 @@ const q = new Q();
             main
         };
         let (mut rounds, mut examined) = (vec![], vec![]);
-        for size in SIZES {
+        for size in scaling_sizes() {
             let (solver, made) = generated("chained", size, &input(size), |solver, graph| {
                 let made = (0..graph.nodes.len())
                     .filter_map(|node| graph.node_unknown(node))
@@ -7549,8 +8170,15 @@ const q = new Q();
             rounds.push(solver.finish_counts.descriptor_rounds);
             examined.push(solver.finish_counts.descriptor_examined);
         }
-        eprintln!("chained private stores: sizes {SIZES:?}, passes {rounds:?}");
-        assert_linear("chained finish_descriptors examined", &SIZES, &examined);
+        eprintln!(
+            "chained private stores: sizes {:?}, passes {rounds:?}",
+            scaling_sizes()
+        );
+        assert_linear(
+            "chained finish_descriptors examined",
+            &scaling_sizes(),
+            &examined,
+        );
     }
 
     /// Run a generated multi-file input at each of `SIZES` and return its
@@ -7560,7 +8188,7 @@ const q = new Q();
         input: impl Fn(usize) -> Vec<(&'static str, String)>,
         answer: impl Fn(&Graph) -> usize + Sync,
     ) -> Vec<(EscapeWork, usize)> {
-        SIZES
+        scaling_sizes()
             .iter()
             .map(|&size| {
                 let files = input(size);
@@ -7621,7 +8249,9 @@ const q = new Q();
     ) -> R {
         let (config, files) = files.split_first().unwrap();
         let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
-        generated_files(name, SIZES[0], &config.1, &files, |_, graph| inspect(graph))
+        generated_files(name, scaling_sizes()[0], &config.1, &files, |_, graph| {
+            inspect(graph)
+        })
     }
     /// `v0` of the unrelated reads module is the literal, `complete`.
     fn assert_reads_complete(graph: &Graph) {
@@ -7670,7 +8300,7 @@ const q = new Q();
         );
         answer_files(
             "decorated-classes-answer",
-            decorated_classes_beside_unrelated_reads(SIZES[0]),
+            decorated_classes_beside_unrelated_reads(scaling_sizes()[0]),
             assert_reads_complete,
         );
     }
@@ -7731,7 +8361,7 @@ const q = new Q();
         // unrelated reads stay complete.
         answer_files(
             "non-literal-imports-answer",
-            non_literal_imports(SIZES[0], false),
+            non_literal_imports(scaling_sizes()[0], false),
             |graph| {
                 let (results, unknowns) =
                     search_binding(graph, "r0", crate::value_flow::Direction::Sources);
@@ -7766,7 +8396,7 @@ const q = new Q();
             |size| non_literal_imports(size, true),
             shared_answer_term,
         );
-        for ((_, answer), &size) in work.iter().zip(&SIZES) {
+        for ((_, answer), &size) in work.iter().zip(&scaling_sizes()) {
             assert_eq!(*answer, size * size, "A = M · m");
         }
         type Measure = (&'static str, fn(&EscapeWork) -> usize);
@@ -7780,7 +8410,7 @@ const q = new Q();
         for (label, of) in measures {
             let ratios: Vec<f64> = work
                 .iter()
-                .zip(&SIZES)
+                .zip(&scaling_sizes())
                 .map(|((w, answer), &size)| of(w) as f64 / (answer + size) as f64)
                 .collect();
             eprintln!("shared-name imports {label}: per (A + n) {ratios:?}");
@@ -7793,11 +8423,11 @@ const q = new Q();
         }
         answer_files(
             "shared-name-imports-answer",
-            non_literal_imports(SIZES[0], true),
+            non_literal_imports(scaling_sizes()[0], true),
             |graph| {
                 let (results, _) =
                     search_binding(graph, "r0", crate::value_flow::Direction::Sources);
-                assert_eq!(results.len(), SIZES[0]);
+                assert_eq!(results.len(), scaling_sizes()[0]);
             },
         );
     }
@@ -7830,7 +8460,7 @@ const q = new Q();
         // module's export, `complete`; unrelated reads stay complete.
         answer_files(
             "literal-imports-answer",
-            literal_imports(SIZES[0]),
+            literal_imports(scaling_sizes()[0]),
             |graph| {
                 let (results, unknowns) =
                     search_binding(graph, "r0", crate::value_flow::Direction::Sources);
@@ -7878,9 +8508,9 @@ const q = new Q();
         // the last module, `complete`.
         answer_files(
             "re-export-chain-answer",
-            re_export_chain(SIZES[0]),
+            re_export_chain(scaling_sizes()[0]),
             |graph| {
-                let last = format!("m{}.ts", SIZES[0] - 1);
+                let last = format!("m{}.ts", scaling_sizes()[0] - 1);
                 for name in ["viaNamespace", "viaName"] {
                     let (results, unknowns) =
                         search_binding(graph, name, crate::value_flow::Direction::Sources);
@@ -7923,7 +8553,7 @@ const q = new Q();
         assert_linear_files("eval environments", eval_environments);
         answer_files(
             "eval-environments-answer",
-            eval_environments(SIZES[0]),
+            eval_environments(scaling_sizes()[0]),
             |graph| {
                 // A nested block's binding reaches its own block's eval only.
                 let (_, unknowns) =
@@ -7963,7 +8593,7 @@ const q = new Q();
         assert_linear_files("eval implicit bindings", eval_implicit_bindings);
         answer_files(
             "eval-implicit-bindings-answer",
-            eval_implicit_bindings(SIZES[0]),
+            eval_implicit_bindings(scaling_sizes()[0]),
             assert_reads_complete,
         );
     }
@@ -8044,7 +8674,7 @@ const q = new Q();
         assert_linear_files("every deferred family", every_deferred_family);
         answer_files(
             "every-deferred-family-answer",
-            every_deferred_family(SIZES[0]),
+            every_deferred_family(scaling_sizes()[0]),
             |graph| {
                 // `v0` of each module of unrelated reads is its literal.
                 assert_reads_complete(graph);
@@ -8117,7 +8747,7 @@ const q = new Q();
         assert_linear_files("construct factories", construct_factories);
         answer_files(
             "construct-factories-answer",
-            construct_factories(SIZES[0]),
+            construct_factories(scaling_sizes()[0]),
             assert_reads_complete,
         );
     }
@@ -8289,7 +8919,11 @@ const q = new Q();
                     .len()
             },
         );
-        assert_eq!(counts[0].1, SIZES[0] + 2, "{name}: the answer of s0");
+        assert_eq!(
+            counts[0].1,
+            scaling_sizes()[0] + 2,
+            "{name}: the answer of s0"
+        );
         let work: Vec<_> = counts.into_iter().map(|(work, _)| work).collect();
         assert_linear_counts(name, &work, true);
     }
@@ -8302,7 +8936,7 @@ const q = new Q();
     /// (`generated_files_mut`).
     fn assert_markers(graph: &Graph) {
         for (slot, values) in graph.values.iter().enumerate() {
-            let mut reasons = [0usize; 3];
+            let mut reasons = [0usize; super::super::graph::REASONS];
             for value in values {
                 let Some(reason) = graph.reason(value) else {
                     continue;
@@ -8947,11 +9581,11 @@ later();
 
     #[test]
     fn receivers_of_one_class_gaining_late_fields_run_their_lookups_once() {
-        let fixed = SIZES[0];
+        let fixed = scaling_sizes()[0];
         for (shape, sizes) in [
-            ("together", SIZES.map(|size| (size, size))),
-            ("receivers", SIZES.map(|size| (size, fixed))),
-            ("fields", SIZES.map(|size| (fixed, size))),
+            ("together", scaling_sizes().map(|size| (size, size))),
+            ("receivers", scaling_sizes().map(|size| (size, fixed))),
+            ("fields", scaling_sizes().map(|size| (fixed, size))),
         ] {
             let counts: Vec<_> = sizes
                 .iter()
@@ -8976,12 +9610,12 @@ later();
             // examines only descriptor keys and special spellings.
             assert_linear(
                 &format!("{label}: names walks examined"),
-                &SIZES,
+                &scaling_sizes(),
                 &counts.iter().map(|c| c.2).collect::<Vec<_>>(),
             );
             assert_linear(
                 &format!("{label}: lookups run"),
-                &SIZES,
+                &scaling_sizes(),
                 &counts.iter().map(|c| c.0).collect::<Vec<_>>(),
             );
             assert_eq!(
@@ -9126,7 +9760,7 @@ later();
         // owner with `g` literal getters, whose children exist, and `m` data
         // fields that arrive one per finishing pass. The walk examines the
         // getters' names and the special spellings once, not at every pass.
-        let examined: Vec<_> = SIZES
+        let examined: Vec<_> = scaling_sizes()
             .iter()
             .map(|&size| {
                 let main = getters_read_dynamically(size);
@@ -9150,7 +9784,11 @@ later();
                 )
             })
             .collect();
-        assert_linear("names the finishing pass examined", &SIZES, &examined);
+        assert_linear(
+            "names the finishing pass examined",
+            &scaling_sizes(),
+            &examined,
+        );
     }
 
     #[test]

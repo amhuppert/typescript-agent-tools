@@ -850,6 +850,71 @@ A prototype link made by a `__proto__` store still runs the lookups that
 visited the object again, as an escape does; assumption 1 removes that in a
 later increment.
 
+**Assumption 7, the value-set limit (signed off 2026-11-24; relied on since
+V7b, 2026-11-25).** Unlike 1 to 6, it affects ordinary code and is reported
+in the answer:
+
+7. A slot that more than a fixed number of distinct values reach is not
+   tracked value by value. Once it holds that many, it takes no more and
+   holds one located unknown with its own reason, `too_many_values`. Flows
+   onward from the slot carry that unknown, and an answer whose selected
+   flow passes through it is `partial` and names its location.
+
+The rule, with one owner (`Graph::admits`):
+- **Count.** A slot counts the distinct values it holds other than unknown
+  markers, against one constant, `VALUE_LIMIT` = 256, chosen by
+  measurement on the reference corpus
+  ([evidence](value-flow-value-cap-evidence.md)). It is not an option.
+- **Full.** A value that arrives at a slot already holding the limit makes
+  the slot full: one `too_many_values` unknown located at the slot's own
+  site, whose marker the slot holds like any other unknown's. The values
+  it already holds stay and keep flowing. Markers are always taken.
+- **Turned away.** A value that arrives at a full slot is not stored. It
+  reaches the slot's unknown with the treatment a value reaching any exit
+  unknown gets (`Solver::reach`): an object's storage is exchanged with it,
+  and a function is entered with it at its parameters and receiver. So a
+  callback dropped at a full slot has the unknown at its parameters. The
+  escape is under the new reason (`Graph::escaped_externally`): an object
+  that escaped only to such unknowns is not external, so a lookup on it
+  adds no `external_code` unknown, since accessors come only from syntax
+  (assumption 2). Its prototype escapes with it, as on any escape: code
+  past the slot may call the methods it reaches through its fixed chain,
+  so those methods are entered with the unknown.
+- **Operations.** An operation that meets the slot's marker in an operand
+  (a call through the slot, a property read or store on it, an iteration
+  or call spread of it, an `await` or async return of it, a field
+  initializer on it, a computed one included) makes a relay of the new
+  reason rather than an unknown of its own (`Graph::reason_unknown`,
+  `Solver::enter_relay`). Its operands are the slots where the operation
+  met the marker: the receiver, the receiver's prototype link, the iterated
+  or awaited value, or the protocol or `then` read that found it. A call through it is not a call of
+  external code. A key, or a receiver of a read, store or `delete`, that
+  carries only this marker reaches no Proxy trap and spells no special key
+  (assumption 3).
+- **Answers.** Any walk that passes through a full slot, or starts at a
+  view that stands for one (`Graph::standing`), reports its unknown. A path
+  carries the values still alive on it: past the full slots it crossed,
+  `--sinks` lists a destination only if it holds one of the root's values
+  that every one of those slots held, markers included, and stops at a full
+  slot that holds none; `--sources` lists an origin only if every one of
+  those slots held it and the root holds it. The values carried are only
+  the root's own, as the walk's restriction admits them. A node keeps the
+  union of the values alive on the paths that reached it and is visited
+  again only when that union grows, so a search visits each node at most
+  once per root value. A relay is
+  reported as the full slots whose marker reached its operands: `--sources`
+  walks on into the operands, and `--sinks` walks back from the operands of
+  every relay it met, once, after the forward walk. A relay none of whose
+  operands holds the marker is reported at its operation. An answer that
+  reaches no full slot is unchanged.
+- **After solving**, a slot that did not fill takes what a search's view
+  replays into it, as before the limit, and never fills; a full slot keeps
+  turning values away, which are not sent anywhere again. Views hold what
+  they are given.
+
+Which values a full slot keeps follows the order of arrival, which is the
+same from run to run.
+
 The universe and the assumptions are part of every result's coverage.
 
 ### Values and slots

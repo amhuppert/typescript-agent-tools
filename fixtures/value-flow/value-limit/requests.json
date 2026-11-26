@@ -1,0 +1,89 @@
+{
+ "pre_change": "f96e33a (v7a-accepted-release-tsparse, 6d442bbd)",
+ "requests": [
+  {
+   "fixture": "under",
+   "label": "sinks-o0",
+   "at": "main.ts:3:7",
+   "direction": "sinks",
+   "exit": 0
+  },
+  {
+   "fixture": "under",
+   "label": "sinks-last",
+   "at": "main.ts:511:7",
+   "direction": "sinks",
+   "exit": 0
+  },
+  {
+   "fixture": "under",
+   "label": "sources-r0",
+   "at": "main.ts:4:7",
+   "direction": "sources",
+   "exit": 0
+  },
+  {
+   "fixture": "under",
+   "label": "sources-last",
+   "at": "main.ts:512:7",
+   "direction": "sources",
+   "exit": 0
+  },
+  {
+   "fixture": "under",
+   "label": "sinks-parameter",
+   "at": "main.ts:2:15",
+   "direction": "sinks",
+   "exit": 0
+  },
+  {
+   "fixture": "under",
+   "label": "sources-return",
+   "at": "main.ts:2:47",
+   "direction": "sources",
+   "exit": 0
+  },
+  {
+   "fixture": "at",
+   "label": "sinks-o0",
+   "at": "main.ts:3:7",
+   "direction": "sinks",
+   "exit": 0
+  },
+  {
+   "fixture": "at",
+   "label": "sinks-last",
+   "at": "main.ts:513:7",
+   "direction": "sinks",
+   "exit": 0
+  },
+  {
+   "fixture": "at",
+   "label": "sources-r0",
+   "at": "main.ts:4:7",
+   "direction": "sources",
+   "exit": 0
+  },
+  {
+   "fixture": "at",
+   "label": "sources-last",
+   "at": "main.ts:514:7",
+   "direction": "sources",
+   "exit": 0
+  },
+  {
+   "fixture": "at",
+   "label": "sinks-parameter",
+   "at": "main.ts:2:15",
+   "direction": "sinks",
+   "exit": 0
+  },
+  {
+   "fixture": "at",
+   "label": "sources-return",
+   "at": "main.ts:2:47",
+   "direction": "sources",
+   "exit": 0
+  }
+ ]
+}

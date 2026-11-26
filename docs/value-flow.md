@@ -632,6 +632,51 @@ sets aside accessors declared under a computed key (`get [key]()`,
 before the key was resolved does not find them, and its answer can be
 `complete` with no result.
 
+A seventh adopted assumption, the value-set limit, does apply to ordinary
+code, and answers report it ([design](flow-design.md#examined-universe)).
+A slot that more than 256 distinct values reach, unknowns aside, keeps the
+first 256 and becomes full. Values are counted by where they are created:
+the same object passed 257 times is one value, while `flag(true)` called
+from 257 places passes 257 values, one per literal. It gets one `too_many_values` unknown at its own
+location, with the message `too many distinct values reach this point to
+track each one; values that arrive beyond the limit are this unknown from
+here on`. A value that arrives later is not stored there. It reaches that
+unknown as a value reaches any exit, but under this reason, not as external
+code: an object's fields are exchanged with it, and a function is entered
+with it at its parameters. Flows onward from the slot carry the unknown:
+- any answer whose walk passes through the slot is `partial` and names it;
+- `--sinks` of a value the slot kept is followed out of it;
+- `--sinks` of a value the slot turned away stops at the slot, and a value
+  one full slot kept and a later one turned away stops at the later one;
+- `--sources` downstream lists the values the slot kept, beside the
+  unknown, and none that it turned away;
+- a call through the slot, a property read or store on a value from it, a
+  call spread or iteration of it, an `await` or async return of it, and a
+  field initializer on it name the full slot, not the operation; a call
+  through it is not a call of external code;
+- an object that escaped only to such unknowns makes no lookup on it, or on
+  its class, external, and its class's methods are entered with the unknown,
+  since code past the slot may call them; but a turned-away class, or a
+  derived class one of whose instances was turned away, makes its `super(…)`
+  and the lookups and calls on its instances report `external_code`, the
+  treatment of any escaped derived class;
+- a key or receiver that carries only this unknown reaches no Proxy and
+  spells no special key, so it adds no `external_code` unknown;
+- a selection that stands for a full slot, such as a field selected by its
+  name when a computed-key write reaches its object, names it.
+
+The location is the full slot's own: a parameter or variable at its name;
+an object's field, or its elements, at the owning literal, `new` or rest
+parameter; a function's return at the function; `this` at its function or
+class. Where an operation meets the marker through a chain the analysis
+cannot trace back, the unknown is at the operation, with that operation's
+message.
+
+Very generic helpers fill: the parameters of a deep-equality helper or of a
+registry that holds every callback, for example. Select a value nearer the
+point of interest, such as the argument at one call rather than the
+helper's parameter, or read the helper's body.
+
 The universe
 is the project's searched files. Declaration files and `declare`
 declarations emit nothing: their bindings are external values, and each access
