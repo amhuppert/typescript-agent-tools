@@ -405,12 +405,52 @@ Progress since then:
   design would leave one located unknown in a slot that fills up, which
   changes answers on ordinary code and so needs the user's sign-off. Notes:
   `.cc/temp/perf-investigation/value-cap-spike-notes.md`.
-- **Next.** V4p-2's reviewed design (static chains, removal of the watcher
-  sets, owner parts, walks, probes and hooks), then its increments. In
-  parallel, the user's decision on the value-set cap; if adopted it is the
-  next solver-core increment, before collapsing cycles. After that the
-  memory floor (fact collection builds about 5.5 GB before solving starts)
-  is the largest remaining distance to the 2 GiB limit.
+- **Charter version 11 (2026-11-25): assumption 7, the value-set cap.** A
+  slot that more than a fixed number of distinct values reach is not tracked
+  value by value; it holds one located unknown with its own reason. Signed
+  off on the owner's silent-drop measurement.
+- **V4p-2 design run cancelled (2026-11-25).** Six review rounds and 57
+  blocking findings without acceptance: first against a static chain and
+  constructor model the design added, then against how each plain removal
+  meets other code. A paper design of solver semantics does not converge
+  under adversarial review; propose, measure and review a removal as code.
+  The plan's V4p entry keeps its measurement: conversions, promise probes,
+  key bits and `delete` cost under 3 s together, so their removal waits;
+  927 prototype link slots come from dynamic stores that might spell
+  `__proto__` (cost unmeasured); the watch tables hold about 0.77 GB.
+  Draft and findings: `.cc/temp/v4p2-design/`.
+- **V7b accepted (2026-11-26), commit `a5ab87a`.** Run
+  `run-60db485a-3dce-47a9-b34c-55b7d0b04c46`, seven candidates, bounded
+  review after four failed rounds. A slot holds at most 256 distinct
+  values (`Graph::admits`); the value that would exceed it gives the slot
+  one `too_many_values` unknown at its own site; a later value is not
+  stored and gets the existing treatment of a value reaching an unknown,
+  under the new reason. Owner checks on the accepted bytes: each of the six
+  roots takes 329 to 334 G instructions, about 58 s and 8.7 GB (before:
+  about 620 G, 10.4 GB). Four answers are unchanged; `class-returns` and
+  `module-const` keep every result and unknown and gain the same eight
+  `too_many_values` unknowns. Token differential byte-identical, upstream
+  sweep unchanged. New recorded answers:
+  `.cc/temp/v7b/corpus-answers/accepted-*.json`. See
+  [the evidence](value-flow-value-cap-evidence.md); the plan's V7b entry
+  lists four obligations (over-reported `external_code` for classes turned
+  away at a full slot, two witness-path shapes, a dynamic-import summary).
+- **Where the time goes now (profile of `a5ab87a`).** Of about 46 s on the
+  semantic thread: solving 25 s, fact collection 16 s (4 s of it re-parsing
+  files), dropping the graph 5 s; project load adds about 6 s on its own
+  thread. Resident memory is about 2.1 GB after load, 5.6 GB after fact
+  collection and 6.8 GB after solving. Notes:
+  `.cc/temp/perf-investigation/v7b-profile-notes.md`.
+- **Distance to the limits.** 30 s and 2 GiB of request growth, against
+  about 58 s and about 6.6 GB of growth. Candidates, none briefed: skip or
+  background the teardown (5 s; needs a crate-internal path, since the
+  graph is dropped inside the session call); fact collection per file in
+  parallel with an ordered merge (16 s on one thread today); collapsing
+  unfiltered cycles and chains (re-measure after the cap); the
+  `__proto__` candidates from dynamic stores; node and table layout for
+  memory, after a phase-by-phase attribution.
+- **Next.** The user's choice between continuing toward the limits and
+  returning to the feature increments (asked 2026-11-26).
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

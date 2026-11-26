@@ -6426,6 +6426,20 @@ V7b). Each over-reports or mislabels on a rare shape; none answers
   predecessor that carried it would let each witness explain its
   destination.
 
+**V7b accepted (2026-11-26), commit `a5ab87a`.** Run
+`run-60db485a-3dce-47a9-b34c-55b7d0b04c46`, seven candidates, bounded review
+after four failed rounds. Owner checks on the accepted bytes (release
+`80ff1f99…`): each of the six corpus roots takes 329 to 334 G instructions,
+57 to 61 s and 8.6 to 8.75 GB peak. `observe-target`, `gateway-returns`,
+`predicate-mode` and `factory-deps` give their recorded answers;
+`class-returns` and `module-const` keep every result and unknown and gain
+the same eight `too_many_values` unknowns (the `deps` parameter at
+`shared/route-resolution.ts:194:3`, `projects/resolver.ts:90:1`,
+`state-store/accessors.ts:87:3` and five test stubs). The token differential
+is byte-identical to the pre-change records and the upstream sweep is
+unchanged; no upstream unit fills a slot. Recorded answers from here on:
+`.cc/temp/v7b/corpus-answers/accepted-*.json`.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
