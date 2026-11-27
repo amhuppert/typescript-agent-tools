@@ -863,12 +863,13 @@ impl Solver {
                 // pseudo-origins.
                 #[cfg(test)]
                 {
-                    self.edges_examined += graph.outgoing[slot].len();
+                    self.edges_examined += graph.edges.outgoing(slot).count(&graph.edges);
                 }
-                // The edges that left the slot when the arrival began, by
-                // index: lists only grow, and crossing an edge may add one.
-                for index in 0..graph.outgoing[slot].len() {
-                    let edge = graph.outgoing[slot][index];
+                // The edges that left the slot when the arrival began: lists
+                // only grow, and crossing an edge may add one, which this
+                // arrival does not cross (`Walk`).
+                let mut edges = graph.edges.outgoing(slot);
+                while let Some(edge) = edges.advance(&graph.edges) {
                     if !graph.transfers(edge, origin) {
                         continue;
                     }
@@ -4320,7 +4321,7 @@ impl Solver {
         let defined = |value: Id| {
             graph.report(value) == Report::Origin
                 && !graph.is_unknown(value)
-                && graph.incoming[value].is_empty()
+                && graph.edges.incoming(value).is_empty()
                 && (graph.allocations.contains_key(&value) || graph.kind(value) == "literal")
         };
         let undefined = |origin: Id| {
@@ -4331,13 +4332,15 @@ impl Solver {
                 || graph.collided(origin, key)
                 || graph
                     .existing_storage(origin, None)
-                    .is_some_and(|slot| !graph.incoming[slot].is_empty())
+                    .is_some_and(|slot| !graph.edges.incoming(slot).is_empty())
                 || graph
                     .existing_storage(origin, Some(key))
                     .is_none_or(|slot| {
-                        graph.incoming[slot]
-                            .iter()
-                            .any(|&edge| !defined(graph.edges[edge].from()))
+                        graph
+                            .edges
+                            .incoming(slot)
+                            .iter(&graph.edges)
+                            .any(|edge| !defined(graph.edges[edge].from()))
                     })
         };
         match origin {
@@ -4756,8 +4759,9 @@ impl Solver {
             if !self.held.insert(hub) {
                 continue;
             }
-            for index in 0..graph.outgoing[hub].len() {
-                let to = graph.edges[graph.outgoing[hub][index]].to();
+            let mut edges = graph.edges.outgoing(hub);
+            while let Some(edge) = edges.advance(&graph.edges) {
+                let to = graph.edges[edge].to();
                 if graph.outbound_owner(to).is_some() {
                     pending.push(to);
                 } else if graph.is_unknown(to) {
@@ -5605,7 +5609,7 @@ const q = new Q();
                 edge.from(),
                 edge.to(),
                 edge.step().map(|step| graph.public_step(step)),
-                edge.filter
+                edge.filter()
             )
             .unwrap();
         }
@@ -5705,7 +5709,7 @@ const q = new Q();
             let mut reached: BTreeSet<Id> = full.iter().copied().collect();
             let mut pending = full.clone();
             while let Some(slot) = pending.pop() {
-                for &edge in &graph.outgoing[slot] {
+                for edge in graph.edges.outgoing(slot).iter(&graph.edges) {
                     let to = graph.edges[edge].to();
                     if reached.insert(to) {
                         pending.push(to);

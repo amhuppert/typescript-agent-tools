@@ -4,6 +4,7 @@
 // each `for` over a hash container is allowed in place with the reason its order
 // cannot reach created nodes, edges, effects, queued work or the answer.
 #![deny(clippy::iter_over_hash_type, clippy::disallowed_methods)]
+mod edges;
 mod facts;
 mod graph;
 mod nodes;

@@ -1,4 +1,7 @@
 //! Request-local identities and edges. No syntax, dispatch or rendering policy.
+#[cfg(test)]
+use super::edges::Edge;
+use super::edges::Edges;
 use super::nodes::{Nodes, Place, Point, Role, Text};
 use super::value_set::ValueSet;
 use crate::analysis::AnalysisError;
@@ -186,31 +189,6 @@ struct Hub {
     /// Every storage slot, including slots created later, is linked to the
     /// hubs.
     storage: bool,
-}
-/// A transfer between two nodes. It owns no text: its step is a handle into
-/// the graph's step table (`Graph::public_step`). Endpoints and edge ids are
-/// stored as 32-bit ids; a graph that outgrows them fails (`narrow`).
-#[derive(Clone, Copy)]
-pub(super) struct Edge {
-    from: u32,
-    to: u32,
-    step: Option<StepId>,
-    /// The next edge joining the same ordered pair (`Graph::link`), or
-    /// `NO_EDGE`.
-    next: u32,
-    pub filter: Filter,
-}
-const NO_EDGE: u32 = u32::MAX;
-impl Edge {
-    pub fn from(&self) -> Id {
-        self.from as Id
-    }
-    pub fn to(&self) -> Id {
-        self.to as Id
-    }
-    pub fn step(&self) -> Option<StepId> {
-        self.step
-    }
 }
 /// A graph id stored in 32 bits. Exceeding them is a checked failure (a
 /// panic, which the semantic worker reports as `Internal`), never a
@@ -1094,11 +1072,11 @@ pub(super) struct Graph {
     /// Keyed by place, each message a handle into the nodes' one text table
     /// (V7e), so a message text is stored once however many places offer it.
     messages: FastMap<Place, [Option<Text>; REASONS]>,
-    pub edges: Vec<Edge>,
+    /// The edges, each node's edge lists and the duplicate-edge index: the
+    /// one owner of adjacency (`Edges`).
+    pub edges: Edges,
     /// The steps edges and search-only relations hold, by handle.
     steps: Steps,
-    pub outgoing: Vec<Vec<usize>>,
-    pub incoming: Vec<Vec<usize>>,
     pub functions: Vec<Function>,
     pub calls: Vec<Call>,
     pub conversions: Vec<Conversion>,
@@ -1199,9 +1177,6 @@ pub(super) struct Graph {
     pub pending: VecDeque<(Id, Id)>,
     /// Edges into unknown nodes, in creation order, for escape propagation.
     pub into_unknowns: Vec<usize>,
-    /// The first edge joining each ordered node pair (`Edge::next` chains
-    /// the rest): a pair with one edge costs one entry and no allocation.
-    parallel: FastMap<(u32, u32), u32>,
     storage: HashMap<(Id, Storage), Id>,
     owned: FastMap<Id, Vec<Id>>,
     public_names: FastMap<Id, BTreeSet<Key>>,
@@ -1306,15 +1281,14 @@ impl Graph {
         // Exact retained collection lengths; direct vector capacity bytes are
         // not allocator usage, nested allocation bytes, or process RSS.
         let bytes = self.nodes.capacity_bytes()
-            + self.outgoing.capacity() * std::mem::size_of::<Vec<usize>>()
-            + self.incoming.capacity() * std::mem::size_of::<Vec<usize>>()
+            + self.edges.node_capacity_bytes()
             + self.values.capacity() * std::mem::size_of::<ValueSet>();
         let collections = [
             ("nodes", self.nodes.len()),
             ("node_text", self.nodes.text_count()),
             ("edges", self.edges.len()),
-            ("outgoing", self.outgoing.len()),
-            ("incoming", self.incoming.len()),
+            ("outgoing", self.edges.nodes()),
+            ("incoming", self.edges.nodes()),
             ("functions", self.functions.len()),
             ("calls", self.calls.len()),
             ("conversions", self.conversions.len()),
@@ -1353,7 +1327,7 @@ impl Graph {
             ("values", self.values.len()),
             ("pending", self.pending.len()),
             ("into_unknowns", self.into_unknowns.len()),
-            ("parallel", self.parallel.len()),
+            ("parallel", self.edges.pairs()),
             ("storage", self.storage.len()),
             ("owned", self.owned.len()),
             ("public_names", self.public_names.len()),
@@ -1462,8 +1436,7 @@ impl Graph {
     }
     pub fn node(&mut self, site: Site, report: Report) -> Id {
         let id = self.nodes.push(site, report);
-        self.outgoing.push(Vec::new());
-        self.incoming.push(Vec::new());
+        self.edges.add_node();
         self.values.push(ValueSet::default());
         if report == Report::Origin {
             self.include(id, id);
@@ -2825,8 +2798,8 @@ impl Graph {
     /// or reaches it.
     pub fn connected(&self, slot: Id) -> bool {
         !self.values[slot].is_empty()
-            || !self.outgoing[slot].is_empty()
-            || self.edges.iter().any(|edge| edge.to() == slot)
+            || !self.edges.outgoing(slot).is_empty()
+            || !self.edges.incoming(slot).is_empty()
     }
     pub fn copy_outgoing(&mut self, from: Id, to: Id) {
         // A view of a full slot stands for it: `--sinks` from the view
@@ -2844,9 +2817,12 @@ impl Graph {
                 }
             }
         }
-        for edge in self.outgoing[from].clone() {
+        // The edges that left `from` when the copy began: one copied to a
+        // view of itself is not copied again.
+        let mut edges = self.edges.outgoing(from);
+        while let Some(edge) = edges.advance(&self.edges) {
             let edge = self.edges[edge];
-            self.link(to, edge.to(), edge.step, edge.filter);
+            self.link(to, edge.to(), edge.step(), edge.filter());
         }
         if let Some(edges) = self.report_edges.get(&from).cloned() {
             let copied = self.report_edges.entry(to).or_default();
@@ -2927,7 +2903,7 @@ impl Graph {
         }
     }
     pub fn transfers(&self, edge: usize, origin: Id) -> bool {
-        self.accepts(self.edges[edge].filter, origin)
+        self.accepts(self.edges[edge].filter(), origin)
     }
     pub fn transfer(&mut self, from: Id, to: Id, step: Option<StepSpec<'_>>, filter: Filter) {
         let step = step.map(|step| self.step_id(step));
@@ -3030,54 +3006,19 @@ impl Graph {
                 "a transfer selects the unknown {origin} by identity"
             );
         }
-        let pair = (narrow(from), narrow(to));
-        let id = narrow(self.edges.len());
-        assert_ne!(id, NO_EDGE, "value-flow graph outgrew 32-bit ids");
-        // The pair's parallel edges, in creation order: the first from the
-        // index, each later one from its predecessor's `next`. Pairs mostly
-        // have one edge, so the whole chain is walked, as the scaling tests
-        // count it (every parallel edge, plus one).
+        #[cfg(test)]
+        let examined = self.edges.examined;
+        let added = self.edges.add(from, to, step, filter);
+        // Each parallel edge `add` examined, plus one, as the scaling tests
+        // count it.
         #[cfg(test)]
         {
-            self.escape_counts.transfer_examined += 1;
+            self.escape_counts.transfer_examined += 1 + self.edges.examined - examined;
             self.escape_counts.link_calls += 1;
         }
-        // One probe: a new pair takes its entry, a known one is walked.
-        match self.parallel.entry(pair) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(id);
-            }
-            std::collections::hash_map::Entry::Occupied(entry) => {
-                let mut at = *entry.get();
-                let mut duplicate = false;
-                loop {
-                    let edge = &self.edges[at as usize];
-                    duplicate |= edge.step == step && edge.filter == filter;
-                    #[cfg(test)]
-                    {
-                        self.escape_counts.transfer_examined += 1;
-                    }
-                    if edge.next == NO_EDGE {
-                        break;
-                    }
-                    at = edge.next;
-                }
-                if duplicate {
-                    return;
-                }
-                self.edges[at as usize].next = id;
-            }
-        }
-        let id = id as usize;
-        self.edges.push(Edge {
-            from: pair.0,
-            to: pair.1,
-            step,
-            next: NO_EDGE,
-            filter,
-        });
-        self.outgoing[from].push(id);
-        self.incoming[to].push(id);
+        let Some(id) = added else {
+            return;
+        };
         if self.terminal(to) {
             self.into_unknowns.push(id);
             // Unknown destinations already contain their sole pseudo-origin.
@@ -3572,14 +3513,14 @@ mod tests {
     #[test]
     fn an_edge_is_at_most_forty_bytes() {
         // V7's budget rule assumes compact edges; 232 bytes each held about
-        // 4 GB on the corpus. An edge holds 32-bit endpoints, a step handle
-        // and a filter.
+        // 4 GB on the corpus. An edge holds 32-bit endpoints, a step handle,
+        // a packed filter and its three chain links (`Edges`, V7f).
         assert!(
             std::mem::size_of::<Edge>() <= 40,
             "{}",
             std::mem::size_of::<Edge>()
         );
-        assert_eq!(std::mem::size_of::<Edge>(), 32);
+        assert_eq!(std::mem::size_of::<Edge>(), 28);
     }
 
     #[test]
@@ -3675,7 +3616,7 @@ mod tests {
         let edges: Vec<_> = graph
             .edges
             .iter()
-            .map(|edge| (edge.from(), edge.to(), edge.filter))
+            .map(|edge| (edge.from(), edge.to(), edge.filter()))
             .collect();
         assert_eq!(
             edges,
@@ -3702,8 +3643,10 @@ mod tests {
                 assigned
             ]
         );
-        assert_eq!(graph.outgoing[from], [0, 1, 2, 3, 4, 6]);
-        assert_eq!(graph.incoming[to], [0, 1, 2, 3, 4]);
+        let outgoing: Vec<_> = graph.edges.outgoing(from).iter(&graph.edges).collect();
+        let incoming: Vec<_> = graph.edges.incoming(to).iter(&graph.edges).collect();
+        assert_eq!(outgoing, [0, 1, 2, 3, 4, 6]);
+        assert_eq!(incoming, [0, 1, 2, 3, 4]);
     }
 
     /// Steps that differ from the first in exactly one public field (name,

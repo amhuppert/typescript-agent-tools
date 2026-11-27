@@ -6670,6 +6670,91 @@ ruling on process findings. Owner checks on the accepted bytes (tree
 is byte-identical to V7b's accepted records; the upstream sweep is
 unchanged.
 
+**V7f (2026-11-27): compact edges and adjacency behind one owner.**
+Evidence: `docs/value-flow-edge-layout-evidence.md`. Step 2 of the V7c
+census's suggestions. One candidate source, compared against V7e's
+accepted binary.
+
+**The owner and the ordering rule:**
+- **One owner:** `edges.rs` holds the edges, each node's lists and the
+  duplicate-edge index.
+- **One way in:** the solver, `Graph` and the search add edges with
+  `Edges::add` and read lists only through a `Walk`. No caller indexes the
+  storage.
+- **The rule, from `HEAD`'s code:** each node's edges are visited in creation
+  order in both directions. A walk misses an edge added during it, as the
+  arrival loop's `0..len()` range and `copy_outgoing`'s clone did before.
+  `a_walk_misses_edges_added_after_it_began` pins it.
+
+**The layout:**
+- **Lists linked through the edges:**
+  - a node keeps 16 B of list ends, with no heap block;
+  - an edge is 28 B, down from 32: 32-bit ends, step, a filter packed into
+    32 bits, and three links.
+- **An origin filter's id** must lie below `u32::MAX − 13`, a checked
+  failure like `narrow`'s.
+- **The duplicate-edge index** is unchanged in behavior and in counted work.
+
+**The layout not chosen,** one flat 32-bit store per direction, was built and
+measured:
+- **Requested bytes:** 823.3 MB, against 822.1 MB.
+- **Plain runs:** it tied on instructions (313.8 and 318.1 G) and peak
+  footprint (5.97 and 6.02 GB).
+- **Census:** its footprint read 113 to 197 MB lower at equal live bytes.
+  That gap is not attributed, and plain runs did not show it.
+- **Why linked:** smaller by requested bytes and with no block allocator.
+
+**Answers unchanged:**
+- the strict 3,144 and the token sample's 9,962 are byte-identical, with 0
+  `Internal`;
+- V7e's 378 count lines are equal;
+- `module-const` gives the recorded answer.
+
+**Memory, three census runs at the end of solving:**
+- **Requested bytes:** edges, adjacency and the index fell from 1,635 MB to
+  822 MB; the census sum from 5,705 MB to 4,891 MB.
+- **Growth under 4.5 GiB (4,832 MB) on every run, from either baseline:**
+  - over the load line: 3,555 to 4,149 MB, at least 683 MB under;
+  - over the freed base: 4,383 to 4,417 MB, at least 415 MB under.
+- **The load line still moves:** about 621 MB of live bytes is present at
+  the load marker on two of the three runs, and was not identified.
+
+**Plain `module-const` runs, two alternating pairs:**
+- **Instructions:** 316.46 G against 319.63 G (−0.99%) and 314.45 G against
+  320.17 G (−1.78%), within the 2% bound.
+- **Peak footprint:** 5.99 to 6.00 GB, against 6.66 to 6.72 GB.
+- No wall-time claim.
+
+**Tests:**
+- **Nine owner tests,** each shown to fail without its behavior: red on
+  `todo!()` bodies, then under seven mutants. A counted scaling test shows
+  that adding `n` edges to one node is linear.
+- **Existing tests:** the old edge-size assertion now reads 28. Three tests
+  read edges through `filter()` and walks, with their expected values
+  unchanged.
+
+**After review (owner ruling 1, `341afa7e`, 2026-11-27).** Only test-only
+code in `edges.rs` changed (`c3.diff`). The release binary, answers and
+memory figures stand. Format, lint and the library root pass, as do counted
+work's 378 lines.
+- **Existing tests:** assertions about the replaced layout may change, with
+  expected values otherwise kept. The four listed above are those
+  exceptions.
+- **The scaling test** now counts every walk step inside the owner. An
+  append that finds the tail by walking fails it, with quadratic work
+  (1.0 M to 64.0 M for `n` = 1,000 to 8,000). The candidate counts 6n − 2.
+- **The size test** fails on an edge grown by one field (32 against 28).
+- **V7e's census binary, rerun fresh:**
+  - 4,741 MB over the load line, 91 MB under the ceiling;
+  - 5,072 MB over the freed base, 240 MB over;
+  - the candidate's runs are 654 to 689 MB below it on the freed base.
+
+  Neither baseline is steady to better than a few hundred MB.
+
+**Scope.** No behavior, output or agent surface changes, so no distribution
+surface changes. Collapsing, value sets, storage and name maps, watches,
+side tables and fact order are unchanged.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

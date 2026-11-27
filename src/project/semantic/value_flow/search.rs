@@ -635,24 +635,24 @@ fn neighbors(
         }
     }
     // Depth-first frames over edge lists, so results keep edge order.
-    let mut frames = vec![(node, filter, reasons, Vec::<StepId>::new(), 0usize)];
-    while let Some((at, filter, reasons, steps, index)) = frames.pop() {
-        let edges = match direction {
-            Direction::Sources => &graph.incoming[at],
-            Direction::Sinks => &graph.outgoing[at],
-        };
-        let Some(&edge) = edges.get(index) else {
+    let list = |at: Id| match direction {
+        Direction::Sources => graph.edges.incoming(at),
+        Direction::Sinks => graph.edges.outgoing(at),
+    };
+    let mut frames = vec![(node, filter, reasons, Vec::<StepId>::new(), list(node))];
+    while let Some((at, filter, reasons, steps, mut edges)) = frames.pop() {
+        let Some(edge) = edges.advance(&graph.edges) else {
             continue;
         };
-        frames.push((at, filter, reasons, steps.clone(), index + 1));
+        frames.push((at, filter, reasons, steps.clone(), edges));
         *work += 1;
         let edge = &graph.edges[edge];
         let (other, filter) = match direction {
             Direction::Sources => (
                 edge.from(),
-                graph.intersect(graph.backward_filter(at, filter), edge.filter),
+                graph.intersect(graph.backward_filter(at, filter), edge.filter()),
             ),
-            Direction::Sinks => (edge.to(), graph.intersect(filter, edge.filter)),
+            Direction::Sinks => (edge.to(), graph.intersect(filter, edge.filter())),
         };
         if direction == Direction::Sinks
             && filter != Filter::All
@@ -680,7 +680,7 @@ fn neighbors(
         }
         if graph.is_hub(other) {
             if filter != Filter::Empty && expanded.insert((other, filter, reasons)) {
-                frames.push((other, filter, reasons, steps, 0));
+                frames.push((other, filter, reasons, steps, list(other)));
             }
         } else {
             found.push((other, filter, reasons, steps));
