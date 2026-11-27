@@ -527,11 +527,34 @@ Progress since then:
 - **Measuring a phase.** A plain binary shows no phase boundary. Take phase
   times from marker builds with two timestamps only, on alternating pairs;
   take request figures from the shipped binaries.
-- **Next.** V7h: the answer before the free, in the service and the direct
-  CLI (about 5 s; the recorded faults are its specification). Then the
-  solver, about 22 to 25 s: re-profile first; candidates are collapsing
-  unfiltered cycles and the `__proto__` candidates that dynamic stores
-  create. The 30 s limit needs all of these.
+- **V7h withdrawn (2026-11-27).** The answer before the free measured 1 to
+  2.4 s, not 5: the layout work had made freeing fast. Doing it properly
+  ran into the binary and the library being separate crates; three
+  candidates touched thirty files. Cancelled after two failed rounds;
+  nothing shipped. The plan's V7 section records the shape to use if it is
+  resumed (a public `execute_then` with a deliver callback). Draft:
+  `.cc/temp/v7h/`.
+- **Where a root stands (commit `6a77f71`).** 43 to 46 s, 311 to 316 G
+  instructions, about 6 GB peak, growth under the 4.5 GiB ceiling. Profile:
+  solver about 18 s (property lookups about 7 s; edge creation, spread
+  copies, value inserts and dispatch 1.5 to 3.5 s each), fact collection
+  about 12 s, project load about 6 s on its own thread, freeing about 2 s.
+  Notes: `.cc/temp/perf-investigation/v7g-profile-notes.md`; decode a
+  `sample` report with `.cc/temp/perf-investigation/sample-summary.py`.
+- **Charter version 13 (2026-11-27): interim time limit, back to
+  features.** Until time work resumes each of the six roots must answer
+  within 60 s on a quiet machine and within 400 G instructions; memory
+  stays under 4.5 GiB of growth; an increment over either is not accepted
+  without the user's decision. 30 s remains the final gate, judged with
+  demand-driven facts in a later session.
+- **Time candidates left for that later work.** Locations built with each
+  parsed tree (about 2 s); collapsing unfiltered cycles (not measured since
+  the cap); no prototype links from computed-key stores (assumption 3; not
+  measured); the answer before the free through `execute_then`.
+- **Next.** V4e-2: array patterns, array rest and spread, and `for … of`
+  over arrays, moved from their interim deferrals to the iteration rule;
+  then V4f (`throw` and `catch`). Each measures the six roots against the
+  interim ceilings on its accepted bytes.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
