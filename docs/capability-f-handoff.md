@@ -463,7 +463,7 @@ Progress since then:
   answer was tried and withdrawn; the evidence lists four faults and the
   conditions for a later attempt. The brief had gated it on one wall-time
   pair taken while the machine swapped: do not gate on wall time here.
-- **V7d accepted (2026-11-27), commit after `93926da`.** Run
+- **V7d accepted (2026-11-27), commit `d8368db`.** Run
   `run-a5590898-1553-404b-a093-5563c28a2889`, four candidates. A node is 28
   bytes (was 88) with rare data in one side table and one shared text
   table (`value_flow/nodes.rs`). Byte-identical on the strict set, the token
@@ -471,10 +471,29 @@ Progress since then:
   loaded project at the end of solving: 6,773 MB to 5,511 MB; peak
   footprint about 7.5 GB; each root about 53 s and 322 G instructions. See
   [the evidence](value-flow-node-layout-evidence.md).
-- **Next.** V7e: location-keyed maps and steps (estimated 0.95 GB of
-  requested bytes; 679 MB of growth still to go). Then edges and adjacency
-  only if the ceiling still needs them, and parallel fact collection for
-  the 30 s limit (fact collection is about 16 s on one thread).
+- **V7e accepted (2026-11-27), commit `361a98d`.** Run
+  `run-ab8170de-9865-43d1-8f15-585a262f1c29`, source unchanged through its
+  review. Messages and boundary sites key on a 20-byte `Place`; messages
+  are handles into the shared text table; step parts are 32 bytes and the
+  step index stores ids only. Byte-identical on the strict set, the token
+  sample and all six roots; upstream sweep unchanged. Requested bytes fell
+  948 MB; growth over the loaded project at the end of solving is 5,052 MB,
+  about 220 MB over the 4,832 MB ceiling; peak about 6.8 GB. The load
+  baseline moved by more than that gap between runs, so the ceiling needs
+  a clear margin and more than one run. See
+  [the evidence](value-flow-map-and-step-layout-evidence.md).
+- **Brief wording that cost review rounds in V7c to V7e.** Say which
+  commands use the profile wrapper (only corpus requests). Ask for tests
+  "shown to fail without the behavior they pin", not "written first". Do
+  not gate a change on a single wall-time pair. Tell reviewers that a
+  process remark that does not bear on the outputs or the measurements is
+  advice.
+- **Next.** V7f: edges and adjacency lists behind one owner (estimated
+  0.75 GB of requested bytes), measured on two runs against the ceiling.
+  Left if it falls short: the 68-byte side-table record (285 MB table; an
+  unknown uses 8 bytes) and the steps' own file table. Then parallel fact
+  collection for the 30 s limit (fact collection is about 16 s on one
+  thread).
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

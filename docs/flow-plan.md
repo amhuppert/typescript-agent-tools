@@ -6662,6 +6662,14 @@ V7d's census):
 surface changes. Edges, adjacency, storage, name maps, watches, value sets
 and fact order are unchanged.
 
+**V7e accepted (2026-11-27), commit `361a98d`.** Run
+`run-ab8170de-9865-43d1-8f15-585a262f1c29`, one candidate source, one owner
+ruling on process findings. Owner checks on the accepted bytes (tree
+`f1c3c89d…`): all six corpus roots give the answers recorded after V7b, in
+315 to 319 G instructions and 6.74 to 6.82 GB peak; the token differential
+is byte-identical to V7b's accepted records; the upstream sweep is
+unchanged.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
