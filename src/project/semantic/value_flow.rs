@@ -6,6 +6,7 @@
 #![deny(clippy::iter_over_hash_type, clippy::disallowed_methods)]
 mod facts;
 mod graph;
+mod nodes;
 mod search;
 mod solve;
 mod value_set;

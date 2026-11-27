@@ -2218,7 +2218,7 @@ impl Facts {
         );
         self.allocation(summary, "namespace", Allocation::Object);
         self.graph.module_namespaces.insert(summary);
-        self.graph.nodes[summary].report = Report::Internal;
+        self.graph.set_report(summary, Report::Internal);
         self.summary = Some(summary);
         summary
     }
@@ -7489,7 +7489,7 @@ impl Facts {
     }
     fn origin(&mut self, id: Id, kind: &str) {
         self.graph.set_kind(id, kind);
-        self.graph.nodes[id].report = Report::Origin;
+        self.graph.set_report(id, Report::Origin);
         self.graph.include(id, id);
     }
     /// A `computed` origin whose producing operator gives it a key class

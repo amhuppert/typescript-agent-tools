@@ -6492,6 +6492,80 @@ requested bytes):
   print nothing.
 - Format passed.
 
+**V7d (2026-11-26): compact nodes, rare data in a side table.** Evidence:
+`docs/value-flow-node-layout-evidence.md`. Step 1 of the V7c census's
+suggestions, toward the 4.5 GiB ceiling. Four candidates. Candidate 4 is
+final:
+- candidate 3 fixed the first review's five blocking findings;
+- candidate 4 fixed the second review's, under owner ruling 1 (2026-11-26).
+
+**The layout** has one owner, `value_flow/nodes.rs`, behind the graph's
+accessors:
+- **A node is 28 bytes and owns no heap block:**
+  - a file text handle and two line and column pairs, each coordinate one
+    less than the project's position owner produced, in 32 bits. That covers
+    1 to `u32::MAX + 1`, every position of the largest input capture accepts;
+    nothing converts positions;
+  - a 16-bit kind index and the report byte;
+  - one byte packing the role and a record flag;
+  - a full `u32` record index, which reaches the last node id.
+- **The rare-data table** holds metadata and an unknown's reason and message.
+  Every node text, kinds included, is stored once in one request-local
+  table.
+- **Owner ruling 1 accepts the 32-bit limits:** at most 2^32−1 distinct texts
+  and 65,536 distinct kinds. Past them a request fails, as with the graph's
+  other 32-bit limits, rather than answering from a truncated table. Neither
+  is reachable in practice:
+  - 2^32 texts need tens of GB, beyond the request memory limit;
+  - kinds are a closed vocabulary of code literals, a few dozen.
+
+  Two tests start each counter near its limit.
+- **Callers use accessors:** `report`, `set_report`, `is_unknown` and
+  `reason`; `node_unknown` builds the public record on demand. The node is
+  private, and the one test that reads `graph.nodes[node].report` gets a
+  report view, not the node.
+- **Steps' storage is unchanged from `a5ab87a`.**
+- **From tsz's thin node** (`tsz-parser/src/parser/node.rs:35`): its shape.
+  Not taken: its `u32::MAX` no-data sentinel, which aliases a valid index,
+  per-kind pools, or flags.
+
+**Answers unchanged:**
+- the strict 3,144 requests are byte-identical to `a5ab87a`'s binary on each
+  candidate, and the token sample's 9,962 on candidate 1, with 0 `Internal`;
+- the 373 count lines, every scaling shape included, equal V7c's on
+  candidates 1, 3 and 4;
+- `module-const` gives the recorded answer.
+
+**Memory, one census run at the end of solving** (candidate 1, counting
+build, solver kept alive, against V7c's run A):
+- **Requested bytes:**
+  - the node group (array, metadata and unknowns) fell from 1,632 MB to
+    525 MB, saving 1,107,119,471 B;
+  - the whole census saved 1,107,119,451 B, because candidate 1's step file
+    table grew by 20 B. Candidate 3 restores that table;
+  - every other row is unchanged.
+- **Footprint growth over the loaded project:** 393 MB less after facts
+  (1,796 MB) and 1,262 MB less after solving (5,511 MB).
+  - The footprint saving is about 150 MB larger than the requested-byte
+    saving. Where that comes from is not attributed; the old layout's small
+    allocations are one possible source.
+- **Against the ceiling:** after solving the request is still about 0.68 GB
+  over 4.5 GiB (4.83 GB).
+
+**Plain `module-const` run, final candidate:**
+- 334.12 G instructions, 57.73 s user, 12.03 s sys and 7.48 GB peak;
+- against the pre-change 331.09 G instructions, 56.92 s user, 10.75 s sys
+  and 8.67 GB peak, measured on a quiet machine.
+- The peak is 1.19 GB lower. No instruction change is claimed: the
+  pre-change binary counted 331 to 354 G under different load.
+- No wall-time or 30 s claim is made.
+
+**Before the next layout step,** count rare records by field. The table is
+285 MB by capacity, and an unknown uses only 8 of a record's 68 B.
+
+**Scope.** No behavior, output or agent surface changes. Edges, adjacency,
+message maps, steps and storage are unchanged.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

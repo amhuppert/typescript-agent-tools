@@ -50,7 +50,7 @@ pub(super) fn search_counted(
         .unknowns
         .iter()
         .map(|(node, path)| {
-            let mut unknown = graph.node_unknown(*node).expect("unknown").clone();
+            let mut unknown = graph.node_unknown(*node).expect("unknown");
             unknown.message = graph.message(*node).to_string();
             unknown.path = public_path(graph, path, direction);
             unknown
@@ -378,14 +378,14 @@ fn walk_from(
         }
         ticks += 1;
         *work += 1;
-        let value = &graph.nodes[node];
+        let report = graph.report(node);
         // A marker is not a located unknown: it stands for the unknowns of
         // its reason whose nodes the walk reaches over edges. No edge
         // reaches a marker, so only a marker root gets here.
         if graph.is_marker(node) {
             continue;
         }
-        if graph.node_unknown(node).is_some() {
+        if graph.is_unknown(node) {
             if direction == Direction::Sources && (reasons == 0 || !graph.accepts(filter, node)) {
                 continue;
             }
@@ -485,14 +485,14 @@ fn walk_from(
         }
         let reported = match direction {
             Direction::Sources => {
-                value.report == Report::Origin
+                report == Report::Origin
                     && graph.accepts(filter, node)
                     && (alive == ALL_ALIVE
                         || alive_sets.holds(alive, node) && graph.values[root].contains(node))
             }
             Direction::Sinks => {
                 node != root
-                    && value.report == Report::Destination
+                    && report == Report::Destination
                     && (alive == ALL_ALIVE
                         || alive_sets.sets[alive as usize].iter().any(|&origin| {
                             graph.accepts(filter, origin) && graph.values[node].contains(origin)
@@ -705,8 +705,8 @@ pub(super) fn guard(
 ) -> Result<(), AnalysisError> {
     let missing: BTreeSet<&str> = graph.values[root]
         .iter()
-        .filter_map(|origin| graph.node_unknown(origin))
-        .map(|unknown| unknown.reason.as_str())
+        .filter_map(|origin| graph.reason(origin))
+        .map(Reason::as_str)
         .filter(|reason| !reported.iter().any(|unknown| unknown.reason == *reason))
         .collect();
     if missing.is_empty() {
@@ -723,8 +723,8 @@ pub(super) fn guard(
     )?
     .unknowns
     .iter()
-    .filter_map(|(node, _)| graph.node_unknown(*node))
-    .map(|unknown| unknown.reason.as_str())
+    .filter_map(|(node, _)| graph.reason(*node))
+    .map(Reason::as_str)
     .collect();
     match missing.iter().find(|reason| !reached.contains(**reason)) {
         None => Ok(()),

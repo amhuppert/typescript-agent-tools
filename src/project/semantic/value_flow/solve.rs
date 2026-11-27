@@ -70,7 +70,7 @@ fn propagate_all(
         }
         for slot in held {
             for value in &graph.values[slot] {
-                if graph.node_unknown(value).is_some() {
+                if graph.is_unknown(value) {
                     continue;
                 }
                 holders.entry(value).or_default().push(slot);
@@ -118,8 +118,8 @@ enum Candidate {
 }
 impl Candidate {
     fn of(graph: &Graph, origin: Id) -> Self {
-        match graph.node_unknown(origin) {
-            Some(unknown) => Self::Reason(Reason::of(&unknown.reason)),
+        match graph.reason(origin) {
+            Some(reason) => Self::Reason(reason),
             None => Self::Origin(origin),
         }
     }
@@ -764,8 +764,7 @@ impl Solver {
             // A full slot's marker stands for project values, never a Proxy
             // (adopted assumption 7).
             let external = graph.values[receiver].iter().any(|origin| {
-                graph.node_unknown(origin).is_some()
-                    && graph.reason(origin) != Some(Reason::TooManyValues)
+                graph.is_unknown(origin) && graph.reason(origin) != Some(Reason::TooManyValues)
             });
             if external && self.external_deletions.insert(index) {
                 added = true;
@@ -798,7 +797,7 @@ impl Solver {
                 }
                 if graph.outbound_owner(to).is_some() {
                     self.hold(graph, to);
-                } else if graph.node_unknown(to).is_some() {
+                } else if graph.is_unknown(to) {
                     self.register(graph, to);
                 }
             }
@@ -989,9 +988,7 @@ impl Solver {
                         self.decide_default(graph, default, Some(origin));
                     }
                 }
-                if self.default_values.holds(&self.marks, slot)
-                    && graph.node_unknown(origin).is_some()
-                {
+                if self.default_values.holds(&self.marks, slot) && graph.is_unknown(origin) {
                     for index in 0..self.default_values.count(slot) {
                         let default = self.default_values.at(slot, index);
                         self.decide_default(graph, default, None);
@@ -1105,7 +1102,7 @@ impl Solver {
         // A built-in hook found by its own lookup returns any string.
         if self.builtin_hooks.holds(&self.marks, slot)
             && let Some(&values) = self.builtin_hooks.get(slot)
-            && graph.node_unknown(origin).is_some()
+            && graph.is_unknown(origin)
         {
             let any = *self.builtin_strings.entry(values).or_insert_with(|| {
                 let location = graph.location(values);
@@ -1127,7 +1124,7 @@ impl Solver {
                 if let Some(&function) = self.functions.get(&origin) {
                     let returns = graph.functions[function].call_value();
                     graph.transfer(returns, values, None, Filter::Primitives);
-                } else if graph.node_unknown(origin).is_some() {
+                } else if graph.is_unknown(origin) {
                     graph.transfer(call, values, None, Filter::Unknowns);
                 }
             }
@@ -1173,8 +1170,8 @@ impl Solver {
         {
             // A `then` or `constructor` candidate other than the built-in.
             let reason = graph
-                .node_unknown(origin)
-                .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
+                .reason(origin)
+                .unwrap_or(Reason::UnsupportedSemanticForm);
             self.defer_resolution(graph, resolution, resolved, reason);
             // The probe found the marker here, for instance on a promise a
             // full slot turned away: the relay stands for the full slots
@@ -1204,7 +1201,7 @@ impl Solver {
             return;
         };
         for value in graph.values[slot].clone() {
-            let exact = (graph.node_unknown(value).is_none())
+            let exact = (!graph.is_unknown(value))
                 .then(|| graph.literal_keys.get(&value).cloned())
                 .flatten();
             graph.delete_key(owner, exact.as_ref());
@@ -1272,7 +1269,7 @@ impl Solver {
         // message (`Graph::offer_message`).
         let builtin = match self.terminus.get(&property) {
             Some(&builtin) => {
-                graph.offer_message_at(builtin, message);
+                graph.offer_message_at(builtin, at, message);
                 builtin
             }
             None => {
@@ -1350,8 +1347,8 @@ impl Solver {
     /// standard iterator may still yield.
     fn defer_iteration(&mut self, graph: &mut Graph, iteration: usize, found: Id) {
         let reason = graph
-            .node_unknown(found)
-            .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
+            .reason(found)
+            .unwrap_or(Reason::UnsupportedSemanticForm);
         if self.deferred_iterations.contains_key(&(iteration, reason)) {
             return;
         }
@@ -1678,7 +1675,7 @@ impl Solver {
     /// R8a's (`Solver::access`).
     fn unknown_read(graph: &mut Graph, property: usize, owner: Id, witness: StepSpec<'_>) {
         let operation = &graph.properties[property];
-        let reason = Reason::of(&graph.node_unknown(owner).expect("unknown owner").reason);
+        let reason = graph.reason(owner).expect("unknown owner");
         graph.transfer(
             operation.receiver,
             operation.value,
@@ -1705,11 +1702,11 @@ impl Solver {
         );
         let at = StepAt::Property(property);
         if !graph.allocations.contains_key(&owner) {
-            if receiver != owner && graph.node_unknown(owner).is_some() {
+            if receiver != owner && graph.is_unknown(owner) {
                 // R8a: `Solver::access` sent the receiver out here.
             } else if access == Access::Store {
                 self.unknown_store(graph, property, owner);
-            } else if graph.node_unknown(owner).is_some() {
+            } else if graph.is_unknown(owner) {
                 Self::unknown_read(graph, property, owner, step(StepName::UnknownKeyLoad, at));
             } else {
                 let unknown = *self.deferred.entry(property).or_insert_with(|| graph.unknown(graph.located(at), "unsupported_semantic_form", "property read of a value without modeled own storage; its built-in lookup is not modeled yet"));
@@ -2026,10 +2023,10 @@ impl Solver {
                     self.inherit_prototype(graph, class, candidate);
                 }
             }
-        } else if graph.node_unknown(base).is_some() {
+        } else if graph.is_unknown(base) {
             // An unknown base: lookups through the class reach what it holds.
             let slot = graph.classes[&class].base.expect("derived heritage");
-            let reason = Reason::of(&graph.node_unknown(base).expect("unknown base").reason);
+            let reason = graph.reason(base).expect("unknown base");
             graph.transfer(slot, class_links, None, Filter::Reason(reason));
             graph.transfer(slot, prototype_links, None, Filter::Reason(reason));
         } else {
@@ -2097,7 +2094,7 @@ impl Solver {
         if construction && !graph.constructors.contains(&origin) {
             // IsConstructor: known nonconstructors throw without entering a
             // body or producing a value, even after an own prototype store.
-            if graph.node_unknown(origin).is_some() {
+            if graph.is_unknown(origin) {
                 self.enter_unknown(graph, call, origin);
             }
             return Ok(());
@@ -2141,7 +2138,7 @@ impl Solver {
         if let Some(instance) = instance {
             // OrdinaryConstruct: one allocation per expression, independent
             // of the number of possible constructors and runtime executions.
-            graph.nodes[instance].report = Report::Origin;
+            graph.set_report(instance, Report::Origin);
             graph.allocations.insert(instance, Allocation::Object);
             let links = graph.prototype_links(instance);
             graph.read_field(
@@ -2416,8 +2413,8 @@ impl Solver {
             // escapes at the initializer, one unknown per initializer and
             // receiver reason.
             let reason = graph
-                .node_unknown(origin)
-                .map_or(Reason::UnsupportedSemanticForm, |u| Reason::of(&u.reason));
+                .reason(origin)
+                .unwrap_or(Reason::UnsupportedSemanticForm);
             let unknown = self.initializer_unknown(graph, at, reason);
             // Row 36: a definition on an unknown receiver may reach a
             // Proxy's defineProperty trap, which receives the key.
@@ -2714,10 +2711,8 @@ impl Solver {
         if !self.watches.first(property, receiver, origin) {
             return Ok(());
         }
-        let external = graph.node_unknown(origin).is_some() || graph.escaped_externally(origin);
-        let reason = graph
-            .node_unknown(origin)
-            .map_or(Reason::ExternalCode, |u| Reason::of(&u.reason));
+        let external = graph.is_unknown(origin) || graph.escaped_externally(origin);
+        let reason = graph.reason(origin).unwrap_or(Reason::ExternalCode);
         if let Some(&operation) = graph
             .member_operations
             .get(&property)
@@ -2738,9 +2733,7 @@ impl Solver {
             // a Proxy's defineProperty trap.
             // Adopted assumption 7: a full slot's marker stands for project
             // values, never a Proxy.
-            if graph.node_unknown(origin).is_some()
-                && graph.reason(origin) != Some(Reason::TooManyValues)
-            {
+            if graph.is_unknown(origin) && graph.reason(origin) != Some(Reason::TooManyValues) {
                 self.key_escape(graph, property);
             }
             match operation {
@@ -2846,7 +2839,7 @@ impl Solver {
                 };
                 let operation = &graph.properties[property];
                 let (slot, value, access) = (operation.receiver, operation.value, operation.access);
-                if graph.node_unknown(receiver).is_none() {
+                if !graph.is_unknown(receiver) {
                     graph.transfer(
                         slot,
                         unknown,
@@ -2889,9 +2882,7 @@ impl Solver {
         }
         if graph.properties[property].access == Access::Load
             && origin == receiver
-            && graph
-                .node_unknown(origin)
-                .is_some_and(|unknown| unknown.reason == "external_code")
+            && graph.reason(origin) == Some(Reason::ExternalCode)
         {
             let unknown = graph.boundary_at(at, "property read of an external value may enter external code; its value and mutations are unknown");
             graph.exchange(unknown, graph.properties[property].value);
@@ -3241,7 +3232,7 @@ impl Solver {
         } else if origin == receiver {
             // An unknown receiver's own reason. A candidate other than the
             // receiver was handled above (R8a).
-            let receiver_reason = graph.node_unknown(origin).map(|u| u.reason.clone());
+            let receiver_reason = graph.reason(origin);
             match (access, receiver_reason) {
                 (Access::Load, Some(_)) => Self::unknown_read(
                     graph,
@@ -3261,7 +3252,7 @@ impl Solver {
                 }
                 (Access::Store, _) => self.unknown_store(graph, property, origin),
             }
-        } else if graph.node_unknown(origin).is_none() {
+        } else if !graph.is_unknown(origin) {
             // A primitive or other unmodeled candidate on the chain: its
             // lookup is not modeled.
             match access {
@@ -3487,7 +3478,7 @@ impl Solver {
             graph.properties[property].value,
         );
         let at = StepAt::Property(property);
-        if graph.node_unknown(receiver).is_some() {
+        if graph.is_unknown(receiver) {
             // What external code holds in its private state arrived through
             // the receiver slot, under the receiver's reason.
             match access {
@@ -3675,7 +3666,7 @@ impl Solver {
     /// before (`null`, possibly through an unknown; another primitive)
     /// reaches its owners once.
     fn prototype_value(&mut self, graph: &mut Graph, slot: Id, value: Id) {
-        let unknown = graph.node_unknown(value).is_some();
+        let unknown = graph.is_unknown(value);
         let null_literal = graph.accepts(Filter::Nulls, value);
         let mut kinds = 0;
         if unknown || null_literal {
@@ -3758,7 +3749,7 @@ impl Solver {
         let operation = &graph.properties[property];
         let (value, keyed) = (operation.value, operation.key.is_some());
         let at = StepAt::Property(property);
-        let receiver_reason = graph.node_unknown(receiver).map(|u| Reason::of(&u.reason));
+        let receiver_reason = graph.reason(receiver);
         // Row 36: OrdinarySet defines the property on the actual receiver,
         // whichever origin the lookup started from (a super store starts at
         // the home object's prototype), and a Proxy receiver's
@@ -3980,10 +3971,11 @@ impl Solver {
         let source = if graph.allocations.get(&origin) == Some(&Allocation::Array) {
             graph.elements(origin)
         } else {
-            let reason = graph.node_unknown(origin).map_or_else(
-                || "unsupported_semantic_form".to_owned(),
-                |u| u.reason.clone(),
-            );
+            let reason = graph
+                .reason(origin)
+                .unwrap_or(Reason::UnsupportedSemanticForm)
+                .as_str()
+                .to_owned();
             // Row 8 (interim, until V4e): a deferral at the iteration. The
             // operand escapes into its unknown, which the yields receive.
             if let Some(&unknown) = self.iterated.get(&(iteration, reason.clone())) {
@@ -4034,7 +4026,7 @@ impl Solver {
         };
         let at = StepAt::Node(at);
         let unknown_key = graph.unknown_key(target);
-        if graph.node_unknown(origin).is_some() {
+        if graph.is_unknown(origin) {
             let filter = Candidate::of(graph, origin).filter();
             graph.transfer(source, unknown_key, Some(step(name, at)), filter);
             let keys = self.keys_slot(graph, target);
@@ -4320,19 +4312,19 @@ impl Solver {
         if graph.runtime_keys.contains_key(&property)
             || graph.values[read]
                 .iter()
-                .any(|value| graph.node_unknown(value).is_some())
+                .any(|value| graph.is_unknown(value))
         {
             return true;
         }
         // An origin no other value reaches, which is never `undefined`.
         let defined = |value: Id| {
-            graph.nodes[value].report == Report::Origin
-                && graph.node_unknown(value).is_none()
+            graph.report(value) == Report::Origin
+                && !graph.is_unknown(value)
                 && graph.incoming[value].is_empty()
                 && (graph.allocations.contains_key(&value) || graph.kind(value) == "literal")
         };
         let undefined = |origin: Id| {
-            graph.node_unknown(origin).is_some()
+            graph.is_unknown(origin)
                 || !graph.allocations.contains_key(&origin)
                 || !graph.guaranteed(origin, key)
                 || graph.descriptor(origin, key).is_some()
@@ -4395,8 +4387,7 @@ impl Solver {
         if !self.resolved.insert((resolution, origin)) {
             return;
         }
-        if let Some(unknown) = graph.node_unknown(origin) {
-            let reason = Reason::of(&unknown.reason);
+        if let Some(reason) = graph.reason(origin) {
             self.defer_resolution(graph, resolution, origin, reason);
             return;
         }
@@ -4516,8 +4507,8 @@ impl Solver {
         if self.deferred_pairs.insert((resolution, origin)) {
             // An unknown operand value is selected by its reason, never its
             // identity; its pairs share one edge.
-            let filter = match graph.node_unknown(origin) {
-                Some(found) => Filter::Reason(Reason::of(&found.reason)),
+            let filter = match graph.reason(origin) {
+                Some(reason) => Filter::Reason(reason),
                 None => Filter::Origin(origin),
             };
             let operand = graph.resolutions[resolution].operand;
@@ -4690,7 +4681,7 @@ impl Solver {
     fn reach(&mut self, graph: &mut Graph, from: Id, to: Id, origin: Id) {
         // Pseudo-origins carry uncertainty, never an examined callable or
         // allocation to enter/escape. They remain terminal in Graph::include.
-        if graph.node_unknown(origin).is_some() {
+        if graph.is_unknown(origin) {
             return;
         }
         // Row 21: external code may construct an escaped constructor, which
@@ -4700,7 +4691,7 @@ impl Solver {
         }
         if let Some(holder) = graph.outbound_owner(to) {
             self.escape_held(graph, holder, origin);
-        } else if graph.node_unknown(to).is_some() {
+        } else if graph.is_unknown(to) {
             self.escape_direct(graph, to, origin);
         }
     }
@@ -4769,7 +4760,7 @@ impl Solver {
                 let to = graph.edges[graph.outgoing[hub][index]].to();
                 if graph.outbound_owner(to).is_some() {
                     pending.push(to);
-                } else if graph.node_unknown(to).is_some() {
+                } else if graph.is_unknown(to) {
                     self.register(graph, to);
                 }
             }

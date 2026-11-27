@@ -1,4 +1,5 @@
 //! Request-local identities and edges. No syntax, dispatch or rendering policy.
+use super::nodes::{Nodes, Role};
 use super::value_set::ValueSet;
 use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
@@ -64,26 +65,6 @@ pub(super) enum Report {
     Internal,
     Origin,
     Destination,
-}
-pub(super) struct Node {
-    location: NodeLocation,
-    kind: Arc<str>,
-    metadata: Option<Box<NodeMetadata>>,
-    pub report: Report,
-    unknown: Option<Box<Unknown>>,
-    role: Role,
-}
-/// What a node is beyond its report.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
-    /// A runtime slot, a selection view, or an unknown.
-    Slot,
-    /// An escaped origin's inbound hub: external code writes through it.
-    Inbound,
-    /// An escaped origin's outbound hub: a terminal, like an unknown.
-    Outbound,
-    /// The unknown marker of one reason, which inbound hubs hold.
-    Marker,
 }
 /// The reasons of unknowns. Propagation and the solver's reason-keyed
 /// relations need an unknown's reason, never which unknown it is.
@@ -205,35 +186,6 @@ struct Hub {
     /// Every storage slot, including slots created later, is linked to the
     /// hubs.
     storage: bool,
-}
-/// Exact provenance with request-local shared text; coordinates retain their
-/// public widths. Ordering is Location's file/start/end ordering.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct NodeLocation {
-    file: Arc<str>,
-    start: SourcePosition,
-    end: SourcePosition,
-}
-/// Most expression slots have none of these fields. Keep all supplied fields,
-/// including empty strings, independently of whether the node is reportable.
-#[derive(Default)]
-struct NodeMetadata {
-    role: Option<String>,
-    name: Option<String>,
-    key: Option<String>,
-    key_kind: Option<String>,
-    key_class: Option<Location>,
-    owner: Option<Owner>,
-}
-impl NodeMetadata {
-    fn is_empty(&self) -> bool {
-        self.role.is_none()
-            && self.name.is_none()
-            && self.key.is_none()
-            && self.key_kind.is_none()
-            && self.key_class.is_none()
-            && self.owner.is_none()
-    }
 }
 /// A transfer between two nodes. It owns no text: its step is a handle into
 /// the graph's step table (`Graph::public_step`). Endpoints and edge ids are
@@ -407,7 +359,7 @@ struct StepParts {
 /// from the step table, so a step is interned from a record's location
 /// without copying it.
 struct Records<'a> {
-    nodes: &'a [Node],
+    nodes: &'a Nodes,
     properties: &'a [Property],
     calls: &'a [Call],
     iterations: &'a [Iteration],
@@ -448,10 +400,7 @@ impl<'a> Records<'a> {
             |location: &'a Location| (location.file.as_str(), location.start, location.end);
         match at {
             StepAt::Text { file, start, end } => (file, start, end),
-            StepAt::Node(node) => {
-                let location = &self.nodes[node].location;
-                (&location.file, location.start, location.end)
-            }
+            StepAt::Node(node) => self.nodes.place(node),
             StepAt::Property(property) => record(&self.properties[property].location),
             StepAt::Call(call) => record(&self.calls[call].location),
             StepAt::Iteration(iteration) => record(&self.iterations[iteration].location),
@@ -1028,14 +977,12 @@ pub(super) struct EscapeCounts {
 }
 #[derive(Default)]
 pub(super) struct Graph {
-    pub nodes: Vec<Node>,
+    /// The nodes and their side tables: the one owner of node layout.
+    pub nodes: Nodes,
     /// Per location and reason, the message every unknown there reports:
     /// the precedence winner among the messages of the rules that report
     /// there (`Graph::offer_message`).
     messages: HashMap<Location, [Option<String>; REASONS]>,
-    /// Only node path/kind text is shared. This pool dies with the request;
-    /// allocation identities are node IDs, never text or pointer identities.
-    node_text: HashSet<Arc<str>>,
     pub edges: Vec<Edge>,
     /// The steps edges and search-only relations hold, by handle.
     steps: Steps,
@@ -1246,13 +1193,13 @@ impl Graph {
     pub fn storage_counts(&self) -> serde_json::Value {
         // Exact retained collection lengths; direct vector capacity bytes are
         // not allocator usage, nested allocation bytes, or process RSS.
-        let bytes = self.nodes.capacity() * std::mem::size_of::<Node>()
+        let bytes = self.nodes.capacity_bytes()
             + self.outgoing.capacity() * std::mem::size_of::<Vec<usize>>()
             + self.incoming.capacity() * std::mem::size_of::<Vec<usize>>()
             + self.values.capacity() * std::mem::size_of::<ValueSet>();
         let collections = [
             ("nodes", self.nodes.len()),
-            ("node_text", self.node_text.len()),
+            ("node_text", self.nodes.text_count()),
             ("edges", self.edges.len()),
             ("outgoing", self.outgoing.len()),
             ("incoming", self.incoming.len()),
@@ -1322,85 +1269,48 @@ impl Graph {
         })
     }
 
-    fn node_text(&mut self, text: String) -> Arc<str> {
-        if let Some(shared) = self.node_text.get(text.as_str()) {
-            return Arc::clone(shared);
-        }
-        let shared: Arc<str> = Arc::from(text);
-        self.node_text.insert(Arc::clone(&shared));
-        shared
-    }
     pub fn kind(&self, node: Id) -> &str {
-        &self.nodes[node].kind
+        self.nodes.kind(node)
     }
     pub fn set_kind(&mut self, node: Id, kind: &str) {
-        self.nodes[node].kind = self.node_text(kind.into());
+        self.nodes.set_kind(node, kind);
     }
     pub fn set_role(&mut self, node: Id, role: &str) {
-        self.nodes[node]
-            .metadata
-            .get_or_insert_with(Default::default)
-            .role = Some(role.into());
+        self.nodes.set_site_role(node, role);
     }
-    pub fn node_unknown(&self, node: Id) -> Option<&Unknown> {
-        self.nodes[node].unknown.as_deref()
+    /// Whether `node` is reported, and as what.
+    pub fn report(&self, node: Id) -> Report {
+        self.nodes.report(node)
+    }
+    pub fn set_report(&mut self, node: Id, report: Report) {
+        self.nodes.set_report(node, report);
+    }
+    /// The public record of an unknown as it was made (its own message, an
+    /// empty path), built on demand: for search and tests. Semantic readers
+    /// ask `is_unknown` and `reason`, which build nothing.
+    pub fn node_unknown(&self, node: Id) -> Option<Unknown> {
+        self.nodes.unknown(node)
+    }
+    /// Whether `node` is an unknown or a marker.
+    pub fn is_unknown(&self, node: Id) -> bool {
+        self.reason(node).is_some()
     }
     pub fn location(&self, node: Id) -> Location {
-        let location = &self.nodes[node].location;
-        Location {
-            file: location.file.to_string(),
-            start: location.start,
-            end: location.end,
-        }
+        self.nodes.location(node)
     }
     pub fn compare_locations(&self, a: Id, b: Id) -> Ordering {
-        self.nodes[a].location.cmp(&self.nodes[b].location)
+        self.nodes.compare_locations(a, b)
     }
     /// Witness ties use the public Site tuple, then stable node ID. Compare
     /// borrowed fields so search does not reconstruct records while sorting.
     pub fn compare_sites(&self, a: Id, b: Id) -> Ordering {
-        let left = &self.nodes[a];
-        let right = &self.nodes[b];
-        let empty = NodeMetadata::default();
-        let lm = left.metadata.as_deref().unwrap_or(&empty);
-        let rm = right.metadata.as_deref().unwrap_or(&empty);
-        (
-            &left.location,
-            &left.kind,
-            &lm.name,
-            &lm.key,
-            &lm.key_kind,
-            &lm.key_class,
-            &lm.role,
-            a,
-        )
-            .cmp(&(
-                &right.location,
-                &right.kind,
-                &rm.name,
-                &rm.key,
-                &rm.key_kind,
-                &rm.key_class,
-                &rm.role,
-                b,
-            ))
+        self.nodes.compare_sites(a, b)
     }
     /// Reconstruct an owned public record at the query boundary or when a
     /// derived storage Site is required. Semantic readers borrow individual
     /// fields; producers still submit complete Sites through node().
     pub fn site(&self, node: Id) -> Site {
-        let empty = NodeMetadata::default();
-        let metadata = self.nodes[node].metadata.as_deref().unwrap_or(&empty);
-        Site {
-            kind: self.kind(node).into(),
-            location: self.location(node),
-            role: metadata.role.clone(),
-            name: metadata.name.clone(),
-            key: metadata.key.clone(),
-            key_kind: metadata.key_kind.clone(),
-            key_class: metadata.key_class.clone(),
-            owner: metadata.owner.clone(),
-        }
+        self.nodes.site(node)
     }
 
     /// Deduplicate ToPrimitive requests by operand and evaluation site. A
@@ -1429,50 +1339,17 @@ impl Graph {
     /// ECMA-262 IsLooselyEqual: object conversion is possible when the
     /// opposite value is a non-nullish primitive, or externally unknown.
     pub fn permits_equality_conversion(&self, origin: Id) -> bool {
-        self.node_unknown(origin).is_some()
-            || self.primitive(origin) && !self.nullish_origins.contains(&origin)
+        self.is_unknown(origin) || self.primitive(origin) && !self.nullish_origins.contains(&origin)
     }
     /// ECMA-262 ToPrimitive: computed values and symbols are primitives;
     /// literals are primitive except RegExp. Unknowns are never primitives.
     pub fn primitive(&self, origin: Id) -> bool {
-        self.node_unknown(origin).is_none()
+        !self.is_unknown(origin)
             && !self.allocations.contains_key(&origin)
             && matches!(self.kind(origin), "computed" | "symbol" | "literal")
     }
     pub fn node(&mut self, site: Site, report: Report) -> Id {
-        let id = self.nodes.len();
-        let Site {
-            kind,
-            role,
-            name,
-            key,
-            key_kind,
-            key_class,
-            owner,
-            location,
-        } = site;
-        let metadata = NodeMetadata {
-            role,
-            name,
-            key,
-            key_kind,
-            key_class,
-            owner,
-        };
-        let location = NodeLocation {
-            file: self.node_text(location.file),
-            start: location.start,
-            end: location.end,
-        };
-        let kind = self.node_text(kind);
-        self.nodes.push(Node {
-            location,
-            kind,
-            metadata: (!metadata.is_empty()).then(|| Box::new(metadata)),
-            report,
-            unknown: None,
-            role: Role::Slot,
-        });
+        let id = self.nodes.push(site, report);
         self.outgoing.push(Vec::new());
         self.incoming.push(Vec::new());
         self.values.push(ValueSet::default());
@@ -2311,7 +2188,7 @@ impl Graph {
                 markers.insert(self.reason(owner).expect("marker"));
                 continue;
             }
-            if self.node_unknown(owner).is_some() {
+            if self.is_unknown(owner) {
                 targets.insert(owner);
                 continue;
             }
@@ -2447,7 +2324,7 @@ impl Graph {
         if self.reason(origin) == Some(Reason::TooManyValues) {
             return 0;
         }
-        if self.node_unknown(origin).is_some() {
+        if self.is_unknown(origin) {
             return KEY_STRINGS | KEY_ITERATOR;
         }
         match self.allocations.get(&origin) {
@@ -2692,18 +2569,18 @@ impl Graph {
             *self.offered.entry(slot).or_default() += 1;
         }
         // A terminal: its arrivals are escapes, which the solver processes.
-        if self.nodes[slot].role == Role::Outbound {
+        if self.nodes.role(slot) == Role::Outbound {
             return;
         }
         // An uncertainty node is a terminal for arriving identities. It
         // holds only its own marker; escape cannot invent real dispatch.
-        if self.node_unknown(slot).is_some() && slot != origin {
+        if self.is_unknown(slot) && slot != origin {
             return;
         }
         let origin = match self.reason(origin) {
             Some(reason) if !self.is_marker(origin) => self.marker_of(reason, slot),
             // An inbound hub holds only markers.
-            None if self.nodes[slot].role == Role::Inbound => return,
+            None if self.nodes.role(slot) == Role::Inbound => return,
             _ => origin,
         };
         if !self.admits(slot, origin) {
@@ -2870,7 +2747,7 @@ impl Graph {
         self.transfer(from, to, Some(step), Filter::Receivers);
     }
     pub fn receiver_identity(&self, origin: Id) -> bool {
-        self.allocations.contains_key(&origin) || self.node_unknown(origin).is_some()
+        self.allocations.contains_key(&origin) || self.is_unknown(origin)
     }
     /// ECMA-262 [[Construct]] return filtering uses runtime objectness,
     /// including RegExp literals, through the shared allocation decision.
@@ -2885,11 +2762,9 @@ impl Graph {
                 self.callables.contains(&origin) && self.constructors.contains(&origin)
             }
             Filter::Origin(expected) => origin == expected,
-            Filter::Reason(reason) => self
-                .node_unknown(origin)
-                .is_some_and(|unknown| unknown.reason == reason.as_str()),
-            Filter::Unknowns => self.node_unknown(origin).is_some(),
-            Filter::Primitives => self.primitive(origin) || self.node_unknown(origin).is_some(),
+            Filter::Reason(reason) => self.reason(origin) == Some(reason),
+            Filter::Unknowns => self.is_unknown(origin),
+            Filter::Primitives => self.primitive(origin) || self.is_unknown(origin),
             Filter::Nulls => {
                 self.nullish_origins.contains(&origin) && self.kind(origin) == "literal"
             }
@@ -3120,13 +2995,9 @@ impl Graph {
             site("unknown", None, None, location.clone()),
             Report::Internal,
         );
-        self.offer_message(&location, Reason::of(reason), message);
-        self.nodes[id].unknown = Some(Box::new(Unknown {
-            reason: reason.into(),
-            location,
-            message: message.into(),
-            path: Vec::new(),
-        }));
+        let reason = Reason::of(reason);
+        self.offer_message(&location, reason, message);
+        self.nodes.set_unknown(id, reason, message);
         // The unknown's own value is its reason's marker (`include`).
         self.include(id, id);
         id
@@ -3137,7 +3008,7 @@ impl Graph {
         if let Some(location) = self.record_location(at)
             && let Some(&id) = self.boundary_sites.get(location)
         {
-            self.offer_message_at(id, message);
+            self.offer_message_at(id, at, message);
             return id;
         }
         let location = self.located(at);
@@ -3188,25 +3059,42 @@ impl Graph {
         slots[reason as usize] = Some(message.into());
         messages.insert(location.clone(), slots);
     }
-    /// A rule that shares the existing unknown `id` reports `message` there.
-    pub fn offer_message_at(&mut self, id: Id, message: &str) {
-        let unknown = self.nodes[id].unknown.as_deref().expect("an unknown");
-        let reason = Reason::of(&unknown.reason);
-        Self::offer_into(&mut self.messages, &unknown.location, reason, message);
+    /// A rule that shares the existing unknown `id`, made at `at`, reports
+    /// `message` there. A record place lends its own location for the
+    /// lookup, so a repeated offer copies no location.
+    pub fn offer_message_at(&mut self, id: Id, at: StepAt<'_>, message: &str) {
+        let reason = self.reason(id).expect("an unknown");
+        // Field borrows, apart from `messages` (`Graph::records` borrows all).
+        let records = Records {
+            nodes: &self.nodes,
+            properties: &self.properties,
+            calls: &self.calls,
+            iterations: &self.iterations,
+            initializations: &self.initializations,
+            resolutions: &self.resolutions,
+        };
+        if let Some(location) = records.record_location(at) {
+            debug_assert!(
+                self.nodes.place(id) == (location.file.as_str(), location.start, location.end),
+                "an unknown offered at a place it was not made at"
+            );
+            Self::offer_into(&mut self.messages, location, reason, message);
+        } else {
+            let location = self.location(id);
+            Self::offer_into(&mut self.messages, &location, reason, message);
+        }
     }
     /// The message unknown `id` reports: its location and reason's.
     pub fn message(&self, id: Id) -> &str {
-        let unknown = self.node_unknown(id).expect("an unknown");
+        let reason = self.reason(id).expect("an unknown");
         self.messages
-            .get(&unknown.location)
-            .and_then(|slots| slots[Reason::of(&unknown.reason) as usize].as_deref())
-            .unwrap_or(unknown.message.as_str())
+            .get(&self.location(id))
+            .and_then(|slots| slots[reason as usize].as_deref())
+            .unwrap_or_else(|| self.nodes.unknown_message(id).expect("an unknown"))
     }
     pub fn register_boundary(&mut self, unknown: Id) {
         let location = self.location(unknown);
-        if self
-            .node_unknown(unknown)
-            .is_some_and(|value| value.reason == "external_code")
+        if self.reason(unknown) == Some(Reason::ExternalCode)
             && !self.boundary_sites.contains_key(&location)
         {
             self.boundary_sites.insert(location, unknown);
@@ -3237,11 +3125,11 @@ impl Graph {
     }
     /// Whether `node` is the marker of a reason, which no edge reaches.
     pub fn is_marker(&self, node: Id) -> bool {
-        self.nodes[node].role == Role::Marker
+        self.nodes.role(node) == Role::Marker
     }
     /// The reason of an unknown or a marker.
     pub fn reason(&self, origin: Id) -> Option<Reason> {
-        self.node_unknown(origin).map(|u| Reason::of(&u.reason))
+        self.nodes.reason(origin)
     }
     /// The filter that selects `origin` from a slot: the origin itself, or
     /// for an unknown or a marker, every unknown and marker of its reason,
@@ -3256,17 +3144,17 @@ impl Graph {
     /// Whether arrivals at `node` are escapes rather than values: an unknown
     /// or an outbound hub.
     pub fn terminal(&self, node: Id) -> bool {
-        self.nodes[node].role == Role::Outbound || self.node_unknown(node).is_some()
+        self.nodes.role(node) == Role::Outbound || self.is_unknown(node)
     }
     /// The hub pair whose outbound hub `node` is.
     pub fn outbound_owner(&self, node: Id) -> Option<HubKey> {
-        (self.nodes[node].role == Role::Outbound).then(|| self.hub_owners[&node])
+        (self.nodes.role(node) == Role::Outbound).then(|| self.hub_owners[&node])
     }
     /// The filter a backward search continues with beyond `node`. An
     /// inbound hub holds only markers, so a search selecting a real origin
     /// ends there. (`Filter::Origin` never names an unknown or a marker.)
     pub fn backward_filter(&self, node: Id, filter: Filter) -> Filter {
-        match (self.nodes[node].role, filter) {
+        match (self.nodes.role(node), filter) {
             (Role::Inbound, Filter::Origin(_)) => Filter::Empty,
             _ => filter,
         }
@@ -3275,10 +3163,10 @@ impl Graph {
     /// unknown holds its own reason. Search reports an unknown only over
     /// edges whose sources hold its marker (`search::sites`).
     pub fn marker_reasons(&self, node: Id) -> u8 {
-        if let Some(unknown) = self.node_unknown(node)
+        if let Some(reason) = self.reason(node)
             && !self.is_marker(node)
         {
-            return 1 << Reason::of(&unknown.reason) as u8;
+            return 1 << reason as u8;
         }
         let mut reasons = 0;
         for (index, marker) in self.markers.iter().enumerate() {
@@ -3290,7 +3178,7 @@ impl Graph {
     }
     /// Whether a hub node: search expands hub chains in place.
     pub fn is_hub(&self, node: Id) -> bool {
-        matches!(self.nodes[node].role, Role::Inbound | Role::Outbound)
+        matches!(self.nodes.role(node), Role::Inbound | Role::Outbound)
     }
     /// Whether the storage of the pair's origin is linked to its hubs.
     pub fn storage_linked(&self, key: HubKey) -> bool {
@@ -3307,7 +3195,7 @@ impl Graph {
                 site("escape_hub", Some(label), None, location.clone()),
                 Report::Internal,
             );
-            graph.nodes[id].role = role;
+            graph.nodes.set_role(id, role);
             graph.hub_owners.insert(id, key);
             id
         };
@@ -3336,16 +3224,12 @@ impl Graph {
         }
         let location = self.location(slot);
         let id = self.node(
-            site("unknown", Some("marker"), None, location.clone()),
+            site("unknown", Some("marker"), None, location),
             Report::Internal,
         );
-        self.nodes[id].role = Role::Marker;
-        self.nodes[id].unknown = Some(Box::new(Unknown {
-            reason: reason.as_str().into(),
-            location,
-            message: "marker of the located unknowns of its reason".into(),
-            path: Vec::new(),
-        }));
+        self.nodes.set_role(id, Role::Marker);
+        self.nodes
+            .set_unknown(id, reason, "marker of the located unknowns of its reason");
         self.markers[index] = Some(id);
         self.include(id, id);
         id
@@ -3356,7 +3240,7 @@ impl Graph {
         let before = self.edges.len();
         let edges = self.edges.len();
         self.edge(from, to, step);
-        if self.nodes[from].role == Role::Outbound && self.edges.len() > edges {
+        if self.nodes.role(from) == Role::Outbound && self.edges.len() > edges {
             self.outbound_links.push((from, to));
         }
         #[cfg(test)]
