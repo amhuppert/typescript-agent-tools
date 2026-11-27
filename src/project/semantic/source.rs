@@ -30,6 +30,8 @@ pub(super) mod object_literals;
 pub(super) use node_types::NodeTypeForm;
 pub(super) mod operators;
 mod overloads;
+#[cfg(test)]
+mod parse_ahead_tests;
 mod predicates;
 mod property_names;
 pub(super) mod pseudo_types;
@@ -511,6 +513,9 @@ pub(super) struct Source<'p, 'w> {
     bindings: super::super::binding::NativeInputs<'p>,
     /// Looked up at every syntax question, never iterated.
     syntax: crate::hash::FastMap<FileId, CapturedSyntax<'p>>,
+    /// Files parsed on worker threads ahead of a pass over them in a known
+    /// order (`Source::parse_ahead`), while that pass runs.
+    ahead: Option<std::sync::Arc<Ahead<'p>>>,
     array_spreads: HashMap<ExpressionRoot, arrays::SpreadIndices>,
     jsdoc_tags: HashMap<
         DeclarationIdentity,
@@ -524,6 +529,133 @@ struct CapturedSyntax<'s> {
     parents: Vec<Option<NodeId>>,
     /// Only looked up.
     attachments: crate::hash::FastMap<AttachmentKey, Attachment>,
+}
+
+/// A capture without the request's control, which cannot leave the
+/// request's thread: what a parsing thread builds ahead of the request
+/// (`Source::parse_ahead`), and what `Source::syntax` builds itself.
+struct Tree<'s> {
+    ast: Ast<'s>,
+    parents: Vec<Option<NodeId>>,
+    attachments: crate::hash::FastMap<AttachmentKey, Attachment>,
+}
+
+/// Why a file's tree was not built: a failure of its input, which building
+/// it again gives again, or a stop that building it met.
+enum Unbuilt {
+    Failed(AnalysisError),
+    Stopped(crate::resources::Stop),
+}
+
+impl Unbuilt {
+    fn into_error(self) -> AnalysisError {
+        match self {
+            Self::Failed(error) => error,
+            Self::Stopped(stop) => super::resource_failure(stop),
+        }
+    }
+}
+
+/// The outcome of building a file's tree, kept whole until the request
+/// decides what it means (`Built::adopt`), with the request depth it was
+/// built at (`None` without a control).
+struct Built<'s> {
+    depth: Option<usize>,
+    tree: Result<Tree<'s>, Unbuilt>,
+}
+
+/// Files' trees, or their failures, built ahead of a pass over them.
+type Ahead<'p> = crate::analysis::Ahead<FileId, Built<'p>>;
+
+impl<'s> Tree<'s> {
+    /// Parse `input`'s captured text and capture its final tree, under
+    /// `control` when the request has one: the one way a request builds a
+    /// file's syntax, on its own thread or ahead of it.
+    fn build(
+        parser: &Parser,
+        input: &'s crate::project::sources::SourceFile,
+        control: Option<&crate::resources::Control>,
+    ) -> Result<Self, Unbuilt> {
+        #[cfg(test)]
+        parse_ahead_tests::injected_failure(input).map_err(Unbuilt::Failed)?;
+        #[cfg(test)]
+        parse_ahead_tests::injected_worker_panic(input);
+        // Loading already accepted this exact path as an identity.
+        let name = input
+            .path
+            .to_str()
+            .expect("captured input path is exact Unicode");
+        let ast = parser
+            .parse_captured(input.text.as_str(), name, control.cloned())
+            .map_err(|error| match error {
+                crate::parser::Failure::Syntax(error) => {
+                    Unbuilt::Failed(InputError::unparsable(error, &input.text, &input.path).into())
+                }
+                crate::parser::Failure::Interrupted(stop) => Unbuilt::Stopped(stop),
+            })?;
+        let (parents, attachments) =
+            CapturedSyntax::attach(&ast, control).map_err(Unbuilt::Stopped)?;
+        Ok(Self {
+            ast,
+            parents,
+            attachments,
+        })
+    }
+
+    fn with_control(self, control: Option<crate::resources::Control>) -> CapturedSyntax<'s> {
+        CapturedSyntax {
+            ast: self.ast,
+            control,
+            parents: self.parents,
+            attachments: self.attachments,
+        }
+    }
+}
+
+impl<'s> Built<'s> {
+    fn build(
+        parser: &Parser,
+        input: &'s crate::project::sources::SourceFile,
+        control: Option<&crate::resources::Control>,
+    ) -> Self {
+        Self {
+            depth: control.map(crate::resources::Control::depth),
+            tree: Tree::build(parser, input, control),
+        }
+    }
+
+    /// What building the file now, under `control`, gives, if this is it;
+    /// `None` when the request must build the file itself. It is this
+    /// outcome when it was built at the request's current depth under the
+    /// request's limits, and the request has not stopped (building it now
+    /// would fail at once with that stop):
+    /// - a tree, or a failure of the input, is the same again;
+    /// - a depth stop is met at the same point again, and the request meets
+    ///   it as its own (`Control::meet`).
+    ///
+    /// A worker's other stops are the request's supersession or the pass's
+    /// end, which the request meets itself.
+    fn adopt(
+        self,
+        control: Option<&crate::resources::Control>,
+    ) -> Option<Result<Tree<'s>, Unbuilt>> {
+        let current = match control {
+            Some(control) if control.check().is_err() => return None,
+            control => control.map(crate::resources::Control::depth),
+        };
+        if self.depth != current {
+            return None;
+        }
+        match self.tree {
+            Err(Unbuilt::Stopped(crate::resources::Stop::Depth)) => {
+                let control = control?;
+                control.meet(crate::resources::Stop::Depth);
+                Some(Err(Unbuilt::Stopped(crate::resources::Stop::Depth)))
+            }
+            Err(Unbuilt::Stopped(crate::resources::Stop::Superseded)) => None,
+            outcome => Some(outcome),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -585,16 +717,32 @@ impl<'s> CapturedSyntax<'s> {
     /// never another token/binding inventory or semantic identities. Parents,
     /// exact node sites, named declarations and reserved-signature anchors
     /// all describe the same accepted final nodes.
-    fn new(
-        ast: Ast<'s>,
+    #[allow(clippy::type_complexity, reason = "the two tables of a capture")]
+    fn attach(
+        ast: &Ast<'s>,
         control: Option<&crate::resources::Control>,
-    ) -> Result<Self, crate::resources::Stop> {
-        let mut parents = Vec::with_capacity(ast.nodes().len());
-        for _ in ast.nodes() {
-            parents.push(None);
-        }
+    ) -> Result<
+        (
+            Vec<Option<NodeId>>,
+            crate::hash::FastMap<AttachmentKey, Attachment>,
+        ),
+        crate::resources::Stop,
+    > {
+        // A stopped request leaves before any pass over the whole tree, and
+        // within `CHECK` nodes of the walk below; the loop after it checks at
+        // every node. The result is the stop the loop would have met.
+        const CHECK: usize = 4096;
+        let check = || control.map_or(Ok(()), crate::resources::Control::check);
+        check()?;
+        let mut parents = vec![None; ast.nodes().len()];
         // The final tree: the arena also holds nodes a reparse replaced.
-        let order: Vec<NodeId> = ast.walk().collect();
+        let mut order: Vec<NodeId> = Vec::new();
+        for (index, id) in ast.walk().enumerate() {
+            if index % CHECK == 0 {
+                check()?;
+            }
+            order.push(id);
+        }
         // Three attachments per node, and a name or anchor for some.
         let mut attachments =
             crate::hash::FastMap::with_capacity_and_hasher(order.len() / 2 * 7, Default::default());
@@ -632,9 +780,9 @@ impl<'s> CapturedSyntax<'s> {
                 node.syntax_kind,
                 match control {
                     Some(control) => {
-                        crate::project::binding::declaration_anchor_controlled(&ast, id, control)?
+                        crate::project::binding::declaration_anchor_controlled(ast, id, control)?
                     }
-                    None => crate::project::binding::declaration_anchor(&ast, id),
+                    None => crate::project::binding::declaration_anchor(ast, id),
                 },
                 id,
             )?;
@@ -688,12 +836,7 @@ impl<'s> CapturedSyntax<'s> {
                 parents[child.index()] = Some(id);
             }
         }
-        Ok(CapturedSyntax {
-            ast,
-            control: control.cloned(),
-            parents,
-            attachments,
-        })
+        Ok((parents, attachments))
     }
 
     fn attachment(
@@ -792,34 +935,90 @@ impl<'p, 'w> Source<'p, 'w> {
                 inputs.raw_bindings,
             ),
             syntax: crate::hash::FastMap::default(),
+            ahead: None,
             jsdoc_tags: HashMap::new(),
             array_spreads: HashMap::new(),
         }
     }
 
     fn syntax(&mut self, file: FileId) -> Result<&CapturedSyntax<'p>, AnalysisError> {
+        // A pass parsing ahead moves past `file` when it is the pass's next
+        // file, also when its syntax is still captured.
+        let taken = self.ahead.as_ref().map(|ahead| ahead.take(&file));
+        let panicked = matches!(taken, Some(crate::analysis::Taken::Panicked));
+        let ahead = taken.and_then(crate::analysis::Taken::worker);
         let entry = match self.syntax.entry(file) {
             std::collections::hash_map::Entry::Occupied(entry) => return Ok(entry.into_mut()),
             std::collections::hash_map::Entry::Vacant(entry) => entry,
         };
-        let input = self.inputs.sources.get(file);
-        // Loading already accepted this exact path as an identity.
-        let name = input
-            .path
-            .to_str()
-            .expect("captured input path is exact Unicode");
-        let ast = self
-            .parser
-            .parse_captured(input.text.as_str(), name, self.control.clone())
-            .map_err(|error| match error {
-                crate::parser::Failure::Syntax(error) => {
-                    InputError::unparsable(error, &input.text, &input.path).into()
+        let control = self.control.as_ref();
+        let outcome = match ahead.and_then(|built| built.adopt(control)) {
+            Some(outcome) => outcome,
+            None => {
+                let input = self.inputs.sources.get(file);
+                #[cfg(test)]
+                if self.ahead.is_some() {
+                    parse_ahead_tests::built_by_request(input);
                 }
-                crate::parser::Failure::Interrupted(reason) => super::resource_failure(reason),
-            })?;
-        let captured =
-            CapturedSyntax::new(ast, self.control.as_ref()).map_err(super::resource_failure)?;
-        Ok(entry.insert(captured))
+                let built = Tree::build(self.parser, input, control);
+                // Parsing is deterministic, so a worker's panic on this file
+                // is the request's own: a build that succeeds here means a
+                // fault in code only workers run. The answer is the
+                // request's either way; tests record the case.
+                #[cfg(test)]
+                if panicked && built.is_ok() {
+                    parse_ahead_tests::recovered_from_worker_panic(input);
+                }
+                #[cfg(not(test))]
+                let _ = panicked;
+                built
+            }
+        };
+        let tree = outcome.map_err(Unbuilt::into_error)?;
+        Ok(entry.insert(tree.with_control(self.control.clone())))
+    }
+
+    /// Run `pass`, which captures the syntax of `files` in this order, with
+    /// those files parsed ahead of it on parsing threads (`Ahead`). Every
+    /// capture is the one `pass` would have built itself: the same text,
+    /// parsed with the same grammar budget under the request's limits from
+    /// its depth, so the same nodes in the same order, or the same failure,
+    /// which the request reports where it reaches the file. A worker stops
+    /// at its next poll once the request is superseded, as the request's
+    /// own parse would. A file built at another depth, or reached after the
+    /// request has stopped, the request builds itself (`Built::adopt`).
+    /// The worker threads have ended when this returns.
+    pub(super) fn parse_ahead<R>(
+        &mut self,
+        files: Vec<FileId>,
+        pass: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let sources = self.inputs.sources;
+        let detached = self
+            .control
+            .as_ref()
+            .map(crate::resources::Control::detached);
+        #[cfg(test)]
+        let observer = parse_ahead_tests::observer(sources, &files);
+        let ahead = Ahead::new(files);
+        #[cfg(test)]
+        let ahead = ahead.observed(observer);
+        ahead.run(
+            move |parser, &file, done| {
+                let control = detached
+                    .as_ref()
+                    .map(|detached| detached.control(std::sync::Arc::clone(done)));
+                // The outcome, failure included, is the request's to judge
+                // when it reaches the file (`Built::adopt`).
+                Built::build(parser, sources.get(file), control.as_ref())
+            },
+            |ahead| {
+                self.ahead = Some(std::sync::Arc::clone(ahead));
+                let result = pass(self);
+                self.ahead = None;
+                result
+            },
+        )
     }
 
     /// The request's `getResolvedSignature` prelude visits the selected site's
@@ -2125,6 +2324,37 @@ fn pending(
 mod captured_syntax_tests {
     use super::CapturedSyntax;
 
+    /// A request that has stopped leaves a large tree's tables almost at
+    /// once: no pass over the whole tree runs before its first check. A
+    /// parse-ahead worker whose pass has ended stops so, rather than
+    /// working on for a file the request never reaches.
+    #[test]
+    fn a_stopped_request_leaves_the_tables_of_a_large_tree_at_once() {
+        let source = "const value = { key: [1, 2] };\n".repeat(200_000);
+        let ast = crate::parse(&source).unwrap();
+        let best = |control: Option<&crate::resources::Control>| {
+            (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let stopped = CapturedSyntax::attach(&ast, control).is_err();
+                    (started.elapsed(), stopped)
+                })
+                .min()
+                .unwrap()
+        };
+        let (whole, stopped) = best(None);
+        assert!(!stopped);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let control =
+            crate::resources::Control::new(crate::resources::Limits::default(), Some(done));
+        let (left, stopped) = best(Some(&control));
+        assert!(stopped, "the stopped request's tables fail");
+        assert!(
+            left * 50 < whole,
+            "a stopped request took {left:?} of the {whole:?} the tables take"
+        );
+    }
+
     /// The attachment map is sized for the final tree, not for the parser's
     /// arena, which also holds the statements a top-level await reparse
     /// replaced: a file with the reparse gets the map of a file without it
@@ -2138,8 +2368,8 @@ mod captured_syntax_tests {
             );
             let ast = crate::parse(&source).unwrap();
             let (reachable, arena) = (ast.walk().count(), ast.nodes().len());
-            let captured = CapturedSyntax::new(ast, None).unwrap();
-            (reachable, arena, captured.attachments.capacity())
+            let (_, attachments) = CapturedSyntax::attach(&ast, None).unwrap();
+            (reachable, arena, attachments.capacity())
         };
         let (reparsed, reparsed_arena, reparsed_capacity) = capture("await(0);\n");
         let (control, control_arena, control_capacity) = capture("void(0);\n");

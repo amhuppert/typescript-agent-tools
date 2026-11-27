@@ -6764,6 +6764,129 @@ accepted records; the upstream sweep is unchanged. With V7d and V7e this
 meets the 4.5 GiB ceiling of request growth (charter version 12): 4,383 to
 4,417 MB over the freed base on three census runs.
 
+**V7g (2026-11-27): fact collection's time measured; files parsed ahead.**
+Evidence: `docs/value-flow-fact-time-evidence.md`. This is the first time
+step toward the 30 s limit. Candidate 4 (`cand4.diff`) answers the third
+review (candidates 2 and 3 answered the first two); it is compared against
+V7f's accepted binary.
+
+**Measured before the change** (three pre-change timer runs; the category
+split is from the two sampled ones):
+- **Fact collection:** 15.06 to 15.87 s, on one thread.
+- **Parsing files again**, with the capture's tables: 3.51 to 3.80 s (23 to
+  24%), timed.
+- **Sampled, of fact collection** (two sampled runs of the instrumented
+  timer build; frames classified by their own demangled path):
+  - graph mutation (`&mut self` methods) 24%, graph reads under 1%;
+  - walking syntax outside graph calls at most 22 to 23%, of which 13 to
+    14% is `Facts`' own frames, which also hold maps and unclassified code;
+  - `Graph::define_key` counted once, in graph mutation;
+  - locations 14%, releasing trees 1.5%, project queries about 1%.
+- **Spread:** the slowest 10% of files take about 51% of the loop.
+- **Separable:** only parsing. The walk interleaves with about 390 graph
+  calls, and cross-file maps allocate nodes on first use.
+
+**The change:**
+- **One owner of request-time parsing threads,** `analysis::ahead`
+  (`Ahead`). It starts its workers through `spawn_parsing_thread`, decides
+  their maximum (2) and lookahead (8 files past the consumer's), and joins
+  every worker before the pass returns. The rule that leaves a processor to
+  the consumer, `analysis::parsing_workers`, is shared with load's captures.
+- **A worker keeps its whole outcome** (`Built`), failures included, and
+  `Source::syntax` decides on the request's thread (`Built::adopt`):
+  - a tree, or a failure, built at the request's current depth before any
+    stop is the request's;
+  - a depth stop is met as the request's own;
+  - anything else the request builds itself.
+- **A worker's control** has the request's limits from its depth, and stops
+  with the request's supersession and with the pass's end.
+- **A worker stops at its next check:**
+  - it checks at every grammar entry and every node of a capture's tables;
+  - before each of the tables' passes over the tree, and every 4,096 nodes;
+  - and every 64 KiB of the parser's UTF-16 table.
+
+  In a test, workers ended 2 to 36 ms after an earlier failure, during a
+  714 ms build of a later file, mostly freeing it.
+- **Owner ruling 2 (2026-11-27):** a worker may still do a bounded step
+  without a check: finish its token, the `await` search, and allocating one
+  capture's tables, plus freeing what it built. That meets ac-3's "workers
+  have stopped when a request returns". The review is bounded from here.
+- **Two shared owners changed** (their own section in the evidence):
+  - the parser's UTF-16 table checks the request every 64 KiB;
+  - `Ast::walk`, which every operation uses, takes steps that no longer
+    depend on a node's width (only on the number of open AST ancestors),
+    with the same order.
+
+  49 test roots ran on candidate 4 and 306 did not. The run owner runs the
+  complete Rust suite and the navigation checks on the accepted bytes; if
+  they fail, the walk change comes out in a follow-up.
+- **A worker's panic** is not reported by the panic hook; the consumer redoes
+  the item, and its answer is the request's. Tests record the case;
+  candidate 3's debug assertion on it, which made it `Internal` in debug
+  builds, is removed.
+- **Unchanged:** file and fact order, node ids and the solver.
+
+**Answers unchanged:**
+- the strict 3,144 and the token sample's 9,962 are byte-identical, with 0
+  `Internal`;
+- V7f's count lines are equal;
+- every `module-const` run gives the recorded answer, in the same bytes.
+
+**Three alternating pairs**, each of four runs: the shipped pre-change and
+candidate binaries, and their marker builds (the sources plus two
+timestamps around fact collection, printed once). By owner ruling 1
+(2026-11-27), recorded in the evidence, the marker builds measure the phase
+and the shipped binaries the request. Rerun on candidate 4:
+- **Fact collection** (marker runs): 14.76–14.91 s fell to 12.37–12.52 s,
+  by 2.39 to 2.49 s on each pair.
+- **The request** (shipped): 2.31 to 3.77 s faster, the 3.77 s at a load
+  average of 7.2; still 43 to 44 s.
+- **CPU** (shipped): total user plus sys rose by 1.5 to 2.6 s.
+- **Peak footprint** (shipped): −209, +50 and −9 MB.
+
+**The candidate's timer run, one against the six pre-change timer runs:**
+- **Fact collection:** 12.69 s.
+- **Releasing trees** is 0.06 to 0.08 s slower, outside the pre-change
+  spread.
+- **`Facts::file`** is 0.25 s above the spread in this one run, against
+  inside it for candidates 2 and 3; candidate 4's walk is one possible
+  cause, unmeasured.
+- **Candidate 1's timers** had overstated the slowdown.
+
+**Tests:**
+- **Library level:** 18, at the request, unit and control level. They pin:
+  - order under a slow first file;
+  - the failing file's identity, without a second parse;
+  - the depth limit just under, at and over it, and a tree built at another
+    depth;
+  - supersession mid-parse and shutdown, with thread ends observed;
+  - an earlier failure stopping a worker on a large later file;
+  - a stopped request leaving a large tree's tables at once, the UTF-16
+    table checking as it goes, and a walk step not depending on a node's
+    width;
+  - a panic only a worker meets leaving the answer unchanged;
+  - quiet worker panics, a JSON module in the pass, and the lookahead bound.
+- **Through the watchdog** (owner ruling 3, 2026-11-27): three deadlines
+  inside fact collection, on a project whose files are parsed ahead
+  throughout it, each fail the query with exactly the deadline document a
+  request without workers gives, the failure kind `SemanticDeadline`
+  included. Thread liveness at the deadline exit is not asserted. The test
+  fails with the watchdog's deadline disabled, and with a wrong kind.
+- **Mutants:** each new library test, and the watchdog test, fails under at
+  least one of twenty-one mutants. The shutdown test fails only under the
+  mutant that leaves the pass's end out of a worker's control (the
+  evidence's table says which).
+
+**For later** (evidence, "What the measurement suggests"):
+- releasing trees built elsewhere, the one row of the collecting thread's
+  own work outside the pre-change spread, with three candidate causes; plan
+  for 8 cores;
+- per-node locations built with the tree (about 2 s);
+- small files whose time does not follow their size.
+
+**Scope:** no output, flag or service behavior changes, so no distribution
+surface changes.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

@@ -364,17 +364,14 @@ impl Drop for Close<'_, '_> {
     }
 }
 
-/// How many workers capture inputs: `WORKERS`, fewer on a smaller machine,
-/// leaving one processor to the loader.
+/// How many workers capture inputs: `WORKERS`, fewer on a smaller machine
+/// (`analysis::parsing_workers`).
 fn workers() -> usize {
     #[cfg(test)]
     if let Some(workers) = tests::workers() {
         return workers;
     }
-    std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .saturating_sub(1)
-        .min(WORKERS)
+    crate::analysis::parsing_workers(WORKERS)
 }
 
 #[cfg(test)]

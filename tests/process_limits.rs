@@ -70,7 +70,8 @@ fn invalid(output: &Output, option: &str) {
 }
 
 /// A query a limit stopped, as its document reports it: exit 1, the
-/// limit's reason, and its message, which the caller checks, and its
+/// limit's reason and failure kind, and its message, which the caller
+/// checks, and its
 /// remedy, which says what to change and never to stop or restart a
 /// service. The message is returned.
 fn limited(output: Output, reason: &str) -> String {
@@ -79,6 +80,12 @@ fn limited(output: Output, reason: &str) -> String {
     let answer: Value = serde_json::from_slice(&output.stdout).expect("structured query failure");
     assert_eq!(answer["outcome"], "error");
     assert_eq!(answer["error"]["reason"], reason, "{answer}");
+    // The failure kind the caller sees, serialized apart from the reason.
+    let kind = match reason {
+        "semantic_deadline" => "SemanticDeadline",
+        _ => "SemanticMemoryLimit",
+    };
+    assert_eq!(answer["error"]["kind"], kind, "{answer}");
     assert!(answer.get("type").is_none(), "{answer}");
     let variable = match reason {
         "semantic_deadline" => "TSPARSE_QUERY_TIMEOUT_MS",
@@ -395,4 +402,198 @@ fn memory_threshold_stops_growth_after_a_small_query_succeeds_under_the_same_lim
     );
     // The large, flat, valid project succeeds under the production defaults.
     healthy(query(&large, true, None));
+}
+
+/// A project whose value-flow fact collection parses many files again,
+/// ahead of the collecting thread on parse-ahead workers, and takes most
+/// of the request: each file passes the previous file's object on and
+/// declares `constants` more.
+fn value_flow_fixture(files: usize, constants: usize) -> Service {
+    let sources: Vec<(String, String)> = (0..files)
+        .map(|index| {
+            let mut text = if index == 0 {
+                "export const seed0 = { id: 0 };\n".to_owned()
+            } else {
+                let previous = index - 1;
+                format!(
+                    "import {{ seed{previous} }} from \"./f{previous:02}\";\n\
+                     export const seed{index} = {{ next: seed{previous} }};\n"
+                )
+            };
+            for constant in 0..constants {
+                text.push_str(&format!("const c{constant} = {{ k: {constant} }};\n"));
+            }
+            (format!("f{index:02}.ts"), text)
+        })
+        .collect();
+    let borrowed: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    Service::modules(&borrowed)
+}
+
+/// The names of `pid`'s threads, or `None` once it has gone.
+#[cfg(target_os = "macos")]
+fn thread_names(pid: u32) -> Option<Vec<String>> {
+    unsafe extern "C" {
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32;
+    }
+    const LIST_THREADS: i32 = 6;
+    const THREAD_INFO: i32 = 5;
+    // `struct proc_threadinfo`: ten fields in 48 bytes, then the name.
+    const INFO: usize = 48 + 64;
+    let mut ids = [0u64; 512];
+    let listed = unsafe {
+        proc_pidinfo(
+            pid as i32,
+            LIST_THREADS,
+            0,
+            ids.as_mut_ptr().cast(),
+            (ids.len() * 8) as i32,
+        )
+    };
+    if listed <= 0 {
+        return None;
+    }
+    let mut names = Vec::new();
+    for &id in &ids[..listed as usize / 8] {
+        let mut info = [0u8; INFO];
+        let read =
+            unsafe { proc_pidinfo(pid as i32, THREAD_INFO, id, info.as_mut_ptr(), INFO as i32) };
+        if read as usize == INFO {
+            let name = &info[48..];
+            let end = name
+                .iter()
+                .position(|&byte| byte == 0)
+                .unwrap_or(name.len());
+            names.push(String::from_utf8_lossy(&name[..end]).into_owned());
+        }
+    }
+    Some(names)
+}
+
+/// The names of `pid`'s threads, or `None` once it has gone.
+#[cfg(target_os = "linux")]
+fn thread_names(pid: u32) -> Option<Vec<String>> {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    Some(
+        tasks
+            .flatten()
+            .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
+            .map(|name| name.trim_end().to_owned())
+            .collect(),
+    )
+}
+
+/// One direct value-flow query from `name`'s sinks under `timeout`
+/// milliseconds, watched from outside: its output, when it ended, and each
+/// snapshot (time since the spawn, whether a parse-ahead worker thread is
+/// alive) that found the process's threads.
+struct Watched {
+    output: Output,
+    ended: std::time::Duration,
+    snapshots: Vec<(std::time::Duration, bool)>,
+}
+
+impl Watched {
+    fn workers_seen(&self) -> impl Iterator<Item = std::time::Duration> + '_ {
+        self.snapshots
+            .iter()
+            .filter(|&&(_, worker)| worker)
+            .map(|&(seen, _)| seen)
+    }
+}
+
+fn value_flow_watched(service: &Service, name: &str, timeout: u64) -> Watched {
+    let mut command = service.command();
+    command
+        .args(["--value-flow", "--project", "tsconfig.json", "--name", name])
+        .args(["--sinks", "--json", "--direct"])
+        .env_remove("TSPARSE_MAX_MEMORY_MB")
+        .env("TSPARSE_QUERY_TIMEOUT_MS", timeout.to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let started = std::time::Instant::now();
+    let mut child = command.spawn().unwrap();
+    let mut snapshots = Vec::new();
+    let ended = loop {
+        if child.try_wait().unwrap().is_some() {
+            break started.elapsed();
+        }
+        let seen = started.elapsed();
+        if let Some(names) = thread_names(child.id())
+            && !names.is_empty()
+        {
+            snapshots.push((seen, names.iter().any(|name| name == "tsparse-ahead")));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    Watched {
+        output: child.wait_with_output().unwrap(),
+        ended,
+        snapshots,
+    }
+}
+
+/// A deadline that expires while value flow collects facts, on a project
+/// whose files are being parsed ahead by then, fails the query exactly as a
+/// deadline fails any query, with or without workers: the
+/// `semantic_deadline` document with the deadline's message, its remedy,
+/// exit 1 and nothing on stderr, as
+/// `direct_timeout_fails_the_query_and_a_new_process_succeeds` pins for a
+/// request with no fact collection. The process exits within 1.5 s of the
+/// deadline.
+///
+/// Loading and selection, timed with a name nothing declares, and the whole
+/// request, timed without a deadline, place three deadlines inside fact
+/// collection, which takes most of this request. Whether a parse-ahead
+/// worker is alive when the watchdog exits the process is not asserted: the
+/// process's threads all end with it, liveness at that instant cannot be
+/// observed reliably from outside, and it does not change what the caller
+/// gets (owner ruling 3). The test prints the last snapshot of the
+/// process's threads as a note.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_deadline_while_files_are_parsed_ahead_fails_the_query_as_any_deadline_does() {
+    let service = value_flow_fixture(60, 1500);
+    let unselected = value_flow_watched(&service, "nothing_declares_this", 120_000);
+    let answer: Value = serde_json::from_slice(&unselected.output.stdout).unwrap();
+    assert_ne!(answer["outcome"], "error", "{answer}");
+    let whole = value_flow_watched(&service, "seed0", 120_000);
+    assert_eq!(whole.output.status.code(), Some(0), "{:?}", whole.output);
+    let (load, request) = (unselected.ended, whole.ended);
+    let collecting = request.saturating_sub(load);
+    assert!(
+        collecting > std::time::Duration::from_millis(300),
+        "fact collection leaves room for deadlines: {load:?} of {request:?}"
+    );
+    eprintln!(
+        "loading and selection {load:?}, the whole request {request:?}; workers seen from {:?} to {:?}",
+        whole.workers_seen().next(),
+        whole.workers_seen().last()
+    );
+    for share in [20, 40, 60] {
+        let deadline = (load + collecting * share / 100).as_millis() as u64;
+        let run = value_flow_watched(&service, "seed0", deadline);
+        eprintln!(
+            "{share}%: deadline {deadline} ms; ended at {:?}; note: last snapshot at {:?}, {}",
+            run.ended,
+            run.snapshots.last().map(|&(seen, _)| seen),
+            match run.snapshots.last() {
+                Some((_, true)) => "a parse-ahead worker alive",
+                Some((_, false)) => "no parse-ahead worker",
+                None => "no snapshot",
+            }
+        );
+        assert_eq!(
+            limited(run.output, "semantic_deadline"),
+            format!("query exceeded TSPARSE_QUERY_TIMEOUT_MS ({deadline} ms); {DIRECT}")
+        );
+        assert!(
+            run.ended < std::time::Duration::from_millis(deadline + 1500),
+            "{share}%: exited after {:?} for {deadline} ms",
+            run.ended
+        );
+    }
 }

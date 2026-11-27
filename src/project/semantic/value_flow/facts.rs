@@ -1198,32 +1198,40 @@ impl Facts {
                 .display
                 .cmp(&project.sources.get(b).display)
         });
-        for file in files {
-            control.check().map_err(super::super::resource_failure)?;
-            // Row 25: a JSON module has no code; its value is one
-            // `json_module` origin, which its imports read.
-            if super::super::CheckerInputs::from_project(project, Some(control))
+        // Row 25: a JSON module has no code; its value is one
+        // `json_module` origin, which its imports read.
+        let json = |file| {
+            super::super::CheckerInputs::from_project(project, Some(control))
                 .bindings
                 .file_is_json(file)
-            {
-                continue;
+        };
+        // Every other file's syntax is captured in this order, first by
+        // `intrinsic_reads`, so it can be parsed ahead.
+        let code = files.iter().copied().filter(|&file| !json(file)).collect();
+        source.parse_ahead(code, |source| {
+            for file in files {
+                control.check().map_err(super::super::resource_failure)?;
+                if json(file) {
+                    continue;
+                }
+                let intrinsics = Self::intrinsic_reads(project, source, file, control)?;
+                {
+                    let (ast, parents) = source.captured_syntax(file)?;
+                    facts.file(
+                        project,
+                        file,
+                        (ast, parents),
+                        &intrinsics,
+                        control,
+                        (selected.0 == file).then_some(selected.1),
+                    )?;
+                }
+                facts.properties(source, control)?;
+                facts.pair_accessors(source, control)?;
+                source.release_syntax(file);
             }
-            let intrinsics = Self::intrinsic_reads(project, source, file, control)?;
-            {
-                let (ast, parents) = source.captured_syntax(file)?;
-                facts.file(
-                    project,
-                    file,
-                    (ast, parents),
-                    &intrinsics,
-                    control,
-                    (selected.0 == file).then_some(selected.1),
-                )?;
-            }
-            facts.properties(source, control)?;
-            facts.pair_accessors(source, control)?;
-            source.release_syntax(file);
-        }
+            Ok::<_, AnalysisError>(())
+        })?;
         facts.finish_declarations(control)?;
         let exports = facts.prepare_namespaces(project, control)?;
         facts.default_exports(project)?;

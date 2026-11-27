@@ -293,16 +293,7 @@ impl<'src> Parser<'src> {
             ],
         )?;
         self.nodes[root.0].flags |= self.source_flags;
-        let mut utf16_deltas = Vec::new();
-        let mut delta = 0;
-        {
-            for (byte, c) in self.lexer.src.char_indices() {
-                if !c.is_ascii() {
-                    delta += c.len_utf8() - c.len_utf16();
-                    utf16_deltas.push((byte + c.len_utf8(), delta));
-                }
-            }
-        }
+        let utf16_deltas = utf16_deltas(self.lexer.src, self.control.as_ref())?;
         if !self.transient
             && self.control.is_none()
             && self.nodes.capacity() > self.nodes.len() + self.nodes.len() / 2
@@ -1455,6 +1446,55 @@ fn token_kind(raw: &str, kind: Kind) -> SyntaxKind {
 
 fn reserved_word(raw: &str) -> bool {
     crate::lexer::identifier_class(raw) == crate::lexer::IdentifierClass::ReservedWord
+}
+
+/// After each non-ASCII character of `src`, the byte offset where it ends and
+/// how many more UTF-8 bytes than UTF-16 units the text has so far: the
+/// table `Ast::utf16_offset` reads. A request's parse checks it every 64 KiB
+/// of text, so a stopped request leaves a large file soon.
+fn utf16_deltas(src: &str, control: Option<&Control>) -> Result<Vec<(usize, usize)>> {
+    const CHECK: usize = 64 << 10;
+    let mut deltas = Vec::new();
+    let mut delta = 0;
+    let mut next_check = 0;
+    for (byte, c) in src.char_indices() {
+        if byte >= next_check {
+            if let Some(control) = control {
+                control.poll()?;
+            }
+            next_check = byte + CHECK;
+        }
+        if !c.is_ascii() {
+            delta += c.len_utf8() - c.len_utf16();
+            deltas.push((byte + c.len_utf8(), delta));
+        }
+    }
+    Ok(deltas)
+}
+
+#[cfg(test)]
+mod utf16_tests {
+    /// Building the UTF-16 table checks the request at least once per
+    /// 64 KiB of text, so a stopped request leaves a large non-ASCII file
+    /// soon, also after its last statement.
+    #[test]
+    fn the_utf16_table_checks_the_request_as_it_goes() {
+        let text = "é".repeat(1 << 19); // 1 MiB
+        let control = crate::resources::Control::new(crate::resources::Limits::default(), None);
+        let deltas = super::utf16_deltas(&text, Some(&control)).ok().unwrap();
+        assert_eq!(deltas.len(), 1 << 19);
+        assert_eq!(deltas.last(), Some(&(1 << 20, 1 << 19)));
+        assert!(
+            control.checks() >= (1 << 20) / (64 << 10),
+            "{} checks over 1 MiB",
+            control.checks()
+        );
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let control =
+            crate::resources::Control::new(crate::resources::Limits::default(), Some(stopped));
+        assert!(super::utf16_deltas(&text, Some(&control)).is_err());
+        assert!(super::utf16_deltas(&text, None).is_ok());
+    }
 }
 
 #[cfg(test)]

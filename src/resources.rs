@@ -37,11 +37,17 @@ pub(crate) struct Usage {
     pub(crate) depth: usize,
     pub(crate) peak_depth: usize,
 }
+type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 struct State {
     limits: Limits,
     usage: Cell<Usage>,
     stopped: Cell<Option<Stop>>,
-    superseded: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The request's own flag, and for work done on its behalf on another
+    /// thread, also that work's (`Detached::control`).
+    superseded: [Option<Flag>; 2],
+    /// How many times `check` ran (tests only).
+    #[cfg(test)]
+    checks: Cell<usize>,
 }
 #[derive(Clone)]
 pub(crate) struct Control(Rc<State>);
@@ -56,18 +62,23 @@ impl Control {
             limits,
             usage: Cell::new(Usage::default()),
             stopped: Cell::new(None),
-            superseded,
+            superseded: [superseded, None],
+            #[cfg(test)]
+            checks: Cell::new(0),
         }))
     }
     pub(crate) fn check(&self) -> Result<(), Stop> {
+        #[cfg(test)]
+        self.0.checks.set(self.0.checks.get() + 1);
         if let Some(reason) = self.0.stopped.get() {
             return Err(reason);
         }
         if self
             .0
             .superseded
-            .as_ref()
-            .is_some_and(|superseded| superseded.load(std::sync::atomic::Ordering::Relaxed))
+            .iter()
+            .flatten()
+            .any(|superseded| superseded.load(std::sync::atomic::Ordering::Relaxed))
         {
             self.0.stopped.set(Some(Stop::Superseded));
             return Err(Stop::Superseded);
@@ -97,6 +108,61 @@ impl Control {
     pub(crate) fn usage(&self) -> Usage {
         self.0.usage.get()
     }
+    /// How many times `check` ran.
+    #[cfg(test)]
+    pub(crate) fn checks(&self) -> usize {
+        self.0.checks.get()
+    }
+    /// The recursion depth this request has entered.
+    pub(crate) fn depth(&self) -> usize {
+        self.0.usage.get().depth
+    }
+    /// This request's limits, depth and supersession, for work done on its
+    /// behalf on another thread (`Detached::control`).
+    pub(crate) fn detached(&self) -> Detached {
+        Detached {
+            limits: self.0.limits,
+            depth: self.depth(),
+            superseded: self.0.superseded[0].clone(),
+        }
+    }
+    /// Stop this request with `stop`, met on its behalf on another thread
+    /// (`Detached::control`), as if it had met it itself: its next check
+    /// fails with it.
+    pub(crate) fn meet(&self, stop: Stop) {
+        if self.0.stopped.get().is_none() {
+            self.0.stopped.set(Some(stop));
+        }
+    }
+}
+
+/// A request's limits, depth and supersession flag, which can cross threads.
+#[derive(Clone)]
+pub(crate) struct Detached {
+    limits: Limits,
+    depth: usize,
+    superseded: Option<Flag>,
+}
+
+impl Detached {
+    /// A control of its own for another thread, with the request's limits,
+    /// starting at the request's depth, so work under it stops at the depth
+    /// the request's own would. It stops once the request is superseded, as
+    /// the request's own parse would at its next poll, and once `done` is
+    /// set.
+    pub(crate) fn control(&self, done: Flag) -> Control {
+        Control(Rc::new(State {
+            limits: self.limits,
+            usage: Cell::new(Usage {
+                depth: self.depth,
+                peak_depth: self.depth,
+            }),
+            stopped: Cell::new(None),
+            superseded: [self.superseded.clone(), Some(done)],
+            #[cfg(test)]
+            checks: Cell::new(0),
+        }))
+    }
 }
 pub(crate) struct DepthGuard(Control);
 impl Drop for DepthGuard {
@@ -111,4 +177,54 @@ impl Drop for DepthGuard {
 pub(crate) fn hash_bytes<H: std::hash::Hasher>(bytes: &[u8], state: &mut H) {
     bytes.len().hash(state);
     state.write(bytes);
+}
+
+#[cfg(test)]
+mod detached_tests {
+    use super::{Control, Limits, Stop};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A control made for another thread stops when the request is
+    /// superseded, as the request's own does, and when its work is done;
+    /// it starts at the request's depth, under the request's limit.
+    #[test]
+    fn a_detached_control_stops_with_the_request_and_at_its_depth() {
+        let superseded = Arc::new(AtomicBool::new(false));
+        let request = Control::new(Limits { depth: Some(3) }, Some(Arc::clone(&superseded)));
+        let _entered = request.enter().unwrap();
+        let detached = request.detached();
+        let done = Arc::new(AtomicBool::new(false));
+        let worker = detached.control(Arc::clone(&done));
+        assert_eq!(worker.depth(), 1);
+        let _second = worker.enter().unwrap();
+        let _third = worker.enter().unwrap();
+        assert_eq!(
+            worker.enter().err(),
+            Some(Stop::Depth),
+            "the request's limit, from its depth"
+        );
+
+        let worker = detached.control(Arc::clone(&done));
+        assert_eq!(worker.check(), Ok(()));
+        superseded.store(true, Ordering::Relaxed);
+        assert_eq!(
+            worker.check(),
+            Err(Stop::Superseded),
+            "the request's supersession"
+        );
+        assert_eq!(request.check(), Err(Stop::Superseded));
+
+        let request = Control::new(Limits::default(), None);
+        let worker = request.detached().control(Arc::clone(&done));
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(worker.check(), Err(Stop::Superseded), "the work is done");
+        assert_eq!(request.check(), Ok(()), "the request goes on");
+        request.meet(Stop::Depth);
+        assert_eq!(
+            request.check(),
+            Err(Stop::Depth),
+            "a stop met on its behalf"
+        );
+    }
 }

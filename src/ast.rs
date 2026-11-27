@@ -343,15 +343,31 @@ impl<'src> Ast<'src> {
     }
     /// The final syntax tree in pre-order: each node before its children, and
     /// children in field order, each visited once. Nodes superseded by
-    /// reparsing are not visited. An explicit stack bounds native recursion.
+    /// reparsing are not visited. An explicit stack of each open node's
+    /// remaining children bounds native recursion, and makes each step
+    /// constant work however many children a node has, so a caller that
+    /// checks between steps (a request's capture) is never held by a wide
+    /// node.
     pub fn walk(&self) -> impl Iterator<Item = NodeId> + '_ {
-        let mut stack = vec![self.root];
+        let mut next = Some(self.root);
+        let mut open = Vec::new();
         std::iter::from_fn(move || {
-            let id = stack.pop()?;
-            let start = stack.len();
-            stack.extend(self.children(id));
-            stack[start..].reverse();
-            Some(id)
+            if let Some(id) = next.take() {
+                open.push(self.children(id));
+                return Some(id);
+            }
+            loop {
+                let child = open.last_mut()?.next();
+                match child {
+                    Some(id) => {
+                        open.push(self.children(id));
+                        return Some(id);
+                    }
+                    None => {
+                        open.pop();
+                    }
+                }
+            }
         })
     }
     /// A JSON view of a link from this arena; see `node()` for ID preconditions.
@@ -427,5 +443,35 @@ impl Serialize for NodeList<'_, '_> {
             seq.serialize_element(&self.ast.view(*id))?;
         }
         seq.end()
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    /// Each step of a walk is constant work however wide the tree: the first
+    /// step of a 100,000-statement file allocates no list of the root's
+    /// children, and the walk is the tree in pre-order, children in field
+    /// order, as a recursive visit gives it.
+    #[test]
+    fn a_walk_steps_in_constant_work_however_wide_the_tree() {
+        let source = "x;\n".repeat(100_000);
+        let ast = crate::parse(&source).unwrap();
+        let mut walk = ast.walk();
+        let (first, bytes) = crate::test_allocations::counted_bytes(|| walk.next());
+        assert_eq!(first, Some(ast.root));
+        assert!(bytes < 4096, "the first step requested {bytes} bytes");
+
+        let nested = "function f(a, b) { if (a) { return [a, { b }]; } return g(a)(b); }\n\
+                      class C { m() { return this.x?.y; } }\n";
+        let ast = crate::parse(nested).unwrap();
+        fn visit(ast: &super::Ast<'_>, id: super::NodeId, out: &mut Vec<super::NodeId>) {
+            out.push(id);
+            for child in ast.children(id) {
+                visit(ast, child, out);
+            }
+        }
+        let mut expected = Vec::new();
+        visit(&ast, ast.root, &mut expected);
+        assert_eq!(ast.walk().collect::<Vec<_>>(), expected);
     }
 }

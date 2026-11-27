@@ -16,6 +16,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod ahead;
+pub(crate) use ahead::{Ahead, Taken};
+
 /// The grammar budget of every analysis parse: generated declaration files
 /// need several hundred grammar entries. `crate::DEEP_PARSE_STACK_BYTES`
 /// fits it.
@@ -122,6 +125,16 @@ pub(crate) fn spawn_parsing_thread<'scope, T: Send + 'scope>(
                 _thread: PhantomData,
             })
         })
+}
+
+/// How many parsing threads to start beside the thread that uses their
+/// work: `maximum`, fewer on a smaller machine, leaving one processor to
+/// that thread. Each user of parsing threads names its own maximum.
+pub(crate) fn parsing_workers(maximum: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .saturating_sub(1)
+        .min(maximum)
 }
 
 /// Inputs that could not be analyzed: a project that could not be
