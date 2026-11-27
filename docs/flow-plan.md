@@ -6440,6 +6440,58 @@ is byte-identical to the pre-change records and the upstream sweep is
 unchanged; no upstream unit fills a slot. Recorded answers from here on:
 `.cc/temp/v7b/corpus-answers/accepted-*.json`.
 
+**V7c (2026-11-26): where a request's memory is; freeing after the answer
+withdrawn.** Evidence: `docs/value-flow-memory-evidence.md`. No source
+change ships.
+
+**Freeing after the answer: withdrawn by owner ruling 1**
+(`ruling:6e361147-a5e2-4d81-a1ca-cae3b778db99`). The brief required the
+change and also required dropping it unless one wall-time pair fell. On a
+swapping machine that pair could not decide a five-second difference.
+
+The candidate (`.cc/temp/v7c/c1.diff`) is not a measured slowdown:
+- **The prescribed pair** rose from 121.2 s to 134.2 s, but its runs started
+  51 minutes apart.
+- **A back-to-back second pair** fell by 19.1 s.
+- **The RSS timelines** show the 7 to 8 s free phase leaving the request.
+
+The evidence records the candidate, its measurements, the review's four
+faults and the conditions for a later attempt:
+- the wait falls outside the next request's watchdog and deadline, for the
+  service and the library session alike;
+- one guarded value, installed before collection;
+- release where the answer is handed over;
+- a timing gate decided on a quiet machine or a back-to-back pair.
+
+No agent surface changes.
+
+**Memory census, one counter build** (estimates below are from counted,
+requested bytes):
+- **Requested heap (measured):** 3.72 GB at the end of fact collection and
+  7.76 GB at the end of solving. The table sums exceed the footprint growth
+  by 1.17 GB and 0.67 GB; that difference is unattributed.
+- **Footprint by phase:** 2.06 GB at load, 4.25 GB after facts, 8.83 GB after
+  solving and after the search, and 1.75 GB after the free.
+- **Already over the limit after facts:** the request is 2,189 MB over the
+  loaded project when fact collection ends.
+- **By group:**
+  - nodes: 1.63 GB;
+  - edges and adjacency: 1.64 GB;
+  - storage and names: 1.16 GB;
+  - location-keyed message maps: 0.67 GB;
+  - steps: 0.58 GB.
+- **What layouts might save (estimate):** compact nodes with side tables,
+  flat `u32` adjacency, location and message ids, and compact steps, about
+  2.8 GB of the 7.76 GB. About 5 GB would remain at the end of solving.
+- **What 2 GiB needs:** layout alone does not look able to reach it. Reaching
+  it means building fewer facts, only for code the selected flow can reach.
+
+**Receipts:**
+- `git diff --stat HEAD -- src tests fixtures plugins SHARED_AGENTS_BLOCK.md
+  COMMANDS.md` and `git diff --stat a5ab87a -- src tests fixtures` both
+  print nothing.
+- Format passed.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
