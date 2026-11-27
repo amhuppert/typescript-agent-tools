@@ -6897,6 +6897,30 @@ suite (`vrun-2b060629`, three platform skips) and the semantic check
 (`vrun-d5199fec`) pass, which covers the changes to `Ast::walk` and the
 parser's UTF-16 table.
 
+**V7h withdrawn by the owner (2026-11-27): the answer before the free.**
+Run `run-8910d40f-3b8b-4995-b80e-fe6e9809f2df` was cancelled after two
+failed review rounds; nothing ships. What it measured and why it stopped:
+
+- **The gain is smaller than estimated.** On three alternating pairs of
+  marker builds, time to the answer fell by 3.50, 1.78 and 0.92 s; the first
+  pair was taken while swap grew, and the others and the plain pairs put it
+  at about 1 to 2.4 s of 43 s. The 5 to 7 s estimate dated from V7c, when a
+  request peaked at 8.7 GB; after V7d to V7f it peaks near 6 GB and the
+  free takes about 2 s.
+- **The cost is structural.** The binary is a separate crate from the
+  library, so a form that hands back a request's data with its answer
+  cannot be visible to the binary and hidden from library callers. Three
+  candidates tried a hidden public function (callers could hold the data),
+  a public CLI entry in the library (it leaked data and could close a host
+  program's files), and proposed compiling the library's sources into the
+  binary a second time. The candidate touched thirty files.
+- **If it is taken up again:** a public `ProjectSession::execute_then`
+  that calls a deliver callback with the answer while the data is held and
+  frees before it returns needs no switch and no second compilation. A
+  failure's partial state should go through the request's value only for
+  bulk state and its pending lists.
+- Draft evidence and diffs: `.cc/temp/v7h/` (local).
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
