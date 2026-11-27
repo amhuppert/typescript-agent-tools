@@ -506,11 +506,32 @@ Progress since then:
 - **Distance to the 30 s limit.** About 48 s per root. By the V7b profile:
   solving about 25 s, fact collection 16 s on one thread (4 s of it
   re-parsing), dropping the graph 5 s, project load 6 s on its own thread.
-- **Next.** V7g: fact collection time, measured first, with the pure work
-  taken off the main thread. Then the answer before the free (the faults
-  and conditions are in the memory evidence), then solver time (cycle
-  collapsing, re-measured after the cap). Left for memory if ever needed:
-  the 68-byte side-table record and the steps' own file table.
+- **V7g accepted (2026-11-27), commit `6a77f71`.** Run
+  `run-b7d51742-c3db-45d7-b29a-83323e13f051`, seven review rounds, three
+  owner rulings, bounded review. Files are parsed ahead of fact collection
+  on two workers with a lookahead of eight (`src/analysis/ahead.rs`),
+  consumed in order; `Source::syntax` still decides what tree a request
+  uses. Two shared owners changed to bound a worker's remaining work after
+  a failure: the parser's UTF-16 table and `Ast::walk`. Byte-identical on
+  the strict set, the token sample and all six roots; the complete Rust
+  suite and the semantic check pass on the accepted bytes. Fact collection
+  14.8 s to 12.4 s; a root takes 43 to 46 s. See
+  [the evidence](value-flow-fact-time-evidence.md).
+- **What fact collection consists of (V7g's measurement, 15.9 s before the
+  change).** Parsing again 3.8 s; graph mutation about 4.1 s; walking and
+  maps 2.6 s; line and column locations 2.0 s; project queries 1.2 s. Only
+  parsing separates cleanly: the walk is interleaved with about 390 graph
+  calls, and node ids depend on the order files are visited. Not done:
+  building per-node locations with each tree (about 2 s), and finding why
+  the collecting thread got about 1 s slower with trees from workers.
+- **Measuring a phase.** A plain binary shows no phase boundary. Take phase
+  times from marker builds with two timestamps only, on alternating pairs;
+  take request figures from the shipped binaries.
+- **Next.** V7h: the answer before the free, in the service and the direct
+  CLI (about 5 s; the recorded faults are its specification). Then the
+  solver, about 22 to 25 s: re-profile first; candidates are collapsing
+  unfiltered cycles and the `__proto__` candidates that dynamic stores
+  create. The 30 s limit needs all of these.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

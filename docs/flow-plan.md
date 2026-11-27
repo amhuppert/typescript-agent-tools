@@ -6887,6 +6887,16 @@ and the shipped binaries the request. Rerun on candidate 4:
 **Scope:** no output, flag or service behavior changes, so no distribution
 surface changes.
 
+**V7g accepted (2026-11-27), commit `6a77f71`.** Run
+`run-b7d51742-c3db-45d7-b29a-83323e13f051`, three owner rulings. Owner
+checks on the accepted bytes (tree `30d14d6f…`): all six corpus roots give
+the answers recorded after V7b, in 311 to 316 G instructions, 43 to 46 s
+and 5.81 to 6.10 GB peak; the token differential is byte-identical to
+V7b's accepted records; the upstream sweep is unchanged; the complete Rust
+suite (`vrun-2b060629`, three platform skips) and the semantic check
+(`vrun-d5199fec`) pass, which covers the changes to `Ast::walk` and the
+parser's UTF-16 table.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
