@@ -449,8 +449,32 @@ Progress since then:
   unfiltered cycles and chains (re-measure after the cap); the
   `__proto__` candidates from dynamic stores; node and table layout for
   memory, after a phase-by-phase attribution.
-- **Next.** The user's choice between continuing toward the limits and
-  returning to the feature increments (asked 2026-11-26).
+- **Direction (user, 2026-11-26): performance first.** Then, on the memory
+  census: charter version 12 replaces the 2 GiB growth limit for value-flow
+  by a ceiling of 4.5 GiB (4,832 MB) of request growth over the loaded
+  project, to be met by layout work; 30 s is unchanged; building facts only
+  where the selected flow goes is deferred to a later session.
+- **V7c accepted (2026-11-26), commit `93926da`, documents only.** The
+  memory census of one request by phase and structure
+  ([evidence](value-flow-memory-evidence.md)): footprint 2.06 GB after
+  load, 4.25 GB after fact collection, 8.83 GB after solving; nodes,
+  edges with adjacency, storage and name maps, location-keyed maps and
+  steps hold most of 7.8 GB counted. Freeing a request's data after its
+  answer was tried and withdrawn; the evidence lists four faults and the
+  conditions for a later attempt. The brief had gated it on one wall-time
+  pair taken while the machine swapped: do not gate on wall time here.
+- **V7d accepted (2026-11-27), commit after `93926da`.** Run
+  `run-a5590898-1553-404b-a093-5563c28a2889`, four candidates. A node is 28
+  bytes (was 88) with rare data in one side table and one shared text
+  table (`value_flow/nodes.rs`). Byte-identical on the strict set, the token
+  sample and all six roots; upstream sweep unchanged. Growth over the
+  loaded project at the end of solving: 6,773 MB to 5,511 MB; peak
+  footprint about 7.5 GB; each root about 53 s and 322 G instructions. See
+  [the evidence](value-flow-node-layout-evidence.md).
+- **Next.** V7e: location-keyed maps and steps (estimated 0.95 GB of
+  requested bytes; 679 MB of growth still to go). Then edges and adjacency
+  only if the ceiling still needs them, and parallel fact collection for
+  the 30 s limit (fact collection is about 16 s on one thread).
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

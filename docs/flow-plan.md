@@ -6566,6 +6566,14 @@ build, solver kept alive, against V7c's run A):
 **Scope.** No behavior, output or agent surface changes. Edges, adjacency,
 message maps, steps and storage are unchanged.
 
+**V7d accepted (2026-11-27).** Run
+`run-a5590898-1553-404b-a093-5563c28a2889`, four candidates, one owner
+ruling (32-bit text and 16-bit kind limits accepted). Owner checks on the
+accepted bytes (release built from tree `ff096315…`): all six corpus roots
+give the answers recorded after V7b, in 321 to 327 G instructions, 53 to
+56 s and 7.43 to 7.56 GB peak; the token differential is byte-identical to
+V7b's accepted records; the upstream sweep is unchanged.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
