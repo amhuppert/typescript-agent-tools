@@ -6574,6 +6574,94 @@ give the answers recorded after V7b, in 321 to 327 G instructions, 53 to
 56 s and 7.43 to 7.56 GB peak; the token differential is byte-identical to
 V7b's accepted records; the upstream sweep is unchanged.
 
+**V7e (2026-11-26): compact location maps and steps.** Evidence:
+`docs/value-flow-map-and-step-layout-evidence.md`. Steps 3 and 4 of the V7c
+census's suggestions, toward the 4.5 GiB ceiling. One candidate. Its first
+check run failed to compile the non-test library, and that source was never
+compared; every receipt is for the fixed source.
+- **Binary of record:** after review, the release build and the token
+  differential were rerun through `profile-run.sh`, as the increment
+  required. The first build had called Cargo, and the first token run Node,
+  directly. Every answer receipt holds on both builds.
+- **Test order:** six of the eight new unit tests were written first. The
+  place-key and repeated-message graph tests followed the code they cover.
+  Their sensitivity was shown afterwards: the repeated-message test fails on
+  `HEAD`'s code (599 allocations), and the place-key test fails when the key
+  ignores the file, the start or the end.
+- **Check script:** the script that ran the checks masked `cctl` failures,
+  so the verdicts come from the saved receipts.
+- **Strict comparison:** `compare-pre.mjs` records a differing answer and
+  exits zero, so the strict verdict rests on its recorded counts: 0
+  differing and 0 `Internal`.
+- **Token sample:** the verdict rests on `cmp` of each part's outputs, all
+  identical, and on 0 `Internal`.
+- **Owner ruling 1 (2026-11-27, `ae7ba752`):**
+  - the demonstrations of the two late tests meet criterion 5's purpose;
+  - from here on, criterion 5 reads "each new test is shown to fail without
+    the behavior it pins";
+  - `profile-run.sh` was required only for the corpus requests.
+
+**The layouts,** each behind the graph's existing operations:
+- **Location maps:** `messages` and `boundary_sites` key on the nodes'
+  20-B `Place`: a file handle into V7d's one text table and two 32-bit
+  points. They own no file name.
+  - Each message slot is a handle into that same table, so a text is stored
+    once.
+  - Offer order and message precedence are unchanged.
+- **Steps:**
+  - parts of 32 B, down from 64 B;
+  - an open-addressing index of 4-B handles, at most half full, which
+    stores no copy of the parts. The same step gets the same handle, and a
+    lookup allocates nothing.
+  - Not 24 B, because a step's index and key are independent.
+- **Unchanged:** the steps' file and key tables, and the rare-data record.
+  Splitting unknown-only records would change an existing test's assertion.
+  The census counted them for a later step: 1,191,484 of 3,166,286 records,
+  an estimated 126 MB.
+
+**Answers unchanged** against V7d's accepted binary:
+- the strict 3,144 requests and the token sample's 9,962 are byte-identical,
+  with 0 `Internal`; the token runs went through the wrapper;
+- V7d's 377 count lines are equal, every scaling shape included;
+- `module-const` gives the recorded answer.
+
+**Memory, one census run at the end of solving** (counting build, against
+V7d's census):
+- **Requested bytes:** the location maps fell from 671 MB to 130 MB and steps
+  from 580 MB to 173 MB. The census sum fell by 947,969,084 B, and every
+  other row is unchanged.
+- **Footprint growth over the loaded project:** 1,895 MB after facts and
+  5,052 MB after solving.
+- **Not under the ceiling:** after solving the request is 220 MB over
+  4.5 GiB (4,832 MB), and 275 MB over measured from the freed base.
+  - The loaded-project baseline was about 242 MB lower than in V7d's run,
+    with load code unchanged and equal live bytes after freeing. Growth
+    figures over the load phase move with it.
+  - The footprint at the end of solving fell by 700 MB, less than the
+    requested-byte saving. That difference is not attributed.
+
+**Plain `module-const` runs, final candidate:**
+- **Binary of record:** 322.11 G instructions, 85.82 s user, 15.95 s sys and
+  6.80 GB peak, at load average 8 to 17 from other work on the machine.
+- **First build of the same source, quieter machine:** 318.13 G, 53.00 s,
+  8.97 s and 6.77 GB.
+- **V7d's final run:** 334.12 G, 57.73 s, 12.03 s and 7.48 GB.
+- The peak is 681 to 711 MB lower. No instruction or wall-time claim is made.
+
+**Next:** about 0.22 GB of growth remains above the ceiling.
+- **First, settle the loaded-project baseline:** its 242 MB movement exceeds
+  that gap, so a later claim of meeting the ceiling needs growth over both
+  baselines, from more than one run.
+- **Candidates:**
+  - the unknown-only record table above (an existing test's assertion would
+    change);
+  - the steps' second file table, small;
+  - V7c's step 2, adjacency and edges, estimated at 0.75 GB.
+
+**Scope.** No behavior, output or agent surface changes, so no distribution
+surface changes. Edges, adjacency, storage, name maps, watches, value sets
+and fact order are unchanged.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

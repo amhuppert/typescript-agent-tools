@@ -1,5 +1,5 @@
 //! Request-local identities and edges. No syntax, dispatch or rendering policy.
-use super::nodes::{Nodes, Role};
+use super::nodes::{Nodes, Place, Point, Role, Text};
 use super::value_set::ValueSet;
 use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
@@ -221,6 +221,7 @@ pub(super) fn narrow(id: usize) -> u32 {
 /// The names of witness steps: the one owner of each public `step` text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug))]
+#[repr(u8)]
 pub(super) enum StepName {
     Argument,
     Assign,
@@ -345,15 +346,131 @@ pub(super) struct StepId(std::num::NonZeroU32);
 /// The interned parts of a step. Each part is injective in the public
 /// field it presents: the name is one `StepName`; the key is one `Key`,
 /// whose label, kind and declaring class differ for different keys (`Key`);
-/// the file is one text; positions are kept whole.
+/// the file is one text; positions are kept exactly, as the nodes' `Point`s.
+///
+/// Compact (V7e): 32 bytes, pinned by `a_step_is_32_bytes_and_its_index_slot_4`,
+/// whose comment gives the reason. An absent index or key is a clear bit in
+/// `present` with its field zero, so the derived equality and hash are the
+/// parts' own; the last value of each 32-bit range stays usable. Build one
+/// with `StepParts::new`. A position is a `Point`, which fails (a panic,
+/// reported as `Internal`) outside the range a program input can have; an
+/// argument index past 32 bits, which needs more arguments than such an
+/// input has bytes, fails through `narrow`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug))]
 struct StepParts {
-    name: StepName,
-    index: Option<usize>,
-    key: Option<u32>,
+    /// An index into `Steps::files`.
     file: u32,
-    start: SourcePosition,
-    end: SourcePosition,
+    start: Point,
+    end: Point,
+    /// The one-based argument index, when `present` has `HAS_INDEX`.
+    index: u32,
+    /// An index into `Steps::keys`, when `present` has `HAS_KEY`.
+    key: u32,
+    name: StepName,
+    present: u8,
+}
+const HAS_INDEX: u8 = 1;
+const HAS_KEY: u8 = 2;
+impl StepParts {
+    fn new(
+        name: StepName,
+        index: Option<usize>,
+        key: Option<u32>,
+        file: u32,
+        start: SourcePosition,
+        end: SourcePosition,
+    ) -> Self {
+        Self {
+            file,
+            start: Point::of(start),
+            end: Point::of(end),
+            index: index.map_or(0, narrow),
+            key: key.unwrap_or(0),
+            name,
+            present: if index.is_some() { HAS_INDEX } else { 0 }
+                | if key.is_some() { HAS_KEY } else { 0 },
+        }
+    }
+    fn index(&self) -> Option<usize> {
+        (self.present & HAS_INDEX != 0).then_some(self.index as usize)
+    }
+    fn key(&self) -> Option<u32> {
+        (self.present & HAS_KEY != 0).then_some(self.key)
+    }
+}
+/// The step table's index: each slot holds a step's handle, never a copy of
+/// its parts, so each part is stored once, in `Steps::parts` (V7e). Open
+/// addressing with linear probing, at most half full; a slot's step is
+/// compared through `parts`. Looking up a stored step allocates nothing.
+#[derive(Default)]
+struct StepIndex {
+    slots: Vec<Option<StepId>>,
+}
+impl StepIndex {
+    /// The handle of `step`, appending it to `parts` on first use. Handles
+    /// count from one in `parts` order.
+    fn intern(&mut self, parts: &mut Vec<StepParts>, step: StepParts) -> StepId {
+        let vacant = match self.find(parts, &step) {
+            Ok(id) => return id,
+            Err(vacant) => vacant,
+        };
+        let id =
+            StepId(std::num::NonZeroU32::new(narrow(parts.len() + 1)).expect("a nonzero handle"));
+        // Grow only to insert, so that a lookup never allocates.
+        let vacant = if (parts.len() + 1) * 2 > self.slots.len() {
+            self.grow(parts);
+            match self.find(parts, &step) {
+                Err(Some(vacant)) => vacant,
+                _ => unreachable!("a new step has a slot after growth"),
+            }
+        } else {
+            vacant.expect("a slot in a table with room")
+        };
+        parts.push(step);
+        self.slots[vacant] = Some(id);
+        id
+    }
+    /// The handle of `step`, or the slot where it would go (none in an
+    /// empty table).
+    fn find(&self, parts: &[StepParts], step: &StepParts) -> Result<StepId, Option<usize>> {
+        if self.slots.is_empty() {
+            return Err(None);
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = Self::home(step, self.slots.len());
+        loop {
+            match self.slots[at] {
+                None => return Err(Some(at)),
+                Some(id) if parts[id.0.get() as usize - 1] == *step => return Ok(id),
+                Some(_) => at = (at + 1) & mask,
+            }
+        }
+    }
+    /// A step's first slot: the high bits of its FxHash, which the hash's
+    /// final multiplication mixes best.
+    fn home(step: &StepParts, slots: usize) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = crate::hash::FxHasher::default();
+        step.hash(&mut hasher);
+        let bits = slots.trailing_zeros();
+        (hasher.finish() >> (u64::BITS - bits)) as usize
+    }
+    /// Double the slots (at least 16) and place every stored step again.
+    fn grow(&mut self, parts: &[StepParts]) {
+        let slots = (self.slots.len() * 2).max(16);
+        self.slots = vec![None; slots];
+        let mask = slots - 1;
+        for (index, step) in parts.iter().enumerate() {
+            let mut at = Self::home(step, slots);
+            while self.slots[at].is_some() {
+                at = (at + 1) & mask;
+            }
+            self.slots[at] = Some(StepId(
+                std::num::NonZeroU32::new(narrow(index + 1)).expect("a nonzero handle"),
+            ));
+        }
+    }
 }
 /// The graph records a `StepAt` may name. Their fields are borrowed apart
 /// from the step table, so a step is interned from a record's location
@@ -416,7 +533,7 @@ impl<'a> Records<'a> {
 #[derive(Default)]
 struct Steps {
     parts: Vec<StepParts>,
-    ids: FastMap<StepParts, StepId>,
+    ids: StepIndex,
     keys: Vec<Key>,
     key_ids: HashMap<Key, u32>,
     files: Vec<Arc<str>>,
@@ -443,15 +560,7 @@ impl Steps {
         id
     }
     fn intern(&mut self, parts: StepParts) -> StepId {
-        if let Some(&id) = self.ids.get(&parts) {
-            return id;
-        }
-        let id = StepId(
-            std::num::NonZeroU32::new(narrow(self.parts.len() + 1)).expect("a nonzero handle"),
-        );
-        self.parts.push(parts);
-        self.ids.insert(parts, id);
-        id
+        self.ids.intern(&mut self.parts, parts)
     }
 }
 /// Identity restrictions shared by propagation and witness traversal. The
@@ -982,7 +1091,9 @@ pub(super) struct Graph {
     /// Per location and reason, the message every unknown there reports:
     /// the precedence winner among the messages of the rules that report
     /// there (`Graph::offer_message`).
-    messages: HashMap<Location, [Option<String>; REASONS]>,
+    /// Keyed by place, each message a handle into the nodes' one text table
+    /// (V7e), so a message text is stored once however many places offer it.
+    messages: FastMap<Place, [Option<Text>; REASONS]>,
     pub edges: Vec<Edge>,
     /// The steps edges and search-only relations hold, by handle.
     steps: Steps,
@@ -1119,7 +1230,8 @@ pub(super) struct Graph {
     /// location: implicit-call replay must not manufacture fresh
     /// pseudo-origins indefinitely at the same runtime operation.
     pub boundaries: Vec<Id>,
-    boundary_sites: HashMap<Location, Id>,
+    /// Per place, its ordinary boundary's node id (32-bit, `narrow`).
+    boundary_sites: FastMap<Place, u32>,
     /// Per origin escaped at an exit that is not a boundary, those exits.
     /// Its storage, including storage created later, is exchanged with each.
     /// The members of `boundaries`. Lookup only.
@@ -2856,14 +2968,8 @@ impl Graph {
         };
         let (file, start, end) = records.place(at);
         let file = self.steps.file(file);
-        self.steps.intern(StepParts {
-            name,
-            index,
-            key,
-            file,
-            start,
-            end,
-        })
+        self.steps
+            .intern(StepParts::new(name, index, key, file, start, end))
     }
     /// The records a place may name, borrowed apart from the step table.
     fn records(&self) -> Records<'_> {
@@ -2899,17 +3005,17 @@ impl Graph {
     /// The public step of a handle, made where search reports a witness.
     pub fn public_step(&self, id: StepId) -> Step {
         let parts = &self.steps.parts[id.0.get() as usize - 1];
-        let key = parts.key.map(|key| &self.steps.keys[key as usize]);
+        let key = parts.key().map(|key| &self.steps.keys[key as usize]);
         Step {
             step: parts.name.as_str().into(),
-            index: parts.index,
+            index: parts.index(),
             key: key.map(Key::label),
             key_kind: key.and_then(Key::kind),
             key_class: key.and_then(Key::declaring_class),
             location: Location {
                 file: self.steps.files[parts.file as usize].to_string(),
-                start: parts.start,
-                end: parts.end,
+                start: parts.start.public(),
+                end: parts.end.public(),
             },
         }
     }
@@ -2991,22 +3097,27 @@ impl Graph {
         }
     }
     pub fn unknown(&mut self, location: Location, reason: &str, message: &str) -> Id {
-        let id = self.node(
-            site("unknown", None, None, location.clone()),
-            Report::Internal,
-        );
+        let id = self.node(site("unknown", None, None, location), Report::Internal);
         let reason = Reason::of(reason);
-        self.offer_message(&location, reason, message);
+        let place = self.nodes.node_place(id);
+        self.offer_message(place, reason, message);
         self.nodes.set_unknown(id, reason, message);
         // The unknown's own value is its reason's marker (`include`).
         self.include(id, id);
         id
     }
+    /// The boundary at a place, if one is there. A place's file is stored
+    /// before anything is made there (`Nodes::find_place`), so a lookup
+    /// stores nothing.
+    fn boundary_site(&self, location: &Location) -> Option<Id> {
+        let place = self.nodes.find_place(location)?;
+        self.boundary_sites.get(&place).map(|&id| id as Id)
+    }
     /// `boundary` at a place. A record place looks the boundary up with the
     /// record's own location, so only a new boundary copies it.
     pub fn boundary_at(&mut self, at: StepAt<'_>, message: &str) -> Id {
         if let Some(location) = self.record_location(at)
-            && let Some(&id) = self.boundary_sites.get(location)
+            && let Some(id) = self.boundary_site(location)
         {
             self.offer_message_at(id, at, message);
             return id;
@@ -3018,86 +3129,66 @@ impl Graph {
     /// runtime relationships it affects. Every rule that reports at the
     /// location shares it, and offers its message (`offer_message`).
     pub fn boundary(&mut self, location: Location, message: &str) -> Id {
-        if let Some(&id) = self.boundary_sites.get(&location) {
-            self.offer_message(&location, Reason::ExternalCode, message);
+        if let Some(id) = self.boundary_site(&location) {
+            let place = self.nodes.node_place(id);
+            self.offer_message(place, Reason::ExternalCode, message);
             return id;
         }
-        let id = self.unknown(location.clone(), "external_code", message);
-        self.boundary_sites.insert(location, id);
+        let id = self.unknown(location, "external_code", message);
+        let place = self.nodes.node_place(id);
+        self.boundary_sites.insert(place, narrow(id));
         self.boundaries.push(id);
         self.boundary_set.insert(id);
         id
     }
-    /// A rule reports `message` at `location` for `reason`. The one owner
-    /// of an unknown's message (owner ruling `e3cbfeb6`): every unknown at a
+    /// A rule reports `message` at `place` for `reason`. The one owner of
+    /// an unknown's message (owner ruling `e3cbfeb6`): every unknown at a
     /// location and reason reports the precedence winner among the messages
     /// offered there (`message_precedence`), whichever rule offered first,
-    /// whichever unknown node a search reaches, and in every answer.
-    fn offer_message(&mut self, location: &Location, reason: Reason, message: &str) {
-        Self::offer_into(&mut self.messages, location, reason, message);
-    }
-    /// `offer_message` on the table alone, so that a node's location can be
-    /// borrowed; an offer at a known location allocates only a new winner.
-    fn offer_into(
-        messages: &mut HashMap<Location, [Option<String>; REASONS]>,
-        location: &Location,
-        reason: Reason,
-        message: &str,
-    ) {
-        if let Some(slots) = messages.get_mut(location) {
-            match &mut slots[reason as usize] {
-                Some(current) => {
-                    if message_precedence(message) < message_precedence(current) {
-                        *current = message.into();
-                    }
-                }
-                slot @ None => *slot = Some(message.into()),
+    /// whichever unknown node a search reaches, and in every answer. A
+    /// winner's text is stored once, in the nodes' text table; an offer that
+    /// loses stores nothing.
+    fn offer_message(&mut self, place: Place, reason: Reason, message: &str) {
+        let slots = self.messages.entry(place).or_default();
+        let wins = match slots[reason as usize] {
+            Some(current) => {
+                message_precedence(message) < message_precedence(self.nodes.text_of(current))
             }
-            return;
+            None => true,
+        };
+        if wins {
+            slots[reason as usize] = Some(self.nodes.intern_text(message));
         }
-        let mut slots: [Option<String>; REASONS] = Default::default();
-        slots[reason as usize] = Some(message.into());
-        messages.insert(location.clone(), slots);
     }
     /// A rule that shares the existing unknown `id`, made at `at`, reports
-    /// `message` there. A record place lends its own location for the
-    /// lookup, so a repeated offer copies no location.
+    /// `message` there. The table is keyed by the unknown's own place, so a
+    /// repeated offer copies no location.
     pub fn offer_message_at(&mut self, id: Id, at: StepAt<'_>, message: &str) {
         let reason = self.reason(id).expect("an unknown");
-        // Field borrows, apart from `messages` (`Graph::records` borrows all).
-        let records = Records {
-            nodes: &self.nodes,
-            properties: &self.properties,
-            calls: &self.calls,
-            iterations: &self.iterations,
-            initializations: &self.initializations,
-            resolutions: &self.resolutions,
-        };
-        if let Some(location) = records.record_location(at) {
-            debug_assert!(
-                self.nodes.place(id) == (location.file.as_str(), location.start, location.end),
-                "an unknown offered at a place it was not made at"
-            );
-            Self::offer_into(&mut self.messages, location, reason, message);
-        } else {
-            let location = self.location(id);
-            Self::offer_into(&mut self.messages, &location, reason, message);
-        }
+        debug_assert!(
+            self.record_location(at).is_none_or(|location| {
+                self.nodes.place(id) == (location.file.as_str(), location.start, location.end)
+            }),
+            "an unknown offered at a place it was not made at"
+        );
+        let place = self.nodes.node_place(id);
+        self.offer_message(place, reason, message);
     }
     /// The message unknown `id` reports: its location and reason's.
     pub fn message(&self, id: Id) -> &str {
         let reason = self.reason(id).expect("an unknown");
         self.messages
-            .get(&self.location(id))
-            .and_then(|slots| slots[reason as usize].as_deref())
+            .get(&self.nodes.node_place(id))
+            .and_then(|slots| slots[reason as usize])
+            .map(|text| self.nodes.text_of(text))
             .unwrap_or_else(|| self.nodes.unknown_message(id).expect("an unknown"))
     }
     pub fn register_boundary(&mut self, unknown: Id) {
-        let location = self.location(unknown);
+        let place = self.nodes.node_place(unknown);
         if self.reason(unknown) == Some(Reason::ExternalCode)
-            && !self.boundary_sites.contains_key(&location)
+            && !self.boundary_sites.contains_key(&place)
         {
-            self.boundary_sites.insert(location, unknown);
+            self.boundary_sites.insert(place, narrow(unknown));
             self.boundaries.push(unknown);
             self.boundary_set.insert(unknown);
         }
@@ -3864,5 +3955,328 @@ mod tests {
             graph.intersect(Filter::Primitives, Filter::Nulls),
             Filter::Nulls
         );
+    }
+
+    /// Places that differ in one part only (the file, the start's line or
+    /// column, or the end's) are different keys: each has its own boundary
+    /// and its own message, and a lookup with an equal location made anew
+    /// finds the same one (V7e).
+    #[test]
+    fn places_differing_in_one_part_keep_their_own_boundary_and_message() {
+        let mut graph = Graph::default();
+        let places = [
+            located("a.ts", (2, 3), (4, 5)),
+            located("b.ts", (2, 3), (4, 5)),
+            located("a.ts", (1, 3), (4, 5)),
+            located("a.ts", (2, 4), (4, 5)),
+            located("a.ts", (2, 3), (3, 5)),
+            located("a.ts", (2, 3), (4, 6)),
+            // Start and end swapped: the same points, in other roles.
+            located("a.ts", (4, 5), (2, 3)),
+        ];
+        let messages: Vec<String> = (0..places.len()).map(|i| format!("message {i}")).collect();
+        let ids: Vec<Id> = places
+            .iter()
+            .enumerate()
+            .map(|(i, place)| graph.boundary(place.clone(), &messages[i]))
+            .collect();
+        for (i, place) in places.iter().enumerate() {
+            for j in 0..i {
+                assert_ne!(ids[i], ids[j], "{i} and {j}");
+            }
+            assert_eq!(graph.message(ids[i]), messages[i]);
+            assert_eq!(graph.location(ids[i]), *place);
+            // A later offer that loses keeps the winner; the same id comes
+            // back.
+            assert_eq!(graph.boundary(place.clone(), "zz loses"), ids[i]);
+            assert_eq!(graph.message(ids[i]), messages[i]);
+        }
+        assert_eq!(graph.boundaries, ids);
+        assert_eq!(
+            (graph.boundary_sites.len(), graph.messages.len()),
+            (places.len(), places.len())
+        );
+        // A boundary found through a record's own location is the same one.
+        graph.properties.push(Property {
+            receiver: ids[0],
+            key: None,
+            value: ids[0],
+            access: Access::Load,
+            location: places[3].clone(),
+            object: Member::Computed,
+            array: Member::Computed,
+            function: Member::Computed,
+            class: Member::Computed,
+        });
+        assert_eq!(graph.boundary_at(StepAt::Property(0), "zz loses"), ids[3]);
+        // An unknown registered at a place with a boundary is not a second
+        // boundary; one at a new place is.
+        let shared = graph.unknown(places[1].clone(), "external_code", "other");
+        graph.register_boundary(shared);
+        assert_eq!(graph.boundaries, ids);
+        let fresh = graph.unknown(located("c.ts", (2, 3), (4, 5)), "external_code", "c");
+        graph.register_boundary(fresh);
+        assert_eq!(graph.boundaries.last(), Some(&fresh));
+        assert_eq!(graph.boundary(located("c.ts", (2, 3), (4, 5)), "zz"), fresh);
+    }
+
+    /// The same message offered at many places is stored once: an offer of
+    /// a stored text, winning or losing, allocates nothing and stores no
+    /// text, and each place reports its precedence winner (V7e).
+    #[test]
+    fn a_message_offered_at_many_places_is_stored_once() {
+        let mut graph = Graph::default();
+        let unknowns: Vec<Id> = (1..=200)
+            .map(|line| graph.unknown(at(line), "external_code", "outside"))
+            .collect();
+        let listed = "built-in prototype member; external code is not examined";
+        assert!(message_precedence(listed) < message_precedence("outside"));
+        graph.offer_message_at(unknowns[0], StepAt::Node(unknowns[0]), listed);
+        let texts = graph.nodes.text_count();
+        let ((), allocations) = crate::test_allocations::counted(|| {
+            for &unknown in &unknowns {
+                graph.offer_message_at(unknown, StepAt::Node(unknown), listed);
+                graph.offer_message_at(unknown, StepAt::Node(unknown), "outside");
+            }
+        });
+        assert_eq!(allocations, 0);
+        assert_eq!(graph.nodes.text_count(), texts);
+        for &unknown in &unknowns {
+            assert_eq!(graph.message(unknown), listed);
+            assert_eq!(graph.node_unknown(unknown).unwrap().message, "outside");
+        }
+        // Each reason at a place has its own winner.
+        let other = graph.reason_unknown(at(1), Reason::of("too_many_values"), "full", None);
+        assert_eq!(graph.message(other), "full");
+        assert_eq!(graph.message(unknowns[0]), listed);
+    }
+
+    /// Reason: the V7d census counted 4.19 M step slots at 64 bytes, plus
+    /// a second copy of each as the index's key (306 MB and 268 MB). A step
+    /// is a file index, two 32-bit line/column points (20 B), an index and a
+    /// key index (4 B each, absent by a bit in `present`, so the last of
+    /// each 32-bit range stays usable), and the name and presence bytes,
+    /// aligned to 4. The index holds a 4-byte handle per slot, no parts.
+    #[test]
+    fn a_step_is_32_bytes_and_its_index_slot_4() {
+        assert_eq!(std::mem::size_of::<StepParts>(), 32);
+        assert_eq!(std::mem::size_of::<StepName>(), 1);
+        assert_eq!(std::mem::size_of::<Option<StepId>>(), 4);
+        assert_eq!(std::mem::size_of::<Point>(), 8);
+    }
+
+    /// Parts that differ in one field only are different steps, an absent
+    /// index or key differs from every present one (zero and the last
+    /// 32-bit value included), and every field comes back as given.
+    #[test]
+    fn compact_step_parts_keep_every_field_apart() {
+        let position = |line, column| SourcePosition { line, column };
+        let last = u32::MAX as usize;
+        let base = (
+            StepName::Argument,
+            Some(1),
+            None,
+            0,
+            position(2, 3),
+            position(4, 5),
+        );
+        let variants = [
+            base,
+            (
+                StepName::Escape,
+                Some(1),
+                None,
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                None,
+                None,
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(0),
+                None,
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(2),
+                None,
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(last),
+                None,
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                Some(0),
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                Some(u32::MAX),
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                None,
+                Some(0),
+                0,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                1,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                u32::MAX,
+                position(2, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                0,
+                position(1, 3),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                0,
+                position(2, 4),
+                position(4, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                0,
+                position(2, 3),
+                position(3, 5),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                0,
+                position(2, 3),
+                position(4, 6),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                0,
+                position(4, 5),
+                position(2, 3),
+            ),
+            (
+                StepName::Argument,
+                Some(1),
+                None,
+                0,
+                position(last + 1, 1),
+                position(1, last + 1),
+            ),
+        ];
+        let parts = variants.map(|(name, index, key, file, start, end)| {
+            StepParts::new(name, index, key, file, start, end)
+        });
+        for (i, (name, index, key, file, start, end)) in variants.iter().copied().enumerate() {
+            let step = &parts[i];
+            assert_eq!(
+                (step.name, step.index(), step.key(), step.file),
+                (name, index, key, file),
+                "{i}"
+            );
+            assert_eq!(
+                (step.start.public(), step.end.public()),
+                (start, end),
+                "{i}"
+            );
+            for j in 0..i {
+                assert_ne!(parts[i], parts[j], "{i} and {j}");
+            }
+        }
+    }
+
+    /// The index returns each step's handle when it is looked up again,
+    /// across every growth of the index, and stores no part: handles count
+    /// from one in first-interning order, and the slots stay at most half
+    /// full (V7e).
+    #[test]
+    fn the_step_index_returns_the_same_handle_across_growth() {
+        let mut steps = Steps::default();
+        let position = |line| SourcePosition { line, column: 1 };
+        let step = |n: usize| {
+            StepParts::new(
+                StepName::Assign,
+                (n % 3 == 0).then_some(n),
+                (n % 5 == 0).then_some(narrow(n)),
+                narrow(n % 7),
+                position(n + 1),
+                position(n + 2),
+            )
+        };
+        let count = 5000;
+        let mut handles = Vec::new();
+        for n in 0..count {
+            let handle = steps.intern(step(n));
+            assert_eq!(handle.0.get() as usize, n + 1);
+            handles.push(handle);
+            // Looked up again at once, and the first step after each growth.
+            assert!(steps.intern(step(n)) == handle);
+            assert!(steps.intern(step(0)) == handles[0]);
+        }
+        for (n, &handle) in handles.iter().enumerate() {
+            assert!(steps.intern(step(n)) == handle, "{n}");
+            assert_eq!(steps.parts[n], step(n));
+        }
+        assert_eq!(steps.parts.len(), count);
+        let slots = steps.ids.slots.len();
+        assert!(slots.is_power_of_two() && slots >= 2 * count, "{slots}");
+        assert_eq!(
+            steps.ids.slots.iter().filter(|slot| slot.is_some()).count(),
+            count
+        );
+        // A lookup of a stored step allocates nothing.
+        let ((), allocations) = crate::test_allocations::counted(|| {
+            for n in 0..count {
+                steps.intern(step(n));
+            }
+        });
+        assert_eq!(allocations, 0);
     }
 }

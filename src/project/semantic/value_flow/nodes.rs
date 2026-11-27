@@ -4,6 +4,10 @@
 //! text is interned once per request (`Texts`). `Graph` reaches nodes only
 //! through `Nodes`, and its callers only through `Graph`'s accessors, so no
 //! caller sees this layout.
+//!
+//! `Nodes` is also the request's one owner of interned text and of places
+//! (V7e): the graph's location-keyed tables key on a `Place` and hold
+//! messages as `Text` handles, both opaque outside this module.
 use super::graph::{Id, Reason, Report};
 use crate::references::Location;
 use crate::source::SourcePosition;
@@ -14,10 +18,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 /// One interned text: its index in `Texts`, plus one, so that an absent
-/// text (`Option<Text>`) takes no more room than a present one.
+/// text (`Option<Text>`) takes no more room than a present one. Two handles
+/// are equal exactly when their texts are.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug))]
-struct Text(NonZeroU32);
+pub(super) struct Text(NonZeroU32);
 
 /// Request-local interned text: the one owner of turning a text into a
 /// handle and back. Each distinct text is stored once, in one block that
@@ -45,6 +50,10 @@ impl Texts {
         return self.skipped;
         #[cfg(not(test))]
         0
+    }
+    /// The handle of `text`, if it is stored; stores nothing.
+    fn find(&self, text: &str) -> Option<Text> {
+        self.ids.get(text).copied()
     }
     /// The handle of `text`, interning it on first use. A table that
     /// outgrows 32-bit handles fails (a panic, reported as `Internal`).
@@ -96,13 +105,14 @@ pub(super) enum Role {
 /// outside that range, which no input has, fails (a panic, reported as
 /// `Internal`), never a wrapped position. The order of stored points is the
 /// order of the positions.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Point {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(Debug))]
+pub(super) struct Point {
     line: u32,
     column: u32,
 }
 impl Point {
-    fn of(position: SourcePosition) -> Self {
+    pub fn of(position: SourcePosition) -> Self {
         let coordinate = |value: usize| {
             value
                 .checked_sub(1)
@@ -114,7 +124,7 @@ impl Point {
             column: coordinate(position.column),
         }
     }
-    fn public(self) -> SourcePosition {
+    pub fn public(self) -> SourcePosition {
         SourcePosition {
             line: self.line as usize + 1,
             column: self.column as usize + 1,
@@ -123,9 +133,12 @@ impl Point {
 }
 
 /// A location by interned file text. It orders as `Location` does: file
-/// text, then start, then end (`Nodes::compare_places`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Place {
+/// text, then start, then end (`Nodes::compare_places`). Two places are
+/// equal exactly when their locations are, so a place is the key of the
+/// graph's location-keyed tables (V7e); its fields stay private here.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug))]
+pub(super) struct Place {
     file: Text,
     start: Point,
     end: Point,
@@ -401,6 +414,27 @@ impl Nodes {
             place.start.public(),
             place.end.public(),
         )
+    }
+    /// A node's location as a place, for a table keyed by location.
+    pub fn node_place(&self, node: Id) -> Place {
+        self.nodes[node].place
+    }
+    /// The place of `location`, when its file is stored; stores nothing.
+    /// No node, step or table entry can be at a file that is not stored.
+    pub fn find_place(&self, location: &Location) -> Option<Place> {
+        Some(Place {
+            file: self.texts.find(&location.file)?,
+            start: Point::of(location.start),
+            end: Point::of(location.end),
+        })
+    }
+    /// The handle of `text` in the one text table, stored on first use.
+    pub fn intern_text(&mut self, text: &str) -> Text {
+        self.texts.intern(text)
+    }
+    /// The text of a handle.
+    pub fn text_of(&self, text: Text) -> &str {
+        self.texts.get(text)
     }
     /// `Location` order of two nodes' locations.
     pub fn compare_locations(&self, a: Id, b: Id) -> Ordering {
@@ -919,5 +953,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Reason: a place is the key of the graph's location-keyed tables
+    /// (V7e): a 32-bit file handle and two 32-bit line/column points.
+    #[test]
+    fn a_place_is_20_bytes() {
+        assert_eq!(std::mem::size_of::<Place>(), 20);
+        assert_eq!(std::mem::size_of::<[Option<Text>; 4]>(), 16);
+    }
+
+    /// A place is found only at a stored file, and finding one stores
+    /// nothing; places differing only in file, start or end differ, and a
+    /// node's place is the place of its location.
+    #[test]
+    fn a_place_is_found_only_at_a_stored_file_and_differs_in_each_part() {
+        let mut nodes = Nodes::default();
+        let locations = [
+            located("a.ts", (2, 3), (4, 5)),
+            located("b.ts", (2, 3), (4, 5)),
+            located("a.ts", (1, 3), (4, 5)),
+            located("a.ts", (2, 4), (4, 5)),
+            located("a.ts", (2, 3), (3, 5)),
+            located("a.ts", (2, 3), (4, 6)),
+            located("a.ts", (4, 5), (2, 3)),
+        ];
+        let ids: Vec<Id> = locations
+            .iter()
+            .map(|location| nodes.push(bare("expression", location.clone()), Report::Internal))
+            .collect();
+        let texts = nodes.texts.len();
+        for (i, location) in locations.iter().enumerate() {
+            let place = nodes.find_place(location).expect("a stored file");
+            assert_eq!(place, nodes.node_place(ids[i]));
+            assert_eq!(nodes.location_of(&place), *location);
+            for (j, &other) in ids[..i].iter().enumerate() {
+                assert_ne!(place, nodes.node_place(other), "{i} and {j}");
+            }
+        }
+        assert_eq!(nodes.find_place(&located("c.ts", (2, 3), (4, 5))), None);
+        assert_eq!(nodes.find_place(&located("A.ts", (2, 3), (4, 5))), None);
+        assert_eq!(nodes.texts.len(), texts);
+    }
+
+    /// Message texts share the nodes' one table: a text stored as a kind
+    /// or a message has one handle, and a handle gives its text back.
+    #[test]
+    fn a_message_text_shares_the_one_table() {
+        let mut nodes = Nodes::default();
+        let node = nodes.push(
+            bare("unknown", located("f.ts", (1, 1), (1, 2))),
+            Report::Internal,
+        );
+        nodes.set_unknown(node, Reason::ExternalCode, "outside");
+        let texts = nodes.texts.len();
+        let outside = nodes.intern_text("outside");
+        assert_eq!(nodes.intern_text("unknown"), nodes.texts.intern("unknown"));
+        assert_eq!(nodes.texts.len(), texts);
+        assert_eq!(nodes.text_of(outside), "outside");
+        let other = nodes.intern_text("other");
+        assert_ne!(other, outside);
+        assert_eq!(nodes.text_of(other), "other");
+        assert_eq!(nodes.texts.len(), texts + 1);
     }
 }
