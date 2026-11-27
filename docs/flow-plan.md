@@ -6755,6 +6755,15 @@ work's 378 lines.
 surface changes. Collapsing, value sets, storage and name maps, watches,
 side tables and fact order are unchanged.
 
+**V7f accepted (2026-11-27), commit `b051b26`.** Run
+`run-159e49ed-1919-4f32-b402-07143156e3ee`, one owner ruling. Owner checks
+on the accepted bytes (tree `8d62e3c5…`): all six corpus roots give the
+answers recorded after V7b, in 306 to 311 G instructions, 47 to 50 s and
+5.87 to 6.06 GB peak; the token differential is byte-identical to V7b's
+accepted records; the upstream sweep is unchanged. With V7d and V7e this
+meets the 4.5 GiB ceiling of request growth (charter version 12): 4,383 to
+4,417 MB over the freed base on three census runs.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

@@ -488,12 +488,29 @@ Progress since then:
   not gate a change on a single wall-time pair. Tell reviewers that a
   process remark that does not bear on the outputs or the measurements is
   advice.
-- **Next.** V7f: edges and adjacency lists behind one owner (estimated
-  0.75 GB of requested bytes), measured on two runs against the ceiling.
-  Left if it falls short: the 68-byte side-table record (285 MB table; an
-  unknown uses 8 bytes) and the steps' own file table. Then parallel fact
-  collection for the 30 s limit (fact collection is about 16 s on one
-  thread).
+- **V7f accepted (2026-11-27), commit `b051b26`: the memory ceiling is met.**
+  Run `run-159e49ed-1919-4f32-b402-07143156e3ee`. `value_flow/edges.rs` owns
+  edges, per-node lists linked through the edges (16 B per node, 28 B per
+  edge) and the duplicate-edge index; a walk misses an edge added while it
+  runs, as before. Byte-identical on the strict set, the token sample and
+  all six roots; upstream sweep unchanged. Growth over the freed base at
+  the end of solving is 4,383 to 4,417 MB on three runs, at least 415 MB
+  under the 4,832 MB ceiling. Each root: 306 to 311 G instructions, about
+  48 s, 5.9 to 6.1 GB peak. See
+  [the evidence](value-flow-edge-layout-evidence.md). A flat store per
+  direction tied on bytes and instructions; its census footprint read 113
+  to 197 MB lower for reasons not found.
+- **Measuring memory here.** Report growth over the freed base, from more
+  than one run: the load line moves by hundreds of MB (about 621 MB is
+  sometimes still live at the load marker).
+- **Distance to the 30 s limit.** About 48 s per root. By the V7b profile:
+  solving about 25 s, fact collection 16 s on one thread (4 s of it
+  re-parsing), dropping the graph 5 s, project load 6 s on its own thread.
+- **Next.** V7g: fact collection time, measured first, with the pure work
+  taken off the main thread. Then the answer before the free (the faults
+  and conditions are in the memory evidence), then solver time (cycle
+  collapsing, re-measured after the cap). Left for memory if ever needed:
+  the 68-byte side-table record and the steps' own file table.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
