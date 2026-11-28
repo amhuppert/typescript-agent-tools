@@ -573,7 +573,7 @@ if (!process.env.VALUE_FLOW_ORACLE_CHILD) {
       { env: { ...outer, VALUE_FLOW_ORACLE_CHILD: '1' }, encoding: 'utf8', timeout: 120_000 });
     assert.equal(child.status, 0, child.stdout + child.stderr);
     const skips = child.stdout.match(/^ok \d+ - .* # SKIP .*$/gm) ?? [];
-    assert.equal(skips.length, 29, child.stdout);
+    assert.equal(skips.length, 30, child.stdout);
     for (const skip of skips) assert.ok(skip.endsWith(`# SKIP no tsparse at ${missing}; build it or set TSPARSE`), skip);
     assert.match(child.stdout, /^# pass 0$/m);
     assert.match(child.stdout, /^# fail 0$/m);
@@ -740,6 +740,25 @@ test('object patterns, object rest and object spread reach what execution observ
   assert.equal(report.summary.byOrigin, 16);
   assert.equal(report.summary.byUnknown, 2);
   assert.equal(report.summary.staticCases, 20);
+});
+
+test('array patterns, array rest and spread, and for…of reach what execution observes', { skip: unavailable }, () => {
+  // V4e-2, rows 4, 6 and 8. Array patterns (a hole, a default that runs and
+  // one that cannot, nested array and object patterns, an array pattern in
+  // an object pattern, a parameter, an assignment with a member target), an
+  // array rest, an array spread and for…of with a plain, an object-pattern,
+  // an array-pattern and an assignment head read their operand through the
+  // iteration rule, index-insensitive; a tuple a function returns is
+  // destructured by its caller; the iteration of an external value is a
+  // located unknown, which credits the object outside.js returns.
+  const report = runOracle({ fixtures: [path.join(fixtures, 'array-patterns')] });
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.status, 'passed');
+  assert.deepEqual(report.fixtures[0].emit.diagnostics, []);
+  assert.equal(report.summary.observedTags, 22);
+  assert.equal(report.summary.byOrigin, 21);
+  assert.equal(report.summary.byUnknown, 1);
+  assert.equal(report.summary.staticCases, 22);
 });
 
 test('runtime string/number keys and widened stores retain authored payloads', { skip: unavailable }, () => {

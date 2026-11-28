@@ -565,6 +565,14 @@ pub(super) enum Filter {
     /// which no prototype link holds (rows 14 and 15).
     Nulls,
     Empty,
+    /// Every value but a known `undefined` (`Graph::is_undefined`): what a
+    /// destructuring element with a default binds from its read or yield,
+    /// since an `undefined` one takes the default instead (ECMA-262
+    /// `KeyedBindingInitialization`, `IteratorBindingInitialization`).
+    Defined,
+    /// `Primitives` without a known `undefined`: what a path through both a
+    /// `Defined` and a `Primitives` edge carries.
+    DefinedPrimitives,
 }
 /// A zero-based runtime argument position (ECMA-262 ArgumentListEvaluation).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -728,12 +736,19 @@ impl Call {
     }
 }
 /// An iteration of one operand (ECMA-262 GetIterator and IteratorStepValue):
-/// a call's spread. What it yields reaches `yielded`.
+/// a call's or an array literal's spread, an array pattern, or a `for … of`
+/// (V4e-2). What it yields reaches `yielded` (`Solver::iterate`).
 pub(super) struct Iteration {
     pub operand: Id,
     pub yielded: Id,
-    /// The spread.
+    /// The spread, the array pattern or the `for … of` statement.
     pub location: Location,
+    /// An array pattern's with a default in front of it (a defaulted
+    /// parameter, element or key): GetIterator of a known `undefined`, the
+    /// value the default replaces, would throw a runtime-created TypeError
+    /// (row 9), so it yields nothing (`Solver::iterates`). Without a
+    /// default, the iteration's located unknown stays.
+    pub defaulted: bool,
 }
 /// ECMA-262 `CopyDataProperties` (rows 4 and 6, V4e): an object spread's
 /// `PropertyDefinitionEvaluation`, a JSX spread attribute's (the props
@@ -756,6 +771,15 @@ pub(super) struct Copy {
     /// `spread` or `rest`.
     pub step: StepName,
 }
+/// An array literal's own writes into its elements (V4e-2): its leading
+/// ordinary elements, before the first hole or spread, always define
+/// positions `0..prefix`, and `sources` are the slots it writes from, in
+/// order (each element's, each spread's yields), so `sources[p]` writes
+/// position `p` for `p < prefix`.
+pub(super) struct ArrayLiteral {
+    pub prefix: usize,
+    pub sources: Box<[Id]>,
+}
 /// A destructuring default (ECMA-262 `KeyedBindingInitialization` and
 /// `KeyedDestructuringAssignmentEvaluation`: the initializer runs only when
 /// the property read gives `undefined`). `default` reaches `value` only
@@ -765,6 +789,13 @@ pub(super) struct PatternDefault {
     pub read: Id,
     pub default: Id,
     pub value: Id,
+    /// An array pattern element's default (V4e-2; ECMA-262
+    /// `IteratorBindingInitialization`): the pattern's iteration (an index
+    /// of `iterations`) and the element's position. `read` is the
+    /// iteration's yields, and the default applies unless the iteration
+    /// runs only the standard array iterator over values that all define
+    /// the position (`Solver::may_yield_undefined`).
+    pub element: Option<(usize, usize)>,
 }
 /// The two resolution operations of the Part V resolution row (V4c), which
 /// are not merged.
@@ -1139,8 +1170,15 @@ pub(super) struct Graph {
     pub iterations: Vec<Iteration>,
     /// Object spreads, JSX spread attributes and object rests (V4e).
     pub copies: Vec<Copy>,
-    /// Defaults of object pattern elements (V4e).
+    /// Defaults of object and array pattern elements (V4e).
     pub pattern_defaults: Vec<PatternDefault>,
+    /// Per array literal with a leading ordinary element, its guaranteed
+    /// prefix and the values it writes into its elements
+    /// (`ArrayLiteral`, `defines_index`).
+    pub array_literals: FastMap<Id, ArrayLiteral>,
+    /// Arrays whose `length` a store may have written (ArraySetLength),
+    /// which may remove elements.
+    pub resized: FastSet<Id>,
     /// The `await` and async `return` sites (V4c), in creation order.
     pub resolutions: Vec<Resolution>,
     /// Object literals whose unknown-key field holds a deferral that may be
@@ -1581,6 +1619,10 @@ impl Graph {
             None => Storage::UnknownKey,
         };
         self.storage.get(&(owner, storage)).copied()
+    }
+    /// The elements slot of the array `owner`, if one was made.
+    pub fn existing_elements(&self, owner: Id) -> Option<Id> {
+        self.storage.get(&(owner, Storage::Elements)).copied()
     }
     /// The one exact `(origin, key)` field, located at its owning allocation.
     pub fn field(&mut self, owner: Id, key: &Key) -> Id {
@@ -2505,6 +2547,19 @@ impl Graph {
                 .is_some_and(|(keys, any)| *any || keys.contains(key))
             && !self.escaped(owner)
     }
+    /// Whether the array `owner` always holds an element at index
+    /// `position` that its literal defines: a leading ordinary element
+    /// (`array_literals`), with no `delete`, no `length` store and no escape
+    /// that could remove it. Whether that element is `undefined` is the
+    /// caller's question (`Solver::may_be_undefined`).
+    pub fn defines_index(&self, owner: Id, position: usize) -> bool {
+        self.array_literals
+            .get(&owner)
+            .is_some_and(|literal| position < literal.prefix)
+            && !self.deleted.contains_key(&owner)
+            && !self.resized.contains(&owner)
+            && !self.escaped(owner)
+    }
     /// A `delete` may remove `key` (None: any key) from `owner`: a
     /// definition may no longer be guaranteed. Lookups that already ran are
     /// not run again (adopted assumption 4: for the analysis, `delete`
@@ -2857,7 +2912,26 @@ impl Graph {
                 self.nullish_origins.contains(&origin) && self.kind(origin) == "literal"
             }
             Filter::Empty => false,
+            Filter::Defined => !self.is_undefined(origin),
+            Filter::DefinedPrimitives => {
+                (self.primitive(origin) || self.is_unknown(origin)) && !self.is_undefined(origin)
+            }
         }
+    }
+    /// Whether `origin` is a value known to be `undefined`: a `computed`
+    /// origin of the `Undefined` class (`void e`).
+    pub fn is_undefined(&self, origin: Id) -> bool {
+        self.key_classes.get(&origin) == Some(&KeyClass::Undefined)
+    }
+    /// Whether `value`, stored somewhere, is never `undefined`: an origin no
+    /// other value reaches, an allocation or a written literal. The one
+    /// answer pattern defaults ask of a stored value
+    /// (`Solver::may_be_undefined`, `Solver::may_yield_undefined`).
+    pub fn never_undefined(&self, value: Id) -> bool {
+        self.report(value) == Report::Origin
+            && !self.is_unknown(value)
+            && self.edges.incoming(value).is_empty()
+            && (self.allocations.contains_key(&value) || self.kind(value) == "literal")
     }
     pub fn intersect(&self, left: Filter, right: Filter) -> Filter {
         match (left, right) {
@@ -2867,6 +2941,23 @@ impl Graph {
                     Filter::Origin(origin)
                 } else {
                     Filter::Empty
+                }
+            }
+            // No object, callable, unknown or `null` is `undefined`.
+            (Filter::Defined, filter) | (filter, Filter::Defined) => match filter {
+                Filter::All | Filter::Defined => Filter::Defined,
+                Filter::Primitives | Filter::DefinedPrimitives => Filter::DefinedPrimitives,
+                other => other,
+            },
+            (Filter::DefinedPrimitives, filter) | (filter, Filter::DefinedPrimitives) => {
+                match filter {
+                    Filter::All | Filter::Primitives | Filter::DefinedPrimitives => {
+                        Filter::DefinedPrimitives
+                    }
+                    Filter::Objects | Filter::Receivers | Filter::Unknowns => Filter::Unknowns,
+                    Filter::Reason(reason) => Filter::Reason(reason),
+                    Filter::Nulls => Filter::Nulls,
+                    _ => Filter::Empty,
                 }
             }
             (Filter::Reason(reason), filter) | (filter, Filter::Reason(reason)) => match filter {
@@ -3847,6 +3938,57 @@ mod tests {
         assert_eq!(graph.steps.parts.len(), before);
         assert_eq!(graph.steps.keys.len(), 7);
         assert_eq!(graph.steps.files.len(), 3);
+    }
+
+    #[test]
+    fn defined_filters_intersect_every_filter_exactly_in_both_orders() {
+        // V4e-2: a default's element takes every value but a known
+        // `undefined` (`Filter::Defined`); a search composing it with any
+        // other filter keeps exactly what both accept.
+        let mut graph = Graph::default();
+        let null = graph.node(site("literal", None, None, at(1)), Report::Origin);
+        graph.nullish_origins.insert(null);
+        let number = graph.node(site("literal", None, None, at(2)), Report::Origin);
+        let computed = graph.node(site("computed", None, None, at(3)), Report::Origin);
+        let undefined = graph.node(site("computed", None, None, at(6)), Report::Origin);
+        graph.key_classes.insert(undefined, KeyClass::Undefined);
+        let function = graph.node(site("function", None, None, at(4)), Report::Origin);
+        graph.callables.insert(function);
+        graph.constructors.insert(function);
+        graph.allocations.insert(function, Allocation::Function);
+        let unknown = graph.unknown(at(5), "external_code", "unknown");
+        let filters = [
+            Filter::All,
+            Filter::Objects,
+            Filter::Receivers,
+            Filter::Constructors,
+            Filter::Callables,
+            Filter::CallableConstructors,
+            Filter::Origin(null),
+            Filter::Origin(undefined),
+            Filter::Origin(function),
+            Filter::Reason(Reason::of("external_code")),
+            Filter::Unknowns,
+            Filter::Primitives,
+            Filter::Nulls,
+            Filter::Empty,
+            Filter::Defined,
+            Filter::DefinedPrimitives,
+        ];
+        for defined in [Filter::Defined, Filter::DefinedPrimitives] {
+            for filter in filters {
+                for (left, right) in [(defined, filter), (filter, defined)] {
+                    let both = graph.intersect(left, right);
+                    for origin in [null, number, computed, undefined, function, unknown] {
+                        assert_eq!(
+                            graph.accepts(both, origin),
+                            graph.accepts(left, origin) && graph.accepts(right, origin),
+                            "{left:?} and {right:?} on {origin}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

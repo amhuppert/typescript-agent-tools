@@ -53,7 +53,7 @@ impl Edge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PackedFilter(u32);
 /// Every filter but `Origin`, in the order of their packed values.
-const TAGS: [Filter; 14] = [
+const TAGS: [Filter; 16] = [
     Filter::All,
     Filter::Objects,
     Filter::Receivers,
@@ -68,6 +68,8 @@ const TAGS: [Filter; 14] = [
     Filter::Primitives,
     Filter::Nulls,
     Filter::Empty,
+    Filter::Defined,
+    Filter::DefinedPrimitives,
 ];
 /// The packed value of `TAGS[0]`; every origin id lies below it.
 const FIRST_TAG: u32 = u32::MAX - (TAGS.len() as u32 - 1);
@@ -96,6 +98,8 @@ impl PackedFilter {
             Filter::Primitives => tag(11),
             Filter::Nulls => tag(12),
             Filter::Empty => tag(13),
+            Filter::Defined => tag(14),
+            Filter::DefinedPrimitives => tag(15),
         }
     }
     fn get(self) -> Filter {
@@ -476,7 +480,7 @@ mod tests {
             }
         }
         // `TAGS` lists every filter without a payload, and every reason.
-        assert_eq!(TAGS.len(), 10 + super::super::graph::REASONS);
+        assert_eq!(TAGS.len(), 12 + super::super::graph::REASONS);
     }
 
     #[test]

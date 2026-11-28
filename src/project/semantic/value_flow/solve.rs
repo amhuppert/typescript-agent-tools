@@ -270,6 +270,9 @@ struct Solver {
     default_receivers: SlotTable<Vec<usize>>,
     default_values: SlotTable<Vec<usize>>,
     applied_defaults: FastSet<usize>,
+    /// Edges the array pattern defaults' decisions inspected
+    /// (`may_yield_undefined`), counted for the scaling tests.
+    default_work: usize,
     dispatched: FastSet<(usize, usize)>,
     implicit: FastSet<(usize, Id, Id)>,
     /// Lookup watches internal links with the original receiver, including
@@ -335,8 +338,11 @@ struct Solver {
     protocols: FastMap<usize, usize>,
     protocol_values: SlotTable<usize>,
     iteration_reads: FastMap<usize, usize>,
-    /// Per iteration and reason, its deferral unknown.
+    /// Per iteration and reason, its deferral unknown; and the iterations
+    /// deferred for any reason, which an array pattern's default asks
+    /// (`may_yield_undefined`).
     deferred_iterations: FastMap<(usize, Reason), Id>,
+    iterations_deferred: FastSet<usize>,
     /// The resolution row (V4c): resolution sites by operand slot; the
     /// (resolution, origin) pairs already resolved or probed.
     resolution_operands: SlotTable<Vec<usize>>,
@@ -461,9 +467,13 @@ impl Solver {
         for (index, copy) in graph.copies.iter().enumerate() {
             copy_sources.entry(&mut marks, copy.source).push(index);
         }
+        // An array pattern's default reads the iteration's yields, which
+        // the iteration's numeric read also writes: it is decided by its
+        // operand (`may_be_undefined`), not by a property read.
         let reads: FastSet<Id> = graph
             .pattern_defaults
             .iter()
+            .filter(|default| default.element.is_none())
             .map(|default| default.read)
             .collect();
         let mut default_reads: FastMap<Id, usize> = FastMap::default();
@@ -481,10 +491,14 @@ impl Solver {
         );
         for (index, default) in graph.pattern_defaults.iter().enumerate() {
             default_values.entry(&mut marks, default.read).push(index);
-            if let Some(&property) = default_reads.get(&default.read) {
-                default_receivers
-                    .entry(&mut marks, graph.properties[property].receiver)
-                    .push(index);
+            let receiver = match default.element {
+                Some((iteration, _)) => Some(graph.iterations[iteration].operand),
+                None => default_reads
+                    .get(&default.read)
+                    .map(|&property| graph.properties[property].receiver),
+            };
+            if let Some(receiver) = receiver {
+                default_receivers.entry(&mut marks, receiver).push(index);
             }
         }
         let mut resolution_operands: SlotTable<Vec<usize>> =
@@ -573,6 +587,7 @@ impl Solver {
             default_receivers,
             default_values,
             applied_defaults: FastSet::default(),
+            default_work: 0,
             dispatched: FastSet::default(),
             implicit: FastSet::default(),
             prototypes: SlotTable::new(Table::Prototypes),
@@ -607,6 +622,7 @@ impl Solver {
             protocol_values,
             iteration_reads,
             deferred_iterations: FastMap::default(),
+            iterations_deferred: FastSet::default(),
             resolution_operands,
             resolved: FastSet::default(),
             probe_reads: FastMap::default(),
@@ -1366,6 +1382,7 @@ impl Solver {
         );
         self.deferred_iterations
             .insert((iteration, reason), unknown);
+        self.iterations_deferred.insert(iteration);
         graph.edge(operand, unknown, Some(step(StepName::Escape, &location)));
         graph.edge(unknown, yielded, Some(step(StepName::Spread, &location)));
     }
@@ -3858,6 +3875,9 @@ impl Solver {
                 // invoke the same hooks; the shared may-call abstraction does
                 // not count repetitions or model early stopping/order. Neither
                 // the RHS nor hook results become the computed length value.
+                // It may remove elements, which a pattern default reads
+                // (`Graph::defines_index`).
+                graph.resized.insert(receiver);
                 graph.convert(value, None, graph.located(at), None);
             }
             Member::DeferredWrite(_) => {
@@ -3952,7 +3972,17 @@ impl Solver {
     /// `unsupported_semantic_form`), whatever the iteration's consumer, and
     /// its yields are that effect. An operand that may also hold an array
     /// keeps the array's elements.
+    /// The one rule for a default in front of an array pattern (a
+    /// parameter's, an element's, a key's; review round 4): the pattern
+    /// never iterates the known `undefined` the default replaces
+    /// (`Iteration::defaulted`), and its element defaults do not count it.
+    fn iterates(graph: &Graph, iteration: usize, origin: Id) -> bool {
+        !(graph.iterations[iteration].defaulted && graph.is_undefined(origin))
+    }
     fn iterate(&mut self, graph: &mut Graph, iteration: usize, origin: Id) {
+        if !Self::iterates(graph, iteration, origin) {
+            return;
+        }
         let yielded = graph.iterations[iteration].yielded;
         let at = StepAt::Iteration(iteration);
         // Row 25 and the iteration row: a JSON value yields itself and its
@@ -3977,7 +4007,8 @@ impl Solver {
                 .unwrap_or(Reason::UnsupportedSemanticForm)
                 .as_str()
                 .to_owned();
-            // Row 8 (interim, until V4e): a deferral at the iteration. The
+            // Row 8: a deferral at the iteration, kept for every operand but
+            // an array or a JSON value (V4e-2 models no other iterator). The
             // operand escapes into its unknown, which the yields receive.
             if let Some(&unknown) = self.iterated.get(&(iteration, reason.clone())) {
                 unknown
@@ -4278,8 +4309,15 @@ impl Solver {
             read,
             default,
             value,
+            element,
         } = graph.pattern_defaults[index];
-        if !self.may_be_undefined(graph, read, origin) {
+        let undefined = match element {
+            Some((iteration, position)) => {
+                self.may_yield_undefined(graph, iteration, position, origin)
+            }
+            None => self.may_be_undefined(graph, read, origin),
+        };
+        if !undefined {
             return false;
         }
         self.applied_defaults.insert(index);
@@ -4317,13 +4355,7 @@ impl Solver {
         {
             return true;
         }
-        // An origin no other value reaches, which is never `undefined`.
-        let defined = |value: Id| {
-            graph.report(value) == Report::Origin
-                && !graph.is_unknown(value)
-                && graph.edges.incoming(value).is_empty()
-                && (graph.allocations.contains_key(&value) || graph.kind(value) == "literal")
-        };
+        let defined = |value: Id| graph.never_undefined(value);
         let undefined = |origin: Id| {
             graph.is_unknown(origin)
                 || !graph.allocations.contains_key(&origin)
@@ -4347,6 +4379,69 @@ impl Solver {
             Some(origin) => undefined(origin),
             None => graph.values[operation.receiver].iter().any(undefined),
         }
+    }
+    /// Whether the array pattern element at `position` of the pattern whose
+    /// iteration is `iteration` may take `undefined` (ECMA-262
+    /// `IteratorBindingInitialization`: the iterator is done, or its value is
+    /// `undefined`) when iterating `origin`, or any value of the operand with
+    /// None. As `may_be_undefined` for an object pattern, only the absence
+    /// of every way to it makes the answer false: the iteration runs only
+    /// the standard array iterator (no deferral, `defer_iteration`), and the
+    /// value is an array literal that always defines the position
+    /// (`Graph::defines_index`), writing it from a value that is never
+    /// `undefined` (`Graph::never_undefined`), every other value stored into
+    /// its elements the literal's own (a later element or spread, which
+    /// writes a later position: its edges come first, in the order of
+    /// `ArrayLiteral::sources`) or never `undefined`, and nothing stored
+    /// under an unknown key. An unknown a later element or spread yields
+    /// cannot reach the position. Each edge inspected counts once in
+    /// `default_work`, so a decision is linear in the literal's edges.
+    fn may_yield_undefined(
+        &mut self,
+        graph: &Graph,
+        iteration: usize,
+        position: usize,
+        origin: Option<Id>,
+    ) -> bool {
+        if self.iterations_deferred.contains(&iteration) {
+            return true;
+        }
+        let mut work = 0;
+        let mut undefined = |origin: Id| {
+            if !Self::iterates(graph, iteration, origin) {
+                return false;
+            }
+            let Some(literal) = graph.array_literals.get(&origin) else {
+                return true;
+            };
+            if graph.is_unknown(origin)
+                || graph.allocations.get(&origin) != Some(&Allocation::Array)
+                || !graph.defines_index(origin, position)
+                || !graph.never_undefined(literal.sources[position])
+                || graph
+                    .existing_storage(origin, None)
+                    .is_some_and(|slot| !graph.edges.incoming(slot).is_empty())
+            {
+                return true;
+            }
+            let Some(slot) = graph.existing_elements(origin) else {
+                return true;
+            };
+            let mut edges = graph.edges.incoming(slot).iter(&graph.edges).enumerate();
+            edges.any(|(index, edge)| {
+                work += 1;
+                let from = graph.edges[edge].from();
+                literal.sources.get(index) != Some(&from) && !graph.never_undefined(from)
+            })
+        };
+        let result = match origin {
+            Some(origin) => undefined(origin),
+            None => graph.values[graph.iterations[iteration].operand]
+                .iter()
+                .any(&mut undefined),
+        };
+        self.default_work += work;
+        result
     }
     /// Whether the `async_result` `owner`'s own lookup of `key` may stop
     /// before `Promise.prototype`: a definition, data or descriptor of the
@@ -8857,6 +8952,191 @@ function dispatch(event: object): Result { const handler = registry.handler; con
                 assert_eq!(results.len(), 1, "{results:?}");
                 assert_eq!(results[0].site.kind, "object_literal");
                 // Every default of the chain applied: the innermost read
+                // gives the last default.
+                let (results, unknowns) =
+                    search_binding(graph, "got2", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "object_literal");
+                assert_eq!(results[0].site.location.start.line, NESTED[0] + 7);
+            },
+        );
+    }
+
+    /// V4e-2: one flat array literal of `size` object literals destructured
+    /// once, by a pattern with a hole, a default, a nested array and object
+    /// pattern and a rest, and iterated by a `for … of` and a spread.
+    fn flat_array_pattern(size: usize) -> Vec<(&'static str, String)> {
+        let elements: Vec<String> = (0..size).map(|i| format!("{{ t: {i} }}")).collect();
+        let mut main = String::from("export {};\ndeclare function x(v: unknown): void;\nx(0);\n");
+        main.push_str("const d = { d: 1 };\n");
+        main.push_str(&format!("const list = [{}];\n", elements.join(", ")));
+        main.push_str(
+            "const [first, , second = d, ...rest] = list;\nconst got = rest[0];\nconst gotSecond = second;\nfor (const item of list) {\n  const looped = item;\n}\nconst copied = [...list];\nconst gotCopied = copied[0];\n",
+        );
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true}}"#.to_string(),
+            ),
+            ("main.ts", main),
+        ]
+    }
+
+    /// V4e-2: one array pattern nested `size` deep, each level an array
+    /// pattern holding an object pattern with a default and a rest, and a
+    /// second whose defaults apply in a chain.
+    fn nested_array_patterns(size: usize) -> Vec<(&'static str, String)> {
+        let mut pattern = String::from("leaf");
+        let mut literal = String::from("{ tag: 1 }");
+        let mut chain = String::from("[leaf2 = last]");
+        for level in (0..size).rev() {
+            pattern = format!("[{{ a: {pattern} }} = d{level}, ...r{level}]");
+            literal = format!("[{{ a: {literal} }}]");
+            chain = format!("[{chain} = e{level}]");
+        }
+        let mut main = String::from("export {};\ndeclare function x(v: unknown): void;\nx(0);\n");
+        for level in 0..size {
+            main.push_str(&format!("const d{level} = {{ d: {level} }};\n"));
+        }
+        main.push_str(&format!(
+            "const {pattern} = {literal};\nconst got = leaf;\nconst kept = r0[0];\nconst last = {{ last: 1 }};\n"
+        ));
+        for level in 0..size {
+            main.push_str(&format!("const e{level}: any[] = [];\n"));
+        }
+        main.push_str(&format!("const {chain} = [];\nconst got2 = leaf2;\n"));
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true}}"#.to_string(),
+            ),
+            ("main.ts", main),
+        ]
+    }
+
+    /// The counted work of `generated` over `NESTED`, printed, each count
+    /// asserted linear.
+    fn linear_pattern_work(name: &str, files: fn(usize) -> Vec<(&'static str, String)>) {
+        let counted: Vec<(EscapeWork, usize)> = NESTED
+            .iter()
+            .map(|&size| {
+                let files = files(size);
+                let (config, files) = files.split_first().unwrap();
+                let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+                generated_files(name, size, &config.1, &files, |solver, graph| {
+                    (
+                        EscapeWork {
+                            links: graph.escape_counts.links,
+                            inclusions: graph.values.iter().map(ValueSet::len).sum::<usize>(),
+                            edges: graph.edges.len(),
+                            steps: solver.work,
+                            replayed: solver.watches.counts.replayed,
+                        },
+                        solver.default_work,
+                    )
+                })
+            })
+            .collect();
+        // The default decisions' inspected edges (`may_yield_undefined`).
+        let (counts, defaults): (Vec<EscapeWork>, Vec<usize>) = counted.into_iter().unzip();
+        eprintln!("{name} default work: sizes {NESTED:?}, counts {defaults:?}");
+        if defaults[0] > 0 {
+            assert_linear(&format!("{name} default work"), &NESTED, &defaults);
+        }
+        for (size, count) in NESTED.iter().zip(&counts) {
+            eprintln!(
+                "{name} at {size}: escape links {}, value inclusions {}, total edges {}, \
+                 worklist steps {}, watch replays {}",
+                count.links, count.inclusions, count.edges, count.steps, count.replayed
+            );
+        }
+        for (label, of) in [
+            (
+                "value inclusions",
+                (|c: &EscapeWork| c.inclusions) as fn(&EscapeWork) -> usize,
+            ),
+            ("total edges", |c| c.edges),
+            ("worklist steps", |c| c.steps),
+            ("watch replays", |c| c.replayed),
+        ] {
+            let values: Vec<_> = counts.iter().map(of).collect();
+            if label != "watch replays" || values[0] > 0 {
+                assert_linear(&format!("{name} {label}"), &NESTED, &values);
+            } else {
+                assert!(values.iter().all(|&v| v == 0), "{name} {label}: {values:?}");
+            }
+        }
+        assert!(counts.iter().all(|count| count.links == 0), "no escape");
+    }
+
+    #[test]
+    fn a_flat_destructured_array_is_linear_work_and_yields_its_elements() {
+        let name = "flat array pattern";
+        linear_pattern_work(name, flat_array_pattern);
+        let (config, files) = {
+            let files = flat_array_pattern(NESTED[0]);
+            let (config, files) = files.split_first().unwrap();
+            (config.1.clone(), files.to_vec())
+        };
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        generated_files(
+            "flat-array-pattern-answer",
+            NESTED[0],
+            &config,
+            &files,
+            |_, graph| {
+                // Every element reaches the rest, the loop and the copy. The
+                // default does not apply: the literal defines every position
+                // with an object literal.
+                for root in ["got", "looped", "gotCopied", "gotSecond"] {
+                    let (results, unknowns) =
+                        search_binding(graph, root, crate::value_flow::Direction::Sources);
+                    assert!(unknowns.is_empty(), "{root}: {unknowns:?}");
+                    assert_eq!(results.len(), NESTED[0], "{root}: {results:?}");
+                    assert!(
+                        results
+                            .iter()
+                            .all(|r| r.site.kind == "object_literal"
+                                && r.site.location.start.line == 5),
+                        "{root}: {results:?}"
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn nested_array_patterns_are_linear_work_and_read_their_leaf() {
+        let name = "nested array patterns";
+        linear_pattern_work(name, nested_array_patterns);
+        let (config, files) = {
+            let files = nested_array_patterns(NESTED[0]);
+            let (config, files) = files.split_first().unwrap();
+            (config.1.clone(), files.to_vec())
+        };
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        generated_files(
+            "nested-array-patterns-answer",
+            NESTED[0],
+            &config,
+            &files,
+            |_, graph| {
+                // The innermost element gives the innermost literal: no default
+                // applies, and nothing is unknown.
+                let (results, unknowns) =
+                    search_binding(graph, "got", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "object_literal");
+                assert_eq!(results[0].site.location.start.line, NESTED[0] + 4);
+                // The outermost rest holds the outermost level's object.
+                let (results, unknowns) =
+                    search_binding(graph, "kept", crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{results:?}");
+                assert_eq!(results[0].site.kind, "object_literal");
+                // Every default of the chain applied: the innermost element
                 // gives the last default.
                 let (results, unknowns) =
                     search_binding(graph, "got2", crate::value_flow::Direction::Sources);

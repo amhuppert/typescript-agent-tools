@@ -762,4 +762,14 @@ fn value_flow_help_supports_object_super_without_obsolete_deferrals() {
     assert!(!folded.contains("effect envelope"));
     assert!(!folded.contains("is a deferral at its own node"));
     assert!(folded.contains("syntax without one fails the request as internal"));
+    // V4e-2 (rows 4, 6 and 8): array patterns, array-literal spreads and
+    // for…of iterate arrays; other operands keep the iteration's deferral.
+    assert!(!folded.contains("array patterns, array spreads, for…of"));
+    assert!(!folded.contains("array-literal spreads, other iteration and array destructuring"));
+    assert!(
+        folded.contains(
+            "an array pattern, an array-literal spread and a for…of iterate their operand"
+        )
+    );
+    assert!(folded.contains("iterating any other value is the located deferral"));
 }

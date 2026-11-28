@@ -588,57 +588,46 @@ fn calling_a_built_in_method_is_an_external_call_whose_effects_stay_unknown() {
 }
 
 #[test]
-fn deferred_forms_and_unrepresentable_keys_stay_located_unknowns() {
-    // (program, root, direction, reason, site, results the answer still has)
-    for (program, root, direction, reason, site, expected) in [
-        // A spread iterates its operand (deferred); the neighboring element
-        // is still stored.
+fn unrepresentable_keys_stay_located_unknowns_and_array_iteration_yields_elements() {
+    // An unrepresentable key is its own unknown at the key.
+    let program =
+        "const v = {tag: \"v\"};\nconst arr: any = [v];\nconst read = arr[\"\\uD800\"];\n";
+    let fixture = support::module_project(&[("app.ts", program)]);
+    let project = fixture.load();
+    let result = selected(&project, "read", Direction::Sources);
+    assert_eq!(result.outcome, Outcome::Partial, "{program}: {result:?}");
+    assert!(
+        has_unknown(&fixture, &result, "unrepresentable_identity", "\"\\uD800\""),
+        "{program}: {result:?}"
+    );
+    // V4e-2 (rows 4, 6 and 8): an array spread, an array destructuring
+    // target and `for … of` iterate an array literal into its elements. The
+    // spread's literal keeps its neighboring element; a destructuring target
+    // allocates no array. Until V4e-2 each was a deferral at the spread, the
+    // pattern or the statement.
+    for (program, root) in [
         (
             "const v = {tag: \"v\"};\nconst xs = [v];\nconst ys = [...xs, v];\nconst read = ys[0];\n",
             "read",
-            Direction::Sources,
-            "unsupported_semantic_form",
-            "...xs",
-            Some(json!([object("v")])),
         ),
-        // A destructuring target allocates no array.
         (
             "const v = {tag: \"v\"};\nlet x: any;\nconst source = [v];\n[x] = source;\nconst read = x;\n",
             "read",
-            Direction::Sources,
-            "unsupported_semantic_form",
-            // Row 4: the deferral is the pattern's.
-            "[x]",
-            Some(json!([])),
-        ),
-        (
-            "const v = {tag: \"v\"};\nconst arr: any = [v];\nconst read = arr[\"\\uD800\"];\n",
-            "read",
-            Direction::Sources,
-            "unrepresentable_identity",
-            "\"\\uD800\"",
-            None,
         ),
         (
             "const v = {tag: \"v\"};\nfor (const item of [v]) { const got = item; }\n",
             "got",
-            Direction::Sources,
-            "unsupported_semantic_form",
-            "for (const item of [v]) { const got = item; }",
-            Some(json!([])),
         ),
     ] {
         let fixture = support::module_project(&[("app.ts", program)]);
         let project = fixture.load();
-        let result = selected(&project, root, direction);
-        assert_eq!(result.outcome, Outcome::Partial, "{program}: {result:?}");
-        assert!(
-            has_unknown(&fixture, &result, reason, site),
-            "{program}: {result:?}"
+        let result = selected(&project, root, Direction::Sources);
+        assert_eq!(result.outcome, Outcome::Complete, "{program}: {result:?}");
+        assert_eq!(
+            origins(&fixture, &result),
+            json!([object("v")]),
+            "{program}"
         );
-        if let Some(expected) = expected {
-            assert_eq!(origins(&fixture, &result), expected, "{program}");
-        }
     }
     // V4b (row 14): the `__proto__` setter stores the array's prototype
     // links; nothing escapes, and an inherited element is read through them.

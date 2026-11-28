@@ -709,17 +709,19 @@ fn functions_without_rest_ignore_extras_and_unsupported_rest_forms_stay_deferred
         json!([rest(2, "...xs: object[]")]),
     );
 
-    // Rest patterns, other function kinds and the rest forms
-    // TypeScript 7.0.2 rejects (not last TS1014, a trailing comma TS1013,
-    // `?` TS1047, an initializer TS1048) stay located deferred effects, with
-    // no rest origin. No argument enters the binding either: at runtime it
-    // would hold an array (TypeScript erases `?`), never the payload `a`.
+    // A rest pattern iterates the rest array (V4e-2, rows 4 and 8): its
+    // name receives every argument from its position on. Until V4e-2 it was
+    // the pattern's deferral, `app.ts:2 [first]`.
+    let text = "const a = {tag: \"a\"};\nfunction pattern(...[first]: object[]) { const got = first; }\npattern(a);\n";
+    let fixture = support::module_project(&[("app.ts", text)]);
+    complete(&fixture.load(), &fixture, "got", json!([literal(1, "a")]));
+
+    // Other function kinds and the rest forms TypeScript 7.0.2 rejects (not
+    // last TS1014, a trailing comma TS1013, `?` TS1047, an initializer
+    // TS1048) stay located deferred effects, with no rest origin. No
+    // argument enters the binding either: at runtime it would hold an array
+    // (TypeScript erases `?`), never the payload `a`.
     for (program, site) in [
-        (
-            "function pattern(...[first]: object[]) { const got = first; }\npattern(a);\n",
-            // V4b-2 (row 4): the deferral is the pattern's.
-            "app.ts:2 [first]",
-        ),
         (
             "function early(...xs: object[], last: object) { const got = xs; }\nearly(a, a);\n",
             "app.ts:2 ...xs: object[]",

@@ -524,12 +524,13 @@ fn unmodeled_iteration_is_a_located_effect_whatever_the_callee_consumes() {
 }
 
 #[test]
-fn other_iteration_and_spread_forms_stay_located_deferred_effects() {
-    // Calls and ordinary construction share spread iteration. V4b-2 (rows
-    // 6 and 8, interim): an array-literal spread and `for … of` are
-    // deferrals at their site, into which their operand escapes. An array
-    // that escapes there may then be changed by external code, so each form
-    // has its own array here.
+fn array_literal_spreads_and_for_of_iterate_arrays_as_spread_arguments_do() {
+    // Calls and ordinary construction share spread iteration. V4e-2 (rows 6
+    // and 8): an array-literal spread and `for … of` read their operand
+    // through the same iteration rule, so an array yields its elements
+    // there too. Until V4e-2 each was a deferral at its site into which its
+    // operand escaped (`app.ts:6 ...ys`, `app.ts:9 for (const item of zs)
+    // {}`). Each form keeps its own array.
     let text = concat!(
         "const a = {tag: \"a\"};\n",
         "const xs = [a];\n",
@@ -537,25 +538,25 @@ fn other_iteration_and_spread_forms_stay_located_deferred_effects() {
         "one(...xs);\n",
         "const ys = [a];\nconst copy = [...ys];\n",
         "new one(...xs);\n",
-        "const zs = [a];\nfor (const item of zs) {}\n",
+        "const zs = [a];\nfor (const item of zs) { const looped = item; }\n",
+        "const fromCopy = copy[0];\n",
     );
     let fixture = support::module_project(&[("app.ts", text)]);
     let project = fixture.load();
-    let result = sources(&project, "got");
-    assert_eq!(
-        origins(&fixture, &result),
-        literals(&[(1, "a")]),
-        "{result:?}"
-    );
-    assert_eq!(result.outcome, Outcome::Complete, "{result:?}");
-    for (array, site) in [
-        ("ys", "app.ts:6 ...ys"),
-        ("zs", "app.ts:9 for (const item of zs) {}"),
-    ] {
-        let result = selected(&project, named(array), Direction::Sinks);
+    for root in ["got", "looped", "fromCopy"] {
+        let result = sources(&project, root);
         assert_eq!(
-            unknowns(&fixture, &result),
-            [("unsupported_semantic_form".to_string(), site.to_string())],
+            origins(&fixture, &result),
+            literals(&[(1, "a")]),
+            "{root}: {result:?}"
+        );
+        assert_eq!(result.outcome, Outcome::Complete, "{root}: {result:?}");
+    }
+    for array in ["ys", "zs"] {
+        let result = selected(&project, named(array), Direction::Sinks);
+        assert_eq!(result.outcome, Outcome::Complete, "{array}: {result:?}");
+        assert!(
+            unknowns(&fixture, &result).is_empty(),
             "{array}: {result:?}"
         );
     }

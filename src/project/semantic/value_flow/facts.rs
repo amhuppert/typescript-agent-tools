@@ -36,8 +36,8 @@ type PreparedNamespaces = Vec<(FileId, Vec<(Key, Option<Vec<Id>>)>)>;
 /// Row 31: a private name where TypeScript accepts no expression
 /// (`syntax::private_placement`'s `Expression`), including an element
 /// access's key, which defers its access.
-/// Row 4's interim deferral (array patterns until V4e's second part, and
-/// patterns of `for … of`, `for … in` and `catch` heads until then and V4f).
+/// Row 4's interim deferral: the patterns of `for … in`, `for await` and
+/// `catch` heads (V4f and the later breadth session).
 const PATTERN_DEFERRED: &str = "destructuring is deferred: its initializer escapes here and the names it binds receive this unknown";
 /// Row 31: a method or accessor in an assignment pattern.
 const TARGET_MEMBER: &str = "a method or accessor cannot be a destructuring target; it is a deferral here: its function and a computed name's value escape here";
@@ -796,10 +796,18 @@ fn valid_rest(
         && !syntax::has_trailing_comma(ast, parameters[position], Some(control))?)
 }
 
+/// Whether `statement` is a `for … of` that row 8's iteration models
+/// (V4e-2): not a `for await`, whose asynchronous iteration stays deferred
+/// at the statement.
+fn modeled_for_of(ast: &Ast<'_>, statement: NodeId) -> bool {
+    let syntax = ast.node(statement);
+    syntax.syntax_kind == K::ForOfStatement && syntax::id(syntax, "awaitModifier").is_none()
+}
+
 /// Whether the declaration `owner` of a binding pattern is bound by a
-/// `for … of`, `for … in` or `catch` head, whose value row 8's iteration or
-/// row 7's handler supplies: its pattern keeps row 4's interim deferral
-/// until V4e's second part and V4f.
+/// `for … in`, `for await` or `catch` head, whose value no modeled row
+/// supplies yet: its pattern keeps row 4's interim deferral (V4f, and the
+/// later breadth session). A `for … of` head is iterated (V4e-2).
 fn header_declaration(ast: &Ast<'_>, parents: &[Option<NodeId>], owner: NodeId) -> bool {
     ast.node(owner).syntax_kind == K::VariableDeclaration
         && parents[owner.index()].is_some_and(|parent| {
@@ -808,43 +816,35 @@ fn header_declaration(ast: &Ast<'_>, parents: &[Option<NodeId>], owner: NodeId) 
                     matches!(
                         ast.node(statement).syntax_kind,
                         K::ForOfStatement | K::ForInStatement
-                    )
+                    ) && !modeled_for_of(ast, statement)
                 })
         })
 }
 
 /// Row 4 for the binding element `element`: the node whose interim
-/// deferral it keeps, or None when its object pattern is modeled (V4e). An
-/// element under an array pattern keeps the deferral of its outermost one;
-/// a pattern a `for … of`, `for … in` or `catch` head binds keeps its
-/// root's (`header_declaration`). TypeScript `WalkUpBindingElementsAndPatterns`
+/// deferral it keeps, or None when its pattern is modeled (V4e). A pattern
+/// a `for … in`, `for await` or `catch` head binds keeps its root's
+/// (`header_declaration`). TypeScript `WalkUpBindingElementsAndPatterns`
 /// finds the owner the same way.
 fn binding_interim(ast: &Ast<'_>, parents: &[Option<NodeId>], element: NodeId) -> Option<NodeId> {
-    let mut array = None;
     let mut pattern = parents[element.index()]?;
     loop {
-        if ast.node(pattern).syntax_kind == K::ArrayBindingPattern {
-            array = Some(pattern);
-        }
         let owner = parents[pattern.index()]?;
         if ast.node(owner).syntax_kind == K::BindingElement {
             pattern = parents[owner.index()]?;
             continue;
         }
-        return if header_declaration(ast, parents, owner) {
-            Some(pattern)
-        } else {
-            array
-        };
+        return header_declaration(ast, parents, owner).then_some(pattern);
     }
 }
 
-/// Whether the object literal `literal` is an assignment pattern that V4e
-/// models (`DestructuringAssignmentEvaluation`): the target of an ordinary
-/// `=` assignment, reached through object patterns and their defaults
-/// only. One inside an array pattern, or the head of a `for … of` or
-/// `for … in`, keeps row 4's interim deferral until V4e's second part. The
-/// climb is `syntax::assignment_target`'s, with a default's `=` as a step.
+/// Whether the object or array literal `literal` is an assignment pattern
+/// that V4e models (`DestructuringAssignmentEvaluation`): the target of an
+/// ordinary `=` assignment or the head of a `for … of`
+/// (`modeled_for_of`), reached through object and array patterns, their
+/// rests and their defaults. The head of a `for … in` or `for await`
+/// keeps row 4's interim deferral. The climb is
+/// `syntax::assignment_target`'s, with a default's `=` as a step.
 fn modeled_assignment_pattern(ast: &Ast<'_>, parents: &[Option<NodeId>], literal: NodeId) -> bool {
     let mut node = literal;
     loop {
@@ -853,20 +853,22 @@ fn modeled_assignment_pattern(ast: &Ast<'_>, parents: &[Option<NodeId>], literal
         };
         let syntax = ast.node(parent);
         match syntax.syntax_kind {
-            K::ParenthesizedExpression | K::NonNullExpression | K::ObjectLiteralExpression => {
-                node = parent;
-            }
+            K::ParenthesizedExpression
+            | K::NonNullExpression
+            | K::ObjectLiteralExpression
+            | K::ArrayLiteralExpression
+            | K::SpreadAssignment
+            | K::SpreadElement => node = parent,
             K::PropertyAssignment if syntax::id(syntax, "initializer") == Some(node) => {
                 node = parent;
             }
-            K::SpreadAssignment => node = parent,
             K::BinaryExpression
                 if syntax::id(syntax, "left") == Some(node)
                     && syntax::id(syntax, "operatorToken")
                         .is_some_and(|op| ast.node(op).syntax_kind == K::EqualsToken) =>
             {
-                // A default of an element (`{ a: { b } = d }`) climbs on;
-                // any other `=` is the assignment.
+                // A default of an element (`{ a: { b } = d }`, `[{ b } = d]`)
+                // climbs on; any other `=` is the assignment.
                 match parents[parent.index()] {
                     Some(element)
                         if ast.node(element).syntax_kind == K::PropertyAssignment
@@ -874,16 +876,14 @@ fn modeled_assignment_pattern(ast: &Ast<'_>, parents: &[Option<NodeId>], literal
                     {
                         node = element;
                     }
-                    Some(element)
-                        if matches!(
-                            ast.node(element).syntax_kind,
-                            K::ArrayLiteralExpression | K::SpreadElement
-                        ) =>
-                    {
-                        return false;
+                    Some(element) if ast.node(element).syntax_kind == K::ArrayLiteralExpression => {
+                        node = parent;
                     }
                     _ => return true,
                 }
+            }
+            K::ForOfStatement if syntax::id(syntax, "initializer") == Some(node) => {
+                return modeled_for_of(ast, parent);
             }
             _ => return false,
         }
@@ -3796,9 +3796,9 @@ impl Facts {
                 receiver
             }};
         }
-        // Row 4 (interim, until V4e): every target of an assignment pattern,
-        // or of a `for … of` or `for … in` head, receives `unknown`; its
-        // defaults and computed keys escape into it. Nested patterns share it.
+        // Row 4 (interim): every target of a `for … in` or `for await` head
+        // receives `unknown`; its defaults and computed keys escape into it.
+        // Nested patterns share it.
         macro_rules! assign_targets {
             ($root:expr, $unknown:expr, $at:expr) => {{
                 let unknown: Id = $unknown;
@@ -3921,15 +3921,23 @@ impl Facts {
         // default applies where the read may be `undefined`
         // (`PatternDefault`); a rest element is a new `rest` object that
         // `CopyDataProperties` fills with the other own properties. An array
-        // pattern keeps row 4's interim deferral until V4e's second part: the
-        // matched value escapes into one unknown at it, which the names under
-        // it receive (the `BindingElement` row, or `assign_targets`).
+        // pattern iterates the matched value (V4e-2, the arm below).
+        //
+        // Each target carries whether it is reached through a form V4e-2
+        // models (an array pattern, or a `for … of` head: `$modeled`). Only
+        // there does a member target route through its own selected slot
+        // and is written only, and does a default's element drop a known
+        // `undefined` (`Filter::Defined`); an object pattern outside those
+        // forms keeps V4e-1's answers (recorded for a later increment).
         macro_rules! destructure {
-            ($root:expr, $matched:expr, $assignment:expr, $at:expr) => {{
+            ($root:expr, $matched:expr, $assignment:expr, $at:expr, $modeled:expr, $defaulted:expr) => {{
                 let assignment: bool = $assignment;
                 let at: NodeId = $at;
-                let mut stack: Vec<(NodeId, Id)> = vec![($root, $matched)];
-                while let Some((target, value)) = stack.pop() {
+                // The fourth part: whether a default stands in front of the
+                // target (a defaulted parameter, element or key).
+                let mut stack: Vec<(NodeId, Id, bool, bool)> =
+                    vec![($root, $matched, $modeled, $defaulted)];
+                while let Some((target, value, modeled, defaulted)) = stack.pop() {
                     let target = if assignment {
                         syntax::skip_outer_expressions_ex(ast, target, false)
                     } else {
@@ -4042,7 +4050,7 @@ impl Facts {
                                             self.rest_exclusions.push((copy, root(named)));
                                         }
                                     }
-                                    stack.push((inner, object));
+                                    stack.push((inner, object, modeled, false));
                                     continue;
                                 }
                                 let Some(key) = key else {
@@ -4061,7 +4069,7 @@ impl Facts {
                                     );
                                     escape!(Some(value), unknown, key);
                                     escape!(default.and_then(|default| value!(default)), unknown, key);
-                                    stack.push((inner, unknown));
+                                    stack.push((inner, unknown, modeled, false));
                                     continue;
                                 }
                                 let read = self.graph.node(
@@ -4095,29 +4103,131 @@ impl Facts {
                                             site("expression", None, None, loc(element)),
                                             Report::Internal,
                                         );
-                                        self.graph.edge(read, element_value, None);
+                                        // Under a modeled form, an
+                                        // `undefined` read takes the default
+                                        // instead (`Filter::Defined`). A
+                                        // nested array pattern drops it
+                                        // itself (its arm below).
+                                        self.graph.transfer(
+                                            read,
+                                            element_value,
+                                            None,
+                                            if modeled {
+                                                super::graph::Filter::Defined
+                                            } else {
+                                                super::graph::Filter::All
+                                            },
+                                        );
                                         self.graph.pattern_defaults.push(PatternDefault {
                                             read,
                                             default,
                                             value: element_value,
+                                            element: None,
                                         });
                                         element_value
                                     }
                                     None => read,
                                 };
-                                stack.push((inner, element_value));
+                                stack.push((inner, element_value, modeled, element_value != read));
                             }
                         }
-                        K::ArrayBindingPattern => {
-                            // Row 4 (interim): the `BindingElement` row binds
-                            // the names under it (`binding_interim`).
-                            let unknown = deferral!(target, "unsupported_semantic_form", PATTERN_DEFERRED);
-                            escape!(Some(value), unknown, target);
-                        }
-                        K::ArrayLiteralExpression => {
-                            let unknown = deferral!(target, "unsupported_semantic_form", PATTERN_DEFERRED);
-                            escape!(Some(value), unknown, target);
-                            assign_targets!(target, unknown, at);
+                        // Rows 4 and 8 (V4e-2): ECMA-262
+                        // `IteratorBindingInitialization` and
+                        // `IteratorDestructuringAssignmentEvaluation`. The
+                        // pattern iterates the matched value through the
+                        // iteration rule (`Solver::iterate`), and every
+                        // element receives its yields: elements are
+                        // index-insensitive. A hole binds nothing; a rest
+                        // element is a new `rest` array whose elements are
+                        // the yields; a default applies unless every
+                        // iterated array defines the element's position
+                        // (`PatternDefault::element`). The one rule for a
+                        // default in front of an array pattern (a
+                        // parameter's, a binding element's, an object key's
+                        // or an array element's): GetIterator of `undefined`
+                        // throws a runtime-created TypeError (row 9), so a
+                        // known `undefined` the matched value holds, the
+                        // value the default replaces, yields nothing; the
+                        // pattern's iteration of it does nothing
+                        // (`Iteration::defaulted`, `Solver::iterate`). A
+                        // pattern with no default in front keeps the
+                        // iteration's located unknown for it.
+                        K::ArrayBindingPattern | K::ArrayLiteralExpression => {
+                            let yielded = self.graph.node(
+                                site("expression", None, None, loc(target)),
+                                Report::Internal,
+                            );
+                            self.graph.iterations.push(Iteration {
+                                operand: value,
+                                yielded,
+                                location: loc(target),
+                                defaulted,
+                            });
+                            for (position, &element) in
+                                syntax::ids(target_node, "elements").iter().enumerate()
+                            {
+                                let node = ast.node(element);
+                                let (inner, default, rest) = match node.syntax_kind {
+                                    K::OmittedExpression => continue,
+                                    K::BindingElement => (
+                                        syntax::id(node, "name"),
+                                        syntax::id(node, "initializer"),
+                                        syntax::id(node, "dotDotDotToken").is_some(),
+                                    ),
+                                    K::SpreadElement => (syntax::id(node, "expression"), None, true),
+                                    K::BinaryExpression
+                                        if syntax::id(node, "operatorToken").is_some_and(|op| {
+                                            ast.node(op).syntax_kind == K::EqualsToken
+                                        }) =>
+                                    {
+                                        (syntax::id(node, "left"), syntax::id(node, "right"), false)
+                                    }
+                                    _ => (Some(element), None, false),
+                                };
+                                let Some(inner) = inner else {
+                                    continue;
+                                };
+                                if rest {
+                                    let array = self.graph.node(
+                                        site("rest", None, None, loc(element)),
+                                        Report::Origin,
+                                    );
+                                    self.graph.allocations.insert(array, Allocation::Array);
+                                    let elements = self.graph.elements(array);
+                                    self.graph.edge(
+                                        yielded,
+                                        elements,
+                                        Some(step(StepName::Rest, place(element))),
+                                    );
+                                    stack.push((inner, array, true, false));
+                                    continue;
+                                }
+                                let element_value = match default.and_then(|default| value!(default)) {
+                                    Some(default) => {
+                                        let element_value = self.graph.node(
+                                            site("expression", None, None, loc(element)),
+                                            Report::Internal,
+                                        );
+                                        // An `undefined` yield takes the
+                                        // default instead (`Filter::Defined`).
+                                        self.graph.transfer(
+                                            yielded,
+                                            element_value,
+                                            None,
+                                            super::graph::Filter::Defined,
+                                        );
+                                        self.graph.pattern_defaults.push(PatternDefault {
+                                            read: yielded,
+                                            default,
+                                            value: element_value,
+                                            element: Some((self.graph.iterations.len() - 1, position)),
+                                        });
+                                        element_value
+                                    }
+                                    None => yielded,
+                                };
+                                stack.push((inner, element_value, true, element_value != yielded));
+                            }
                         }
                         K::Identifier if !assignment => {
                             for binding in self.identifier(project, file, ast.token_span(target))? {
@@ -4154,10 +4264,25 @@ impl Facts {
                         }
                         K::PropertyAccessExpression | K::ElementAccessExpression if assignment => {
                             if let Some((receiver, name, spelling)) = property!(target)? {
+                                // Under a modeled form, as for a `=` target
+                                // (V3b): the target is written only (an
+                                // array rest's member, whose `SpreadElement`
+                                // parent TypeScript `accessKind` reads, is no
+                                // load), and its own slot, which selection
+                                // maps the access to, holds what is assigned
+                                // and the store writes it.
+                                let assigned = if modeled {
+                                    write_only.insert(target);
+                                    let assigned = slot!(target);
+                                    self.graph.edge(value, assigned, None);
+                                    assigned
+                                } else {
+                                    value
+                                };
                                 pending! { name: name,
                                     spelling,
                                     receiver,
-                                    value,
+                                    value: assigned,
                                     operation: Operation::Access(Access::Store),
                                     location: loc(target),
                                     name_location: loc(name),
@@ -4797,15 +4922,19 @@ impl Facts {
                 K::PrefixUnaryExpression | K::PostfixUnaryExpression
             ) && matches!(syntax::number(node, "operator"), Some(op) if op == K::PlusPlusToken.number() || op == K::MinusMinusToken.number());
             // Row 4 (V4e): the `=` of an element's default in a modeled object
-            // assignment pattern assigns nothing itself: `destructure` applies
-            // the default where the element's read may be `undefined`.
+            // or array assignment pattern assigns nothing itself:
+            // `destructure` applies the default where the element may be
+            // `undefined`.
             if assignment == Some(K::EqualsToken)
-                && parents[id.index()].is_some_and(|element| {
-                    ast.node(element).syntax_kind == K::PropertyAssignment
-                        && syntax::id(ast.node(element), "initializer") == Some(id)
-                        && parents[element.index()].is_some_and(|literal| {
-                            modeled_assignment_pattern(ast, parents, literal)
-                        })
+                && parents[id.index()].is_some_and(|element| match ast.node(element).syntax_kind {
+                    K::PropertyAssignment => {
+                        syntax::id(ast.node(element), "initializer") == Some(id)
+                            && parents[element.index()].is_some_and(|literal| {
+                                modeled_assignment_pattern(ast, parents, literal)
+                            })
+                    }
+                    K::ArrayLiteralExpression => modeled_assignment_pattern(ast, parents, element),
+                    _ => false,
                 })
             {
                 continue;
@@ -4872,19 +5001,15 @@ impl Facts {
                     }
                 };
                 if syntax::assignment_reference(ast, target).is_none() {
-                    if simple && ast.node(target).syntax_kind == K::ObjectLiteralExpression {
+                    if simple
+                        && matches!(
+                            ast.node(target).syntax_kind,
+                            K::ObjectLiteralExpression | K::ArrayLiteralExpression
+                        )
+                    {
                         // Rows 4 and 6 (V4e): `DestructuringAssignmentEvaluation`
                         // of the right value.
-                        destructure!(target, stored, true, id);
-                    } else if simple && ast.node(target).syntax_kind == K::ArrayLiteralExpression {
-                        // Row 4: a destructuring assignment.
-                        let unknown = deferral!(
-                            target,
-                            "unsupported_semantic_form",
-                            "destructuring is deferred: its initializer escapes here and the names it binds receive this unknown"
-                        );
-                        escape!(Some(stored), unknown, target);
-                        assign_targets!(target, unknown, id);
+                        destructure!(target, stored, true, id, false, false);
                     } else {
                         // Row 31: an assignment to a target that is not a
                         // reference, an early ReferenceError.
@@ -5062,7 +5187,9 @@ impl Facts {
                             "unsupported_semantic_form",
                             "a using declaration's resource escapes here; its disposal is deferred"
                         );
-                        escape!(field!("initializer"), unknown, id);
+                        // The resource is the initializer, or each value a
+                        // `for … of` head's iteration gives it.
+                        escape!(initializer, unknown, id);
                     }
                     if let Some(name) = syntax::id(node, "name") {
                         if ast.node(name).syntax_kind == K::Identifier {
@@ -5092,15 +5219,12 @@ impl Facts {
                                     }),
                                 );
                             }
-                        } else if header_declaration(ast, parents, id)
-                            || ast.node(name).syntax_kind == K::ArrayBindingPattern
-                        {
-                            // Row 4 (interim, until V4e's second part and
-                            // V4f): an array pattern, or a `for … of`,
-                            // `for … in` or `catch` head's pattern, is a
-                            // deferral into which the initializer, or a
-                            // parameter's argument and default, escapes; its
-                            // binding elements bind the names.
+                        } else if header_declaration(ast, parents, id) {
+                            // Row 4 (interim, until V4f and the later breadth
+                            // session): a `for … in`, `for await` or `catch`
+                            // head's pattern is a deferral into which its
+                            // value escapes; its binding elements bind the
+                            // names.
                             let unknown = pattern!(id);
                             escape!(field!("initializer"), unknown, name);
                             if node.syntax_kind == K::Parameter {
@@ -5116,20 +5240,28 @@ impl Facts {
                                 matched,
                                 Some(StepName::ParameterDefault)
                             );
-                            destructure!(name, matched, false, id);
-                        } else if let Some(matched) = field!("initializer") {
-                            // Rows 4 and 6 (V4e): a declaration destructures
-                            // its initializer.
-                            destructure!(name, matched, false, id);
+                            destructure!(
+                                name,
+                                matched,
+                                false,
+                                id,
+                                false,
+                                field!("initializer").is_some()
+                            );
+                        } else if let Some(matched) = initializer {
+                            // Rows 4, 6 and 8 (V4e): a declaration destructures
+                            // its initializer, or a `for … of` head each
+                            // value its iteration yields.
+                            destructure!(name, matched, false, id, header.is_some(), false);
                         }
                     }
                 }
-                // Row 4 (interim, until V4e's second part): each name an
-                // array pattern, or a `for … of`, `for … in` or `catch` head's
-                // pattern, binds receives that pattern's deferral
+                // Row 4 (interim, until V4f and the later breadth session):
+                // each name a `for … in`, `for await` or `catch` head's
+                // pattern binds receives that pattern's deferral
                 // (`binding_interim`); defaults and computed keys under it
-                // escape into it. An element of a modeled object pattern is
-                // its owner's (`destructure`).
+                // escape into it. An element of a modeled object or array
+                // pattern is its owner's (`destructure`).
                 K::BindingElement => {
                     if let Some(interim) = binding_interim(ast, parents, id) {
                         let unknown =
@@ -5977,33 +6109,48 @@ impl Facts {
                 }
                 // ArrayAccumulation: each evaluation allocates an array, and
                 // each element initializes its one elements slot; an elision
-                // defines nothing. A destructuring target (TypeScript
-                // IsAssignmentTarget) allocates nothing: its assignment is
-                // deferred whole, and its elements keep their own rows.
+                // defines nothing, and a spread adds what iterating its
+                // operand yields (rows 6 and 8, V4e-2: `Solver::iterate`). A
+                // destructuring target (TypeScript IsAssignmentTarget)
+                // allocates nothing: its pattern's row iterates the matched
+                // value. The leading ordinary elements are the positions the
+                // literal always defines (`Graph::defines_index`).
                 K::ArrayLiteralExpression if allocates(id) => {
                     let current = slot!(id);
                     self.allocation(current, "array_literal", Allocation::Array);
+                    // The leading ordinary elements (before the first hole or
+                    // spread) and every value the literal writes into its
+                    // elements, in order (`Graph::array_literals`).
+                    let (mut prefix, mut open, mut sources) = (0, true, Vec::new());
                     for &element in syntax::ids(node, "elements") {
                         match ast.node(element).syntax_kind {
-                            K::OmittedExpression => {}
+                            K::OmittedExpression => open = false,
                             K::SpreadElement => {
-                                // Row 6 (interim, until V4e): the operand
-                                // escapes; the elements receive the unknown.
-                                let unknown = deferral!(
-                                    element,
-                                    "unsupported_semantic_form",
-                                    "array spread iterates its operand, which escapes here; the elements it adds are unknown"
-                                );
-                                escape!(
-                                    syntax::id(ast.node(element), "expression")
-                                        .and_then(|operand| value!(operand)),
-                                    unknown,
-                                    element
-                                );
+                                open = false;
+                                let operand = syntax::id(ast.node(element), "expression")
+                                    .and_then(|operand| value!(operand))
+                                    .ok_or_else(|| {
+                                        super::super::internal("spread has no runtime operand")
+                                    })?;
+                                let yielded = slot!(element);
+                                self.graph.iterations.push(Iteration {
+                                    operand,
+                                    yielded,
+                                    location: loc(element),
+                                    defaulted: false,
+                                });
                                 let elements = self.graph.elements(current);
-                                self.graph.edge(unknown, elements, None);
+                                self.graph.edge(
+                                    yielded,
+                                    elements,
+                                    Some(step(StepName::ElementsStore, place(element))),
+                                );
+                                sources.push(yielded);
                             }
                             _ => {
+                                if open {
+                                    prefix += 1;
+                                }
                                 let from = value!(element).ok_or_else(|| {
                                     super::super::internal("array element has no runtime slot")
                                 })?;
@@ -6013,8 +6160,18 @@ impl Facts {
                                     elements,
                                     Some(step(StepName::ElementsStore, place(element))),
                                 );
+                                sources.push(from);
                             }
                         }
+                    }
+                    if prefix > 0 {
+                        self.graph.array_literals.insert(
+                            current,
+                            super::graph::ArrayLiteral {
+                                prefix,
+                                sources: sources.into_boxed_slice(),
+                            },
+                        );
                     }
                 }
                 // ArgumentListEvaluation: an ordinary call's spread iterates
@@ -6035,6 +6192,7 @@ impl Facts {
                         operand,
                         yielded: current,
                         location: loc(id),
+                        defaulted: false,
                     });
                 }
                 // An allocating array literal's elision or spread: its row
@@ -6703,11 +6861,30 @@ impl Facts {
                         self.graph.edge(unknown, pattern, None);
                     }
                 }
-                // Row 8: `for … of` is a deferral at the statement (interim,
-                // until V4e): its operand escapes and its target receives the
-                // unknown. A `for … in` key is `computed`.
+                // Row 8 (V4e-2): `ForIn/OfBodyEvaluation` of a `for … of`
+                // iterates its operand through the iteration rule
+                // (`Solver::iterate`), and each yield is its head's value: a
+                // declaration binds or destructures it, an expression head is
+                // assigned or destructured. A `for await` stays a deferral at
+                // the statement (interim): its operand escapes and its head
+                // receives the unknown. A `for … in` key is `computed`.
                 K::ForOfStatement | K::ForInStatement => {
-                    let value = if node.syntax_kind == K::ForOfStatement {
+                    let modeled = modeled_for_of(ast, id);
+                    let value = if modeled {
+                        let operand = field!("expression").ok_or_else(|| {
+                            super::super::internal("for…of has no runtime operand")
+                        })?;
+                        let yielded = self
+                            .graph
+                            .node(site("expression", None, None, loc(id)), Report::Internal);
+                        self.graph.iterations.push(Iteration {
+                            operand,
+                            yielded,
+                            location: loc(id),
+                            defaulted: false,
+                        });
+                        yielded
+                    } else if node.syntax_kind == K::ForOfStatement {
                         let unknown = deferral!(
                             id,
                             "unsupported_semantic_form",
@@ -6730,7 +6907,9 @@ impl Facts {
                         .filter(|&init| ast.node(init).syntax_kind != K::VariableDeclarationList)
                     {
                         let head = syntax::skip_outer_expressions_ex(ast, initializer, false);
-                        if matches!(
+                        if modeled {
+                            destructure!(initializer, value, true, id, true, false);
+                        } else if matches!(
                             ast.node(head).syntax_kind,
                             K::ObjectLiteralExpression | K::ArrayLiteralExpression
                         ) {
@@ -7037,6 +7216,7 @@ impl Facts {
                                         operand: operand_value,
                                         yielded,
                                         location: loc(operand),
+                                        defaulted: false,
                                     });
                                     Argument {
                                         value: yielded,

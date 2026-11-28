@@ -5682,6 +5682,120 @@ of a property access runs once per owner
 ends in `SemanticDeadline` at 600 s (2.72 T instructions, 12.4 GB peak), so
 the other roots were not run. No claim on the 30 s or 2 GiB limits.
 
+Status (2026-11-27), V4e-2: [evidence](value-flow-v4e2-evidence.md).
+Uncommitted. Array patterns (declarations, parameters, assignments, nested,
+`for … of` heads), array rest, array-literal spread and `for … of` (not
+`for await`) read their operand through the iteration spread arguments use,
+in place of their interim deferrals; elements stay index-insensitive. A
+default applies unless every iterated array literal always defines its
+position. `for await`, the patterns of `for … in` and `catch` heads, a JSX
+child spread and every non-array operand (strings, project iterators,
+generators, external values) keep today's treatment. Falls out, tested:
+iteration of a JSON value and of an escaped array.
+- **Tests.** `tests/value_flow_array_patterns.rs` (13 cases, twelve red on
+  the pre-change source, one guard); eight existing tests move from the interim
+  deferral to the modeled flow (listed in the evidence); two scaling shapes
+  linear at 32, 64 and 128; the oracle fixture `array-patterns`.
+- **Answers (final candidate, review rounds 2 and 3).** Strict set 3,144 of 3,144
+  byte-identical; token sample 23 of 9,962 differ, all in programs with a
+  modeled form and all from its deferral to the modeled flow, the same
+  bytes as the first candidate's; a new sample of this increment's programs
+  (576 requests) adds 217 of that kind and 10 corrections (a rest binding's
+  sinks no longer reach an element read through the old unknown; an array
+  pattern's member target answers what is assigned). No slot fills through
+  these forms; no request is `Internal`. A script parsing every program with
+  tsparse's JSON AST shows no request outside the family differs.
+- **Cost (`module-const`, first candidate).** 325.3 G instructions (pre-change
+  313.5 G), 53.9 s user, 9.3 s sys, 5,996 MB peak (6,042 MB), 3,373 full
+  slots (2,365); the recorded answer. Round-0 final candidate: 326.6 G,
+  6,015 MB, 3,373 full slots, the recorded answer; its 127 s wall time was
+  taken under swap and three orphaned test processes, not on a quiet
+  machine.
+  The other roots are the run owner's.
+- **Review round 1** (five blocking findings, all fixed): a member target
+  of a destructuring assignment now answers its selection (array and object
+  patterns, `for … of` heads); a literal's guaranteed prefix survives a
+  later spread or hole; an `undefined` element or key binds its default
+  instead (`Filter::Defined`); the surfaces no longer call array
+  destructuring deferred; a `using` loop head keeps its deferral. Recorded
+  for later: arrays built with `push` stay partial (an external call),
+  which limits real-code yield more than tuples.
+- **Review round 2** (four blocking findings, all fixed): the member-target
+  routing and the `undefined` filter apply only under an array pattern or a
+  `for … of` head, so plain object patterns answer as before (recorded for a
+  later increment: their member target's selection holds nothing, and an
+  `undefined` key binds beside its default); an array pattern's member
+  target is written only (no load, no getter call); a deferred iteration,
+  not any unknown yield, decides a default at a guaranteed position; the
+  default check is linear and counted.
+- **Review round 3** (one blocking finding, fixed): a defaulted object key
+  whose target is an array pattern (`{ ids: [id] = [7] }`) no longer passes
+  an `undefined` into that pattern; a deferred iteration is marked once,
+  whatever its reason. Round-3 candidate: the same answer records as round
+  2's; `module-const` 324.3 G, 53.9 s user, 8.9 s sys, 47.0 s wall,
+  6,035 MB, 3,373 full slots, the recorded answer.
+- **Review round 4** (owner ruling `876e78d2`, 2026-11-27: two attempts to
+  close round 4; review bounded from here). Fixed: one rule in one place,
+  an array pattern never iterates a known `undefined` (GetIterator throws,
+  row 9), so a default in front of one (a parameter, an element, a key)
+  is iterated alone (`function first([id] = [7])` called with `void 0`);
+  it replaces round 3's object-key case and sits in `Solver::iterate`
+  (`Iteration::pattern`). Final candidate: every answer record
+  equals round 3's; strict 3,144 identical; `module-const` 325.8 G,
+  63.5 s user, 11.2 s sys, 56.5 s wall under swap, 6,033 MB, 3,373 full
+  slots, the recorded answer. Fixed: the shared agents block's
+  list of located-unknown forms.
+- **Review round 5** (the ruling's second attempt; two blocking findings,
+  both fixed): `--sinks` of an ambient value now crosses a defaulted
+  element (the search drops a `Defined` edge only where the root's every
+  value is a known `undefined`); round 4's rule applies only to an array
+  pattern with a default in front (`Iteration::defaulted`), so `[id] = xs!`
+  over `undefined` keeps its located warning. Advice taken: an inner
+  element default behind a defaulted parameter does not count the
+  replaced `undefined`. Final candidate: every answer record equals round 4's;
+  strict 3,144 identical; `module-const` 329.7 G, 72.0 s user, 13.3 s sys,
+  69.9 s wall with swap nearly full (not a quiet machine), 5,993 MB, 3,373
+  full slots, the recorded answer.
+- **Review round 6** (owner ruling `32c931ef`, 2026-11-28): both findings
+  are on programs that are not ordinary code in the charter's sense, so
+  they are recorded as obligations below and no source changed; from here
+  a counterexample blocks only if a newly modeled form loses a real flow,
+  or answers `complete` without following one, in a shape the reviewer
+  names in the corpus's production code.
+- **Obligations (review rounds 4 and 6, owner rulings `876e78d2` and
+  `32c931ef`).**
+  - A default nested inside a defaulted object pattern, whose outer
+    default already defines the inner position, still lists the inner
+    default as a possible source (an extra source; nothing missed):
+    `type Layout = { widths?: number[] }; const settings: { layout: Layout | undefined } = { layout: void 0 }; const { layout: { widths: [width] = [320] } = { widths: [640] } } = settings;`
+    answers `width` with `320` beside `640`.
+  - (Review round 6, owner ruling `32c931ef`.) A `--sinks` query rooted at
+    a binding whose slot is empty, or holds only `undefined`, is pruned or
+    not pruned on a defaulted element by the root's own values (the search's
+    `Defined` rule, review round 5). Ambient and cleared:
+    `export {}; declare let token: string | undefined; const [selected = "fallback"] = [token]; const result = selected; token = void 0;`
+    — `--sinks --name token` omits `selected` and `result`, which a host
+    value reaches before the clear. Uninitialized local:
+    `export {}; let token: string | undefined; const [selected = "fallback"] = [token]; const result = selected;`
+    — `--sinks --name token` reports `selected` and `result`, which only
+    `"fallback"` reaches.
+  - (Review round 6, owner ruling `32c931ef`.) A parameter default that
+    itself evaluates to `undefined` behind a non-null assertion:
+    `export {}; function cachedIds(): number[] | undefined { return void 0; } function first([id]: number[] = cachedIds()!) { return id; } const result = first();`
+    — JavaScript throws at `[id]`; `--sources --name result` answers
+    `complete` with no origin, where the iteration rule gave
+    `unsupported_semantic_form` at `[id]`: the iteration is marked
+    defaulted as a whole, so it skips the default's own `undefined` too.
+  - V4e-1's plain object patterns, kept byte-identical here: a member
+    target's selection in `({ k: o.p } = v)` holds nothing, and
+    `{ k = d } = { k: void 0 }` binds both the `undefined` and `d`. A
+    separate small increment.
+- **Mixed tuples, counted (not modeled).** 104 of the corpus project's
+  2,043 array patterns iterate a fixed-length (2 to 8) array literal of the
+  project, 81 only such literals; 31 of 1,329 outside test files. Examples
+  in the evidence. Whether positional tuples are worth modeling is the
+  user's decision.
+
 #### Order and scope of the remaining V4 and V5 work (2026-11-23)
 
 Charter version 8 ("Scope of new work", "Pragmatic correctness") and

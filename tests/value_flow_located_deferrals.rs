@@ -837,12 +837,11 @@ fn an_async_function_is_ordinary_inside_and_its_call_value_is_its_async_result()
 }
 
 #[test]
-fn an_array_pattern_is_a_deferral_and_an_object_pattern_reads_its_keys() {
+fn an_array_pattern_iterates_its_value_and_an_object_pattern_reads_its_keys() {
     // Row 4: an object pattern element is a read of its key on the matched
     // value, in a declaration, a parameter and an assignment, also into a
-    // member target (V4e). An array pattern stays interim until V4e's second
-    // part: the initializer (with its default) escapes into one unknown at
-    // the pattern, and every bound name receives it.
+    // member target (V4e). An array pattern iterates its matched value
+    // (V4e-2): the empty array yields nothing, so the default applies.
     let text = format!(
         "export {{}};\nconst src = {{ a: {{ n: 1 }} }};\nconst {{ a }} = src;\nconst fromDecl = a;\nfunction take({{ b }}: any) {{ return b; }}\nconst param = {{ b: 2 }};\nconst fromParam = take(param);\nlet target: any;\nconst assigned = {{ c: 3 }};\n({{ c: target }} = assigned);\nconst fromAssign = target;\nconst fallback = {{ d: 4 }};\nconst [first = fallback] = [] as any[];\nconst fromDefault = first;\nconst holder: any = {{ p: 0 }};\nconst piece = {{ e: 5 }};\n({{ e: holder.p }} = piece);\nconst fromMember = holder.p;\n{UNRELATED}"
     );
@@ -861,14 +860,14 @@ fn an_array_pattern_is_a_deferral_and_an_object_pattern_reads_its_keys() {
         let (outcome, _, reported) = flow(&text, initializer, Direction::Sinks);
         assert_eq!(outcome, Outcome::Complete, "{initializer}: {reported:?}");
     }
-    let pattern = "main.ts:13 [first = fallback]";
     let (outcome, found, reported) = flow(&text, "fromDefault", Direction::Sources);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, serde_json::json!([]));
-    assert_eq!(reported, [unsupported(pattern)]);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
+    assert_eq!(
+        found,
+        serde_json::json!([["object_literal", "main.ts:12 { d: 4 }"]])
+    );
     let (outcome, _, reported) = flow(&text, "fallback", Direction::Sinks);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(reported, [unsupported(pattern)]);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     // A member target is a store of the element's read.
     let (outcome, found, reported) = flow(&text, "fromMember", Direction::Sources);
     assert_eq!(outcome, Outcome::Complete, "{reported:?}");
@@ -880,22 +879,21 @@ fn an_array_pattern_is_a_deferral_and_an_object_pattern_reads_its_keys() {
 }
 
 #[test]
-fn an_array_spread_is_a_deferral_and_an_object_spread_copies_own_properties() {
+fn an_array_spread_adds_its_elements_and_an_object_spread_copies_own_properties() {
     // Row 6: an object spread copies the operand's own properties into the
-    // literal, which stays its own origin (V4e). An array spread stays
-    // interim until V4e's second part: the operand escapes, and the array
-    // literal's elements receive the unknown at the spread.
+    // literal, which stays its own origin (V4e). An array spread adds what
+    // iterating its operand yields to the literal's elements (V4e-2).
     let text = format!(
         "export {{}};\nconst items = [{{ i: 1 }}];\nconst arr = [...items];\nconst fromArray = arr[0];\nconst obj = {{ k: {{ j: 2 }} }};\nconst copy = {{ ...obj }};\nconst fromObject = copy.k;\n{UNRELATED}"
     );
-    let spread = "main.ts:3 ...items";
     let (outcome, found, reported) = flow(&text, "fromArray", Direction::Sources);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, serde_json::json!([]));
-    assert_eq!(reported, [unsupported(spread)]);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
+    assert_eq!(
+        found,
+        serde_json::json!([["object_literal", "main.ts:2 { i: 1 }"]])
+    );
     let (outcome, _, reported) = flow(&text, "items", Direction::Sinks);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(reported, [unsupported(spread)]);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     let (outcome, found, reported) = flow(&text, "fromObject", Direction::Sources);
     assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     assert_eq!(found, json!([["object_literal", "main.ts:5 { j: 2 }"]]));
@@ -911,29 +909,30 @@ fn an_array_spread_is_a_deferral_and_an_object_spread_copies_own_properties() {
 }
 
 #[test]
-fn iteration_is_a_deferral_and_for_in_keys_are_computed() {
-    // Row 8: `for … of` and the iteration of a value other than an array
-    // are deferrals at their site (interim); a `for … in` key is `computed`
-    // and hands its object to nothing.
+fn for_of_yields_array_elements_other_iteration_is_a_deferral_and_for_in_keys_are_computed() {
+    // Row 8: `for … of` over an array yields its elements (V4e-2); the
+    // iteration of a value other than an array is a deferral at its site; a
+    // `for … in` key is `computed` and hands its object to nothing.
     let text = format!(
         "export {{}};\nconst list = [{{ e: 1 }}];\nlet fromLoop: unknown;\nfor (const item of list) {{ fromLoop = item; }}\nconst keyed = {{ a: 1 }};\nlet fromKey: unknown;\nfor (const key in keyed) {{ fromKey = key; }}\nfunction collect(...values: unknown[]) {{ return values[0]; }}\nconst iterable = {{ m: 1 }};\nconst spreadOut = collect(...(iterable as any));\n{UNRELATED}"
     );
-    for (read, operand, site) in [
-        (
-            "fromLoop",
-            "list",
-            "main.ts:4 for (const item of list) { fromLoop = item; }",
-        ),
-        ("spreadOut", "iterable", "main.ts:10 ...(iterable as any)"),
-    ] {
-        let (outcome, found, reported) = flow(&text, read, Direction::Sources);
-        assert_eq!(outcome, Outcome::Partial, "{read}");
-        assert_eq!(found, serde_json::json!([]), "{read}");
-        assert_eq!(reported, [unsupported(site)], "{read}");
-        let (outcome, _, reported) = flow(&text, operand, Direction::Sinks);
-        assert_eq!(outcome, Outcome::Partial, "{operand}");
-        assert_eq!(reported, [unsupported(site)], "{operand}");
-    }
+    let (outcome, found, reported) = flow(&text, "fromLoop", Direction::Sources);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
+    assert_eq!(
+        found,
+        serde_json::json!([["object_literal", "main.ts:2 { e: 1 }"]])
+    );
+    let (outcome, _, reported) = flow(&text, "list", Direction::Sinks);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
+    // Iterating a value other than an array is the deferral at the spread.
+    let site = "main.ts:10 ...(iterable as any)";
+    let (outcome, found, reported) = flow(&text, "spreadOut", Direction::Sources);
+    assert_eq!(outcome, Outcome::Partial);
+    assert_eq!(found, serde_json::json!([]));
+    assert_eq!(reported, [unsupported(site)]);
+    let (outcome, _, reported) = flow(&text, "iterable", Direction::Sinks);
+    assert_eq!(outcome, Outcome::Partial);
+    assert_eq!(reported, [unsupported(site)]);
     let (outcome, found, reported) = flow(&text, "fromKey", Direction::Sources);
     assert_eq!(outcome, Outcome::Complete, "{reported:?}");
     assert_eq!(
@@ -1354,20 +1353,32 @@ fn destinations(text: &str, name: &str) -> (Outcome, Vec<(String, String)>) {
 #[test]
 fn a_rest_pattern_receives_every_argument_from_its_position() {
     // Row 4: a rest pattern's input is the rest array, which holds every
-    // argument from its position on; the array escapes into the pattern's
-    // deferral, and the names receive it.
+    // argument from its position on; the array pattern iterates it (V4e-2),
+    // and every name receives every argument (index-insensitive).
     let text = format!(
         "export {{}};\nconst first = {{ f: 1 }};\nconst second = {{ s: 2 }};\nfunction take(...[a, b]: object[]) {{ const seen = b; }}\ntake(first, second);\n{UNRELATED}"
     );
     for value in ["first", "second"] {
-        let (outcome, _, reported) = flow(&text, value, Direction::Sinks);
-        assert_eq!(outcome, Outcome::Partial, "{value}");
-        assert_eq!(reported, [unsupported("main.ts:4 [a, b]")], "{value}");
+        let (outcome, found, reported) = flow(&text, value, Direction::Sinks);
+        assert_eq!(outcome, Outcome::Complete, "{value}: {reported:?}");
+        assert!(
+            found
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row[0] == "variable" && row[1] == "main.ts:4 seen"),
+            "{value}: {found}"
+        );
     }
     let (outcome, found, reported) = flow(&text, "seen", Direction::Sources);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, serde_json::json!([]));
-    assert_eq!(reported, [unsupported("main.ts:4 [a, b]")]);
+    assert_eq!(outcome, Outcome::Complete, "{reported:?}");
+    assert_eq!(
+        found,
+        serde_json::json!([
+            ["object_literal", "main.ts:2 { f: 1 }"],
+            ["object_literal", "main.ts:3 { s: 2 }"]
+        ])
+    );
     unrelated_complete(&text);
 }
 

@@ -122,7 +122,9 @@ fn filter_reasons(filter: Filter) -> u8 {
         | Filter::Objects
         | Filter::Receivers
         | Filter::Unknowns
-        | Filter::Primitives => ALL_REASONS,
+        | Filter::Primitives
+        | Filter::Defined
+        | Filter::DefinedPrimitives => ALL_REASONS,
         Filter::Reason(reason) => 1 << reason as u8,
         Filter::Constructors
         | Filter::Callables
@@ -654,8 +656,18 @@ fn neighbors(
             ),
             Direction::Sinks => (edge.to(), graph.intersect(filter, edge.filter())),
         };
+        // A filtered edge carries none of the root's values when the root
+        // holds none it accepts. `Defined` (V4e-2) refuses only a known
+        // `undefined`: it stops the walk only where the root's every value
+        // is one, not at a root that holds none, such as an ambient binding
+        // whose external value is located at its read.
+        let prunable = match filter {
+            Filter::All => false,
+            Filter::Defined => !graph.values[root].is_empty(),
+            _ => true,
+        };
         if direction == Direction::Sinks
-            && filter != Filter::All
+            && prunable
             && !graph.values[root]
                 .iter()
                 .any(|origin| graph.accepts(filter, origin))

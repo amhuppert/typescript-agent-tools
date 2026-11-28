@@ -13,8 +13,8 @@
 //! `source_semantics` the answers are the same at every target, so each case
 //! runs at ES2015, which lowers rest and spread to helpers, and at ESNext,
 //! and must answer the same. An array pattern nested in an object pattern
-//! keeps row 4's interim deferral until V4e's second part. Every program
-//! keeps an unrelated read whose answer stays `complete`.
+//! iterates its read (V4e-2, `tests/value_flow_array_patterns.rs`). Every
+//! program keeps an unrelated read whose answer stays `complete`.
 #[path = "support/value_flow_rows.rs"]
 mod rows;
 mod support;
@@ -570,24 +570,25 @@ fn a_copy_of_a_json_value_may_hold_any_key_a_resolution_reads() {
 const NESTED_ARRAY: &str = "export {};\nconst listed = { l: 1 };\nconst plainValue = { plain: 1 };\nconst holder = { list: [listed], plain: plainValue };\nconst { list: [firstOfList], plain } = holder;\nconst fromList = firstOfList;\nconst fromPlain = plain;\n";
 
 #[test]
-fn an_array_pattern_inside_an_object_pattern_keeps_its_interim_deferral() {
-    // Row 4 (interim, until V4e's second part): the array pattern's matched
-    // value, the object pattern's read of `list`, escapes into one unknown
-    // at the array pattern, which its names receive. The object pattern's
-    // other element is its read, `complete`.
+fn an_array_pattern_inside_an_object_pattern_iterates_the_read() {
+    // Rows 4 and 8 (V4e-2): the array pattern iterates its matched value,
+    // the object pattern's read of `list`, so its name receives the array's
+    // elements. Until V4e-2 the read escaped into one unknown at the array
+    // pattern (`[firstOfList]`), which its names received. The object
+    // pattern's other element is its read.
     let text = format!("{NESTED_ARRAY}{UNRELATED}");
     let text = text.as_str();
-    let deferral = unsupported(&format!(
-        "main.ts:{} [firstOfList]",
-        line(text, "const { list: [firstOfList], plain } = holder;")
-    ));
-    let (outcome, found, reported) = flow(text, "fromList", Direction::Sources);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, json!([]));
-    assert_eq!(reported, std::slice::from_ref(&deferral));
-    let (outcome, _, reported) = flow(text, "listed", Direction::Sinks);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(reported, [deferral]);
+    complete_sources(
+        text,
+        "fromList",
+        json!([site(
+            text,
+            "object_literal",
+            "const listed = { l: 1 };",
+            "{ l: 1 }"
+        )]),
+    );
+    complete_sinks(text, "listed", &["fromList"]);
     complete_sources(
         text,
         "fromPlain",
