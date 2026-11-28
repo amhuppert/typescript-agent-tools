@@ -20,6 +20,7 @@ operation; a text match cannot tell a symbol from its spelling.
 | Every use or call of a member | `--references` with a dotted `--name`, and `--calls` for calls | member identity follows resolved receiver types, not spelling |
 | A type | `--type` | it reports the type of the declaration or token, and a bounded graph with `--expand` |
 | To replace a body or insert statements | `--replace-body`, `--insert-after`, or `--edit-batch`, then `--apply` | the preview is the exact diff; the rest of each file stays byte for byte, the result must parse and keep comment directives and JSDoc governing what they did, and no project file is written until you apply (`--plan` and `-o` only create new files); it is not type-checked |
+| Where a value comes from or goes at run time | `--value-flow` with `--sources` or `--sinks` | it follows bindings, calls, fields and array elements, including `push`, `map`, `filter`, `find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`, `includes`, `indexOf` and `join` on arrays the project created; every other built-in call is reported as an external-code unknown where the value crosses into it |
 | Whether a file parses | `--check` | it parses as TypeScript 7 does; it does not type-check |
 
 Keep text search for:

@@ -166,9 +166,44 @@ each one's rule: `x[0]` on the object is its field `"0"`.
 An array's lookup ends at `Array.prototype`, then `Object.prototype`. A read
 of one of their keys (`at`, `map`, `push`, `toString`, `constructor`, …;
 ECMA-262 2026 §23.1.3.1–39 and §20.1.3) is an `external_code` unknown at the
-read, also beside an own field of that name; calling it (`arr.push(v)`) is
-an external call, whose effects are unknown. Other absent named keys add no
-origin. `arr.length` is a `computed` origin, never a stored value; a
+read, also beside an own field of that name; calling it is an external
+call, whose effects are unknown, except for the summarized array methods
+below (V4h-1). Other absent named keys add no origin.
+
+**Summarized array methods (V4h-1).** A call of `push`, `map`, `filter`,
+`find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`,
+`includes`, `indexOf` or `join` on an array the project created (an
+`array_literal`, a `rest` array, or an `array_method_result` one of these
+calls returned) carries values as the method's ECMA-262 definition does,
+under `unmodified_builtins`, instead of entering external code:
+
+- `xs.push(a, ...ys)` adds `a` and every element of `ys` to `xs`'s
+  elements (`elements_store` at the call); its value is a `computed`
+  number. A later `xs[0]` or `for (const x of xs)` reads them.
+- `map`, `filter`, `find`, `forEach`, `some`, `every` and `flatMap` call
+  their callback as an ordinary call at the method call: its parameters
+  receive an element, a `computed` index and the array, its `this` the
+  `thisArg` argument. An arrow, a function reference and a method reference
+  are entered alike; an `async` callback returns its promise.
+- `map` returns a new `array_method_result` array, one per call site, of
+  what the callback returns, `flatMap` the same flattened one level,
+  `filter` and `slice` a new array of the elements, and `flat()` one of the
+  elements flattened one level (`flat(depth)` is not summarized). `find`
+  returns an element; `some`, `every`, `includes` and `indexOf` a
+  `computed` boolean or number, `join` a `computed` string, and `forEach`
+  nothing. A chain (`xs.filter(f).map(g)`) follows each new array.
+- Nothing escapes at these calls: `includes`, `indexOf` and `join` carry
+  no project value and their arguments stay in the project.
+
+Every other built-in call keeps the external treatment: any other method
+(`sort`, `reduce`, `splice`, …), `Map`, `Set`, `Object`, `Promise` and
+`JSON` methods, and these methods on any other receiver (an external
+array, a string, a JSON value, a template strings array). A receiver slot
+that holds a project array beside such a value gets the summary for the
+array and the external call for the rest, at which the whole receiver
+escapes as before. A callback that is not a project function is a call to
+external code at the method call: the elements and the array escape there,
+and what it returns is that call's unknown. `arr.length` is a `computed` origin, never a stored value; a
 `length` write on an actual array invokes the shared implicit-conversion hooks
 on its RHS. Exact, value-resolved and unknown keys that may denote length use
 the same property admission, including super data stores and late receivers.
@@ -1146,7 +1181,8 @@ the property-read, object-literal and destructuring rows of
 Rows 4, 6 and 8 for arrays. Each form reads its operand through the
 iteration that spread arguments use (ECMA-262 `GetIterator` and
 `IteratorStepValue`): an array literal or a rest array (`template_strings`
-and `template_raw` included) yields its elements, a JSON value yields itself
+and `template_raw` included, and since V4h-1 the `array_method_result` a
+summarized array method returns) yields its elements, a JSON value yields itself
 and its unknown-key field, and any other operand keeps that iteration's
 located unknown, `external_code` for an external value, else the operand's
 own reason or `unsupported_semantic_form`, into which the operand escapes.

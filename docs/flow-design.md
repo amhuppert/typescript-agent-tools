@@ -1183,10 +1183,60 @@ fixed by the origin kind:
   also reads the terminus, even when an in-universe field has that key (a
   flow-insensitive write under it may not have run yet): an `external_code`
   read at the site ("built-in member; external code is not examined"). So
-  `items.map(cb)`, `arr.push(v)` and `p.then(cb)` are calls to external
-  callees: their receivers and arguments escape, `cb`'s parameter is an
-  unknown at the call, and a later read of `arr`'s elements is an unknown at
-  the `push` escape.
+  `p.then(cb)`, `m.get(k)` and `items.map(cb)` on an array the project did
+  not create are calls to external callees: their receivers and arguments
+  escape, `cb`'s parameter is an unknown at the call, and a later read of
+  the receiver's elements is an unknown at that escape. The one exception
+  is a summarized method call on an array the project created (next item).
+- **Built-in method summaries (V4h-1).** Under `unmodified_builtins` the
+  methods of `Array.prototype` keep their ECMA-262 definitions, so a method
+  call `xs.m(…)` whose method the summary table lists carries values as the
+  definition does for each receiver origin that is an array the project
+  created: an `array_literal`, an array `rest`, or an `array_method_result`
+  (template strings arrays, JSON values and every other kind keep the
+  terminus). Such a call has a callee slot of its own, which every result
+  of the member's read reaches; once solved, the read's slot also takes
+  every relation leaving the callee, so the read's `--sinks` are the
+  callee's whatever the receiver. The read itself still yields the terminus
+  for every receiver (selecting `xs.map` reports it), but for such a
+  receiver the terminus does not reach the call's callee; for every other
+  receiver of the same call it does, and the call then enters external
+  code as above (its receiver slot, arrays included, escapes as a whole, as
+  before). The table, its one owner
+  `value_flow/solve/array_methods.rs`, takes only the methods the
+  reference corpus calls on project arrays (the census in
+  [the V4h-1 evidence](value-flow-array-methods-evidence.md)):
+
+  | Method | ECMA-262 definition | Summary |
+  | --- | --- | --- |
+  | `push` | `Array.prototype.push` | each argument, and each value a spread argument's iteration yields, joins the receiver's elements; the value is a `computed` number |
+  | `map` | `Array.prototype.map` | the callback is called; the value is a new array of what it returns |
+  | `flatMap` | `Array.prototype.flatMap`, `FlattenIntoArray` | the callback is called; the value is a new array of what it returns, flattened one level |
+  | `filter` | `Array.prototype.filter` | the callback is called; the value is a new array of the receiver's elements |
+  | `find` | `Array.prototype.find` | the callback is called; the value is one of the receiver's elements |
+  | `forEach` | `Array.prototype.forEach` | the callback is called; the value is `undefined`, no origin |
+  | `some`, `every` | `Array.prototype.some`, `Array.prototype.every` | the callback is called; the value is a `computed` boolean |
+  | `slice` | `Array.prototype.slice` | a new array of the receiver's elements |
+  | `flat` | `Array.prototype.flat`, `FlattenIntoArray` | without an argument: a new array of the receiver's elements flattened one level; `flat(depth)` is not summarized |
+  | `includes`, `indexOf`, `join` | `Array.prototype.includes`, `Array.prototype.indexOf`, `Array.prototype.join` | a `computed` boolean, number or string; no project value flows and no argument escapes |
+
+  A callback method performs `Call(callbackfn, thisArg, « kValue, 𝔽(k),
+  O »)`: one call record per method call, dispatched by the call row like
+  any call, whose arguments are the receivers' elements, a `computed`
+  index and the receivers, and whose `this` is the `thisArg` argument (a
+  free call's receiver without one). A project callback is entered there
+  (an `async` one returns its `async_result`); any other callback value is
+  a call to external code at the method call, into which the elements and
+  the receivers escape. A summary applies only to a call whose callback
+  and `thisArg` are not spread arguments. Flattening one level
+  (`FlattenIntoArray`, depth 1) gives an array's elements, a JSON value
+  and its unknown-key field (as its iteration does) and any other value
+  itself. A new array is one `array_method_result` origin per call site,
+  shared by every receiver, and is itself a receiver the summaries apply
+  to. Elements stay index-insensitive. `join`'s `ToString` and `slice`'s
+  `ToIntegerOrInfinity` run no project code (adopted assumption 6). A read
+  that is not a method call's callee (`const m = xs.map`) is the terminus
+  as before, and so is calling it later.
 - The **standard `__proto__` getter** (Annex B `Object.prototype.__proto__`) is the one terminus accessor whose standard result can be a project value. A read of `__proto__` that reaches it yields the receiver's prototype links: a class or prototype origin, the base class of a class origin, a replacement prototype, or, for a built-in terminus, an `external_code` unknown at the read (the built-in prototype is an external value). Every other standard terminus accessor returns a primitive (`computed`) or throws, and is unchanged.
 - Own properties the language defines on built-in kinds are not terminus
   reads: an array's `length`, a function's or class's `length` and `name`,
@@ -1591,11 +1641,13 @@ covers each in both directions:
   escapes of the `throw` row replace it).
 
 Built-in methods are external
-like any other bodiless code: `items.map(cb)` escapes `items` and `cb`, so
-`cb`'s parameter reports an `external_code` unknown at that call, never the
-elements of `items` as proven sources. Summaries of built-ins are deferred
-until the measured unknown distribution shows which ones matter (plan
-checkpoint C-V1). The likeliest first candidate is `x instanceof Error` (and `Date`,
+like any other bodiless code: `p.then(cb)` escapes `p` and `cb`, so
+`cb`'s parameter reports an `external_code` unknown at that call. The
+exception is the built-in method summaries (V4h-1, "Built-in method
+summaries" above): the array methods the reference corpus calls most,
+on arrays the project created, carry their values; `Map`, `Set`,
+`Object`, `Promise` and `JSON` methods and every other built-in call stay
+external. The likeliest first candidate is `x instanceof Error` (and `Date`,
 `Promise`, `HTMLElement`, …): an external right operand makes its
 `[Symbol.hasInstance]` call external, so `x` escapes, although the built-in
 constructors inherit `Function.prototype[Symbol.hasInstance]`, which runs no
@@ -2033,7 +2085,7 @@ result is `partial` with an escape at `send(token)`, whether it can is unknown.
 | Keep the solved graph in the service per generation | Same interface | Same | Adds retained memory near the 2 GB ceiling and invalidation on every edit; no measured need | Rejected. |
 | Call-site context sensitivity (k-CFA) for the solution | Same interface | More precise dispatch | Multiplies graph size | Rejected; matching in the search covers the common wrapper case. |
 | Flow-sensitive reaching definitions for locals | A slot answer would vary by read position | `let` reassignment precision | Moderate | Deferred: most bindings in the target projects are `const`. |
-| Summaries of built-in methods | Same interface | Fewer unknowns | Each summary is a hand-written model to prove | Deferred until checkpoint C-V1 shows which unknowns dominate. |
+| Summaries of built-in methods | Same interface | Fewer unknowns | Each summary is a hand-written model to prove | Taken for the array methods the corpus calls most on project arrays (V4h-1); `Map` and `Set` next (V4h-2); the rest deferred. |
 | A global effect envelope, or C-V0l's scoped consumers relating every external boundary to every property access, shared binding, iteration, `in` test and other boundary's retained values | Same interface | Sound, but each corpus root listed all 1,140,013 unknowns; the scoped form took 19 s for 250 calls and 250 reads | Grows with the product of project-wide sets | Rejected 2026-11-10 (charter decision "Capability F Part V: uncertainty model"): **located unknowns under `unmodified_builtins`** chosen; [rejected variants of the assumption and the rest](value-flow-uncertainty-design.md#8-alternatives-considered). |
 
 ## Why this fulfills F and keeps downstream work separate
@@ -2052,7 +2104,8 @@ here. Exact reference semantics are untouched.
 
 - Part N: none of its own. Existing T exclusions (JSX typing, generator
   inference, decorators, JavaScript and expando semantics) keep their reasons.
-- Part V: external code's behavior (no built-in summaries), generators,
+- Part V: external code's behavior (built-in summaries only for the array
+  methods of V4h-1), generators,
   decorators, `eval`/`with`/`arguments`/`import.meta`, non-literal dynamic
   imports beyond the summary namespace, the behavior of external JSX
   runtimes, flow

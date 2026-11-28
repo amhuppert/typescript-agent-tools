@@ -772,4 +772,11 @@ fn value_flow_help_supports_object_super_without_obsolete_deferrals() {
         )
     );
     assert!(folded.contains("iterating any other value is the located deferral"));
+    // V4h-1: the summarized array methods on project arrays carry values;
+    // every other built-in call stays external.
+    assert!(!folded.contains("calling arr.push or arr.map is an external call"));
+    assert!(folded.contains(
+        "called on an array the project created (an array literal, a rest array, or an array one of these returns) carry values as their ecma-262 definitions do"
+    ));
+    assert!(folded.contains("every other built-in call (map, set, object, promise, json, other array methods, other receivers) is still external"));
 }

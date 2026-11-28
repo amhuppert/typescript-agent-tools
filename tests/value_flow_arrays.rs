@@ -572,16 +572,27 @@ fn built_in_keys_read_external_code_even_with_an_own_shadow_and_other_keys_stay_
 }
 
 #[test]
-fn calling_a_built_in_method_is_an_external_call_whose_effects_stay_unknown() {
-    let text =
-        "const v = {tag: \"v\"};\nconst arr: any[] = [];\narr.push(v);\nconst read = arr[0];\n";
+fn a_summarized_array_method_carries_values_and_another_built_in_call_stays_external() {
+    // V4h-1: `push` on an array the project created adds its argument to the
+    // elements (before V4h-1 an external call at `arr.push(v)`, partial in
+    // both directions). `unshift`, which the summary table does not list,
+    // stays an external call whose effects are unknown.
+    let text = "const v = {tag: \"v\"};\nconst arr: any[] = [];\narr.push(v);\nconst read = arr[0];\nconst w = {tag: \"w\"};\nconst other: any[] = [];\nother.unshift(w);\nconst unshifted = other[0];\n";
     let fixture = support::module_project(&[("app.ts", text)]);
     let project = fixture.load();
-    for (root, direction) in [("read", Direction::Sources), ("v", Direction::Sinks)] {
+    let result = selected(&project, "read", Direction::Sources);
+    assert_eq!(result.outcome, Outcome::Complete, "{result:?}");
+    assert_eq!(
+        origins(&fixture, &result),
+        json!([["app.ts", "object_literal", "{tag: \"v\"}"]])
+    );
+    let result = selected(&project, "v", Direction::Sinks);
+    assert_eq!(result.outcome, Outcome::Complete, "{result:?}");
+    for (root, direction) in [("unshifted", Direction::Sources), ("w", Direction::Sinks)] {
         let result = selected(&project, root, direction);
         assert_eq!(result.outcome, Outcome::Partial, "{root}: {result:?}");
         assert!(
-            has_unknown(&fixture, &result, "external_code", "arr.push(v)"),
+            has_unknown(&fixture, &result, "external_code", "other.unshift(w)"),
             "{root}: {result:?}"
         );
     }

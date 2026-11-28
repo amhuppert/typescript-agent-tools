@@ -47,6 +47,13 @@ impl Key {
             _ => None,
         }
     }
+    /// A string key's text.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
     pub fn is_text(&self, text: &str) -> bool {
         matches!(self, Self::Text(s) if s == text)
     }

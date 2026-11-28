@@ -296,8 +296,22 @@ that array, by the literal or a later `arr[2] = v`, through every alias.
 Other keys (`"01"`, `"1.0"`, `"-0"`, `extra`) are the array's named fields.
 Holes add nothing; `[a] = xs` is a pattern and allocates nothing. A read of
 an `Array.prototype` or `Object.prototype` key (`map`, `push`, `toString`)
-is an `external_code` unknown, so `arr.push(v)` is an external call whose
-effects make answers partial. `arr.length` stays computed. Admitted length
+is an `external_code` unknown, and calling one is an external call whose
+effects make answers partial, with one exception (V4h-1): `push`, `map`,
+`filter`, `find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`,
+`includes`, `indexOf` and `join` called on an array the project created (an
+array literal, a rest array, or an `array_method_result` array one of them
+returned) carry values as their ECMA-262 definitions do. `push` adds its
+arguments (spread elements included) to the elements; a callback receives
+each element, a `computed` index and the array, and `thisArg` as `this`;
+`map`, `flatMap`, `filter`, `slice` and `flat()` return a new
+`array_method_result` array (one per call site), `find` an element, the
+rest a `computed` value or nothing; nothing escapes there. Every other
+built-in call stays external: other methods (`sort`, `reduce`, `splice`),
+`Map`/`Set`/`Object`/`Promise`/`JSON` methods, and these methods on an
+external array, a string or a JSON value. A callback that is not a project
+function is an external call at the method call. `arr.length` stays
+computed. Admitted length
 writes on actual arrays invoke shared conversion hooks on the RHS; ordinary
 object length fields do not. Dynamic keys, super stores and late replacement
 receivers use the same admission. An array-literal spread (`[...xs]`),
@@ -353,8 +367,9 @@ original uncertainty and, when spread, also reach that iteration boundary.
 
 An array-literal spread (`[...xs, y]`), `for … of` and an array pattern (in
 a declaration, a parameter, an assignment, a `for … of` head, or nested in
-another pattern) use the same iteration: an array literal or rest array
-yields its elements, and any other operand is the iteration's located
+another pattern) use the same iteration: an array literal, a rest array or
+an `array_method_result` (`for (const x of xs.filter(f))`) yields its
+elements, and any other operand is the iteration's located
 unknown, which the operand escapes into. Elements are index-insensitive:
 every element of an array pattern receives every element of the array, so
 `const [a, b] = [x, y]` gives `a` both values; select the element read you

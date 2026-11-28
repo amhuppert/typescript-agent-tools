@@ -333,7 +333,15 @@ unknowns; other absent keys add no origin. Each array literal owns one
 indices merge, so `arr[0]` reports every value stored at any index of that
 array. Other keys (`"01"`, `"1.0"`, `extra`) are its named fields.
 `Array.prototype` and `Object.prototype` key reads are `external_code`
-unknowns, so `arr.push(v)` is an external call; `arr.length` is `computed`,
+unknowns, so calling one is an external call, except that `push`, `map`,
+`filter`, `find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`,
+`includes`, `indexOf` and `join` on an array the project created (a literal,
+a rest array or an `array_method_result` array one of them returned) carry
+values as their ECMA-262 definitions do (V4h-1): `push` adds its arguments
+to the elements, a callback receives each element, a `computed` index and
+the array (`thisArg` as `this`), and `map`, `flatMap`, `filter`, `slice` and
+`flat()` return a new array per call site; every other built-in call stays
+external. `arr.length` is `computed`,
 and a `length` write stays deferred. An array-literal spread, `for … of` and
 an array pattern iterate an array into its elements, index-insensitive (every
 element of a pattern receives every element), with a rest element a new

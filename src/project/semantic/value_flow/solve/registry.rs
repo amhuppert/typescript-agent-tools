@@ -32,6 +32,7 @@ pub(super) enum Table {
     Probes,
     PrototypeValues,
     SuperBases,
+    Flattened,
 }
 impl Table {
     const fn bit(self) -> u32 {

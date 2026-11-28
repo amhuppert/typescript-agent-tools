@@ -18,8 +18,10 @@ use crate::resources::Control;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use watches::{OwnerRead, Watches};
 
+mod array_methods;
 mod registry;
 mod watches;
+use array_methods::ArrayMethods;
 use registry::{Marks, SlotTable, Table};
 
 pub(super) fn solve(graph: &mut Graph, control: &Control) -> Result<(), AnalysisError> {
@@ -33,6 +35,7 @@ fn solve_with(graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisEr
 fn run(solver: Solver, graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
     let solver = propagate_all(solver, graph, control)?;
     graph.settle();
+    solver.array_methods.finish(graph);
     Ok(solver)
 }
 fn propagate_all(
@@ -294,6 +297,8 @@ struct Solver {
     /// such a hub reaches is registered as a boundary once.
     held: FastSet<Id>,
 
+    /// The summarized built-in array method calls (V4h-1).
+    array_methods: ArrayMethods,
     /// Per property operation, its built-in member read, its computed own
     /// value, its deferred special writes and its deferred receiver
     /// read; per store and receiver reason, its unmodeled-receiver effect.
@@ -401,6 +406,8 @@ struct FinishCounts {
 }
 impl Solver {
     fn new(graph: &mut Graph, control: &Control) -> Result<Self, AnalysisError> {
+        // First: it gives summarized method calls their own callee slots.
+        let array_methods = ArrayMethods::new(graph);
         // ECMA-262 GetIterator over each spread argument's operand: one full
         // `Symbol.iterator` lookup, then the standard array iterator's
         // `Get(O, index)`, a numeric known-key read (rows 6 and 8).
@@ -600,6 +607,7 @@ impl Solver {
             hub_entered: FastSet::default(),
             held: FastSet::default(),
 
+            array_methods,
             terminus: FastMap::default(),
             computed: HashMap::new(),
             special_writes: HashSet::new(),
@@ -1202,6 +1210,13 @@ impl Solver {
         if self.prototype_values.holds(&self.marks, slot) {
             self.prototype_value(graph, slot, origin);
         }
+        // Adds edges only: V4h-1's one-level flattening.
+        if self.array_methods.flattened.holds(&self.marks, slot) {
+            for index in 0..self.array_methods.flattened.count(slot) {
+                let into = self.array_methods.flattened.at(slot, index);
+                self.flatten(graph, slot, into, origin);
+            }
+        }
     }
     /// ECMA-262 DeleteExpression on `owner`: the keys it may remove, by its
     /// name or key operand. A key without an exact property key may be any.
@@ -1281,10 +1296,18 @@ impl Solver {
     /// ordinary callee as a marker: an unknown hook, any key. No unknown's
     /// identity selects this (design section 6).
     fn builtin(&mut self, graph: &mut Graph, property: usize, message: &'static str) {
+        let builtin = self.terminus_of(graph, property, message);
+        let target = match self.hook_lookups.get(&property).copied() {
+            Some(hook) => self.builtin_callee(graph, property, hook),
+            None => graph.properties[property].value,
+        };
+        graph.edge(builtin, target, None);
+    }
+    /// Operation `property`'s built-in terminus: one per read site; a
+    /// second rule reaching it offers its message (`Graph::offer_message`).
+    fn terminus_of(&mut self, graph: &mut Graph, property: usize, message: &'static str) -> Id {
         let at = StepAt::Property(property);
-        // One terminus per read site; a second rule reaching it offers its
-        // message (`Graph::offer_message`).
-        let builtin = match self.terminus.get(&property) {
+        match self.terminus.get(&property) {
             Some(&builtin) => {
                 graph.offer_message_at(builtin, at, message);
                 builtin
@@ -1294,12 +1317,7 @@ impl Solver {
                 self.terminus.insert(property, builtin);
                 builtin
             }
-        };
-        let target = match self.hook_lookups.get(&property).copied() {
-            Some(hook) => self.builtin_callee(graph, property, hook),
-            None => graph.properties[property].value,
-        };
-        graph.edge(builtin, target, None);
+        }
     }
     /// The callee slot of hook lookup `property` that its built-in terminus
     /// reaches, made once: a second record of the same hook call, with the
@@ -3164,9 +3182,15 @@ impl Solver {
                         // receiver's prototype.
                         self.proto_getter(graph, property, receiver);
                     } else if terminus && owner_part {
-                        // One read site has one built-in read, whichever kinds
-                        // reach it.
-                        self.builtin(graph, property, BUILTIN_MEMBER);
+                        // A summarized method call's own array receiver
+                        // gives its call no terminus (`Solver::summarize`).
+                        // One read site has one built-in read, whichever
+                        // other kinds reach it.
+                        if receiver != origin
+                            || !self.summarize(graph, property, receiver, control)?
+                        {
+                            self.builtin(graph, property, BUILTIN_MEMBER);
+                        }
                     }
                 }
                 (Member::Field { .. }, Access::Store) => {
@@ -9148,6 +9172,85 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         );
     }
 
+    /// V4h-1: `size` pushes of distinct objects into one array, then one
+    /// `map` whose callback wraps each element, a `flatMap` and a `filter`
+    /// of the result, and a loop over the array.
+    fn pushes_then_map(size: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from("export {};\ndeclare function x(v: unknown): void;\nx(0);\n");
+        main.push_str("const list: object[] = [];\n");
+        for i in 0..size {
+            main.push_str(&format!("list.push({{ t: {i} }});\n"));
+        }
+        main.push_str(
+            "const mapped = list.map((item) => ({ w: item }));\nconst got = mapped[0];\nconst flat = mapped.flatMap((m) => [m]).filter((m) => m !== undefined);\nconst gotFlat = flat[0];\nfor (const each of list) {\n  const looped = each;\n}\n",
+        );
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true}}"#.to_string(),
+            ),
+            ("main.ts", main),
+        ]
+    }
+    /// V4h-1: a chain of `size` `map` calls, each on the array the one
+    /// before returns, each with its own callback.
+    fn chained_maps(size: usize) -> Vec<(&'static str, String)> {
+        let mut main = String::from("export {};\ndeclare function x(v: unknown): void;\nx(0);\n");
+        main.push_str("const c0 = [{ tag: 1 }];\n");
+        for i in 1..=size {
+            main.push_str(&format!("const c{i} = c{}.map((v{i}) => v{i});\n", i - 1));
+        }
+        main.push_str(&format!("const got = c{size}[0];\n"));
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","strict":true}}"#.to_string(),
+            ),
+            ("main.ts", main),
+        ]
+    }
+    /// The answers of `files` at the first size: each root `complete`, with
+    /// `count` object literals.
+    fn assert_method_answers(
+        name: &str,
+        files: fn(usize) -> Vec<(&'static str, String)>,
+        roots: &[(&str, usize)],
+    ) {
+        let files = files(NESTED[0]);
+        let (config, files) = files.split_first().unwrap();
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        generated_files(name, NESTED[0], &config.1, &files, |_, graph| {
+            for &(root, count) in roots {
+                let (results, unknowns) =
+                    search_binding(graph, root, crate::value_flow::Direction::Sources);
+                assert!(unknowns.is_empty(), "{root}: {unknowns:?}");
+                assert_eq!(results.len(), count, "{root}: {results:?}");
+                assert!(
+                    results.iter().all(|r| r.site.kind == "object_literal"),
+                    "{root}: {results:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn pushes_into_one_array_then_a_map_are_linear_work() {
+        let name = "pushes then map";
+        linear_pattern_work(name, pushes_then_map);
+        assert_method_answers(
+            "pushes-then-map-answer",
+            pushes_then_map,
+            &[("got", 1), ("gotFlat", 1), ("looped", NESTED[0])],
+        );
+    }
+
+    #[test]
+    fn a_chain_of_maps_is_linear_work() {
+        let name = "chained maps";
+        linear_pattern_work(name, chained_maps);
+        assert_method_answers("chained-maps-answer", chained_maps, &[("got", 1)]);
+    }
+
     /// V4e-1, owner answer `97fef2e6`: `size` external calls whose results
     /// reach one shared helper, which reads them through an object pattern,
     /// and `size` callers that read the helper's result through an object
@@ -10454,5 +10557,8 @@ later();
             "viaGet main.ts:7 Sources";
         arrivals_do_super_base_work: SuperBases,
             Program::Fixture("object-super"), "absent main.ts:7 Sources";
+        arrivals_do_flattening_work: Flattened,
+            Program::Main("const a = { tag: 1 };\nconst nested = [[a]];\nconst flat = nested.flat();\nconst got = flat[0];\n"),
+            "got main.ts:5 Sources";
     }
 }

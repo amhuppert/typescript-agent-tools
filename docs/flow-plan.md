@@ -5853,6 +5853,38 @@ project created carries values as the method does, and is no longer an
   located unknown; a method the corpus does not call keeps today's
   treatment. Each increment measures the six roots against the interim
   ceilings.
+- **Status of V4h-1 (2026-11-28, uncommitted, final candidate `c4` after
+  review round 1).** One
+  owner, `value_flow/solve/array_methods.rs`, maps a receiver kind (an array
+  the project created: `array_literal`, array `rest`, `array_method_result`)
+  and a method name to its ECMA-262 summary: `push`, `map`, `filter`,
+  `find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`,
+  `includes`, `indexOf`, `join`. `concat` is not implemented: the census
+  on `module-const` found no project-array receiver for it (its corpus
+  calls are `Buffer.concat`). Outside the list with more project-array
+  calls than `flat` (2): `sort` 163, `at` 21, `shift` 20, `entries` 20,
+  `splice` 19, `pop` 19, `reduce` 19, `findIndex` 14, `reverse` 14,
+  `unshift` 7, `findLast` 5, `findLastIndex` 3; the mutating ones are left
+  for the run owner's decision. A summarized method call has its own callee
+  slot, and once solved the read's slot takes every relation leaving it, so
+  the read's `--sinks` are unchanged for every receiver (review round 1's
+  finding: on `c2` they had turned `complete` for non-array receivers); an
+  array receiver's lookup applies the summary and its terminus reaches only
+  the read's slot, while every other receiver's terminus makes the call
+  external as before; callbacks are one ordinary `Call` record per method
+  call. Against the pre-change binary: strict 3,144 of 3,144 identical; the
+  token sample (the V4h-1 programs now at every token) differs in 601
+  newly summarized requests, no full slot, no correction, none outside the
+  family of programs calling a summarized name, none `Internal`.
+  `module-const` answers as recorded in 365.6 to 366.4 G instructions
+  (pre-change 321 to 326 G) and 6,344 to 6,601 MB peak, +501 to +636 MB over
+  paired pre-change runs (`c2` ranged +398 to +796 MB: the 700 MB stop line
+  is close); the cost is the values that now flow on (+25% value
+  inclusions, +17.6% edges, full slots 3,373 to 6,144). Three advice items
+  of review round 1 are recorded in the evidence (a primitive `thisArg`, an
+  empty array's callback, an ambient scalar through `flat()`). The other
+  five roots are the run owner's. Record:
+  [V4h-1 evidence](value-flow-array-methods-evidence.md).
 
 #### V4p. Property access under the adopted assumptions
 

@@ -573,7 +573,7 @@ if (!process.env.VALUE_FLOW_ORACLE_CHILD) {
       { env: { ...outer, VALUE_FLOW_ORACLE_CHILD: '1' }, encoding: 'utf8', timeout: 120_000 });
     assert.equal(child.status, 0, child.stdout + child.stderr);
     const skips = child.stdout.match(/^ok \d+ - .* # SKIP .*$/gm) ?? [];
-    assert.equal(skips.length, 30, child.stdout);
+    assert.equal(skips.length, 31, child.stdout);
     for (const skip of skips) assert.ok(skip.endsWith(`# SKIP no tsparse at ${missing}; build it or set TSPARSE`), skip);
     assert.match(child.stdout, /^# pass 0$/m);
     assert.match(child.stdout, /^# fail 0$/m);
@@ -759,6 +759,24 @@ test('array patterns, array rest and spread, and for…of reach what execution o
   assert.equal(report.summary.byOrigin, 21);
   assert.equal(report.summary.byUnknown, 1);
   assert.equal(report.summary.staticCases, 22);
+});
+
+test('built-in array method summaries reach what execution observes', { skip: unavailable }, () => {
+  // V4h-1. push (an ordinary and a spread argument, and in a loop), map
+  // with an arrow, a function reference reading its element and receiver,
+  // and a method reference with thisArg, filter, find, forEach, some,
+  // every, flatMap, slice, flat and a filter-map chain on arrays the
+  // project created carry their values; includes, indexOf and join let
+  // nothing escape; an external callback is a call to external code, whose
+  // unknown credits the element outside.js returns.
+  const report = runOracle({ fixtures: [path.join(fixtures, 'array-methods')] });
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.status, 'passed');
+  assert.deepEqual(report.fixtures[0].emit.diagnostics, []);
+  assert.equal(report.summary.observedTags, 19);
+  assert.equal(report.summary.byOrigin, 18);
+  assert.equal(report.summary.byUnknown, 1);
+  assert.equal(report.summary.staticCases, 19);
 });
 
 test('runtime string/number keys and widened stores retain authored payloads', { skip: unavailable }, () => {
