@@ -5835,6 +5835,25 @@ A deferred construct keeps its current treatment until the breadth session:
 its interim located deferral, or the request failure for syntax without a
 row.
 
+#### V4h. Summaries for built-in collection methods (charter version 14)
+
+*Thesis: a call to a built-in method of an array, `Map` or `Set` that the
+project created carries values as the method does, and is no longer an
+`external_code` boundary.*
+
+- **Order (user, 2026-11-28):** V4h-1 array methods, V4h-2 `Map` and `Set`,
+  then V4f.
+- **Basis:** a census of the corpus's production code (3,040 files):
+  `.map(` 2,863, `.push(` 2,145, `.filter(` 1,239, `.find(` 633, `.slice(`
+  524, `.some(`/`.every(` 508, `.flatMap(`/`.flat(` 280, `.forEach(` 115;
+  `Map`/`Set` `.get(` 1,512, `.has(` 795, `.set(` 678, `.add(` 360,
+  `.values(`/`.keys(`/`.entries(` 752, `new Set` 805, `new Map` 635.
+- **Rule for both:** a summary applies only to a receiver the project
+  created, under `unmodified_builtins`; any other receiver keeps today's
+  located unknown; a method the corpus does not call keeps today's
+  treatment. Each increment measures the six roots against the interim
+  ceilings.
+
 #### V4p. Property access under the adopted assumptions
 
 *Thesis: a property operation is resolved once for each receiver into

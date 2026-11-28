@@ -579,9 +579,14 @@ Progress since then:
   805 `new Set` and 635 `new Map`; each call is an `external_code`
   boundary today. 104 of 2,043 array patterns are mixed tuples (31 outside
   tests), so positional tuples matter less.
-- **Next.** The user's choice between V4f (`throw` and `catch`, as
-  chartered) and summaries for built-in collection methods (asked
-  2026-11-28).
+- **Charter version 14 (2026-11-28): built-in collection methods before
+  V4f.** First array methods (V4h-1), then `Map` and `Set` (V4h-2), then
+  `throw` and `catch`. A summary applies only to a receiver the project
+  created; anything else keeps today's located unknown. The plan's V4h
+  entry holds the census.
+- **Next.** V4h-1, summaries for the array methods the corpus calls most,
+  measured first on which methods and receivers the corpus's calls
+  actually have.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
