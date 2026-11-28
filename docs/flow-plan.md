@@ -5886,6 +5886,16 @@ project created carries values as the method does, and is no longer an
   five roots are the run owner's. Record:
   [V4h-1 evidence](value-flow-array-methods-evidence.md).
 
+Status (2026-11-28), V4h-1 accepted, commit `1115218`. Owner checks on the
+accepted bytes (tree `60f3ab44…`): all six corpus roots keep the answers
+recorded after V7b, in 365 to 369 G instructions and 55 to 57 s at a load
+average of 2.3 to 2.9, with peaks of 6,236 to 6,576 MB. That is inside the
+interim time ceilings (400 G, 60 s) and at the memory ceiling: growth over
+the freed base of about 1.72 GB is 4.5 to 4.86 GB against 4,832 MB. The
+token differential differs in one of 9,962 requests, the upstream sweep is
+unchanged and the complete Rust suite passes (`vrun-6c7283b1`). V4h-2 does
+not start before the margin is restored.
+
 #### V4p. Property access under the adopted assumptions
 
 *Thesis: a property operation is resolved once for each receiver into

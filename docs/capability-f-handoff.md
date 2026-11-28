@@ -584,9 +584,33 @@ Progress since then:
   `throw` and `catch`. A summary applies only to a receiver the project
   created; anything else keeps today's located unknown. The plan's V4h
   entry holds the census.
-- **Next.** V4h-1, summaries for the array methods the corpus calls most,
-  measured first on which methods and receivers the corpus's calls
-  actually have.
+- **V4h-1 accepted (2026-11-28), commit `1115218`.** Run
+  `run-440ddd35-17dd-4900-99f7-634c6fd1445a`, two review rounds. Thirteen
+  array methods carry values on arrays the project created
+  (`solve/array_methods.rs`: `push`, `map`, `filter`, `find`, `forEach`,
+  `some`, `every`, `flatMap`, `slice`, `flat`, `includes`, `indexOf`,
+  `join`); every other receiver and method keeps the external boundary.
+  Owner checks on the accepted bytes: all six roots keep their recorded
+  answers; 365 to 369 G instructions and 55 to 57 s (ceilings 400 G and
+  60 s); peak 6,236 to 6,576 MB; strict set byte-identical; one of 9,962
+  token requests differs; upstream sweep unchanged; complete Rust suite
+  passes. See [the evidence](value-flow-array-methods-evidence.md).
+- **V4h-1 used most of the margin.** Peak rose by about 450 MB. Over the
+  freed base of about 1.72 GB, growth is now 4.5 to 4.86 GB against the
+  4,832 MB ceiling; over the load line it is 4.2 to 4.5 GB. Instructions
+  are within 8% of their ceiling and wall time within 5%. The cost is
+  values that now keep flowing: +25% inclusions, +17.6% edges, and 6,144
+  full slots where there were 3,373.
+- **The reviewers' blocking test worked.** With "a lost flow and a named
+  place in the corpus's production code" in their focus from round one,
+  V4h-1 took two rounds.
+- **Not summarized, by the run's census of `module-const`:** `sort` 163
+  calls on project arrays, `at` 21, `shift` 20, `entries` 20, `splice` 19,
+  `pop` 19, `reduce` 19, `findIndex` 14, `reverse` 14, `unshift` 7.
+- **Next.** Restore margin before `Map` and `Set`: measure where V4h-1's
+  memory went, then the recorded layout candidates (the 68-byte side-table
+  record, the steps' own file table) and locations built with each parsed
+  tree. Then V4h-2, measured early against the ceilings.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
