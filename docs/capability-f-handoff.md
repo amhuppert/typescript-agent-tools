@@ -551,10 +551,37 @@ Progress since then:
   parsed tree (about 2 s); collapsing unfiltered cycles (not measured since
   the cap); no prototype links from computed-key stores (assumption 3; not
   measured); the answer before the free through `execute_then`.
-- **Next.** V4e-2: array patterns, array rest and spread, and `for … of`
-  over arrays, moved from their interim deferrals to the iteration rule;
-  then V4f (`throw` and `catch`). Each measures the six roots against the
-  interim ceilings on its accepted bytes.
+- **V4e-2 accepted (2026-11-28), commit `963eecb`.** Run
+  `run-b133ff9a-8274-4403-b90e-f065754051c8`, seven review rounds, two
+  owner rulings. Array patterns, array rest and spread, and `for … of` over
+  arrays go through the iteration rule spread arguments use; elements stay
+  index-insensitive; non-array operands keep their located unknown. Owner
+  checks on the accepted bytes: all six roots keep their recorded answers
+  in 321 to 327 G instructions, 47 to 50 s and about 6 GB peak (ceilings:
+  400 G, 60 s, 4.5 GiB of growth); the strict set is byte-identical; 23 of
+  9,962 token requests move from the deferral to the flow; the upstream
+  sweep is unchanged; the complete Rust suite passes. See
+  [the evidence](value-flow-v4e2-evidence.md); the plan's V4e-2 entry lists
+  the obligations (a nested impossible default, a query rooted at an empty
+  or undefined-only binding, a default that evaluates to `undefined`, and
+  two V4e-1 object-pattern defects).
+- **What ends contrived review findings.** "Ordinary code" did not, across
+  six rounds. This did: a counterexample blocks only if a modeled form
+  loses a real flow and the reviewer names a place in the corpus's
+  production code with the same shape. Put it in the reviewers' focus from
+  round one.
+- **Leftover processes.** A mutant test run that hangs can leave test
+  binaries running for hours (three were found after V7g, two at full CPU).
+  Check `ps` for `target/debug/deps` binaries before measuring.
+- **Built-in methods are the next limit on real-code yield.** The corpus's
+  production code calls `.map(` 2,863 times, `.push(` 2,145, `.filter(`
+  1,239, `.find(` 633, `Map`/`Set` `.get(` 1,512 and `.set(` 678, and has
+  805 `new Set` and 635 `new Map`; each call is an `external_code`
+  boundary today. 104 of 2,043 array patterns are mixed tuples (31 outside
+  tests), so positional tuples matter less.
+- **Next.** The user's choice between V4f (`throw` and `catch`, as
+  chartered) and summaries for built-in collection methods (asked
+  2026-11-28).
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

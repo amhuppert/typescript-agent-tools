@@ -5796,6 +5796,15 @@ iteration of a JSON value and of an escaped array.
   in the evidence. Whether positional tuples are worth modeling is the
   user's decision.
 
+Status (2026-11-28), V4e-2 accepted, commit `963eecb`. Owner checks on the
+accepted bytes (tree `358a3509…`): all six corpus roots keep the answers
+recorded after V7b, in 321 to 327 G instructions, 47 to 50 s and 5.86 to
+6.15 GB peak, inside the interim ceilings of charter version 13; the token
+differential differs in 23 of 9,962 requests (17 and 6 in the two samples),
+the count the run reported; the upstream sweep is unchanged; the complete
+Rust suite passes (`vrun-7d2f14fe`). Recorded answers stay
+`.cc/temp/v7b/corpus-answers/accepted-*.json`.
+
 #### Order and scope of the remaining V4 and V5 work (2026-11-23)
 
 Charter version 8 ("Scope of new work", "Pragmatic correctness") and
