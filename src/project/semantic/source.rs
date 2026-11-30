@@ -91,6 +91,7 @@ use super::inputs::CheckerInputs;
 use super::model::{LiteralValue, SignatureFlags, SpecialName};
 use crate::analysis::{AnalysisError, InputError, Parser, SemanticFailureReason};
 use crate::references::Location;
+use crate::source::SourcePosition;
 use crate::syntax;
 use crate::syntax_kind::SyntaxKind;
 use crate::types::{PrimitiveName, TypePredicateKind};
@@ -529,6 +530,71 @@ struct CapturedSyntax<'s> {
     parents: Vec<Option<NodeId>>,
     /// Only looked up.
     attachments: crate::hash::FastMap<AttachmentKey, Attachment>,
+    /// The final nodes' token positions, when the tree was built with them
+    /// (`Source::parse_ahead`).
+    positions: Option<TokenPositions>,
+}
+
+/// The positions of each final node's token span (`Ast::token_span`,
+/// `span_positions`), computed with the tree where a pass parses its files
+/// ahead (V7i): the thread that collects value-flow facts reads them rather
+/// than lexing each node's first token and searching the line table. Each
+/// entry is what `TokenPositions::of` computes without the table; a node
+/// outside the final tree, or with a coordinate past 32 bits, which no
+/// program input has, has none and is computed when read. Indexed by node.
+pub(super) struct TokenPositions(Vec<Option<[u32; 4]>>);
+
+impl TokenPositions {
+    fn new(nodes: usize) -> Self {
+        Self(vec![None; nodes])
+    }
+    /// Record `id`'s positions, each coordinate stored less one.
+    fn record(&mut self, id: NodeId, (start, end): (SourcePosition, SourcePosition)) {
+        let stored = |value: usize| value.checked_sub(1).and_then(|v| u32::try_from(v).ok());
+        self.0[id.index()] = (|| {
+            Some([
+                stored(start.line)?,
+                stored(start.column)?,
+                stored(end.line)?,
+                stored(end.column)?,
+            ])
+        })();
+    }
+    /// Whether `id`'s positions are recorded.
+    #[cfg(test)]
+    fn has(&self, id: NodeId) -> bool {
+        self.0[id.index()].is_some()
+    }
+}
+
+/// A captured file's token positions, read from its table when its tree
+/// was built with one, and otherwise computed as the table computes them.
+#[derive(Clone, Copy)]
+pub(super) struct Positions<'a, 's> {
+    ast: &'a Ast<'s>,
+    text: &'a crate::source::SourceText,
+    table: Option<&'a TokenPositions>,
+}
+
+impl Positions<'_, '_> {
+    /// Whether the positions are read from a table built with the tree.
+    #[cfg(test)]
+    pub(super) fn has_table(&self) -> bool {
+        self.table.is_some()
+    }
+    /// The positions of the start and end of `id`'s token span.
+    pub(super) fn of(&self, id: NodeId) -> (SourcePosition, SourcePosition) {
+        if let Some(Some([line, column, end_line, end_column])) =
+            self.table.map(|table| table.0[id.index()])
+        {
+            let position = |line: u32, column: u32| SourcePosition {
+                line: line as usize + 1,
+                column: column as usize + 1,
+            };
+            return (position(line, column), position(end_line, end_column));
+        }
+        super::span_positions(self.text, self.ast.token_span(id))
+    }
 }
 
 /// A capture without the request's control, which cannot leave the
@@ -538,6 +604,7 @@ struct Tree<'s> {
     ast: Ast<'s>,
     parents: Vec<Option<NodeId>>,
     attachments: crate::hash::FastMap<AttachmentKey, Attachment>,
+    positions: Option<TokenPositions>,
 }
 
 /// Why a file's tree was not built: a failure of its input, which building
@@ -570,11 +637,13 @@ type Ahead<'p> = crate::analysis::Ahead<FileId, Built<'p>>;
 impl<'s> Tree<'s> {
     /// Parse `input`'s captured text and capture its final tree, under
     /// `control` when the request has one: the one way a request builds a
-    /// file's syntax, on its own thread or ahead of it.
+    /// file's syntax, on its own thread or ahead of it. With `positioned`,
+    /// the capture also records its final nodes' token positions.
     fn build(
         parser: &Parser,
         input: &'s crate::project::sources::SourceFile,
         control: Option<&crate::resources::Control>,
+        positioned: bool,
     ) -> Result<Self, Unbuilt> {
         #[cfg(test)]
         parse_ahead_tests::injected_failure(input).map_err(Unbuilt::Failed)?;
@@ -593,12 +662,14 @@ impl<'s> Tree<'s> {
                 }
                 crate::parser::Failure::Interrupted(stop) => Unbuilt::Stopped(stop),
             })?;
-        let (parents, attachments) =
-            CapturedSyntax::attach(&ast, control).map_err(Unbuilt::Stopped)?;
+        let (parents, attachments, positions) =
+            CapturedSyntax::capture(&ast, positioned.then_some(&*input.text), control)
+                .map_err(Unbuilt::Stopped)?;
         Ok(Self {
             ast,
             parents,
             attachments,
+            positions,
         })
     }
 
@@ -608,11 +679,13 @@ impl<'s> Tree<'s> {
             control,
             parents: self.parents,
             attachments: self.attachments,
+            positions: self.positions,
         }
     }
 }
 
 impl<'s> Built<'s> {
+    /// A tree built ahead of a pass, with its token positions.
     fn build(
         parser: &Parser,
         input: &'s crate::project::sources::SourceFile,
@@ -620,7 +693,7 @@ impl<'s> Built<'s> {
     ) -> Self {
         Self {
             depth: control.map(crate::resources::Control::depth),
-            tree: Tree::build(parser, input, control),
+            tree: Tree::build(parser, input, control, true),
         }
     }
 
@@ -717,6 +790,7 @@ impl<'s> CapturedSyntax<'s> {
     /// never another token/binding inventory or semantic identities. Parents,
     /// exact node sites, named declarations and reserved-signature anchors
     /// all describe the same accepted final nodes.
+    #[cfg(test)]
     #[allow(clippy::type_complexity, reason = "the two tables of a capture")]
     fn attach(
         ast: &Ast<'s>,
@@ -725,6 +799,25 @@ impl<'s> CapturedSyntax<'s> {
         (
             Vec<Option<NodeId>>,
             crate::hash::FastMap<AttachmentKey, Attachment>,
+        ),
+        crate::resources::Stop,
+    > {
+        let (parents, attachments, _) = Self::capture(ast, None, control)?;
+        Ok((parents, attachments))
+    }
+
+    /// `attach`, also recording each final node's token positions in
+    /// `text` when it is given (`TokenPositions`), in the same walk.
+    #[allow(clippy::type_complexity, reason = "the three tables of a capture")]
+    fn capture(
+        ast: &Ast<'s>,
+        text: Option<&crate::source::SourceText>,
+        control: Option<&crate::resources::Control>,
+    ) -> Result<
+        (
+            Vec<Option<NodeId>>,
+            crate::hash::FastMap<AttachmentKey, Attachment>,
+            Option<TokenPositions>,
         ),
         crate::resources::Stop,
     > {
@@ -771,10 +864,15 @@ impl<'s> CapturedSyntax<'s> {
             Some(control) => ast.first_token_span_controlled(id, control),
             None => Ok(ast.first_token_span(id)),
         };
+        let mut positions = text.map(|_| TokenPositions::new(ast.nodes().len()));
         for id in order {
             let node = ast.node(id);
             insert(AttachmentRole::NativeNode, node.syntax_kind, node.span, id)?;
-            insert(AttachmentRole::Node, node.syntax_kind, token_span(id)?, id)?;
+            let span = token_span(id)?;
+            insert(AttachmentRole::Node, node.syntax_kind, span, id)?;
+            if let (Some(text), Some(positions)) = (text, positions.as_mut()) {
+                positions.record(id, super::span_positions(text, span));
+            }
             insert(
                 AttachmentRole::NativeDeclaration,
                 node.syntax_kind,
@@ -836,7 +934,7 @@ impl<'s> CapturedSyntax<'s> {
                 parents[child.index()] = Some(id);
             }
         }
-        Ok((parents, attachments))
+        Ok((parents, attachments, positions))
     }
 
     fn attachment(
@@ -960,7 +1058,7 @@ impl<'p, 'w> Source<'p, 'w> {
                 if self.ahead.is_some() {
                     parse_ahead_tests::built_by_request(input);
                 }
-                let built = Tree::build(self.parser, input, control);
+                let built = Tree::build(self.parser, input, control, false);
                 // Parsing is deterministic, so a worker's panic on this file
                 // is the request's own: a build that succeeds here means a
                 // fault in code only workers run. The answer is the
@@ -1076,6 +1174,23 @@ impl<'p, 'w> Source<'p, 'w> {
     ) -> Result<(&Ast<'p>, &[Option<NodeId>]), AnalysisError> {
         let captured = self.syntax(file)?;
         Ok((&captured.ast, &captured.parents))
+    }
+
+    /// `captured_syntax`, with the final nodes' token positions: read from
+    /// the table the tree was built with, when a pass parsing ahead built
+    /// it, and otherwise computed on demand.
+    pub(super) fn positioned_syntax(
+        &mut self,
+        file: FileId,
+    ) -> Result<(&Ast<'p>, &[Option<NodeId>], Positions<'_, 'p>), AnalysisError> {
+        let text = &*self.inputs.sources.get(file).text;
+        let captured = self.syntax(file)?;
+        let positions = Positions {
+            ast: &captured.ast,
+            text,
+            table: captured.positions.as_ref(),
+        };
+        Ok((&captured.ast, &captured.parents, positions))
     }
 
     /// Whether `file`'s syntax is captured for this request.
@@ -2322,7 +2437,159 @@ fn pending(
 
 #[cfg(test)]
 mod captured_syntax_tests {
-    use super::CapturedSyntax;
+    use super::{CapturedSyntax, Positions};
+
+    /// V7i: the token positions a tree is built with on a worker are the
+    /// ones the collecting thread computes without them, for every final
+    /// node: after each kind of line break (LF, CRLF, CR, U+2028, U+2029,
+    /// and breaks inside a template), after a leading BOM, after non-ASCII
+    /// and two-unit characters, and at a file's last position, with and
+    /// without a final break. Each is read from the table, not computed.
+    /// Texts are decoded as loading decodes a file (`source::decode`).
+    #[test]
+    fn token_positions_built_with_a_tree_equal_those_computed_on_read() {
+        let texts = [
+            "const a = 1;\nconst b = a;",
+            "const a = 1;\r\nconst b = a;\r\n",
+            "const a = 1;\rconst b = a;\r",
+            "const a = 1;\u{2028}const b = a;",
+            "const a = 1;\u{2029}const b = a;\u{2029}",
+            "\u{feff}const a = 1;\nlet b = '\u{e9}\u{1d4b3}' + a;\nb",
+            "let t = `x\r\ny\rz\nw` + 1;\n\n",
+            "",
+        ];
+        for contents in texts {
+            let text = crate::source::decode(contents.as_bytes()).unwrap();
+            let source = crate::source::SourceText::new(text.into());
+            let ast = crate::parse(text).unwrap();
+            let (parents, attachments, table) =
+                CapturedSyntax::capture(&ast, Some(&source), None).unwrap();
+            assert_eq!((parents, attachments.len()), {
+                let (parents, attachments) = CapturedSyntax::attach(&ast, None).unwrap();
+                (parents, attachments.len())
+            });
+            let table = table.expect("a positioned capture has a table");
+            // Built under a request's control, as a worker builds it: its
+            // lexer scans trivia on its own controlled path.
+            let control = crate::resources::Control::new(crate::resources::Limits::default(), None);
+            let (controlled_parents, _, controlled) =
+                CapturedSyntax::capture(&ast, Some(&source), Some(&control)).unwrap();
+            assert_eq!(
+                controlled_parents,
+                CapturedSyntax::attach(&ast, None).unwrap().0
+            );
+            let controlled = controlled.expect("a positioned capture has a table");
+            assert_eq!(
+                controlled.0, table.0,
+                "{text:?}: controlled and uncontrolled tables"
+            );
+            let read = Positions {
+                ast: &ast,
+                text: &source,
+                table: Some(&table),
+            };
+            let computed = Positions {
+                ast: &ast,
+                text: &source,
+                table: None,
+            };
+            let mut ends = Vec::new();
+            for id in ast.walk() {
+                assert!(table.has(id), "{text:?}: node {} is recorded", id.index());
+                assert_eq!(
+                    read.of(id),
+                    computed.of(id),
+                    "{text:?}: node {}",
+                    id.index()
+                );
+                assert_eq!(
+                    read.of(id),
+                    (
+                        source.position(ast.token_span(id).start),
+                        source.position(ast.token_span(id).end)
+                    )
+                );
+                ends.push(read.of(id).1);
+            }
+            assert!(
+                ends.contains(&source.position(text.len())),
+                "{text:?}: the last position is some node's end"
+            );
+        }
+        // A BOM is not text: the first token after it is at column 1.
+        let bommed = crate::source::decode("\u{feff}let a = 1;".as_bytes()).unwrap();
+        let source = crate::source::SourceText::new(bommed.into());
+        let ast = crate::parse(bommed).unwrap();
+        let (_, _, table) = CapturedSyntax::capture(&ast, Some(&source), None).unwrap();
+        let read = Positions {
+            ast: &ast,
+            text: &source,
+            table: table.as_ref(),
+        };
+        let statement = ast.walk().nth(1).unwrap();
+        assert_eq!(
+            (read.of(statement).0.line, read.of(statement).0.column),
+            (1, 1)
+        );
+    }
+
+    /// Every coordinate a program input can have, 1 to `u32::MAX + 1`, is
+    /// kept, stored less one; one past it is not recorded, so its
+    /// positions are computed on read rather than wrapped.
+    #[test]
+    fn a_coordinate_past_32_bits_is_left_to_be_computed() {
+        use crate::source::SourcePosition;
+        let ast = crate::parse("a;").unwrap();
+        let id = ast.walk().next().unwrap();
+        let position = |line, column| SourcePosition { line, column };
+        let last = u32::MAX as usize + 1;
+        for (start, end, kept) in [
+            (position(1, 1), position(1, 2), true),
+            (position(last, last), position(last, last), true),
+            (position(last + 1, 1), position(1, 1), false),
+            (position(1, last + 1), position(1, 1), false),
+            (position(1, 1), position(last + 1, 1), false),
+            (position(1, 1), position(1, last + 1), false),
+        ] {
+            let mut table = super::TokenPositions::new(ast.nodes().len());
+            table.record(id, (start, end));
+            assert_eq!(table.has(id), kept, "{start:?} {end:?}");
+            let text = crate::source::SourceText::new("a;".into());
+            let read = Positions {
+                ast: &ast,
+                text: &text,
+                table: Some(&table),
+            };
+            if kept {
+                assert_eq!(read.of(id), (start, end));
+            } else {
+                assert_eq!(read.of(id), (text.position(0), text.position(2)));
+            }
+        }
+    }
+
+    /// A capture built without positions has no table, and its positions
+    /// are computed on read.
+    #[test]
+    fn a_capture_without_positions_has_no_table() {
+        let text = "const a = 1;\nconst b = a;\n";
+        let source = crate::source::SourceText::new(text.into());
+        let ast = crate::parse(text).unwrap();
+        let (_, _, table) = CapturedSyntax::capture(&ast, None, None).unwrap();
+        assert!(table.is_none());
+        let computed = Positions {
+            ast: &ast,
+            text: &source,
+            table: None,
+        };
+        for id in ast.walk() {
+            let span = ast.token_span(id);
+            assert_eq!(
+                computed.of(id),
+                (source.position(span.start), source.position(span.end))
+            );
+        }
+    }
 
     /// A request that has stopped leaves a large tree's tables almost at
     /// once: no pass over the whole tree runs before its first check. A

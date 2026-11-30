@@ -231,11 +231,18 @@ fn location_parts<'a>(
     span: Span,
 ) -> (&'a str, SourcePosition, SourcePosition) {
     let source = inputs.sources.get(file);
-    (
-        &source.display,
-        source.text.position(span.start),
-        source.text.position(span.end),
-    )
+    let (start, end) = span_positions(&source.text, span);
+    (&source.display, start, end)
+}
+
+/// The one-based positions of a span's start and end in its file: the
+/// positions every location names (`location`, `location_parts`, and the
+/// token positions a tree is built with, `source::TokenPositions`).
+fn span_positions(
+    text: &crate::source::SourceText,
+    span: Span,
+) -> (SourcePosition, SourcePosition) {
+    (text.position(span.start), text.position(span.end))
 }
 
 fn failure(

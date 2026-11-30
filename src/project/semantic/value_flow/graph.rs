@@ -2,7 +2,9 @@
 #[cfg(test)]
 use super::edges::Edge;
 use super::edges::Edges;
-use super::nodes::{Nodes, Place, Point, Role, Text};
+#[cfg(test)]
+use super::nodes::Point;
+use super::nodes::{Nodes, Place, Role, Text};
 use super::value_set::ValueSet;
 use crate::analysis::AnalysisError;
 use crate::hash::{FastMap, FastSet};
@@ -12,7 +14,6 @@ use crate::source::SourcePosition;
 use crate::value_flow::{Owner, Site, Step, Unknown};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 
 pub(super) type Id = usize;
 
@@ -331,7 +332,9 @@ pub(super) struct StepId(std::num::NonZeroU32);
 /// The interned parts of a step. Each part is injective in the public
 /// field it presents: the name is one `StepName`; the key is one `Key`,
 /// whose label, kind and declaring class differ for different keys (`Key`);
-/// the file is one text; positions are kept exactly, as the nodes' `Point`s.
+/// the location is one `Place`, a handle of its file's exact text in the
+/// nodes' text table and its positions kept exactly (V7i: it replaced the
+/// steps' own file table).
 ///
 /// Compact (V7e): 32 bytes, pinned by `a_step_is_32_bytes_and_its_index_slot_4`,
 /// whose comment gives the reason. An absent index or key is a clear bit in
@@ -344,10 +347,7 @@ pub(super) struct StepId(std::num::NonZeroU32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug))]
 struct StepParts {
-    /// An index into `Steps::files`.
-    file: u32,
-    start: Point,
-    end: Point,
+    place: Place,
     /// The one-based argument index, when `present` has `HAS_INDEX`.
     index: u32,
     /// An index into `Steps::keys`, when `present` has `HAS_KEY`.
@@ -358,18 +358,9 @@ struct StepParts {
 const HAS_INDEX: u8 = 1;
 const HAS_KEY: u8 = 2;
 impl StepParts {
-    fn new(
-        name: StepName,
-        index: Option<usize>,
-        key: Option<u32>,
-        file: u32,
-        start: SourcePosition,
-        end: SourcePosition,
-    ) -> Self {
+    fn new(name: StepName, index: Option<usize>, key: Option<u32>, place: Place) -> Self {
         Self {
-            file,
-            start: Point::of(start),
-            end: Point::of(end),
+            place,
             index: index.map_or(0, narrow),
             key: key.unwrap_or(0),
             name,
@@ -513,16 +504,14 @@ impl<'a> Records<'a> {
         }
     }
 }
-/// The step table. Lookups by key or file text borrow the producer's text,
-/// so interning an existing step allocates nothing.
+/// The step table. Lookups by key or place borrow the producer's text, so
+/// interning an existing step allocates nothing.
 #[derive(Default)]
 struct Steps {
     parts: Vec<StepParts>,
     ids: StepIndex,
     keys: Vec<Key>,
     key_ids: HashMap<Key, u32>,
-    files: Vec<Arc<str>>,
-    file_ids: HashMap<Arc<str>, u32>,
 }
 impl Steps {
     fn key(&mut self, key: &Key) -> u32 {
@@ -532,16 +521,6 @@ impl Steps {
         let id = narrow(self.keys.len());
         self.keys.push(key.clone());
         self.key_ids.insert(key.clone(), id);
-        id
-    }
-    fn file(&mut self, file: &str) -> u32 {
-        if let Some(&id) = self.file_ids.get(file) {
-            return id;
-        }
-        let id = narrow(self.files.len());
-        let shared: Arc<str> = Arc::from(file);
-        self.files.push(Arc::clone(&shared));
-        self.file_ids.insert(shared, id);
         id
     }
     fn intern(&mut self, parts: StepParts) -> StepId {
@@ -3041,9 +3020,15 @@ impl Graph {
             resolutions: &self.resolutions,
         };
         let (file, start, end) = records.place(at);
-        let file = self.steps.file(file);
-        self.steps
-            .intern(StepParts::new(name, index, key, file, start, end))
+        // A stored file is found without a copy; a new one is stored once.
+        let place = match self.nodes.find_place_of(file, start, end) {
+            Some(place) => place,
+            None => {
+                let file = file.to_owned();
+                self.nodes.intern_place(&file, start, end)
+            }
+        };
+        self.steps.intern(StepParts::new(name, index, key, place))
     }
     /// The records a place may name, borrowed apart from the step table.
     fn records(&self) -> Records<'_> {
@@ -3086,11 +3071,7 @@ impl Graph {
             key: key.map(Key::label),
             key_kind: key.and_then(Key::kind),
             key_class: key.and_then(Key::declaring_class),
-            location: Location {
-                file: self.steps.files[parts.file as usize].to_string(),
-                start: parts.start.public(),
-                end: parts.end.public(),
-            },
+            location: self.nodes.location_of(&parts.place),
         }
     }
     /// The edge `from` → `to` with an interned step, unless an edge with the
@@ -3944,7 +3925,13 @@ mod tests {
         }
         assert_eq!(graph.steps.parts.len(), before);
         assert_eq!(graph.steps.keys.len(), 7);
-        assert_eq!(graph.steps.files.len(), 3);
+        // V7i: steps keep no file table; their files are the nodes' texts,
+        // and interning the steps again stores none.
+        let texts = graph.nodes.text_count();
+        for (spec, _) in &cases {
+            graph.step_id(*spec);
+        }
+        assert_eq!(graph.nodes.text_count(), texts);
     }
 
     #[test]
@@ -4143,9 +4130,64 @@ mod tests {
         assert_eq!(graph.message(unknowns[0]), listed);
     }
 
+    /// V7i: a step's file is the file its place names, held as the nodes'
+    /// text handle, so the step table keeps no file table of its own. A
+    /// step at a file a node already stores stores no text and allocates
+    /// nothing; files differing only in case, separator or normalization
+    /// stay apart, and each step gives back its own file exactly.
+    #[test]
+    fn a_step_at_a_stored_file_stores_no_text_and_names_its_places_file() {
+        let files = [
+            "app.ts",
+            "App.ts",
+            "dir/app.ts",
+            "dir\\app.ts",
+            "\u{e9}.ts",
+            "e\u{301}.ts",
+        ];
+        let mut graph = Graph::default();
+        for file in files {
+            graph.node(
+                site("expression", None, None, located(file, (1, 1), (1, 2))),
+                Report::Internal,
+            );
+        }
+        // Size the step table past the steps below, so that interning them
+        // grows nothing.
+        for line in 1..=48 {
+            graph.step_id(step(
+                StepName::Assign,
+                parts("app.ts", (line, 1), (line, 2)),
+            ));
+        }
+        let texts = graph.nodes.text_count();
+        let locations = files.map(|file| located(file, (7, 3), (7, 9)));
+        let (handles, allocations) = crate::test_allocations::counted(|| {
+            [0, 1, 2, 3, 4, 5].map(|i| graph.step_id(step(StepName::Assign, &locations[i])))
+        });
+        assert_eq!(allocations, 0);
+        assert_eq!(graph.nodes.text_count(), texts);
+        for (i, file) in files.iter().enumerate() {
+            assert_eq!(
+                graph.public_step(handles[i]).location,
+                located(file, (7, 3), (7, 9))
+            );
+        }
+        for (i, left) in handles.iter().enumerate() {
+            for right in &handles[i + 1..] {
+                assert!(left != right);
+            }
+        }
+        // A step at a file no node stores keeps that file too.
+        let new = graph.step_id(step(StepName::Assign, parts("new.ts", (1, 1), (1, 2))));
+        assert_eq!(graph.public_step(new).location.file, "new.ts");
+        assert_eq!(graph.nodes.text_count(), texts + 1);
+    }
+
     /// Reason: the V7d census counted 4.19 M step slots at 64 bytes, plus
     /// a second copy of each as the index's key (306 MB and 268 MB). A step
-    /// is a file index, two 32-bit line/column points (20 B), an index and a
+    /// is a place (a file text handle and two 32-bit line/column points,
+    /// 20 B; V7i, in place of a file index and the points), an index and a
     /// key index (4 B each, absent by a bit in `present`, so the last of
     /// each 32-bit range stays usable), and the name and presence bytes,
     /// aligned to 4. The index holds a 4-byte handle per slot, no parts.
@@ -4159,9 +4201,12 @@ mod tests {
 
     /// Parts that differ in one field only are different steps, an absent
     /// index or key differs from every present one (zero and the last
-    /// 32-bit value included), and every field comes back as given.
+    /// 32-bit value included), and every field comes back as given. V7i: a
+    /// step's file is its place's, so the file variants are three files
+    /// (one differing only in case) rather than three file indexes.
     #[test]
     fn compact_step_parts_keep_every_field_apart() {
+        const FILES: [&str; 3] = ["a.ts", "b.ts", "A.ts"];
         let position = |line, column| SourcePosition { line, column };
         let last = u32::MAX as usize;
         let base = (
@@ -4250,7 +4295,7 @@ mod tests {
                 StepName::Argument,
                 Some(1),
                 None,
-                u32::MAX,
+                2,
                 position(2, 3),
                 position(4, 5),
             ),
@@ -4303,19 +4348,29 @@ mod tests {
                 position(1, last + 1),
             ),
         ];
+        let mut nodes = Nodes::default();
         let parts = variants.map(|(name, index, key, file, start, end)| {
-            StepParts::new(name, index, key, file, start, end)
+            StepParts::new(
+                name,
+                index,
+                key,
+                nodes.intern_place(FILES[file], start, end),
+            )
         });
         for (i, (name, index, key, file, start, end)) in variants.iter().copied().enumerate() {
             let step = &parts[i];
             assert_eq!(
-                (step.name, step.index(), step.key(), step.file),
-                (name, index, key, file),
+                (step.name, step.index(), step.key()),
+                (name, index, key),
                 "{i}"
             );
             assert_eq!(
-                (step.start.public(), step.end.public()),
-                (start, end),
+                nodes.location_of(&step.place),
+                Location {
+                    file: FILES[file].into(),
+                    start,
+                    end
+                },
                 "{i}"
             );
             for j in 0..i {
@@ -4331,15 +4386,16 @@ mod tests {
     #[test]
     fn the_step_index_returns_the_same_handle_across_growth() {
         let mut steps = Steps::default();
+        let mut nodes = Nodes::default();
+        let files: Vec<String> = (0..7).map(|file| format!("{file}.ts")).collect();
         let position = |line| SourcePosition { line, column: 1 };
-        let step = |n: usize| {
+        let mut step = |n: usize| {
+            let place = nodes.intern_place(&files[n % 7], position(n + 1), position(n + 2));
             StepParts::new(
                 StepName::Assign,
                 (n % 3 == 0).then_some(n),
                 (n % 5 == 0).then_some(narrow(n)),
-                narrow(n % 7),
-                position(n + 1),
-                position(n + 2),
+                place,
             )
         };
         let count = 5000;

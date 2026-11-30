@@ -9,7 +9,6 @@
 //! its source and the next edge reaching its target. A list costs no heap
 //! block of its own, and an edge id is 32 bits.
 use super::graph::{Filter, Id, Reason, StepId, narrow};
-use crate::hash::FastMap;
 
 /// No edge: the end of a list or of a parallel chain. Edge ids stop below it.
 const NO_EDGE: u32 = u32::MAX;
@@ -110,6 +109,115 @@ impl PackedFilter {
     }
 }
 
+/// The tag of an empty slot of `Pairs`. Every other tag has its high bit
+/// set, so a table allocated zeroed starts empty.
+const EMPTY: u8 = 0;
+
+/// A well-mixed 64-bit hash of an ordered node pair (the SplitMix64
+/// finalizer): `Pairs` takes its slot from the low bits and its tag from
+/// the high ones.
+fn hash((from, to): (u32, u32)) -> u64 {
+    let mut hash = (u64::from(from) << 32 | u64::from(to)).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^ (hash >> 31)
+}
+/// The tag a pair's slot holds: the hash's top seven bits, high bit set.
+fn tag(hash: u64) -> u8 {
+    (hash >> 57) as u8 | 0x80
+}
+
+/// The first edge of each ordered node pair, found by the pair (V7i). It
+/// replaces a `FastMap<(u32, u32), u32>`, which took 13 B a bucket (436 MB
+/// for the 16.4 M pairs of the `module-const` corpus root).
+///
+/// Open addressing with linear probing over a power-of-two table, at most
+/// three quarters full. A slot is an edge id and a one-byte tag from the
+/// pair's hash, 5 B; the table stores no pair of its own, since a slot's
+/// pair is its edge's, so a probe reads the edge only when the tag
+/// matches. Every edge id is usable, because the tag, not the id, says a
+/// slot is empty. Nothing is removed and nothing iterates the table, so
+/// its layout decides no order.
+#[derive(Default)]
+struct Pairs {
+    /// Per slot, `EMPTY` or the tag of the pair of the edge in `slots`.
+    tags: Vec<u8>,
+    slots: Vec<u32>,
+    /// How many pairs are stored.
+    len: usize,
+}
+impl Pairs {
+    /// The first edge joining `pair` among `edges`, if one does; otherwise
+    /// `id` becomes the pair's first edge (an edge not yet in `edges`).
+    fn first_or_insert(&mut self, edges: &[Edge], pair: (u32, u32), id: u32) -> Option<u32> {
+        let hash = hash(pair);
+        let (found, mut at) = self.probe(edges, pair, hash);
+        if found.is_some() {
+            return found;
+        }
+        if (self.len + 1) * 4 > self.slots.len() * 3 {
+            self.grow(edges);
+            at = self.vacant(hash);
+        }
+        self.tags[at] = tag(hash);
+        self.slots[at] = id;
+        self.len += 1;
+        None
+    }
+    /// The first edge of `pair` if it is stored, and otherwise the first
+    /// empty slot of its probe (any slot when the table has none).
+    fn probe(&self, edges: &[Edge], pair: (u32, u32), hash: u64) -> (Option<u32>, usize) {
+        if self.slots.is_empty() {
+            return (None, 0);
+        }
+        let mask = self.slots.len() - 1;
+        let tag = tag(hash);
+        let mut at = hash as usize & mask;
+        loop {
+            match self.tags[at] {
+                EMPTY => return (None, at),
+                stored if stored == tag => {
+                    let first = self.slots[at];
+                    let edge = &edges[first as usize];
+                    if (edge.from, edge.to) == pair {
+                        return (Some(first), at);
+                    }
+                }
+                _ => {}
+            }
+            at = (at + 1) & mask;
+        }
+    }
+    /// The first empty slot of a probe from `hash`.
+    fn vacant(&self, hash: u64) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut at = hash as usize & mask;
+        while self.tags[at] != EMPTY {
+            at = (at + 1) & mask;
+        }
+        at
+    }
+    /// Double the table (at least 16 slots), placing each stored edge again
+    /// by its pair.
+    fn grow(&mut self, edges: &[Edge]) {
+        let slots = (self.slots.len() * 2).max(16);
+        let tags = std::mem::replace(&mut self.tags, vec![EMPTY; slots]);
+        let old = std::mem::replace(&mut self.slots, vec![0; slots]);
+        // Slot order: where an edge lands depends on it, but no lookup's
+        // answer does, and nothing iterates the table.
+        for (index, &tag) in tags.iter().enumerate() {
+            if tag != EMPTY {
+                let first = old[index];
+                let edge = &edges[first as usize];
+                let hash = hash((edge.from, edge.to));
+                let at = self.vacant(hash);
+                self.tags[at] = tag;
+                self.slots[at] = first;
+            }
+        }
+    }
+}
+
 /// A node's first and last edge in each direction, or `NO_EDGE` for both
 /// when it has none.
 #[derive(Clone, Copy)]
@@ -170,9 +278,9 @@ pub(super) struct Edges {
     /// Per node id, its lists' ends.
     ends: Vec<Ends>,
     /// The first edge joining each ordered node pair (`Edge::parallel`
-    /// chains the rest): a pair with one edge costs one entry and no
+    /// chains the rest): a pair with one edge costs one slot and no
     /// allocation.
-    parallel: FastMap<(u32, u32), u32>,
+    parallel: Pairs,
     /// Edge records `add` read through a pair's parallel chain.
     #[cfg(test)]
     pub examined: usize,
@@ -199,7 +307,7 @@ impl Edges {
     /// How many ordered node pairs an edge joins.
     #[cfg(test)]
     pub fn pairs(&self) -> usize {
-        self.parallel.len()
+        self.parallel.len
     }
     pub fn len(&self) -> usize {
         self.edges.len()
@@ -207,6 +315,19 @@ impl Edges {
     #[cfg(test)]
     pub fn iter(&self) -> std::slice::Iter<'_, Edge> {
         self.edges.iter()
+    }
+    /// The bytes the duplicate-edge index's capacity takes.
+    #[cfg(test)]
+    fn pair_index_bytes(&self) -> usize {
+        self.parallel.tags.capacity() * std::mem::size_of::<u8>()
+            + self.parallel.slots.capacity() * std::mem::size_of::<u32>()
+    }
+    /// The first edge joining `from` and `to`, if one does.
+    #[cfg(test)]
+    fn first_of(&self, from: Id, to: Id) -> Option<usize> {
+        let pair = (narrow(from), narrow(to));
+        let (found, _) = self.parallel.probe(&self.edges, pair, hash(pair));
+        found.map(|edge| edge as usize)
     }
     /// The bytes of the per-node ends' capacity.
     #[cfg(test)]
@@ -224,12 +345,10 @@ impl Edges {
         // index, each later one from its predecessor's `parallel`. Pairs
         // mostly have one edge, so the whole chain is walked, as the scaling
         // tests count it (every parallel edge).
-        match self.parallel.entry(pair) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(id);
-            }
-            std::collections::hash_map::Entry::Occupied(entry) => {
-                let mut at = *entry.get();
+        match self.parallel.first_or_insert(&self.edges, pair, id) {
+            None => {}
+            Some(first) => {
+                let mut at = first;
                 let mut duplicate = false;
                 loop {
                     let edge = &self.edges[at as usize];
@@ -502,6 +621,75 @@ mod tests {
         assert_eq!(std::mem::size_of::<Edge>(), 28);
         assert_eq!(std::mem::size_of::<Ends>(), 16);
         assert_eq!(std::mem::size_of::<Walk>(), 12);
+    }
+
+    /// The smallest table the pair index may use for `pairs` pairs: a
+    /// power of two of at least 16 slots, at most three quarters full.
+    fn least_pair_slots(pairs: usize) -> usize {
+        (pairs * 4).div_ceil(3).next_power_of_two().max(16)
+    }
+
+    #[test]
+    fn the_pair_index_takes_5_bytes_a_slot_and_is_at_most_three_quarters_full() {
+        // Reason (V7i): the census of `module-const` after V4h-1 counted
+        // 16.4 M joined pairs in a `FastMap<(u32, u32), u32>` of 2^25
+        // buckets, 13 B each (436 MB), the largest table of the edge owner.
+        // An index of edge ids with a one-byte tag, which stores no pair of
+        // its own (a slot's pair is its edge's), takes 5 B a slot: 168 MB
+        // for the same pairs at most three quarters full.
+        let sizes = [1, 12, 13, 24, 25, 1_000, 49_152, 49_153, 100_000];
+        let measured: Vec<_> = sizes
+            .iter()
+            .map(|&pairs| {
+                let mut edges = graph(pairs + 1);
+                for node in 0..pairs {
+                    assert!(edges.add(node, node + 1, None, Filter::All).is_some());
+                }
+                assert_eq!(edges.pairs(), pairs);
+                (pairs, edges.pair_index_bytes())
+            })
+            .collect();
+        let expected: Vec<_> = sizes
+            .iter()
+            .map(|&pairs| (pairs, 5 * least_pair_slots(pairs)))
+            .collect();
+        assert_eq!(measured, expected);
+    }
+
+    #[test]
+    fn a_pair_is_found_exactly_when_an_edge_joins_it_across_growth() {
+        // Pairs that share a source, share a target, are each other's
+        // reverse, or join a node to itself, added across many growths;
+        // each is found at its first edge, a later parallel edge leaves it
+        // there, and a pair no edge joins is not found.
+        let n = 20_000;
+        let mut edges = graph(n + 2);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut first = Vec::new();
+        for k in 0..n {
+            for pair in [(0, k + 1), (k + 1, 0), (k, k), (k, k + 1), (k + 1, k)] {
+                let added = edges.add(pair.0, pair.1, None, Filter::All);
+                if seen.insert(pair) {
+                    let edge = added.expect("a new pair's first edge is added");
+                    first.push((pair, edge));
+                } else {
+                    assert_eq!(added, None, "{pair:?} again");
+                }
+            }
+        }
+        assert_eq!(edges.pairs(), first.len());
+        for &((from, to), edge) in &first {
+            assert_eq!(edges.add(from, to, None, Filter::All), None);
+            let parallel = edges.add(from, to, None, Filter::Receivers);
+            assert!(parallel.is_some());
+            assert_eq!(edges.first_of(from, to), Some(edge), "{from} {to}");
+        }
+        assert_eq!(edges.pairs(), first.len());
+        for k in 2..n {
+            assert_eq!(edges.first_of(k + 1, k - 1), None);
+            assert_eq!(edges.first_of(k - 1, k + 1), None);
+        }
+        assert_eq!(edges.first_of(n + 1, n + 1), None);
     }
 
     /// Records adding touches when `n` edges leave one node and `n` reach

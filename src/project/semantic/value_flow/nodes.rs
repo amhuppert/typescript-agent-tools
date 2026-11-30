@@ -1,6 +1,7 @@
 //! The value-flow graph's nodes (V7d): one compact record per node that owns
 //! no heap block, and the data few nodes carry (presentation metadata, an
-//! unknown's reason and message) in one side table the record indexes. Every
+//! unknown's reason and message) in side tables the record indexes, one per
+//! kind of record, each record the size its kind needs (V7i). Every
 //! text is interned once per request (`Texts`). `Graph` reaches nodes only
 //! through `Nodes`, and its callers only through `Graph`'s accessors, so no
 //! caller sees this layout.
@@ -145,11 +146,11 @@ pub(super) struct Place {
 }
 
 /// One node. It owns no heap block: its file and kind are handles, and the
-/// data most nodes lack is in `Nodes::rare`.
+/// data most nodes lack is in a side table of `Nodes`.
 ///
 /// Size: 28 bytes, pinned by `a_node_is_28_bytes`. A place (file handle
 /// and two 32-bit line/column points, 20 B), a 16-bit kind handle, the
-/// report and role (1 B each) and a 32-bit rare-data handle. The census of
+/// report and role (1 B each) and a 32-bit record index. The census of
 /// V7c counted 8.39 M node slots at 88 B (`docs/value-flow-memory-evidence.md`).
 /// Callers read and set its report and role through `Nodes`.
 struct Node {
@@ -157,10 +158,10 @@ struct Node {
     /// An index into `Nodes::kinds`.
     kind: u16,
     report: Reported,
-    /// The role, and whether `rare` names a record.
+    /// The role, and which side table holds the node's record.
     bits: Bits,
-    /// The index of this node's `Rare` record, when `bits` says it has one.
-    /// Its range is the node ids' (`rare_handle`).
+    /// The index of this node's record in the table `bits` names, when it
+    /// has one. Its range is the node ids' (`rare_handle`).
     rare: u32,
 }
 /// A node's report, as a value apart from the node: the one view of a node
@@ -170,15 +171,31 @@ struct Node {
 pub(super) struct Reported {
     pub report: Report,
 }
-/// A node's role and whether it has a rare record, in one byte: the role
-/// in the low two bits, the record flag in the high bit.
+/// Which side table holds a node's record (V7i). Its discriminants are the
+/// two bits `Bits` keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+#[repr(u8)]
+enum Record {
+    /// No record: no metadata, not an unknown.
+    None,
+    /// An unknown's reason and message alone (`Nodes::unknowns`).
+    Unknown,
+    /// Metadata without a key class, and not an unknown (`Nodes::metadata`).
+    Metadata,
+    /// Anything else: a key class, or metadata and an unknown together
+    /// (`Nodes::full`).
+    Full,
+}
+/// A node's role and which table holds its record, in one byte: the role
+/// in the low two bits, the record's table in the high two.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 struct Bits(u8);
-const HAS_RARE: u8 = 0x80;
+const RECORD_SHIFT: u32 = 6;
 impl Bits {
-    fn new(role: Role, has_rare: bool) -> Self {
-        Self(role as u8 | if has_rare { HAS_RARE } else { 0 })
+    fn new(role: Role, record: Record) -> Self {
+        Self(role as u8 | (record as u8) << RECORD_SHIFT)
     }
     fn role(self) -> Role {
         match self.0 & 3 {
@@ -188,8 +205,13 @@ impl Bits {
             _ => Role::Marker,
         }
     }
-    fn has_rare(self) -> bool {
-        self.0 & HAS_RARE != 0
+    fn record(self) -> Record {
+        match self.0 >> RECORD_SHIFT {
+            0 => Record::None,
+            1 => Record::Unknown,
+            2 => Record::Metadata,
+            _ => Record::Full,
+        }
     }
 }
 /// The stored index of the rare record at `index`. A node has at most one
@@ -204,38 +226,47 @@ fn rare_index(handle: u32) -> usize {
     handle as usize
 }
 
-/// What few nodes carry: presentation metadata, and an unknown's reason and
-/// original message. A node has a record only when it has one of them; the
-/// metadata keeps every supplied field, empty texts included.
-#[derive(Default)]
-struct Rare {
+/// An unknown's (or a marker's) reason and the message it was made with.
+/// Its location is its node's; its path is empty until search. 8 B.
+type Made = (Reason, Text);
+
+/// A node's presentation metadata but a key class, every supplied field
+/// kept, empty texts included. 40 B.
+#[derive(Clone, Copy, Default)]
+struct Metadata {
     role: Option<Text>,
     name: Option<Text>,
     key: Option<Text>,
     key_kind: Option<Text>,
-    key_class: Option<Place>,
     owner: Option<(Text, Place)>,
-    /// An unknown's (or a marker's) reason and the message it was made
-    /// with. Its location is its node's; its path is empty until search.
-    unknown: Option<(Reason, Text)>,
 }
-impl Rare {
+impl Metadata {
     fn is_empty(&self) -> bool {
         self.role.is_none()
             && self.name.is_none()
             && self.key.is_none()
             && self.key_kind.is_none()
-            && self.key_class.is_none()
             && self.owner.is_none()
-            && self.unknown.is_none()
     }
+}
+/// The record of a node with a key class, or with metadata and an unknown
+/// together: everything a node can carry. 68 B.
+#[derive(Default)]
+struct Full {
+    metadata: Metadata,
+    key_class: Option<Place>,
+    unknown: Option<Made>,
 }
 
 /// The graph's nodes, by id in creation order, and their side tables.
 #[derive(Default)]
 pub(super) struct Nodes {
     nodes: Vec<Node>,
-    rare: Vec<Rare>,
+    /// The records, by kind (`Record`). A node's record moves to `full`
+    /// when it outgrows its kind; the record it leaves stays unused.
+    unknowns: Vec<Made>,
+    metadata: Vec<Metadata>,
+    full: Vec<Full>,
     /// Every node text: kinds, files, metadata and unknown messages.
     texts: Texts,
     /// The kinds nodes have, a closed set of code literals, by 16-bit
@@ -267,6 +298,13 @@ impl Nodes {
     pub fn capacity_bytes(&self) -> usize {
         self.nodes.capacity() * std::mem::size_of::<Node>()
     }
+    /// The bytes the nodes' records take, record by record.
+    #[cfg(test)]
+    fn record_bytes(&self) -> usize {
+        self.unknowns.len() * std::mem::size_of::<Made>()
+            + self.metadata.len() * std::mem::size_of::<Metadata>()
+            + self.full.len() * std::mem::size_of::<Full>()
+    }
     /// How many distinct texts the nodes hold, kinds included.
     #[cfg(test)]
     pub fn text_count(&self) -> usize {
@@ -283,7 +321,7 @@ impl Nodes {
     }
     pub fn set_role(&mut self, node: Id, role: Role) {
         let bits = self.nodes[node].bits;
-        self.nodes[node].bits = Bits::new(role, bits.has_rare());
+        self.nodes[node].bits = Bits::new(role, bits.record());
     }
     /// A new node presenting `site`, with role `Slot`. Its id is the count
     /// of nodes before it.
@@ -300,32 +338,38 @@ impl Nodes {
             location,
         } = site;
         let mut text = |value: Option<String>| value.map(|value| self.texts.intern(&value));
-        let rare = Rare {
+        let metadata = Metadata {
             role: text(role),
             name: text(name),
             key: text(key),
             key_kind: text(key_kind),
-            key_class: key_class.map(|location| self.place_of(&location)),
             owner: owner.map(|owner| {
                 (
                     self.texts.intern(&owner.kind),
                     self.place_of(&owner.location),
                 )
             }),
-            unknown: None,
         };
-        let (has_rare, rare) = if rare.is_empty() {
-            (false, 0)
+        let key_class = key_class.map(|location| self.place_of(&location));
+        let (record, index) = if key_class.is_some() {
+            self.full.push(Full {
+                metadata,
+                key_class,
+                unknown: None,
+            });
+            (Record::Full, self.full.len() - 1)
+        } else if !metadata.is_empty() {
+            self.metadata.push(metadata);
+            (Record::Metadata, self.metadata.len() - 1)
         } else {
-            self.rare.push(rare);
-            (true, rare_handle(self.rare.len() - 1))
+            (Record::None, 0)
         };
         let node = Node {
             place: self.place_of(&location),
             kind: self.kind_of(&kind),
             report: Reported { report },
-            bits: Bits::new(Role::Slot, has_rare),
-            rare,
+            bits: Bits::new(Role::Slot, record),
+            rare: rare_handle(index),
         };
         self.nodes.push(node);
         id
@@ -355,7 +399,8 @@ impl Nodes {
             end: Point::of(location.end),
         }
     }
-    fn location_of(&self, place: &Place) -> Location {
+    /// The location a place names.
+    pub fn location_of(&self, place: &Place) -> Location {
         Location {
             file: self.texts.get(place.file).to_owned(),
             start: place.start.public(),
@@ -371,22 +416,38 @@ impl Nodes {
         };
         file.then_with(|| (a.start, a.end).cmp(&(b.start, b.end)))
     }
-    fn rare(&self, node: Id) -> Option<&Rare> {
+    /// The kind of a node's record and its index in that kind's table.
+    fn record(&self, node: Id) -> (Record, usize) {
         let node = &self.nodes[node];
-        node.bits
-            .has_rare()
-            .then(|| &self.rare[rare_index(node.rare)])
+        (node.bits.record(), rare_index(node.rare))
     }
-    /// The node's record, made on first use.
-    fn rare_mut(&mut self, node: Id) -> &mut Rare {
+    /// Give `node` the record `full`, at the end of its table.
+    fn set_full(&mut self, node: Id, full: Full) {
+        self.full.push(full);
         let bits = self.nodes[node].bits;
-        if !bits.has_rare() {
-            let handle = rare_handle(self.rare.len());
-            self.rare.push(Rare::default());
-            self.nodes[node].rare = handle;
-            self.nodes[node].bits = Bits::new(bits.role(), true);
+        self.nodes[node].bits = Bits::new(bits.role(), Record::Full);
+        self.nodes[node].rare = rare_handle(self.full.len() - 1);
+    }
+    /// A node's metadata, if it has any record holding metadata.
+    fn metadata(&self, node: Id) -> Option<&Metadata> {
+        match self.record(node) {
+            (Record::Metadata, index) => Some(&self.metadata[index]),
+            (Record::Full, index) => Some(&self.full[index].metadata),
+            (Record::None | Record::Unknown, _) => None,
         }
-        &mut self.rare[rare_index(self.nodes[node].rare)]
+    }
+    fn key_class(&self, node: Id) -> Option<&Place> {
+        match self.record(node) {
+            (Record::Full, index) => self.full[index].key_class.as_ref(),
+            (Record::None | Record::Unknown | Record::Metadata, _) => None,
+        }
+    }
+    fn made(&self, node: Id) -> Option<Made> {
+        match self.record(node) {
+            (Record::Unknown, index) => Some(self.unknowns[index]),
+            (Record::Full, index) => self.full[index].unknown,
+            (Record::None | Record::Metadata, _) => None,
+        }
     }
     fn text(&self, text: Option<Text>) -> Option<&str> {
         text.map(|text| self.texts.get(text))
@@ -400,8 +461,35 @@ impl Nodes {
     }
     /// Set the public `role` of a node's site.
     pub fn set_site_role(&mut self, node: Id, role: &str) {
-        let role = self.texts.intern(role);
-        self.rare_mut(node).role = Some(role);
+        let role = Some(self.texts.intern(role));
+        match self.record(node) {
+            (Record::None, _) => {
+                self.metadata.push(Metadata {
+                    role,
+                    ..Metadata::default()
+                });
+                let bits = self.nodes[node].bits;
+                self.nodes[node].bits = Bits::new(bits.role(), Record::Metadata);
+                self.nodes[node].rare = rare_handle(self.metadata.len() - 1);
+            }
+            (Record::Metadata, index) => self.metadata[index].role = role,
+            (Record::Full, index) => self.full[index].metadata.role = role,
+            (Record::Unknown, index) => {
+                let unknown = Some(self.unknowns[index]);
+                let metadata = Metadata {
+                    role,
+                    ..Metadata::default()
+                };
+                self.set_full(
+                    node,
+                    Full {
+                        metadata,
+                        key_class: None,
+                        unknown,
+                    },
+                );
+            }
+        }
     }
     pub fn location(&self, node: Id) -> Location {
         self.location_of(&self.nodes[node].place)
@@ -422,11 +510,34 @@ impl Nodes {
     /// The place of `location`, when its file is stored; stores nothing.
     /// No node, step or table entry can be at a file that is not stored.
     pub fn find_place(&self, location: &Location) -> Option<Place> {
+        self.find_place_of(&location.file, location.start, location.end)
+    }
+    /// `find_place` for a location's borrowed parts.
+    pub fn find_place_of(
+        &self,
+        file: &str,
+        start: SourcePosition,
+        end: SourcePosition,
+    ) -> Option<Place> {
         Some(Place {
-            file: self.texts.find(&location.file)?,
-            start: Point::of(location.start),
-            end: Point::of(location.end),
+            file: self.texts.find(file)?,
+            start: Point::of(start),
+            end: Point::of(end),
         })
+    }
+    /// The place of a location's parts, its file stored on first use: a
+    /// step's place (V7i), so steps keep no file table of their own.
+    pub fn intern_place(
+        &mut self,
+        file: &str,
+        start: SourcePosition,
+        end: SourcePosition,
+    ) -> Place {
+        Place {
+            file: self.texts.intern(file),
+            start: Point::of(start),
+            end: Point::of(end),
+        }
     }
     /// The handle of `text` in the one text table, stored on first use.
     pub fn intern_text(&mut self, text: &str) -> Text {
@@ -443,10 +554,10 @@ impl Nodes {
     /// The public Site tuple order (location, kind, name, key, key kind,
     /// key class, role), then node id, without making either record.
     pub fn compare_sites(&self, a: Id, b: Id) -> Ordering {
-        let empty = Rare::default();
-        let left = self.rare(a).unwrap_or(&empty);
-        let right = self.rare(b).unwrap_or(&empty);
-        let key_class = match (&left.key_class, &right.key_class) {
+        let empty = Metadata::default();
+        let left = self.metadata(a).unwrap_or(&empty);
+        let right = self.metadata(b).unwrap_or(&empty);
+        let key_class = match (self.key_class(a), self.key_class(b)) {
             (Some(a), Some(b)) => self.compare_places(a, b),
             (a, b) => a.is_some().cmp(&b.is_some()),
         };
@@ -461,17 +572,17 @@ impl Nodes {
     }
     /// The public site of a node, as it was supplied.
     pub fn site(&self, node: Id) -> Site {
-        let empty = Rare::default();
-        let rare = self.rare(node).unwrap_or(&empty);
+        let empty = Metadata::default();
+        let metadata = self.metadata(node).unwrap_or(&empty);
         let text = |text: Option<Text>| self.text(text).map(str::to_owned);
         Site {
             kind: self.kind(node).into(),
-            role: text(rare.role),
-            name: text(rare.name),
-            key: text(rare.key),
-            key_kind: text(rare.key_kind),
-            key_class: rare.key_class.as_ref().map(|place| self.location_of(place)),
-            owner: rare.owner.as_ref().map(|(kind, place)| Owner {
+            role: text(metadata.role),
+            name: text(metadata.name),
+            key: text(metadata.key),
+            key_kind: text(metadata.key_kind),
+            key_class: self.key_class(node).map(|place| self.location_of(place)),
+            owner: metadata.owner.as_ref().map(|(kind, place)| Owner {
                 kind: self.texts.get(*kind).into(),
                 location: self.location_of(place),
             }),
@@ -480,22 +591,42 @@ impl Nodes {
     }
     /// Make `node` an unknown of `reason`, made with `message`.
     pub fn set_unknown(&mut self, node: Id, reason: Reason, message: &str) {
-        let message = self.texts.intern(message);
-        self.rare_mut(node).unknown = Some((reason, message));
+        let made = (reason, self.texts.intern(message));
+        match self.record(node) {
+            (Record::None, _) => {
+                self.unknowns.push(made);
+                let bits = self.nodes[node].bits;
+                self.nodes[node].bits = Bits::new(bits.role(), Record::Unknown);
+                self.nodes[node].rare = rare_handle(self.unknowns.len() - 1);
+            }
+            (Record::Unknown, index) => self.unknowns[index] = made,
+            (Record::Full, index) => self.full[index].unknown = Some(made),
+            (Record::Metadata, index) => {
+                let metadata = self.metadata[index];
+                self.set_full(
+                    node,
+                    Full {
+                        metadata,
+                        key_class: None,
+                        unknown: Some(made),
+                    },
+                );
+            }
+        }
     }
     /// The reason of an unknown or a marker; `None` for any other node.
     pub fn reason(&self, node: Id) -> Option<Reason> {
-        self.rare(node)?.unknown.map(|(reason, _)| reason)
+        self.made(node).map(|(reason, _)| reason)
     }
     /// The message an unknown was made with.
     pub fn unknown_message(&self, node: Id) -> Option<&str> {
-        let (_, message) = self.rare(node)?.unknown?;
+        let (_, message) = self.made(node)?;
         Some(self.texts.get(message))
     }
     /// The public record of an unknown as it was made: its reason, its
     /// node's location, its original message and an empty path.
     pub fn unknown(&self, node: Id) -> Option<Unknown> {
-        let (reason, message) = self.rare(node)?.unknown?;
+        let (reason, message) = self.made(node)?;
         Some(Unknown {
             reason: reason.as_str().into(),
             location: self.location(node),
@@ -697,15 +828,22 @@ mod tests {
         }
     }
 
-    /// Every role with and without a record packs into one byte and back,
-    /// and setting a role keeps the record flag.
+    /// Every role with each kind of record packs into one byte and back,
+    /// and setting a role keeps the record's kind (V7i: the kind replaced
+    /// the record flag).
     #[test]
-    fn role_and_record_flag_share_a_byte() {
+    fn role_and_record_kind_share_a_byte() {
         let roles = [Role::Slot, Role::Inbound, Role::Outbound, Role::Marker];
+        let records = [
+            Record::None,
+            Record::Unknown,
+            Record::Metadata,
+            Record::Full,
+        ];
         for role in roles {
-            for has_rare in [false, true] {
-                let bits = Bits::new(role, has_rare);
-                assert_eq!((bits.role(), bits.has_rare()), (role, has_rare));
+            for record in records {
+                let bits = Bits::new(role, record);
+                assert_eq!((bits.role(), bits.record()), (role, record));
             }
         }
         let mut nodes = Nodes::default();
@@ -845,9 +983,13 @@ mod tests {
             assert_eq!(nodes.reason(node), None);
             assert_eq!(nodes.unknown(node), None);
         }
-        // One record per node with metadata: all but the first.
-        assert_eq!(nodes.rare.len(), 63);
-        assert!(!nodes.nodes[0].bits.has_rare());
+        // One record per node with metadata, all but the first: the 32
+        // with a key class are full records, the other 31 metadata.
+        assert_eq!(
+            (nodes.unknowns.len(), nodes.metadata.len(), nodes.full.len()),
+            (0, 31, 32)
+        );
+        assert_eq!(nodes.nodes[0].bits.record(), Record::None);
         // Two kinds, field and expression; files f, c, o; texts "", name,
         // key, private and the owner kind object_literal.
         assert_eq!(nodes.kinds.len(), 2);
@@ -861,13 +1003,14 @@ mod tests {
         let node = nodes.push(bare("invoked", location.clone()), Report::Internal);
         nodes.set_kind(node, "constructed");
         assert_eq!(nodes.kind(node), "constructed");
-        assert_eq!(nodes.rare.len(), 0);
+        assert_eq!(nodes.record(node).0, Record::None);
         nodes.set_site_role(node, "inbound");
         nodes.set_site_role(node, "outbound");
         let mut expected = bare("constructed", location);
         expected.role = Some("outbound".into());
         assert_eq!(nodes.site(node), expected);
-        assert_eq!(nodes.rare.len(), 1);
+        assert_eq!(nodes.record(node).0, Record::Metadata);
+        assert_eq!(nodes.metadata.len(), 1);
     }
 
     #[test]
@@ -894,13 +1037,243 @@ mod tests {
             })
         );
         assert_eq!(nodes.unknown(marker).unwrap().reason, "too_many_values");
-        // The marker reuses its metadata record; the plain unknown gets one.
-        assert_eq!(nodes.rare.len(), 2);
+        // The marker's metadata record moves to a full record, the one it
+        // leaves unused; the plain unknown gets an unknown's record.
+        assert_eq!(
+            (nodes.unknowns.len(), nodes.metadata.len(), nodes.full.len()),
+            (1, 1, 1)
+        );
+        assert_eq!(nodes.record(marker).0, Record::Full);
+        assert_eq!(nodes.record(plain).0, Record::Unknown);
         // A second unknown with the same message stores no new text.
         let texts = nodes.texts.len();
         let again = nodes.push(bare("unknown", location), Report::Internal);
         nodes.set_unknown(again, Reason::ExternalCode, "outside");
         assert_eq!(nodes.texts.len(), texts);
+    }
+
+    /// Reason (V7i): the census of `module-const` after V4h-1 counted
+    /// 3,263,683 records at 68 B in a table of 4,194,304 (285 MB): 1,221,657
+    /// held only an unknown's reason and message (8 B of the 68), 2,042,023
+    /// only metadata (1,244,941 with an owner), 3 both, and none a key
+    /// class. A node's record takes what its node needs: 8 B for an
+    /// unknown, 40 B for metadata, 68 B for a key class or for metadata and
+    /// an unknown together. A record a node outgrows stays behind unused.
+    #[test]
+    fn a_record_takes_8_bytes_for_an_unknown_40_for_metadata_and_68_for_more() {
+        let at = located("f.ts", (1, 1), (1, 2));
+        let owner = Owner {
+            kind: "object_literal".into(),
+            location: located("o.ts", (3, 1), (3, 2)),
+        };
+        let mut nodes = Nodes::default();
+        let mut bytes = Vec::new();
+        let unknown = nodes.push(bare("unknown", at.clone()), Report::Internal);
+        nodes.set_unknown(unknown, Reason::ExternalCode, "outside");
+        bytes.push(nodes.record_bytes());
+        let mut owned = bare("field", at.clone());
+        owned.name = Some("n".into());
+        owned.owner = Some(owner);
+        nodes.push(owned, Report::Origin);
+        bytes.push(nodes.record_bytes());
+        let mut keyed = bare("field", at.clone());
+        keyed.key_class = Some(at.clone());
+        nodes.push(keyed, Report::Origin);
+        bytes.push(nodes.record_bytes());
+        let mut marked = bare("unknown", at.clone());
+        marked.role = Some("marker".into());
+        let marker = nodes.push(marked, Report::Internal);
+        nodes.set_unknown(marker, Reason::TooManyValues, "full");
+        bytes.push(nodes.record_bytes());
+        let hub = nodes.push(bare("unknown", at), Report::Internal);
+        nodes.set_unknown(hub, Reason::ExternalCode, "outside");
+        nodes.set_site_role(hub, "inbound");
+        bytes.push(nodes.record_bytes());
+        assert_eq!(bytes, [8, 48, 116, 224, 300]);
+    }
+
+    /// Each kind of record, and each change from one kind to another,
+    /// gives back what its node was given: its site, its unknown's reason
+    /// and message, its role and report, and its place in site order.
+    #[test]
+    fn a_record_of_each_kind_round_trips_what_its_node_needs() {
+        let at = |column| located("f.ts", (1, column), (1, column + 1));
+        let owner = Owner {
+            kind: "object_literal".into(),
+            location: located("o.ts", (3, 1), (3, 2)),
+        };
+        type Expected = Vec<(Id, Site, Option<(Reason, &'static str)>)>;
+        fn add(
+            (nodes, expected): (&mut Nodes, &mut Expected),
+            site: Site,
+            unknown: Option<(Reason, &'static str)>,
+            role: Option<&str>,
+        ) {
+            let node = nodes.push(site.clone(), Report::Internal);
+            let mut site = site;
+            if let Some((reason, message)) = unknown {
+                nodes.set_unknown(node, reason, message);
+            }
+            if let Some(role) = role {
+                nodes.set_site_role(node, role);
+                site.role = Some(role.into());
+            }
+            expected.push((node, site, unknown));
+        }
+        let mut nodes = Nodes::default();
+        // (node, site, reason and message)
+        let mut expected = Expected::new();
+        // No record.
+        add(
+            (&mut nodes, &mut expected),
+            bare("expression", at(1)),
+            None,
+            None,
+        );
+        // An unknown alone, of each reason.
+        for (column, reason) in [
+            Reason::ExternalCode,
+            Reason::UnsupportedSemanticForm,
+            Reason::UnrepresentableIdentity,
+            Reason::TooManyValues,
+        ]
+        .iter()
+        .copied()
+        .enumerate()
+        {
+            add(
+                (&mut nodes, &mut expected),
+                bare("unknown", at(column + 2)),
+                Some((reason, "m")),
+                None,
+            );
+        }
+        // Metadata alone: each field, an empty text, an owner.
+        let mut full = bare("field", at(10));
+        full.role = Some(String::new());
+        full.name = Some("name".into());
+        full.key = Some("key".into());
+        full.key_kind = Some("private".into());
+        full.owner = Some(owner.clone());
+        add((&mut nodes, &mut expected), full.clone(), None, None);
+        let mut named = bare("field", at(11));
+        named.name = Some("only".into());
+        add((&mut nodes, &mut expected), named.clone(), None, None);
+        // A key class, alone and with every other field and an unknown.
+        let mut keyed = bare("field", at(12));
+        keyed.key_class = Some(at(13));
+        add((&mut nodes, &mut expected), keyed.clone(), None, None);
+        let mut everything = full.clone();
+        everything.location = at(14);
+        everything.key_class = Some(at(15));
+        add(
+            (&mut nodes, &mut expected),
+            everything,
+            Some((Reason::ExternalCode, "all")),
+            None,
+        );
+        // Metadata, then an unknown (a marker); an unknown, then a role
+        // (an escaped hub); a role on a node with no record, set twice.
+        let mut marker = bare("unknown", at(16));
+        marker.role = Some("marker".into());
+        add(
+            (&mut nodes, &mut expected),
+            marker,
+            Some((Reason::TooManyValues, "cap")),
+            None,
+        );
+        add(
+            (&mut nodes, &mut expected),
+            bare("unknown", at(17)),
+            Some((Reason::ExternalCode, "out")),
+            Some("inbound"),
+        );
+        add(
+            (&mut nodes, &mut expected),
+            bare("invoked", at(18)),
+            None,
+            Some("outbound"),
+        );
+        let twice = expected.last().unwrap().0;
+        nodes.set_site_role(twice, "outbound");
+        // An owner with an unknown, then a role over the metadata's role.
+        let mut owned = named.clone();
+        owned.location = at(19);
+        owned.owner = Some(owner);
+        add(
+            (&mut nodes, &mut expected),
+            owned,
+            Some((Reason::UnsupportedSemanticForm, "own")),
+            Some("outbound"),
+        );
+        // A new unknown over an old one keeps the new.
+        add(
+            (&mut nodes, &mut expected),
+            bare("unknown", at(20)),
+            Some((Reason::ExternalCode, "old")),
+            None,
+        );
+        let renewed = expected.last().unwrap().0;
+        nodes.set_unknown(renewed, Reason::TooManyValues, "new");
+        expected.last_mut().unwrap().2 = Some((Reason::TooManyValues, "new"));
+        for (node, site, unknown) in &expected {
+            let node = *node;
+            assert_eq!(&nodes.site(node), site, "node {node}");
+            assert_eq!(
+                nodes.reason(node),
+                unknown.map(|(reason, _)| reason),
+                "node {node}"
+            );
+            assert_eq!(
+                nodes.unknown_message(node),
+                unknown.map(|(_, message)| message)
+            );
+            assert_eq!(
+                nodes.unknown(node),
+                unknown.map(|(reason, message)| Unknown {
+                    reason: reason.as_str().into(),
+                    location: site.location.clone(),
+                    message: message.into(),
+                    path: Vec::new(),
+                })
+            );
+            assert_eq!(nodes.report(node), Report::Internal);
+            assert_eq!(nodes.role(node), Role::Slot);
+        }
+        // Each node's record is of the smallest kind that holds it.
+        let kinds: Vec<_> = expected
+            .iter()
+            .map(|(node, ..)| nodes.record(*node).0)
+            .collect();
+        let wanted = [
+            [Record::None].as_slice(),
+            &[Record::Unknown; 4],
+            &[Record::Metadata, Record::Metadata],
+            &[Record::Full; 4],
+            &[Record::Metadata, Record::Full, Record::Unknown],
+        ]
+        .concat();
+        assert_eq!(kinds, wanted);
+        for (a, left, _) in &expected {
+            for (b, right, _) in &expected {
+                let public = |site: &Site| {
+                    (
+                        site.location.clone(),
+                        site.kind.clone(),
+                        site.name.clone(),
+                        site.key.clone(),
+                        site.key_kind.clone(),
+                        site.key_class.clone(),
+                        site.role.clone(),
+                    )
+                };
+                assert_eq!(
+                    nodes.compare_sites(*a, *b),
+                    public(left).cmp(&public(right)).then(a.cmp(b)),
+                    "{a} {b}"
+                );
+            }
+        }
     }
 
     /// Order is by text, never by handle: files and metadata interned in

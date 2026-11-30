@@ -7105,6 +7105,52 @@ failed review rounds; nothing ships. What it measured and why it stopped:
   bulk state and its pending lists.
 - Draft evidence and diffs: `.cc/temp/v7h/` (local).
 
+**V7i (2026-11-28): margin restored under the ceilings, answers unchanged.**
+Evidence: `docs/value-flow-margin-evidence.md`. Uncommitted; pre-change
+binary `v4h1-accepted-release-tsparse` (commit `1115218`).
+
+- **Where V4h-1's memory went:** censuses at the end of solving on
+  `module-const`, of V4e-2's accepted source (run after review) and of
+  `HEAD`. V7f's census is earlier, so V7f to V4e-2 spans V7g and V4e-2
+  together, which added 58 MB. V4h-1 added 376 MB of requested bytes:
+  - 218 MB is one capacity doubling of the duplicate-edge index
+    (13.9 M → 16.4 M pairs, past 2^24 hashbrown buckets of 13 B);
+  - `turned_away`, `into_unknowns` and `solver.external` doubled
+    (+76 MB);
+  - value sets grew 28 MB;
+  - nodes and steps did not grow.
+
+  Growth over the freed base on `HEAD` was 4,705 MB, 127 MB under 4.5 GiB.
+- **What shipped, in the census's order:**
+  - the index, private to `Edges`: edge ids with a one-byte tag, at most
+    three quarters full, 5 B a slot (436 → 168 MB). It was not among the
+    scope's candidates, and is as local and larger;
+  - side-table records by kind, 8 B for an unknown, 40 B for metadata and
+    68 B otherwise (285 → 101 MB);
+  - steps' file table replaced by a `Place` in the step (0.69 MB);
+  - token positions recorded on the parse-ahead workers in the walk that
+    already computes each node's token span, read by `Facts::file`.
+  Requested bytes fall by 453,675,028 B, reconciled row by row; nothing was
+  dropped.
+- **Memory:** three candidate census runs read 4,127 to 4,456 MB of growth
+  over the freed base, against two `HEAD` runs of 4,705 and 4,862 MB. The
+  fall is 249 to 735 MB by pairing: one pairing is 1.0 MB short of the
+  250 MB target, the other five are over it. Every candidate run is under
+  the ceiling, by at least 376 MB.
+- **Time:** fact collection falls on three marker pairs, from 12.85 to
+  13.38 s to 10.81 to 10.99 s. Against marker builds of the memory changes
+  alone it falls 2.07 to 2.18 s, so the fall is the locations'.
+  Instructions of the plain request fall 2.1% and 2.0% (367.1 → 359.2 G,
+  365.6 → 358.4 G), and peak footprint falls 603 to 672 MB.
+- **Answers:** strict set and token sample byte-identical, counted solver
+  work equal (410 lines, headers split), and the `module-const` answer the
+  recorded one, in the same bytes on every run.
+- **Review round 1:** the worker tests now cover every line break, a BOM,
+  two-unit characters and last positions, on worker-built trees and under
+  a request's control, with an answer comparison on that fixture. Only test
+  code changed, so the measurements stand.
+- **Scope:** no behavior, output or distribution surface changes.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

@@ -108,7 +108,16 @@ struct Shape {
     large: Option<(usize, usize)>,
     /// A JSON module that file 10 imports, which sorts just before it.
     json: bool,
+    /// Each file passes the selected value on (`carry`), and its lines end
+    /// with one of `BREAKS`, by file index; every
+    /// sixth file starts with a byte order mark, every file holds a
+    /// non-ASCII and a two-unit character, and odd files end without a
+    /// final break.
+    breaks: bool,
 }
+
+/// The line breaks a `breaks` fixture uses, one per file in turn.
+const BREAKS: [&str; 5] = ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"];
 
 /// A project of `FILES` files, each passing the previous file's value on.
 struct Fixture {
@@ -167,6 +176,28 @@ impl Fixture {
             }
             if shape.json && index == 10 {
                 text.push_str("import * as data from \"./f10.json\";\nuse10(data);\n");
+            }
+            if shape.breaks {
+                // The selected value passes through every file.
+                text.push_str(&if index == 0 {
+                    "export const carry0 = seed0;\n".to_owned()
+                } else {
+                    let previous = index - 1;
+                    format!(
+                        "import {{ carry{previous} }} from \"./f{previous:02}\";\n\
+                         export const carry{index} = carry{previous};\n"
+                    )
+                });
+                text.push_str(&format!(
+                    "export const wide{index} = {{ text: \"\u{e9}\u{1d4b3}\", value: seed{index} }};\n"
+                ));
+                if index % 2 == 1 {
+                    text.pop();
+                }
+                text = text.replace('\n', BREAKS[index % BREAKS.len()]);
+                if index % 6 == 5 {
+                    text.insert(0, '\u{feff}');
+                }
             }
             let name = format!("f{index:02}.ts");
             std::fs::write(directory.join(&name), text).unwrap();
@@ -669,6 +700,137 @@ fn a_tree_built_at_another_depth_is_built_again() {
     );
     let files = result.unwrap();
     assert_eq!(built, vec![project.sources.get(files[0]).path.clone()]);
+}
+
+/// V7i: a tree a worker built ahead of the pass carries its final nodes'
+/// token positions, and they are the positions the request computes for
+/// the same file built on its own thread, which has no table, for every
+/// final node: in files whose lines end with LF, CRLF, CR, U+2028 or
+/// U+2029, that start with a byte order mark, that hold non-ASCII and
+/// two-unit characters, and at each file's last position, with and
+/// without a final break.
+#[test]
+fn a_tree_built_ahead_carries_the_token_positions_the_request_computes() {
+    let fixture = Fixture::new(
+        "positions",
+        Shape {
+            breaks: true,
+            ..Shape::default()
+        },
+    );
+    // The files hold what the test names, as written on disk.
+    let written: Vec<Vec<u8>> = (0..FILES)
+        .map(|index| std::fs::read(fixture.path(index)).unwrap())
+        .collect();
+    let holds = |needle: &str| {
+        written
+            .iter()
+            .filter(|text| text.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            .count()
+    };
+    assert!(holds("\r\n") > 0 && holds("\u{2028}") > 0 && holds("\u{2029}") > 0);
+    assert!(
+        written
+            .iter()
+            .any(|text| text.contains(&b'\r') && !text.windows(2).any(|w| w == b"\r\n"))
+    );
+    assert!(
+        written
+            .iter()
+            .filter(|text| text.starts_with("\u{feff}".as_bytes()))
+            .count()
+            >= 3
+    );
+    assert_eq!(holds("\u{1d4b3}"), FILES);
+    let project = &fixture.project;
+    type Read = Vec<(bool, Vec<(SourcePosition, SourcePosition)>)>;
+    let (result, _, built) = fixture.with_hooks(
+        2,
+        |_, _| {},
+        &[],
+        Default::default(),
+        None,
+        |parser, control| {
+            let mut source = super::Source::new(
+                super::super::CheckerInputs::from_project(project, Some(&control)),
+                parser,
+            );
+            let files: Vec<FileId> = project.sources.ids().collect();
+            let read = |source: &mut super::Source<'_, '_>, file| {
+                let text = &*project.sources.get(file).text;
+                let (ast, _, positions) = source.positioned_syntax(file)?;
+                let all: Vec<_> = ast.walk().map(|id| positions.of(id)).collect();
+                // Each read equals the owner's positions of the token span,
+                // and the file's last position is some node's end.
+                for id in ast.walk() {
+                    let span = ast.token_span(id);
+                    assert_eq!(
+                        positions.of(id),
+                        (text.position(span.start), text.position(span.end))
+                    );
+                }
+                let last = text.position(text.as_str().len());
+                assert!(
+                    all.iter().any(|&(_, end)| end == last),
+                    "the last position {last:?}"
+                );
+                Ok::<_, AnalysisError>((positions.has_table(), all))
+            };
+            let ahead = source.parse_ahead(files.clone(), |source| {
+                let mut ahead: Read = Vec::new();
+                for &file in &files {
+                    ahead.push(read(source, file)?);
+                    source.release_syntax(file);
+                }
+                Ok::<_, AnalysisError>(ahead)
+            })?;
+            let mut own: Read = Vec::new();
+            for &file in &files {
+                own.push(read(&mut source, file)?);
+            }
+            Ok((ahead, own))
+        },
+    );
+    let (ahead, own) = result.unwrap();
+    assert!(built.is_empty(), "every file of the pass was a worker's");
+    assert_eq!(ahead.len(), FILES);
+    for ((ahead_table, ahead), (own_table, own)) in ahead.into_iter().zip(own) {
+        assert!(ahead_table && !own_table);
+        assert!(!ahead.is_empty());
+        assert_eq!(ahead, own);
+    }
+}
+
+/// V7i: on files with every kind of line break, a byte order mark and
+/// two-unit characters, the answer from trees built ahead with their token
+/// positions is the answer a request that builds every tree itself gives.
+#[test]
+fn files_with_every_line_break_give_the_same_answer_built_ahead() {
+    let fixture = Fixture::new(
+        "breaks",
+        Shape {
+            breaks: true,
+            ..Shape::default()
+        },
+    );
+    let plain = fixture.plain();
+    assert!(
+        matches!(&plain, Ok(ValueFlowAnswer::Selected(_))),
+        "{plain:?}"
+    );
+    for workers in [1, 2] {
+        let run = fixture.run(workers, |_, _| {}, &[], Default::default(), None);
+        assert_eq!(bytes(&run.result), bytes(&plain), "{workers} workers");
+        assert!(run.built.is_empty(), "the request built {:?}", run.built);
+    }
+    // The answer reaches every file, and so files of each break.
+    let text = bytes(&plain);
+    for index in 0..FILES {
+        assert!(
+            text.contains(&format!("f{index:02}.ts")),
+            "f{index:02}.ts in {text}"
+        );
+    }
 }
 
 /// A fault in code only workers run, a panic while a worker builds file 4,

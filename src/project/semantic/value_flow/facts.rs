@@ -1216,11 +1216,11 @@ impl Facts {
                 }
                 let intrinsics = Self::intrinsic_reads(project, source, file, control)?;
                 {
-                    let (ast, parents) = source.captured_syntax(file)?;
+                    let (ast, parents, positions) = source.positioned_syntax(file)?;
                     facts.file(
                         project,
                         file,
-                        (ast, parents),
+                        (ast, parents, positions),
                         &intrinsics,
                         control,
                         (selected.0 == file).then_some(selected.1),
@@ -2942,15 +2942,32 @@ impl Facts {
         &mut self,
         project: &Project,
         file: FileId,
-        (ast, parents): (&Ast<'_>, &[Option<NodeId>]),
+        (ast, parents, positions): (
+            &Ast<'_>,
+            &[Option<NodeId>],
+            super::super::source::Positions<'_, '_>,
+        ),
         intrinsics: &FastMap<NodeId, IntrinsicRead>,
         control: &Control,
         selected: Option<Span>,
     ) -> Result<(), AnalysisError> {
         let inputs = super::super::CheckerInputs::from_project(project, Some(control));
-        let loc = |id| location(inputs, file, ast.token_span(id));
+        // A node's token positions, read from the table its tree was built
+        // with on a parsing thread (V7i), or computed as that table is.
+        let display = inputs.sources.get(file).display.as_str();
+        let loc = |id| {
+            let (start, end) = positions.of(id);
+            Location {
+                file: display.to_owned(),
+                start,
+                end,
+            }
+        };
         // A step's place, borrowed from the source: no location is made.
-        let place = |id| super::super::location_parts(inputs, file, ast.token_span(id));
+        let place = |id| {
+            let (start, end) = positions.of(id);
+            (display, start, end)
+        };
         let mut erased = FastMap::default();
         let mut runtime = Vec::new();
         let mut slots = FastMap::default();
