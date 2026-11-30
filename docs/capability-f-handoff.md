@@ -639,11 +639,46 @@ Progress since then:
   out of the value-flow universe (2,200 of the corpus's 5,325 files) would
   cut cost far more than a layout step, but it changes what
   `closed_project` means. Raise it if `Map` and `Set` do not fit.
-- **Next.** V4h-2, `Map` and `Set` summaries, measured as soon as the core
-  works, with stop lines under the ceilings; then V4f. The post-acceptance
-  checks are one script, `.cc/temp/perf-investigation/post-accept-all.sh`
-  (local): release build, six roots, token differential, upstream sweep,
-  complete Rust suite.
+- **V4h-2 accepted (2026-11-29), commit `a1c1401`: `Map` and `Set`.** Run
+  `run-172621e0-ed3d-4e69-9fe3-f70a8fd08ae1`, the first with the Astra high
+  implementer; it finished in about 85 minutes with one full review round.
+  `new Map(…)` and `new Set(…)` of the library global are project
+  collections; `set`, `add` and a constructor's iterable store; `get`,
+  `keys()`, `values()`, `entries()` on a `Map` and direct iteration read;
+  `has`, `delete`, `clear` and `size` carry nothing.
+  `solve/builtin_methods.rs` (renamed from `array_methods.rs`) is the one
+  table. Owner checks: six roots keep their answers in 364 to 366 G and 54
+  to 58 s, peaks 5,995 to 6,238 MB (growth 4.3 to 4.5 GB); earlier token
+  requests byte-identical; sweep unchanged; complete Rust suite passes. See
+  [the evidence](value-flow-collections-evidence.md).
+- **Stop lines work, and what they must count.** The brief had the
+  implementer measure `module-const` as soon as the core worked and ask
+  before continuing past a stop line. It asked once: the census sum rose
+  484 MB, of which 470 MB was the edge vector doubling its capacity with
+  half in use. Unwritten capacity of an append-only vector is not resident
+  (peak footprint did not rise), so a census stop line counts such a vector
+  by its length, with a footprint line (mean of two alternating pairs)
+  beside it. Hash tables count in full.
+- **The census decides the method list, and the acceptance criteria must
+  say so.** The brief named `forEach` and the `Set` iterators before the
+  census existed; the corpus's production code never calls them on a
+  constructed collection, and the charter keeps uncalled methods external.
+  Write criteria as "the methods the census keeps".
+- **Other sessions load this machine.** A six-root pass at a load average
+  of 3.5 to 8.7 read one root at 64 s and 374 G; the same binary on the
+  quieter machine read 56 s and 364 G. Check `ps` and the load average
+  before the corpus pass, and rerun it rather than judge a loaded one.
+- **Margin after V4h-2.** 34 to 36 G instructions, 2 to 6 s and 310 to
+  560 MB.
+- **Left for later by V4h-2:** exact positions in entry pairs (a `[k, v]`
+  pattern sees keys beside values; one corpus shape turns `partial`),
+  `Array.from` of a `Set` (20 production sites), `forEach` and the `Set`
+  iterators, and the edge vector's growth policy.
+- **Next.** V4f, `throw` and `catch`: thrown values travel up the call
+  graph, so it is measured as soon as `throw`, the call edge and `catch`
+  work, with stop lines. The post-acceptance checks are one script,
+  `.cc/temp/perf-investigation/post-accept-all.sh` (local): release build,
+  six roots, token differential, upstream sweep, complete Rust suite.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

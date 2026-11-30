@@ -5908,6 +5908,31 @@ The 3,144 strict requests matched byte-for-byte. Across the historical
 token samples, 15 answers changed through newly modeled collections.
 The runtime oracle passed all 33 tests. [V4h-2 evidence](value-flow-collections-evidence.md)
 
+Status (2026-11-29), V4h-2 accepted, commit `a1c1401`. Run
+`run-172621e0-ed3d-4e69-9fe3-f70a8fd08ae1`, the first with a GPT-6.2 Astra
+high implementer: one full review round, both reviewers passing, then an
+advice response. Owner checks on the accepted bytes (tree `508ddd03…`): all
+six corpus roots keep the answers recorded after V7b, in 364 to 366 G
+instructions and 54 to 58 s at a load average of 2.5 to 4, with peaks of
+5,995 to 6,238 MB, so growth over the freed base of about 1.72 GB is 4.3 to
+4.5 GB against 4,832 MB. A first pass under another session's load (load
+average 3.5 to 8.7) read 364 to 374 G and one root at 64 s; the rerun on
+the quieter machine is the one judged. The 9,962 earlier token requests are
+byte-identical to V7i's records, the upstream sweep is unchanged and the
+complete Rust suite passes (`vrun-fb53685b`).
+
+Owner rulings in the run, recorded word for word in the evidence: the
+memory stop line counts an append-only vector by the bytes its length uses
+(the edge vector doubled its capacity to 33.55 M entries with 16.9 M in
+use, which is not resident), with a footprint line beside it; and the
+census list governs, so `forEach` on both collections and `keys`, `values`
+and `entries` on a `Set` stay external. Left for later, from the evidence:
+positions in entry pairs (the shape of
+`src/lib/workflow-graph/lane-lifecycle.ts:204` turns `partial` because a
+key sits beside a `Set` value), an empty `Map`'s extra pair, `Array.from`
+of a `Set` (20 production sites), and the edge vector's 940 MB reservation
+for 473 MB in use.
+
 #### V4p. Property access under the adopted assumptions
 
 *Thesis: a property operation is resolved once for each receiver into
