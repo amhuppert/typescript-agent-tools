@@ -6256,6 +6256,14 @@ unknown, and no result claims completeness across them.*
 
 **V5 status (2026-11-30).** The corpus-scope proof passed with 32 final-answer cases and a library test combining L1–L13 in one project at three sizes. Four isolated one-line mutations made the corresponding reason assertions fail. The review added exact span checks, checks for spurious concrete paths, external construction at the declaration of a subclass with an implicit constructor, trap keys, uncalled returns, catch entry without an examined throw, async-generator exits, iteration patterns and spreads, literal imports and component JSX. It corrected the summary escape of a non-awaited dynamic import and the external iterator lookup of an escaped project array. The second review showed that an escaped promise’s resolution reports the escape in `--sinks` only. It also pinned per-use external reads, one exit across an async throw chain, explicit `super(message)` arguments and receivers, and `yield*` delegation. The call-argument spread, multi-child fragment and separate JSX key cases also pin their own boundary sites. The two pre-change corpus answers each reach 220 external sites and eight full slots. The table corrections, differing selector directions, validation receipts and cost measurements are in [V5 evidence](value-flow-unknowns-evidence.md).
 
+Status (2026-11-30), V5 accepted, commit `95df3c8`. Run
+`run-761e426d-4e15-40ff-b0a6-3f661ac43013`, four review rounds. No
+production code changed (the solver file changes only in its test module),
+so the owner's corpus, token and sweep checks were not repeated: the run's
+strict (3,144) and token (13,622) comparisons are byte-identical to
+`deaeb3f`, and its format, lint, library, 46 value-flow roots and runtime
+oracle pass. The complete Rust suite next runs with V6's owner checks.
+
 - **Depends on:** V4.
 - **Owns:** `value_flow/solve.rs` (escape propagation, export reachability),
   `value_flow/facts.rs` (unknown classification), `value_flow/search.rs`
@@ -7319,6 +7327,14 @@ processor limit of 100 and a load of 2.7 to 3.1. Whether that is inside the
 ceiling, and how the ceiling is to be read with no margin left, is the
 user's decision; until it is made the three commits (`840aaa4`, `480fdf6`,
 `deaeb3f`) are reviewed checkpoints.
+
+**Accepted (user decision 2026-11-30, charter version 15).** The interim
+time limit is amended: 400 G instructions per root is the binding measure,
+and wall time is 65 s on a quiet machine, read as the median of three runs.
+V4f, V4f-c and V7j are accepted at 381 to 386 G instructions, 59 to 60 s
+and 4.1 to 4.3 GB of request growth. The user chose this over keeping 60 s
+with time work before any costlier increment, and over a cap of 32 values
+on thrown slots and `catch` bindings.
 
 ### V8. Display caps, service and distribution of the operation
 

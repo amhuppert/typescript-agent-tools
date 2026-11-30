@@ -674,9 +674,11 @@ Progress since then:
   pattern sees keys beside values; one corpus shape turns `partial`),
   `Array.from` of a `Set` (20 production sites), `forEach` and the `Set`
   iterators, and the edge vector's growth policy.
-- **V4f, V4f-c and V7j (2026-11-30): reviewed and committed as
-  checkpoints `840aaa4`, `480fdf6`, `deaeb3f`; acceptance against the time
-  ceiling is the user's decision.**
+- **V4f, V4f-c and V7j (2026-11-30): accepted by the user's decision of the
+  same day (charter version 15); commits `840aaa4`, `480fdf6`, `deaeb3f`.**
+  The interim time limit now reads: 400 G instructions per root is the
+  binding measure, and wall time is 65 s on a quiet machine as the median
+  of three runs. The memory ceiling is unchanged.
   - *V4f* (`run-d4a4769b…`, two review rounds): a thrown value reaches the
     `catch` binding that receives it, across calls (constructors with field
     initializers, accessors, callbacks) and through `await` and async
@@ -722,9 +724,9 @@ Progress since then:
   stop line counts an append-only vector by its length, a hash table in
   full. `post-accept-all.sh` waits for a quiet machine before the corpus
   pass and removes the idle service a suite run leaves.
-- **No time margin remains.** Under 1 s on every root against 60 s, and 14
-  to 19 G against 400 G. An increment that adds solver work will cross the
-  wall-time ceiling. Recorded ways to buy time: collapsing unfiltered
+- **Margin after the amendment.** 14 to 19 G against 400 G and about 5 s
+  against 65 s. An increment that adds more than about 4% of
+  solver work crosses the instruction ceiling. Recorded ways to buy time: collapsing unfiltered
   cycles (not measured since the cap), an exact optimization of
   catch-derived lookups (not measured), leaving test files out of the
   universe (2,200 of 5,325 corpus files; changes what `closed_project`
@@ -733,11 +735,24 @@ Progress since then:
   follow-up will fix it, commit it marked as a checkpoint, so the follow-up
   is reviewed as a small diff; say in the message and the plan that it is
   not accepted, and run the owner's checks once on the final bytes.
-- **Next.** V5, the end-to-end proof of the unknown table for the forms the
-  corpus uses (one test per row; no solver change expected), then V6
-  (call/return pairing in the search), V7's budget rule, V8 (display caps,
-  service parity, distribution), C-V1 and D. The post-acceptance checks are
-  one script, `.cc/temp/perf-investigation/post-accept-all.sh` (local).
+- **V5 accepted (2026-11-30), commit `95df3c8`.** Run `run-761e426d…`, four
+  review rounds. `tests/value_flow_unknowns.rs` has 32 cases, one per row
+  of the design's unknown table for the forms the corpus uses, each
+  asserting reason, exact location, reported direction, excluded direction
+  and an unrelated `complete` value; the combined L1 to L13 scaling shape
+  is a library test. No production code changed. The proof corrected stale
+  text in the design's table and in the agent surfaces. Baseline for C-V1:
+  `module-const --sinks` and `class-returns --sources` report 228 unknowns
+  each (121 external calls, 88 property lookups, 11 external property
+  reads, 8 full slots). See [the evidence](value-flow-unknowns-evidence.md).
+- **A proof increment with no production change needs no corpus pass.**
+  When only tests and documents change, the run's strict and token
+  comparisons and test roots are the evidence; the owner verifies that the
+  source diff is confined to test modules and commits.
+- **Next.** V6 (call/return pairing in the search), then V7's budget rule,
+  V8 (display caps, service parity, distribution), C-V1 and D. The
+  post-acceptance checks are one script,
+  `.cc/temp/perf-investigation/post-accept-all.sh` (local).
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
