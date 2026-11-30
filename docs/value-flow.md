@@ -60,7 +60,7 @@ and external uncertainty; compound and update write-back uses these shared hooks
 
 ## Thrown values and rejections
 
-Thrown values reach `catch` bindings across calls and through `await`. A catch binding always includes an `external_code` unknown because the runtime and external code can throw. An escaped function or uncalled export can throw to external code at its entry site. Uncaught top-level values escape at the file. Every async function also exposes its thrown values at the function, where an unhandled rejection can reach the host.
+Thrown values reach `catch` bindings across calls and through `await`. A catch binding always includes an `external_code` unknown because the runtime and external code can throw. Thrown values can leave examined code at an escaped function, an uncalled export, the file top level or an async function with a possibly unhandled rejection. For these exits, `--sinks` reports one reachable `external_code` site. When an object or callable leaves this way, its storage or callable entry has an `external_code` unknown at its origin.
 
 A catch protects its try block. A throw from the catch or finally clause goes outward. In an async function, returning a promise forwards its rejection to the caller. Use `await` inside the try block to catch that rejection there. Attaching an observer with `p.catch(…)` leaves the original project promise’s rejection available to a later `await p` or async `return p`. The calls `p.catch(…)`, `p.then(a, b)`, `Promise.all(…)` and `Promise.reject(…)` remain external. For example, a catch around `await Promise.all(xs.map(async …))` can report an unknown and omit the value thrown by a callback.
 

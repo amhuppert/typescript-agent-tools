@@ -1,10 +1,12 @@
 // V4f. Compare the strict runner's kept pairs and each aligned token sample.
-// node tools/value-flow-exceptions-differential.mjs TYPESCRIPT OUT STRICT_RECORDS STRICT_REPORT [SAMPLE PRE CAND]...
+// Pass --thrown-exits for the V4f-c comparison against reviewed V4f.
+// node tools/value-flow-exceptions-differential.mjs [--thrown-exits] TYPESCRIPT OUT STRICT_RECORDS STRICT_REPORT [SAMPLE PRE CAND]...
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-const [typescript, out, strictRecords, strictReport, ...samples] = process.argv.slice(2);
+const thrownExits = process.argv[2] === "--thrown-exits";
+const [typescript, out, strictRecords, strictReport, ...samples] = process.argv.slice(thrownExits ? 3 : 2);
 const ts = createRequire(import.meta.url)(path.resolve(typescript));
 const json = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const lines = file => fs.readFileSync(file, "utf8").split("\n").filter(line => line.trim()).map(JSON.parse);
@@ -25,7 +27,7 @@ function exceptionSites(config) {
   for (const source of program.getSourceFiles()) {
     if (source.isDeclarationFile || program.isSourceFileFromExternalLibrary(source)) continue;
     function visit(node) {
-      if (ts.isThrowStatement(node) || ts.isCatchClause(node)) {
+      if (ts.isThrowStatement(node) || (!thrownExits && ts.isCatchClause(node))) {
         const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
         sites.push([path.relative(path.dirname(config), source.fileName), line + 1, character + 1]);
       }
@@ -65,6 +67,41 @@ function reviewedDifference(dir, before, after) {
   return "review";
 }
 
+// A shared-terminal change may replace external exit witnesses or the
+// inherited witnesses of escaped storage. Retained witnesses, result paths,
+// status, selection and every other byte of the decoded answer stay fixed.
+const thrownBoundaryMessages = new Set([
+  "an uncaught top-level exception reaches the host",
+  "the host may receive an unhandled rejection from this async function",
+  "exported and not called inside the project; callers outside the project are not examined",
+  "the function can throw to external code",
+]);
+const storageMessage = "this value can leave examined code through a thrown slot";
+
+function classifyThrownExits(before, after, pair) {
+  if (pair.pre.status !== pair.candidate.status || pair.pre.stderr !== pair.candidate.stderr ||
+      before.outcome !== "partial" || after.outcome !== "partial") return "review";
+  const old = before.coverage.unknowns;
+  const current = after.coverage.unknowns;
+  const withoutUnknowns = answer => ({ ...answer, coverage: { ...answer.coverage, unknowns: [] } });
+  if (JSON.stringify(withoutUnknowns(before)) !== JSON.stringify(withoutUnknowns(after))) return "review";
+  const represents = unknown => JSON.stringify(unknown);
+  const unmatched = (left, right) => {
+    const retained = new Set(right.map(represents));
+    return left.filter(unknown => !retained.has(represents(unknown)));
+  };
+  const removed = unmatched(old, current);
+  const added = unmatched(current, old);
+  const atExit = u => u.reason === "external_code" && thrownBoundaryMessages.has(u.message);
+  if (!removed.length || !removed.every(atExit) || added.length > 1) return "review";
+  const witness = added[0];
+  if (witness?.reason === "external_code" && witness.message === storageMessage) return "escaped storage";
+  if (after.selection.direction === "sinks" && current.some(atExit) && (!witness || atExit(witness))) {
+    return "thrown exit";
+  }
+  return "review";
+}
+
 function compare(counts, config, request, pair) {
   counts.requests++;
   const sites = exceptionSites(config);
@@ -78,6 +115,10 @@ function compare(counts, config, request, pair) {
   if (!sites.length) throw Error(`Changed answer outside the family in ${dir} for ${request}`);
   const before = JSON.parse(pair.pre.stdout);
   const after = JSON.parse(pair.candidate.stdout);
+  if (thrownExits) {
+    counts.differences.push({ dir, request, category: classifyThrownExits(before, after, pair) });
+    return;
+  }
   const unknowns = answer => (answer.coverage?.unknowns ?? []).map(u => [u.reason, u.location]);
   const old = unknowns(before);
   const addedFull = unknowns(after).filter(([reason, location]) => reason === "too_many_values" &&
@@ -105,7 +146,7 @@ records.forEach((row, i) => {
   compare(strict, path.resolve(row.cwd, config), row.argv, kept.get(i));
 });
 strict.internal = report.internal + report.internalBefore;
-if (records.length !== 3144 || strict.identical !== report.identicalBytes) throw Error("Incomplete strict set");
+if (records.length !== 3144 || report.requests !== records.length || strict.identical !== report.identicalBytes) throw Error("Incomplete strict set");
 
 while (samples.length) {
   const [sampleFile, preFile, candidateFile] = samples.splice(0, 3);

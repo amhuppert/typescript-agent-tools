@@ -1177,6 +1177,11 @@ pub(super) struct Graph {
     pub edges: Edges,
     /// The steps edges and search-only relations hold, by handle.
     steps: Steps,
+    /// All external thrown slots point here. The incoming escape step names
+    /// the actual exit. This terminal holds no values.
+    pub thrown_exit: Option<Id>,
+    /// The located unknown named by each incoming escape witness.
+    pub thrown_sites: FastMap<StepId, Id>,
     pub functions: Vec<Function>,
     pub handlers: Handlers,
     pub calls: Vec<Call>,
@@ -1383,27 +1388,33 @@ pub(super) struct Graph {
     /// solver's escape replay.
     pub escapes: Vec<Id>,
 }
-/// Places where an exception can leave examined code.
+/// External consumers of an uncaught exception.
 pub(super) enum ThrownExit {
     File,
     AsyncFunction,
+    EscapedFunction,
     ExternalEntry(Id),
-    GeneratorCall(Id),
-    EscapedFunction(Id),
 }
 
 impl Graph {
     /// ECMA-262 ScriptEvaluation, ThrowStatement and HostPromiseRejectionTracker.
-    /// A top-level completion reaches the host at its file, and a possibly
-    /// unhandled rejection at its async function. External callers receive
-    /// abrupt completions at the same entry or escape hubs as normal returns.
-    pub fn escape_thrown(&mut self, thrown: Id, exit: ThrownExit) {
-        let unknown = match exit {
-            ThrownExit::EscapedFunction(owner) => {
-                self.leave_hub(owner, thrown);
-                return;
+    /// External callers and the host can receive an abrupt completion here.
+    /// A search needs one witness that it can leave. Storage escape is
+    /// handled once per origin arriving at the shared terminal (Solver::cross).
+    pub fn escape_thrown(&mut self, thrown: Id, consumer: ThrownExit) {
+        let exit = match self.thrown_exit {
+            Some(exit) => exit,
+            None => {
+                let exit = self.node(
+                    site("thrown_exit", None, None, self.location(thrown)),
+                    Report::Internal,
+                );
+                self.thrown_exit = Some(exit);
+                exit
             }
-            ThrownExit::ExternalEntry(unknown) | ThrownExit::GeneratorCall(unknown) => unknown,
+        };
+        let unknown = match consumer {
+            ThrownExit::ExternalEntry(unknown) => unknown,
             ThrownExit::File => self.unknown(
                 self.location(thrown),
                 "external_code",
@@ -1414,8 +1425,15 @@ impl Graph {
                 "external_code",
                 "the host may receive an unhandled rejection from this async function",
             ),
+            ThrownExit::EscapedFunction => self.unknown(
+                self.location(thrown),
+                "external_code",
+                "the function can throw to external code",
+            ),
         };
-        self.edge(thrown, unknown, Some(node_step(StepName::Escape, unknown)));
+        let witness = self.step_id(node_step(StepName::Escape, unknown));
+        self.thrown_sites.insert(witness, unknown);
+        self.link(thrown, exit, Some(witness), Filter::All);
     }
 
     #[cfg(test)]
@@ -3411,7 +3429,9 @@ impl Graph {
     /// Whether arrivals at `node` are escapes rather than values: an unknown
     /// or an outbound hub.
     pub fn terminal(&self, node: Id) -> bool {
-        self.nodes.role(node) == Role::Outbound || self.is_unknown(node)
+        self.nodes.role(node) == Role::Outbound
+            || self.is_unknown(node)
+            || self.thrown_exit == Some(node)
     }
     /// The hub pair whose outbound hub `node` is.
     pub fn outbound_owner(&self, node: Id) -> Option<HubKey> {

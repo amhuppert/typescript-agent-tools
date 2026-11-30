@@ -205,3 +205,437 @@ At 00:23 EST on November 30, an isolated replay of the frozen baseline started a
 ### Generator defaults for future generator work
 
 In `function* g(x = fail()) {}`, a throw from `fail()` reaches a catch around `g()` before the caller receives an iterator. A Node probe confirmed the caught object was the original payload without any call to `next()`. On reviewed binary `18677a2f…`, the catch had zero project origins and its own `external_code` unknown. The payload’s sinks reported `unsupported_semantic_form` at `g()`. Future generator work should route exceptions from parameter initialization to the synchronous call handler while retaining the iteration boundary for body exceptions. Pin both paths with the same payload and separate catches around creation and iteration. Probe receipts are under `.cc/temp/v4f/advice/`. [ECMA-262 EvaluateGeneratorBody](https://tc39.es/ecma262/#sec-runtime-semantics-evaluategeneratorbody)
+
+## V4f-c first candidate, November 30
+
+The reviewed solver linked **805 distinct hub-owning origins to 22,841 nonempty thrown exits in 3,031,286 pairs** on `module-const`. The diagnostic tagged destinations at `Graph::escape_thrown`, joined each destination to the origins its thrown slots held after solving, and counted each origin once at each destination. It also walked the actual outgoing edges of the instance allocated at `src/lib/state-store/sessions-repo.ts:421:9`. The generator call’s iteration deferral is a separate destination kind.
+
+| Destination | Nonempty exits | Origin–exit pairs | Exits holding the line-421 instance |
+| --- | ---: | ---: | ---: |
+| Async host | 10,906 | 1,563,719 | 8,924 |
+| Escaped function | 11,849 | 1,459,822 | 8,908 |
+| Uncalled export | 64 | 7,476 | 44 |
+| File | 22 | 269 | 0 |
+| Generator iteration | 0 | 0 | 0 |
+
+Of the hot hub’s **10,519 unknown targets**, 8,924 were async exits and 44 were uncalled exports. The remaining 1,551 comprised 920 ordinary external boundaries and 631 value-cap unknowns. Of its **8,956 hub targets**, 8,908 belonged to escaped functions whose thrown slots held this instance. One other escaped function held it by another route. The other 47 holders were 23 instances, 22 object literals and two arrays. The full breakdown by reason and operation is in `.cc/temp/perf-investigation/v4fc-head-detail/stderr.txt`. The two instrumented reviewed builds were `68bc7d36…` (exit attribution) and `163e460f…` (ordinary target breakdown).
+
+Direct pairs occupy `graph.direct_escapes` and install two directed edges. Held pairs occupy `graph.held_escapes`, add a child to `graph.held_of` and install two hub edges. The edges also enter the adjacency and duplicate-edge indexes. The 1,807,136 inclusions in thrown slots belong to handler routing. Property-lookup replay has its own table, `watches.owner_parts`, keyed by property operation, visited origin and lookup part.
+
+The first candidate gives external thrown slots a shared terminal. An incoming edge names its actual exit. A sinks walk reports the first reachable such witness. An escaping object or callable reaches one storage or entry unknown at its origin, which its ordinary hubs then share with its fields and held values. Generator iteration retains the existing edge to the unknown at its call. The reviewed build and candidate release used for the following CLI probes were `.cc/temp/perf-investigation/v4f-accepted-release-tsparse` (`4e92e6ae…`) and `.cc/temp/v4fc/candidate-tsparse` (`166ec5f0…`, release build `vrun-2ef4fbd9`).
+
+| Frozen corpus query | Reviewed | First candidate |
+| --- | --- | --- |
+| Sinks at the line-421 `new` | 4,114 destinations and 55,554 unknowns | 4,114 destinations and 28,179 unknowns |
+| Sources of `const { failure } = error` at `src/lib/specs/route-handlers.ts:4078:13` | 81 origins and 48,709 unknowns | 81 origins and 12,290 unknowns |
+
+Both field answers include the object literal passed to the line-421 constructor at column 30. Both are partial. The candidate field answer has 9,692 external, 2,579 value-cap and 19 deferred-form unknowns. These are whole-query counts. Other escape routes and other possible receivers contribute. The raw JSON and conditions are under `.cc/temp/perf-investigation/v4fc-{head,candidate}-{hot,field}/`.
+
+The failing scaling regression on the reviewed solver is recorded in `vrun-0fdc0acc`. Going from 16 to 64 async links and the same number of uncalled exports added 6,000 edges and 2,352 escape pairs with 16 allocations. With 32 allocations it added 10,608 edges and 4,656 pairs. The other 443 executed library tests passed.
+
+| Solved allocation | Before V4f | Reviewed | First candidate |
+| --- | ---: | ---: | ---: |
+| Census sum, B | 5,358,045,256 | 5,762,374,460 | 5,656,350,657 |
+| Graph edges | 16,911,699 | 24,468,275 | 18,377,853 |
+| Edge vector capacity | 33,554,432 | 33,554,432 | 33,554,432 |
+| Property lookup parts, B | 239,075,325 | 478,150,653 | 478,150,653 |
+
+The first-candidate census binary was `.cc/temp/v4h2/v4fc-first-census-release-tsparse` (`3298253c…`). The hot hub retained 48 outgoing edges to other hubs and 1,547 to unknowns. Across the graph, the candidate retained 1,717,793 direct and 714,006 held escape pairs. Its census exceeded baseline by 298,305,401 B with hash tables counted at full allocation. The edge vector required zero capacity adjustment. The property lookup table alone contributed 239,075,328 B of growth. Its 3,727,428 live records exceed the preceding capacity of 3,670,016 by 57,412. The next capacity is 7,340,032. The candidate also retained 16,127,712 B of additional value storage and 16,020,823 B of handler tables. The census receipts are `.cc/temp/perf-investigation/{v4f-pre-census,v4f-review-census,v4fc-candidate-census}/stderr.txt`.
+
+Four smaller census rows also grew by powers of two. The census charges all four increases in full. The two append-only vectors have wider records at the same capacity.
+
+| Census row | Storage | Increase over the pre-V4f census |
+| --- | --- | ---: |
+| `solver.lookups` | `VecDeque` of pending property lookups, drained from the front during solving | 2,097,152 B |
+| `graph.functions` | Append-only `Vec<Function>`. Each function gained its thrown-slot ID. | 1,048,576 B |
+| `graph.resolution_slots` | Hash table keyed by async-result ID. The entry now includes its optional rejection slot. | 1,048,576 B |
+| `graph.resolutions` | Append-only `Vec<Resolution>`. The async-return variant now carries a slot ID. | 524,288 B |
+
+The candidate’s catch inputs held 72,889 values and markers in aggregate, compared with 72,898 on the reviewed solver. Identity-level routing verification, the classified comparisons and the runtime oracle are pending at the first-candidate cost gate.
+
+### Alternating release pairs and owner decision
+
+Both baseline runs on `.cc/temp/perf-investigation/v4h2-accepted-release-tsparse` (`fe9c43f7…`, `a1c1401`) qualified under the 368 G instruction limit. The first-candidate release was `166ec5f0…` in both pairs. Each request ran alone with `profile-run.sh`, a 600,000 ms timeout, 14,000 MiB and sampling disabled. macOS reported a 100% processor speed limit, all 16 CPUs available and a 100% scheduler limit at all four launches. The conditions and process measurements are under `.cc/temp/perf-investigation/v4fc-pair-{1,2}-{base,candidate}/`.
+
+| Run order | Release | G instructions | Real s | Peak MB | Launch load, 1 / 5 / 15 min |
+| --- | --- | ---: | ---: | ---: | --- |
+| 1 | Baseline | 363.043 | 55.26 | 5,860.4 | 2.94 / 3.55 / 3.68 |
+| 2 | Candidate | 381.864 | 59.90 | 6,336.9 | 2.53 / 3.34 / 3.59 |
+| 3 | Candidate | 382.039 | 59.59 | 6,478.0 | 2.78 / 3.28 / 3.53 |
+| 4 | Baseline | 362.499 | 56.00 | 5,885.7 | 3.23 / 3.30 / 3.52 |
+
+The mean increases were **19.180 G instructions** against 12 G and **534.426 MB peak** against 150 MB. The census increase was **298.305 MB** against 200 MB. All use decimal units. The candidate reproduced the recorded `module-const` answer, including its 36 destinations and 228 located unknowns. Further solver work awaits the run owner's decision.
+
+### Run owner's ruling on the first V4f-c candidate
+
+Run owner's ruling. Record it in the evidence under its own heading, word for word.
+
+**Measure the remaining costs on the frozen sources, change no production code, and report back with a question.** The stop lines and the routing contract stay in force. The first candidate stays frozen as it is: it did what the brief asked (6.09 M edges gone, answers kept), and what remains is a different cost.
+
+Where things stand against the charter's ceilings, so the report can speak to them: on `module-const` the candidate is inside 400 G (382 G), at the edge of 60 s (59.6 to 59.9 s; the slowest root runs about 3 s behind `module-const`) and near 4,832 MB of growth (4,617 to 4,758 MB over a freed base of about 1.72 GB; other roots peak up to 180 MB higher). The stop lines are those ceilings less the spread between roots. Whether the remainder is removed, bounded, or put to the user as a ceiling decision depends on what it is. That is what this measurement is for.
+
+Answer these, with throwaway builds and switches only:
+
+1. **The property-lookup table (`watches.owner_parts`).** Its record layout and size per slot, its live records and capacity before V4f, as reviewed and on the candidate, and which operations and origins the 57,412 records over the old capacity come from. Say what a denser table (a higher load bound, as the duplicate-edge index got in V7i) or a smaller record would save in requested bytes and, by one footprint measurement of a throwaway build if it is cheap, in peak footprint. Do not ship it.
+2. **Where the 19 G go.** By phase (facts, solving, search, free) with two-timestamp markers, and inside solving by cause, using counters: worklist steps and inclusions by slot kind against the baseline, the escape pairs that remain (1,717,793 direct and 714,006 held) by the kind of site, and lookup work caused by values that arrived through a thrown slot or a `catch` binding.
+3. **What-ifs, each one throwaway switch, each measured once on `module-const` for instructions, peak footprint, inclusions, edges and the census sum:**
+   - a thrown slot and a `catch` binding hold at most 32 values, then one `too_many_values` unknown (and the same at 64);
+   - the rejection of an async result is routed only for a decided resolution, as on V4f's first candidate, with the new exit representation kept (this isolates what review round 1's fix costs now);
+   - a value that reaches a `catch` binding does not flow on from it (not a candidate rule, only the size of what flows on).
+4. From 1 to 3, the smallest set of changes that would put `module-const` under the three stop lines, and what each would change in answers.
+
+Measurement rules as in the brief: pairs count only with a baseline run of 368 G or less; record `pmset -g therm` and the load with each run; a single run per what-if is enough because the counters decide. When done, put the results to the run owner as a question and wait.
+
+## Frozen-source cost investigation, November 30
+
+### Property lookups
+
+The property-watch table suppresses replay of the same operation on the same owner in the same state. Its key is a property operation index and an origin index (two 64-bit words) plus an eight-bit lookup part, padded to 24 B. Its 32 B value is an `OwnerRead`. The largest variant stores a 24 B `Member` and four flags for unknown keys, descriptors, field data and own data. Some member variants carry a static string. A bucket holds a 56 B record aligned to 8 B, plus one control byte in the hash table. The capacity below counts usable records at its 7/8 load bound.
+
+| Source | Live records | Peak live records | Capacity | Requested B |
+| --- | --- | --- | --- | --- |
+| Before V4f | 3,460,665 | 3,460,665 | 3,670,016 | 239,075,325 |
+| Reviewed V4f | 3,727,477 | 3,727,477 | 7,340,032 | 478,150,653 |
+| Frozen candidate | 3,727,428 | 3,727,428 | 7,340,032 | 478,150,653 |
+
+Two counts identify what drove the resize and what happened to be inserted last. From before V4f to the candidate, the table gained **266,763** records. Exact loads and key-escape loads on class instances added 101,861 and 102,999. Three prototype load parts added another 39,463. At the end of solving, 57,412 surviving records were over the old capacity. Those last insertions span 14,755 property operation IDs at 11,325 source positions and 3,007 visited origins at 3,005 positions. They comprise 56,822 load parts and 590 store parts. Of the 43,580 parts on object literals, 21,434 are exact loads and 20,533 check whether the key escapes.
+
+Three reads in `src/lib/conversations/transcript-render.ts`, at 463:9, 468:34 and 472:11, account for 1,424 each. The most frequent keys are `length` (2,955), `then` (1,802) and `constructor` (1,744). The largest groups by visited origin location are unknowns at `.next/types/cache-life.d.ts:3:1` (4,316) and `scripts/pre-merge-hermetic.test.ts:33:20` (1,211), and object literals at `src/lib/specs/authoring-service.ts:1330:10` (678) and `src/lib/specs/spine-test-fixture.ts:1676:26` (652). The tail tracks insertion order of live keys and excludes updates and deleted keys.
+
+Lookup parts in the tail comprise 29,310 key-escape, 24,346 exact, 1,946 inherited, 1,698 primitive, 112 dynamic.
+
+Visited origins in the tail comprise 43,580 `object_literal`, 5,857 `unknown`, 3,280 `array_literal`, 1,796 `async_result`, 1,692 `literal`, 438 `array_method_result`, 429 `prototype`, 274 `instance`, 38 `map`, 14 `rest`, 6 `set`, 6 `computed`, 2 `function`.
+
+The high-water mark would occupy 88.87% of 4,194,304 buckets. With the current record, a table allowing 90% occupancy could save **239,075,328 B** on this request if it can retain that bucket count through deletions. That would leave the frozen candidate about 59.23 MB above the baseline census. The footprint comparison below measures a smaller record. Probe cost at 90% occupancy remains unmeasured.
+
+A throwaway build instead stored the two indices as checked 32-bit integers and interned complete, equality-compared `OwnerRead` states behind a 16-bit index. It saw 16 distinct states. The key took 12 B and the record 16 B. The table requested 142,606,333 B and the state vector 498 B, saving **335,543,822 B** at the same capacity. Its single census-build peak was 5,896.5 MB against 6,406.3 MB for the control, a 509.8 MB reduction. The probe uses checked narrowing and a linear search on state insertion. A production representation would need a defined path for inputs exceeding the compact indices.
+
+### Instructions by phase
+
+The marker-only binaries bracketed each operation with readings of retired process instructions (`proc_pid_rusage`) and monotonic time. Each pair used marker-only binaries. The solver was dropped at its normal return point, and facts and graph after answer assembly. The remainder includes project loading, selection, output and other process teardown. Both baseline runs qualified. Decimal G instructions and seconds below are means of the alternating pairs. Differences are computed before rounding.
+
+| Bracket | Baseline G | Candidate G | Change G | Baseline s | Candidate s |
+| --- | --- | --- | --- | --- | --- |
+| Facts | 102.366 | 103.033 | +0.667 | 10.859 | 11.083 |
+| Solving | 148.020 | 165.504 | +17.483 | 33.695 | 37.347 |
+| Search and answer assembly | 0.167 | 0.156 | -0.011 | 0.032 | 0.028 |
+| Free solver | 0.808 | 0.884 | +0.075 | 0.313 | 0.343 |
+| Free facts and graph | 5.302 | 5.254 | -0.049 | 1.901 | 1.913 |
+| Remainder | 105.426 | 105.868 | +0.442 | 9.056 | 8.710 |
+| Total | 362.091 | 380.699 | +18.608 | 55.855 | 59.425 |
+
+Solving accounts for 17.483 G of the 18.608 G marker-build increase (94%). The corresponding uninstrumented frozen-release increase was 19.180 G. Search and destruction together account for under 0.016 G of the marker-build difference.
+
+### Work inside solving
+
+One pop removes one queued (slot, origin) arrival. For every slot kind, the number popped equaled the final number of inclusions. The solver tick also counts other scheduled work. Of the 2,597,332 additional pops, 1,807,073 occurred in thrown slots and 72,889 in catch inputs. Expression, field, unknown and variable slots account for another 709,459.
+
+| Source | Solver ticks | Worklist pops / inclusions | Property access invocations | Invocations with receiver transferred through a catch binding |
+| --- | --- | --- | --- | --- |
+| Before V4f | 42,980,286 | 23,746,900 | 4,034,275 | 1,498 |
+| Reviewed V4f | 50,423,422 | 26,268,324 | 5,157,938 | 1,059,300 |
+| Frozen candidate | 47,439,560 | 26,344,232 | 5,156,417 | 1,058,169 |
+
+<details>
+<summary>All slot kinds, including unchanged counts</summary>
+
+| Slot kind | Before V4f, pops = inclusions | Candidate, pops = inclusions | Change |
+| --- | --- | --- | --- |
+| thrown | 0 | 1,807,073 | 1,807,073 |
+| expression | 11,955,205 | 12,314,523 | 359,318 |
+| field | 6,067,547 | 6,207,964 | 140,417 |
+| unknown | 1,226,637 | 1,335,908 | 109,271 |
+| variable | 1,368,706 | 1,469,159 | 100,453 |
+| caught | 0 | 72,889 | 72,889 |
+| return | 226,961 | 228,698 | 1,737 |
+| escape_hub | 354,292 | 355,915 | 1,623 |
+| prototype_link | 6,300 | 7,324 | 1,024 |
+| this | 94,545 | 95,500 | 955 |
+| keys | 148,712 | 149,485 | 773 |
+| callee | 277,828 | 278,595 | 767 |
+| elements | 488,496 | 489,197 | 701 |
+| computed | 162,609 | 162,871 | 262 |
+| receiver | 64,701 | 64,747 | 46 |
+| invoked | 191,308 | 191,316 | 8 |
+| array_method_result | 4,868 | 4,875 | 7 |
+| getter | 194 | 198 | 4 |
+| map_values | 12,848 | 12,850 | 2 |
+| map_keys | 29,445 | 29,446 | 1 |
+| set_elements | 29,095 | 29,096 | 1 |
+| array_literal | 57,427 | 57,427 | 0 |
+| async_result | 28,804 | 28,804 | 0 |
+| class | 225 | 225 | 0 |
+| constructed | 1,047 | 1,047 | 0 |
+| entry | 738 | 738 | 0 |
+| entry_pair | 91 | 91 | 0 |
+| fields | 176,965 | 176,965 | 0 |
+| function | 102,215 | 102,215 | 0 |
+| instance | 1,044 | 1,044 | 0 |
+| iterator_values | 4,464 | 4,464 | 0 |
+| json_module | 6 | 6 | 0 |
+| literal | 472,098 | 472,098 | 0 |
+| map | 977 | 977 | 0 |
+| map_iterator | 224 | 224 | 0 |
+| namespace | 200 | 200 | 0 |
+| object_literal | 172,678 | 172,678 | 0 |
+| prototype | 15,692 | 15,692 | 0 |
+| rest | 495 | 495 | 0 |
+| set | 1,194 | 1,194 | 0 |
+| symbol | 3 | 3 | 0 |
+| template_raw | 8 | 8 | 0 |
+| template_strings | 8 | 8 | 0 |
+| thrown_exit | 0 | 0 | 0 |
+
+</details>
+
+The provenance probe labels the first new inclusion of a receiver identity on both existing and late identity-transfer edges. A catch-binding transfer replaces an earlier thrown label. In the candidate, 1,058,169 of 5,156,417 property accesses read a receiver transferred through a catch binding. None retained only a thrown label. Relative to baseline, 1,056,671 of the 1,122,142 extra accesses had a catch label. A property operation creating a different identity begins a new path, so this measures direct ancestry. Suppressing all onward catch flow also captures indirect effects and reduces the access count by 1,078,350 to 4,078,067. These counters locate the work. They count arrivals and lookups independently of instruction timing.
+
+The direct-pair count groups each distinct (value, unknown) by the operation described by the destination, including external, deferred and value-limit variants of the operation.
+
+| Direct escape site | Pairs |
+| --- | --- |
+| Call and callee overflow | 574,388 |
+| External property read | 469,377 |
+| Property lookup with escaped or external owner | 375,947 |
+| Value-set overflow | 119,246 |
+| Iteration | 107,418 |
+| Await | 25,691 |
+| JSX factory | 23,496 |
+| Async return | 14,439 |
+| Property write to unknown storage | 6,327 |
+| Origin leaving through thrown slot | 805 |
+| Uncalled export | 482 |
+| Field initialization | 107 |
+| Generator yield | 70 |
+| Total | 1,717,793 |
+
+A held pair connects a holder to a held origin. Grouping by the source slot of the transfer that first inserted the pair gives the storage or return operation responsible.
+
+| First held transfer | Pairs |
+| --- | --- |
+| field | 589,896 |
+| elements | 59,693 |
+| return | 39,130 |
+| async_result | 23,841 |
+| prototype_link | 1,035 |
+| map_values | 134 |
+| getter | 69 |
+| iterator_values | 62 |
+| set_elements | 60 |
+| expression | 57 |
+| map_keys | 29 |
+| Total | 714,006 |
+
+The largest holder groups are object literals (557,028), functions (58,085), array literals (33,650), array-method results (26,209) and instances (24,297). Full direct message × reason and holder kind × held kind counts are in the detailed candidate receipt. The insertion-source receipt also counts first transfers for direct pairs, including 1,481,843 from expressions, 4,493 from thrown slots and 805 from the shared terminal.
+
+### Isolated switches and their answers
+
+Each row is one `module-const` process on the same captured project. The switch build includes the counting allocator and a destructive solved census. Compare instructions and peak within this table using its own control. Plain release pairs below determine stop-line results. The census counts hash tables at their full requested sizes. The append-only edge vector retained its original capacity in every row, so it received no length adjustment. Every row reproduced the recorded partial answer of 36 destinations and 228 located unknowns.
+
+| Switch | G instructions | Peak MB | Inclusions | Edges | Solved census B | Lookup calls | Catch-binding inclusions |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| control | 391.313 | 6,406.3 | 26,344,232 | 18,377,853 | 5,656,350,529 | 5,156,417 | 72,889 |
+| cap32 | 386.959 | 6,111.9 | 24,564,800 | 17,612,267 | 5,390,257,674 | 4,308,625 | 16,558 |
+| cap64 | 387.197 | 5,893.7 | 25,006,963 | 17,786,971 | 5,395,672,541 | 4,476,796 | 29,273 |
+| decided | 376.438 | 5,939.2 | 24,424,724 | 17,350,385 | 5,387,417,980 | 4,167,810 | 8,235 |
+| cut | 379.616 | 5,939.9 | 24,952,106 | 17,240,679 | 5,388,388,677 | 4,078,067 | 0 |
+| packed | 389.525 | 5,896.5 | 26,344,232 | 18,377,853 | 5,320,806,683 | 5,156,417 | 72,889 |
+
+The switch-build control differs from the frozen-candidate census by 128 B. Temporary diagnostic maps used only for instrumentation are excluded from the solved sum. The catch-cut sum includes the private collection slots introduced by that switch. The census and macOS peak footprint measure separate quantities.
+
+- **32 or 64 origins per thrown slot and catch binding.** The existing fullness rule keeps the first distinct modeled origins, accepts reason markers separately, and makes one located `too_many_values` site on overflow. At 32, 3,411 thrown slots and 110 bindings filled. At 64, 3,296 and 107 filled. In a function with 80 branches of the form `if (choice === i) throw {tag:i}`, querying `observed` in `try { fail(0) } catch (e) { const observed = e }` returned 80 candidate origins on the control, 32 or 64 on the capped builds. Both caps added the overflow unknown at the function. Both retained the existing external unknown. They keep the rejection connections but change which identities the handler can name.
+- **Decided resolutions only.** `const payload = {tag:1}; async function fail(){ throw payload } const original = fail(); void original.catch(() => {}); try { await original } catch(e) { const observed = e }`. The frozen rule included the payload in `--sources` of `observed`. Requiring decided fulfillment removed the sole known origin. Both answers retained one external unknown. This repeats the review-round-1 rejection defect. On the corpus, the switch reduced thrown inclusions from 1,807,073 to 382,599 and catch-binding inclusions from 72,889 to 8,235.
+- **Suppress flow onward from catch.** `const payload = {tag:1}; try { throw payload } catch(e) { const observed = (e as {tag:number}).tag }`. Sources changed from partial with one known origin and two external unknowns to complete with zero origins. The switch collected 28,985 incoming values and markers on unobserved slots and disabled each consumer of the real binding. It measures work downstream of catching and is unsuitable as a routing rule.
+- **Compact property records.** The throwaway kept the full equality test for every lookup state. The corpus graph, inclusions, lookup calls and raw answer bytes matched the control. Its intended effect is on storage alone.
+
+The reduced corpus answers were compared by `diag/answer.py`. Small program source and raw answers are in `diag/examples/{cap,decided,cut}/`. These checks cover the diagnostic examples and the measured root. The strict differential and the runtime oracle remain pending at the cost gate.
+
+With instrumentation held fixed, the facts-end to solve-end bracket fell by 5.081 G at cap 32, 4.124 G at cap 64, 13.960 G with decided-only rejection, and 10.772 G when catch flow stopped. Compact records alone saved 0.899 G in that bracket. The switch results overlap because rejection routing supplies catch bindings that property operations then use.
+
+### Cost gate and owner decision
+
+The three plain diagnostic comparisons used the frozen pre-V4f release as baseline, each in baseline–switch, switch–baseline order. Every baseline was at or below 368 G. Instructions and peak come from these plain binaries. The census differences use the corresponding instrumented binary against the original 5,358,045,256 B baseline. The stop lines are +12 G instructions, +150 MB peak and +200 MB solved census.
+
+| Plain throwaway | Baseline G | Throwaway G | Change G | Change in peak MB | Change in solved census MB |
+| --- | --- | --- | --- | --- | --- |
+| Decided resolutions only | 362.385 | 368.940 | +6.555 | +21.191 | +29.373 |
+| Compact lookup records | 362.350 | 382.674 | +20.324 | -16.710 | -37.239 |
+| 64-origin cap and compact records | 362.536 | 379.995 | +17.460 | -77.249 | -130.144 |
+
+The combined census process retired 386.901 G instructions and peaked at 5,862.1 MB. Its solved census was 5,227,900,855 B, with 25,006,963 inclusions and 17,786,971 edges. It retained the cap-64 graph and the recorded `module-const` answer. The paired comparison measures the two changes together.
+
+Each cap also ran alone without the counting allocator or compact records, in one pair per cap. The sequence used the last preceding baseline, cap 32, cap 64 and a closing baseline. These are single observations for the bounded-precision alternatives.
+
+| Single-switch pair | Baseline run | Baseline G | Switch G | Change G | Change in peak MB | Change in solved census MB |
+| --- | --- | --- | --- | --- | --- | --- |
+| cap32 | confirm-cap64-compact-2-pre | 361.830 | 377.809 | +15.979 | -15.442 | +32.212 |
+| cap64 | caps-final-pre | 361.760 | 378.480 | +16.720 | -2.531 | +37.627 |
+
+A single switch sufficed for cost alone. Decided-only rejection cleared all three limits and dropped a runtime-reachable thrown identity. Suppressing onward catch flow also produced a wrong complete answer. Both conflict with the routing contract. Compact records preserved the measured answers and brought peak and census below their limits, with 8.324 G instructions remaining over the allowance. Keeping every rejection edge and combining the 64-origin cap with compact records still exceeded the instruction allowance by 5.460 G. The observed bound changes handler answers as well.
+
+The owner decision is whether to scope work on the solve cost of the 1.06 M catch-derived property accesses while retaining the reviewed routing, or take a precision or time-ceiling decision to the user. The measured evidence establishes the memory saving of compact records. The cost of an exact optimization of those lookups remains open. Production sources remain at the first-candidate checkpoint.
+
+### Diagnostic receipts
+
+Each process ran alone through `bash .cc/temp/perf-investigation/profile-run.sh` with 600,000 ms, 14,000 MiB and sampling disabled. The launcher checked for test binaries and recorded `pmset -g therm`, load and executable SHA-256 before each request. Every launch reported 100% CPU speed, 100% scheduler limit and 16 available CPUs. Each receipt is under `.cc/temp/perf-investigation/v4fc-diag-<run>/` with `conditions.txt`, raw JSON, stderr and the exit record.
+
+In `.cc/temp/v4fc/diag/`, `binary-hashes.txt` identifies the throwaway releases. `phase.py`, `details.py`, `pair-kinds.py`, `switch.py` and `packed.py` contain the measurement patches. `tail-counts-cand.tsv` lists every surviving insertion over capacity with its property, owner, lookup part, locations and insertion order. The three detailed builds use the original census sources for `a1c1401`, reviewed `840aaa4` and the frozen candidate. The marker builds and plain releases supply the paired instruction results. The worktree source diff matched the pre-investigation snapshot byte for byte (SHA-256 prefix `7af1db68`).
+
+<details>
+<summary>Launch conditions and absolute measurements, in run order</summary>
+
+| Run | Binary SHA-256 prefix | G instructions | Real s | Peak MB | Load 1 / 5 / 15 min |
+| --- | --- | --- | --- | --- | --- |
+| counts-pre | 96c0c93e | 396.764 | 60.86 | 5,869.6 | 3.90 / 4.54 / 4.72 |
+| counts-reviewed | fc7c8733 | 429.261 | 70.48 | 7,044.5 | 3.63 / 4.30 / 4.61 |
+| counts-cand | f8b4a056 | 418.351 | 66.53 | 6,425.0 | 2.95 / 3.96 / 4.46 |
+| pair-kinds | ae2aeed3 | 393.526 | 63.15 | 6,410.3 | 3.20 / 3.84 / 4.37 |
+| control | ae2aeed3 | 391.313 | 62.33 | 6,406.3 | 3.20 / 3.74 / 4.30 |
+| cap32 | ae2aeed3 | 386.959 | 60.14 | 6,111.9 | 3.87 / 3.87 / 4.30 |
+| cap64 | ae2aeed3 | 387.197 | 60.35 | 5,893.7 | 3.49 / 3.77 / 4.24 |
+| decided | ae2aeed3 | 376.438 | 58.93 | 5,939.2 | 3.90 / 3.81 / 4.22 |
+| cut | ae2aeed3 | 379.616 | 59.00 | 5,939.9 | 3.43 / 3.71 / 4.15 |
+| packed | 81d42f22 | 389.525 | 61.17 | 5,896.5 | 2.97 / 3.54 / 4.06 |
+| marker-1-pre | 3e03dca4 | 361.652 | 55.59 | 5,880.5 | 2.94 / 3.42 / 3.98 |
+| marker-1-cand | e48a5bfe | 380.393 | 59.20 | 6,221.4 | 3.09 / 3.40 / 3.93 |
+| marker-2-cand | e48a5bfe | 381.004 | 59.65 | 6,210.0 | 3.18 / 3.32 / 3.86 |
+| marker-2-pre | 3e03dca4 | 362.530 | 56.12 | 6,009.4 | 3.15 / 3.28 / 3.80 |
+| confirm-decided-1-pre | fe9c43f7 | 362.717 | 55.38 | 5,870.9 | 2.88 / 3.21 / 3.70 |
+| confirm-decided-1-cand | fe75ef9a | 369.127 | 56.03 | 5,904.1 | 2.52 / 3.07 / 3.62 |
+| confirm-decided-2-cand | fe75ef9a | 368.752 | 56.85 | 5,921.1 | 2.66 / 3.02 / 3.56 |
+| confirm-decided-2-pre | fe9c43f7 | 362.052 | 55.68 | 5,911.9 | 2.61 / 2.98 / 3.51 |
+| confirm-packed-1-pre | fe9c43f7 | 363.079 | 55.68 | 5,890.3 | 2.91 / 3.03 / 3.47 |
+| confirm-packed-1-cand | 0300508d | 382.693 | 59.31 | 5,849.5 | 2.94 / 2.99 / 3.42 |
+| confirm-packed-2-cand | 0300508d | 382.655 | 59.03 | 5,847.3 | 2.64 / 2.88 / 3.35 |
+| confirm-packed-2-pre | fe9c43f7 | 361.621 | 55.18 | 5,839.9 | 3.52 / 3.11 / 3.40 |
+| cap64-compact-census | 81d42f22 | 386.901 | 59.37 | 5,862.1 | 3.43 / 3.20 / 3.42 |
+| confirm-cap64-compact-1-pre | fe9c43f7 | 363.241 | 55.80 | 6,097.6 | 2.83 / 3.10 / 3.36 |
+| confirm-cap64-compact-1-cand | 0300508d | 380.832 | 58.00 | 5,962.4 | 2.65 / 2.98 / 3.30 |
+| confirm-cap64-compact-2-cand | 0300508d | 379.159 | 57.63 | 5,850.8 | 2.87 / 2.99 / 3.28 |
+| confirm-cap64-compact-2-pre | fe9c43f7 | 361.830 | 55.29 | 5,870.1 | 2.83 / 2.95 / 3.24 |
+| cap32-release | fe75ef9a | 377.809 | 56.79 | 5,854.6 | 2.83 / 2.91 / 3.21 |
+| cap64-release | fe75ef9a | 378.480 | 57.17 | 5,837.4 | 2.94 / 2.91 / 3.19 |
+| caps-final-pre | fe9c43f7 | 361.760 | 55.16 | 5,839.9 | 3.00 / 2.93 / 3.17 |
+
+</details>
+
+### Run owner's ruling on finishing the frozen candidate
+
+Run owner's ruling. Record it in the evidence under its own heading, word for word.
+
+**Finish this run on the frozen first candidate. The memory lines are met by the next increment, and the instruction line is replaced by a six-root pass that the charter's ceilings decide.**
+
+Your measurements settle what remains:
+
+- Memory is one table. Compact property-lookup records save 335.5 MB and put peak footprint at the baseline. That is layout work behind the watches owner with unchanged answers, and it gets its own reviewed increment directly after this run. Do not put it in this one.
+- Time is solving: 17.5 of the 18.6 G, and 1.06 M of the 1.12 M extra property accesses read a receiver that came through a `catch` binding. That is the routing doing what it should on a corpus where a `catch` binding holds 70 values on average. A cap of 32 or 64 does not reach the line and changes what a handler can name; routing only decided resolutions reaches it and loses the flow review round 1 restored. Neither is adopted, and an exact optimization of those lookups is not started here.
+- The stop lines were the ceilings less a guessed spread between roots. I measured the spread instead: all six roots on your compact throwaway (`0300508d…`, the first candidate with compact records), each alone, processor limit 100 and load 2.8 to 3.0. Every root keeps its recorded answer, in 381.8 to 384.0 G instructions (ceiling 400 G), 59.2 to 59.8 s (ceiling 60 s) and peaks of 5,833 to 6,001 MB, which is 4.1 to 4.3 GB of growth (ceiling 4,832 MB). Receipt: `.cc/temp/perf-investigation/v4fc-packed-six.txt`. So the candidate with compact records is inside all three ceilings, with almost nothing left on time.
+
+For this run that means:
+
+1. The first candidate (`166ec5f0…`) is the candidate. Change no solver code further.
+2. The three stop lines are recorded as missed on this candidate alone, with this ruling; acceptance criterion 5 is met by that record. State plainly in the evidence and in your result what the candidate measures against each line, and that it is accepted against the ceilings only together with the compact records, by the run owner's six-root pass on the final bytes.
+3. Complete everything else the brief asks: routing verification against `tests/value_flow_exceptions.rs`, the behavior tests for the three points that must stay true, the scaling test, the runtime oracle, the strict and token comparison with its classification against V4f's binary, the design and guide entries for the rule you chose (a shared terminal for external thrown slots, one storage or entry unknown per escaping object or callable), the plan entry and the evidence.
+4. Keep the investigation section as it is; it is the basis of the next increment. Add, for that increment, what a production compact record needs that the throwaway did not have: a defined failure for an index beyond 32 bits and for more than 65,536 states, as V7d did for its limits.
+
+### V4f-c acceptance boundary
+
+On `module-const`, frozen candidate `166ec5f0…` missed **all three** stop lines against the pre-V4f release `fe9c43f7…`. The instruction and peak deltas are means of the two qualifying alternating pairs. The census delta is the end-of-solve allocation difference.
+
+| Measure | Candidate minus baseline | Stop line | Over line |
+| --- | ---: | ---: | ---: |
+| Retired instructions | +19.180 G | +12 G | 7.180 G |
+| Solved census | +298.305 MB | +200 MB | 98.305 MB |
+| Peak footprint | +534.426 MB | +150 MB | 384.426 MB |
+
+The owner accepts the candidate against the charter ceilings **only together with compact property-lookup records**, on the strength of the six-root pass on `0300508d…`. All six answers matched on those bytes. The worst measured root for each ceiling took 384.0 G instructions, 59.8 s, or about 4.3 GB of growth. The ceilings are 400 G, 60 s and 4,832 MB. The six absolute measurements and conditions are in `.cc/temp/perf-investigation/v4fc-packed-six.txt`. The memory change belongs to the next reviewed increment. Its production representation needs defined failures for a property or origin index beyond 32 bits and for more than 65,536 distinct lookup states, following V7d's treatment of representation limits.
+
+### Differential against reviewed V4f
+
+The strict set used `4e92e6ae…` and `166ec5f0…` directly. All 3,144 requests matched in status, stdout and stderr. The token sets replayed both directions at every recorded position against those same releases. The classifier's `--thrown-exits` mode loads each configured TypeScript program and its project dependencies, recognizes an actual `ThrowStatement`, and checks every differing answer. Each comparison run restored the historical fixture from `d7e7067^` and removed it afterwards. [Comparison script](../tools/value-flow-exceptions-differential.mjs)
+
+| Set | Requests | Without a throw, all identical | Byte-identical | Changed exit | Changed storage |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Strict | 3,144 | 3,140 | 3,144 | 0 | 0 |
+| V4d tokens | 9,218 | 9,112 | 9,218 | 0 | 0 |
+| V4e-1 tokens | 744 | 744 | 744 | 0 | 0 |
+| V4e-2 tokens | 576 | 576 | 576 | 0 | 0 |
+| V4h-1 tokens | 1,502 | 1,502 | 1,502 | 0 | 0 |
+| V4h-2 collections and cap | 576 | 2 | 576 | 0 | 0 |
+| V4f exceptions and cap | 442 | 0 | 427 | 13 | 2 |
+| Expanded V4f exceptions and generator supplement | 564 | 0 | 547 | 13 | 4 |
+| **Total** | **16,766** | **15,076** | **16,734** | **26** | **6** |
+
+The original and expanded exception samples overlap. The 32 differing requests cover 17 distinct selectors and directions. Every difference was confined to the unknowns array. Known origins, destinations, their witness paths, outcome and other response fields matched. There were zero corrections, zero unclassified differences and zero `Internal` failures.
+
+- **Thrown exit, 26 requests.** In `fixtures/value-flow/exceptions/main.ts`, `function fail() { throw payload }` is passed to `runOutside(fail, payload)`. The same payload is also thrown from a rejecting function and by another module. Its sinks used to list the file and three async exits. They now give one reachable thrown exit at `fail` on line 3. Its other external operations and destinations still appear.
+- **Escaped storage, 6 requests.** In the same program, `const generatorPayload = { origin: "iteration" }` on line 137 is thrown by `async function* asyncRecords() { throw generatorPayload }` on line 141. The sources of its `origin` field moved the host uncertainty from line 141 to the object on line 137. The generator iteration boundaries are present on both sides.
+
+The paired token JSONL files, `strict.json`, the per-request classifications in `classified.json` and the registered comparison verdicts are in `.cc/temp/v4fc/final/`.
+
+### Routing and final-answer assertions
+
+Two assertions about external thrown exits in `tests/value_flow_exceptions.rs` changed. Every existing assertion about a catch binding's contents and the bindings reached by a thrown value kept its reviewed expectation.
+
+| Existing case | Reviewed unknown expectation | Frozen candidate expectation |
+| --- | --- | --- |
+| External callback throws | At the external call `register(() => { throw payload; })` | At the escaped function `() => { throw payload; }` |
+| Await catches rejection and async return bypasses its try | Host exits on lines 3 and 4, at `fail` and `relay` | One host exit on line 3, at `fail` |
+
+In the added regression, `fail` throws `payload = { detail: stored }`, `relay` awaits it, and an uncalled async export awaits `relay`. A separate caller catches the rejection from `relay`. The catch still holds the object and the object's sinks still include the observed binding. Its sinks are partial with a host exit at `fail`. Sources of `payload.detail` include the known stored object and an external unknown at the payload's allocation. Sinks of `stored` reach that same unknown. In the synchronous control, a handler catches the object before any exit. Its sinks, its field read and the stored value's sinks are all complete.
+
+All six frozen corpus roots on `166ec5f0…` reproduced their recorded V4f answers. In manifest order their destination/origin and unknown counts are 3/0, 10/0, 0/1, 7/0, 37/228 and 36/228. The five additional release processes ran individually, with the original qualifying run reused for `module-const`. The comparisons are in `.cc/temp/v4fc/final/six.txt`. `observe-target` on the frozen candidate alone took 61.42 s. The owner's six-root ceiling result applies to the compact build.
+
+The negative controls exercised each final-answer assertion independently. Without the shared terminal's search witness, the chain's `--sinks` incorrectly answered complete while still reaching the handler. Without the escaping object's storage link, both the field read and the stored value's sinks incorrectly answered complete. Before V4f, the chain's catch had zero known origins, and the caught-before-exit control incorrectly reported a deferred throw on all three queries. The reviewed release reported three external sites for the chain. The frozen release passed all nine checks in `.cc/temp/v4fc/final/negative.txt`. The two omitted operations were switches in a disposable copy. The production sections of the worktree solver matched the frozen snapshot byte for byte. The final test-only edit counted the exit witness table and checked the intermediate size on both axes.
+
+The scaling test counts graph edges and the sum of direct/held escape pairs, external thrown-slot witnesses, thrown-origin registrations and constructor `new.target` registrations. Each chain length also supplies that many uncalled exports. The cells below give edges / records. Adding 48 links and 48 exports cost exactly **1,344 edges and 144 records** at all three object counts. Adding 48 objects cost **960 edges and 192 records** at each chain length. The reviewed solver failed this assertion in `vrun-0fdc0acc`.
+
+| Distinct thrown allocations | 16 links | 32 links | 64 links |
+| --- | ---: | ---: | ---: |
+| 16 | 797 / 117 | 1,245 / 165 | 2,141 / 261 |
+| 32 | 1,117 / 181 | 1,565 / 229 | 2,461 / 325 |
+| 64 | 1,757 / 309 | 2,205 / 357 | 3,101 / 453 |
+
+The corpus catch census resolves the nine-entry aggregate difference. At the end of solving, both releases had **the same 70,751 known origin inclusions across all 1,037 catch bindings**, compared per binding as multisets of full source sites. Both retained 1,037 `external_code` and 521 `unsupported_semantic_form` markers. Nine bindings each lost a `too_many_values` marker (589 to 580). This was the only change to the solved binding sets. A marker represents a reason, so losing one marker can remove many located unknowns from a query. The paired throwaway builds `1fdb3c42…` and `d6a63c0a…` wrote the binding's source location and each origin or marker before search. The nine affected source locations and raw binding sets are in `.cc/temp/v4fc/final/bindings-delta.txt` and `{reviewed,candidate}-bindings.jsonl`. The process receipts are in `.cc/temp/perf-investigation/v4fc-bindings-{reviewed,candidate}/`.
+
+V4f put an object thrown by an escaped function on that function's escape hub. The object inherited every reason the function had escaped, including `too_many_values` when a full slot turned the function away. On V4f-c the function's thrown slot reaches the shared external terminal. The object's sinks report the function exit, and its field reads report possible external writes at the object. Both reasons are `external_code`, whichever exit the function escaped through.
+
+For `--sources` at the catch binding in `src/lib/session-alignment/snapshot.ts:220:16`, both releases returned a partial answer with the same single instance from line 172. V4f reported 2,802 unknowns (2,580 `too_many_values` and 222 `external_code`). The frozen candidate reported 16, all `external_code`. The paired responses and process receipts are in `.cc/temp/perf-investigation/v4fc-advice-snapshot-{reviewed,candidate}/`.
+
+This generator produces the comparison program with 300 distinct arrow expressions assigned to one binding. The last function throws the object.
+
+```js
+const program = [
+  "export {};",
+  "const payload = { detail: 123 };",
+  "let pool: () => void;",
+  ...Array.from({ length: 299 }, (_, i) => `pool = () => ${i};`),
+  "pool = () => { throw payload; };",
+  "const read = payload.detail;",
+].join("\n");
+```
+
+V4f reported `too_many_values` at `pool` for both `--sinks` of `payload` and `--sources` of `read`. The candidate reported one `external_code` at the throwing arrow for the sinks and one at `{ detail: 123 }` for the read. All four answers were partial, and both reads retained the literal `123`. No strict or token-sample request lost a `too_many_values` unknown. The classifier would flag such a removal for review because it accepts only removed `external_code` witnesses at recognized exits.
+
+A separate callable regression throws `const f = (arg: unknown) => arg` from a file with no project call to `f`. The sources of `arg` are partial with one `external_code` at the arrow and no known origins. Sinks of `f` are partial with one `external_code` at the file. In the disposable negative controls, omitting the per-origin escape registration made the parameter complete, and omitting the terminal's search witness made the callable's sinks complete. The comparison programs and JSON answers are in `.cc/temp/v4fc/final/advice/`.
+
+### Validation receipts
+
+All 45 value-flow integration roots passed. The exception root ran 39 tests before review and 40 after the callable regression was added. The runtime oracle passed all 34 harness tests with zero skips, including 24 exception observations explained by their originating values. The exception root covers rejection through both `await` and async `return` on observed promises, the sync and async generator iteration boundaries, and field reads after project `Error` construction. The six-root comparisons and the frozen-candidate cost pairs used the release binaries named above.
+
+| Registered check | Passing verdicts |
+| --- | --- |
+| Format | `vrun-6d3cbc28` |
+| Lint | `vrun-03665201` |
+| Exception integration root | `vrun-66fde083` |
+| Library | `vrun-9ca600ff` |
+| Other value-flow roots in six batches | `vrun-ab66c174`, `vrun-310b9124`, `vrun-406ffe6b`, `vrun-ac1bcde3`, `vrun-f75f4e35`, `vrun-47f0db1e` |
+| Value-flow CLI alone | `vrun-3716252a` |
+| Runtime oracle | `vrun-8407c709` |
+| Strict replay and classification | `vrun-677d4ecd`, `vrun-6c7e9e0d` |
+| Token replay, reviewed and candidate | `vrun-3735eb8c`, `vrun-c4a48d87`, `vrun-3feccb7a`, `vrun-78f88e71` |
+| Negative controls and scaling counters | `vrun-3df5ebcf` |
+
+The focused run `vrun-dd0dc2ea` exposed the two reviewed exit expectations listed above and an over-specific draft assertion expecting a storage witness on the thrown object itself. The final assertion checks that witness on the field read and the stored value. In the first negative-control run (`vrun-02604ca1`), the behavioral counterexamples reproduced, then the scaling replay picked up the earlier library executable during its rebuild. The passing replay used the rebuilt library. Lint `vrun-1a978cc7` flagged the test’s counter-index loop. The final test iterates the counters directly. All verdicts, including the earlier passes and failures, are retained in `.cc/temp/v4fc/final/`.
+
+After review, format (`vrun-7d2f2bbb`), lint (`vrun-3d6efbaf`) and the exception integration root (`vrun-7a054257`) passed. The advisory probe (`vrun-3133f69b`) recorded the callable negative controls and the 300-function comparison on both releases. Its initial run (`vrun-c4feb937`) used name selection for an arrow parameter and received `not_found`. The successful replay and regression select its declaration by position. Receipts are in `.cc/temp/v4fc/final/advice/`.

@@ -6131,6 +6131,33 @@ the routing and changes how a thrown value's leaving the project is
 represented. Scripts and runs: `.cc/temp/perf-investigation/v4f-spike-*.py`,
 `v4f-review-census`, `v4f-spike-cap8`, `v4f-fanout` (local).
 
+**V4f-c first-candidate status (2026-11-30).** The shared thrown exit reduced
+the solved graph from 24.47 M to 18.38 M edges and the line-421 error’s hub
+from 19,475 outgoing edges to 1,595. Two qualifying alternating pairs
+exceeded the V4f-c limits by 7.180 G instructions and 384.426 MB peak on
+their means. The solved census exceeded its limit by 98.305 MB. The owner froze the first
+candidate at this gate. The [exit census and release
+receipts](value-flow-exceptions-evidence.md#v4f-c-first-candidate-november-30)
+record those measurements.
+
+**V4f-c frozen-source investigation (2026-11-30).** Solving accounted for
+17.483 G of the 18.608 G marker-build increase. Compact property records
+brought peak and census below baseline and left instructions 8.324 G over
+the stop line. Decided-only rejection cleared all three cost limits and
+lost a runtime-reachable payload. The owner then measured all six roots with compact records. [Measurements and answer witnesses](value-flow-exceptions-evidence.md#frozen-source-cost-investigation-november-30)
+
+**V4f-c finish ruling (2026-11-30).** On its own, the frozen candidate
+(`166ec5f0…`) measured +19.180 G instructions, +298.305 MB solved census
+and +534.426 MB peak against stop lines of +12 G, +200 MB and +150 MB.
+The owner accepts it against the charter ceilings only together with the
+compact records. All six roots on those bytes (`0300508d…`) preserved their
+answers within 384.0 G, 59.8 s and 4.3 GB growth. The next reviewed
+increment owns the compact layout and defined failures for index or state
+overflow. The 3,144 strict requests matched byte for byte. The token sets
+changed only external exit or storage unknowns in 32 requests. All 1,037 corpus catch
+bindings kept their known origins, and the 24 exception oracle observations
+passed by origin. [Ruling and validation](value-flow-exceptions-evidence.md#v4f-c-acceptance-boundary)
+
 - **Moves:** row 7 to the Part V `throw` row. That brings in:
   - per-function thrown slots and their handler owners, so initializers
     reach the `new` site (P27);

@@ -4,7 +4,7 @@ mod rows;
 mod support;
 
 use rows::{named, selected, spelled};
-use typescript_parser::value_flow::Direction;
+use typescript_parser::value_flow::{Direction, Outcome};
 
 fn caught(body: &str) {
     caught_with_other_exits(body, &[]);
@@ -210,13 +210,21 @@ fn boundaries(body: &str, expected: &[&str]) {
         .collect();
     want.sort();
     assert_eq!(sites, want, "{body}");
+    assert_eq!(
+        sink.outcome,
+        if expected.is_empty() {
+            Outcome::Complete
+        } else {
+            Outcome::Partial
+        }
+    );
 }
 
 #[test]
-fn external_callback_throws_at_the_external_call() {
+fn external_callback_throws_at_the_escaped_function() {
     boundaries(
         "declare function register(cb: () => void): void;\nregister(() => { throw payload; });",
-        &["register(() => { throw payload; })"],
+        &["() => { throw payload; }"],
     );
 }
 #[test]
@@ -275,7 +283,7 @@ fn await_catches_rejection_and_async_return_bypasses_its_try() {
         })
         .collect();
     lines.sort();
-    assert_eq!(lines, [3, 4]);
+    assert_eq!(lines, [3]);
 }
 
 #[test]
@@ -557,4 +565,116 @@ fn delegated_generator_throw_keeps_its_iteration_boundary() {
         "relay().next();",
         false,
     );
+}
+
+#[test]
+fn a_thrown_object_keeps_its_handler_and_exposes_its_storage_once() {
+    let fixture = support::project(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"strict":true}}"#),
+        (
+            "main.ts",
+            "export {};\nconst stored = {};\nconst payload = { detail: stored };\n\
+             async function fail() { throw payload; }\n\
+             async function relay() { await fail(); }\n\
+             export async function entry() { await relay(); }\n\
+             try { await relay(); } catch (e) { const observed = e; }\n\
+             const read = payload.detail;",
+        ),
+    ]);
+    let project = fixture.load();
+    let query = |name, direction| selected(&project, named(name), direction);
+    let caught = query("observed", Direction::Sources);
+    assert_eq!(
+        rows::origins(&fixture, &caught),
+        serde_json::json!([["object_literal", "main.ts:3 { detail: stored }"]])
+    );
+    let sink = query("payload", Direction::Sinks);
+    assert!(
+        sink.results
+            .iter()
+            .any(|r| r.site.name.as_deref() == Some("observed"))
+    );
+    assert_eq!(sink.outcome, Outcome::Partial);
+    assert_eq!(
+        rows::unknowns(&fixture, &sink),
+        [(
+            "external_code".into(),
+            "main.ts:4 async function fail() { throw payload; }".into()
+        )]
+    );
+    let read = query("read", Direction::Sources);
+    assert_eq!(
+        rows::origins(&fixture, &read),
+        serde_json::json!([["object_literal", "main.ts:2 {}"]])
+    );
+    for answer in [read, query("stored", Direction::Sinks)] {
+        assert_eq!(answer.outcome, Outcome::Partial);
+        assert_eq!(
+            rows::unknowns(&fixture, &answer),
+            [(
+                "external_code".into(),
+                "main.ts:3 { detail: stored }".into(),
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_callable_thrown_from_a_file_receives_external_arguments() {
+    let source = "export {};\nconst f = (arg: unknown) => arg;\nthrow f;";
+    let fixture = support::project(&[("tsconfig.json", "{}"), ("main.ts", source)]);
+    let project = fixture.load();
+
+    let arg = rows::at(&fixture, "main.ts", source, "arg: unknown", "arg");
+    let parameter = selected(&project, arg, Direction::Sources);
+    assert_eq!(parameter.outcome, Outcome::Partial);
+    assert!(parameter.results.is_empty());
+    assert_eq!(
+        rows::unknowns(&fixture, &parameter),
+        [(
+            "external_code".into(),
+            "main.ts:2 (arg: unknown) => arg".into()
+        )]
+    );
+
+    let callable = selected(&project, named("f"), Direction::Sinks);
+    assert_eq!(callable.outcome, Outcome::Partial);
+    assert_eq!(
+        rows::unknowns(&fixture, &callable),
+        [("external_code".into(), format!("main.ts:1 {source}"))]
+    );
+}
+
+#[test]
+fn a_throw_caught_before_any_exit_keeps_storage_and_sinks_complete() {
+    let fixture = support::project(&[
+        ("tsconfig.json", "{}"),
+        (
+            "main.ts",
+            "export {}; const stored = {}; const payload = { detail: stored };\n\
+             function fail() { throw payload; }\n\
+             try { fail(); } catch (e) { const observed = e; }\n\
+             const read = payload.detail;",
+        ),
+    ]);
+    let project = fixture.load();
+    let sink = selected(&project, named("payload"), Direction::Sinks);
+    assert!(
+        sink.results
+            .iter()
+            .any(|r| r.site.name.as_deref() == Some("observed"))
+    );
+    let read = selected(&project, named("read"), Direction::Sources);
+    assert_eq!(
+        rows::origins(&fixture, &read),
+        serde_json::json!([["object_literal", "main.ts:1 {}"]])
+    );
+    for answer in [
+        sink,
+        read,
+        selected(&project, named("stored"), Direction::Sinks),
+    ] {
+        assert_eq!(answer.outcome, Outcome::Complete);
+        assert!(answer.coverage.unknowns.is_empty(), "{answer:?}");
+    }
 }

@@ -293,6 +293,8 @@ struct Solver {
     relay_calls: FastMap<usize, Id>,
     /// Escaped functions entered through their own hubs.
     hub_entered: FastSet<usize>,
+    /// Origins already seen at the shared thrown exit. Each exposes its storage and callable entry once.
+    thrown_escapes: FastSet<Id>,
     /// The outbound hubs a function reached through a holder. Each exit
     /// such a hub reaches is registered as a boundary once.
     held: FastSet<Id>,
@@ -605,6 +607,7 @@ impl Solver {
             external: FastMap::default(),
             relay_calls: FastMap::default(),
             hub_entered: FastSet::default(),
+            thrown_escapes: FastSet::default(),
             held: FastSet::default(),
 
             builtin_methods,
@@ -2223,9 +2226,10 @@ impl Solver {
             });
             // GeneratorResume (or AsyncGeneratorResume) can deliver a throw
             // when iteration advances. Row 16 represents this at the call.
-            graph.escape_thrown(
+            graph.edge(
                 graph.functions[function].thrown,
-                super::graph::ThrownExit::GeneratorCall(unknown),
+                unknown,
+                Some(node_step(StepName::Escape, unknown)),
             );
             unknown
         } else {
@@ -4869,7 +4873,22 @@ impl Solver {
     /// worklist.
     fn cross(&mut self, graph: &mut Graph, edge: usize, origin: Id) {
         let (from, to) = (graph.edges[edge].from(), graph.edges[edge].to());
-        self.reach(graph, from, to, origin);
+        if graph.thrown_exit == Some(to) {
+            // The incoming edge witnesses escape even for a primitive or
+            // unknown. Only storage and callable entry need further links.
+            if self.thrown_escapes.insert(origin)
+                && (graph.allocations.contains_key(&origin) || self.functions.contains_key(&origin))
+            {
+                let unknown = graph.unknown(
+                    graph.location(origin),
+                    "external_code",
+                    "this value can leave examined code through a thrown slot",
+                );
+                self.reach(graph, to, unknown, origin);
+            }
+        } else {
+            self.reach(graph, from, to, origin);
+        }
     }
     /// `origin` reaches the terminal `to` from `from`: across an edge
     /// (`cross`), or turned away by the full slot `from` whose unknown `to`
@@ -4987,7 +5006,7 @@ impl Solver {
         graph.leave_hub(key, returns);
         graph.escape_thrown(
             graph.functions[function].thrown,
-            super::graph::ThrownExit::EscapedFunction(key),
+            super::graph::ThrownExit::EscapedFunction,
         );
         // Row 21: external code may construct an escaped constructor.
         // The function itself arrives from each slot it escapes through
@@ -6793,6 +6812,71 @@ function dispatch(event: object): Result { const handler = registry.handler; con
             |_| 1,
         );
     }
+    #[test]
+    fn thrown_objects_crossing_async_exits_store_additive_edges_and_escape_records() {
+        let sizes = [16, 32, 64];
+        let measure = |objects, exits| {
+            let mut program =
+                String::from("class Failure {}\nasync function f0(which: number) {\n");
+            for i in 0..objects {
+                program.push_str(&format!("if (which === {i}) throw new Failure();\n"));
+            }
+            program.push_str("}\n");
+            for i in 1..=exits {
+                program.push_str(&format!(
+                    "async function f{i}(which: number) {{ await f{}(which); }}\n",
+                    i - 1
+                ));
+            }
+            for i in 0..exits {
+                program.push_str(&format!(
+                    "export async function entry{i}() {{ await f{exits}({i}); }}\n"
+                ));
+            }
+            program.push_str(&format!("void f{exits}(0);"));
+            generated(
+                "thrown-exits",
+                objects + exits,
+                &program,
+                |solver, graph| {
+                    let counts = graph.storage_counts();
+                    let collections = &counts["collections"];
+                    let pairs = collections["direct_escapes"].as_u64().unwrap()
+                        + collections["held_escapes"].as_u64().unwrap();
+                    [
+                        graph.edges.len(),
+                        pairs as usize
+                            + graph.thrown_sites.len()
+                            + solver.thrown_escapes.len()
+                            + solver.new_targets.len(),
+                    ]
+                },
+            )
+        };
+        let counts = sizes.map(|objects| {
+            let row = sizes.map(|exits| measure(objects, exits));
+            eprintln!("{objects} objects, {sizes:?} chain lengths: {row:?}");
+            row
+        });
+        // Fit the separate cost of 16 more objects or exits at the smallest
+        // size. The same two increments must explain the whole grid.
+        for (metric, &base) in counts[0][0].iter().enumerate() {
+            let per_16_objects = counts[1][0][metric] - base;
+            let per_16_exits = counts[0][1][metric] - base;
+            for (i, &objects) in sizes.iter().enumerate() {
+                for (j, &exits) in sizes.iter().enumerate() {
+                    let expected = base
+                        + (objects - 16) / 16 * per_16_objects
+                        + (exits - 16) / 16 * per_16_exits;
+                    assert_eq!(
+                        counts[i][j][metric], expected,
+                        "{objects} objects, {exits} exits"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn many_throwing_callees_are_linear() {
         exception_shape(

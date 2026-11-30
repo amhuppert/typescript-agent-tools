@@ -427,6 +427,19 @@ fn walk_from(
             }
             continue;
         }
+        // The first incoming edge locates the external completion in this
+        // walk. Continue for a thrown constructor's new.target relation.
+        if graph.thrown_exit == Some(node)
+            && direction == Direction::Sinks
+            && reported_unknowns.insert(node)
+        {
+            let witness = path
+                .last()
+                .expect("a thrown exit has an incoming escape step");
+            reached
+                .unknowns
+                .push((graph.thrown_sites[witness], path.clone()));
+        }
         let full = graph.full(node);
         let standing = graph.standing(node);
         let at_full = full.is_some() || !standing.is_empty();
