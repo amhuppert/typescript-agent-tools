@@ -706,8 +706,13 @@ impl Call {
     /// on, at least the count of ordinary arguments before it, to which a
     /// spread adds nothing.
     pub fn positions(&self) -> impl Iterator<Item = (Id, Position)> + '_ {
+        Argument::positions(&self.arguments)
+    }
+}
+impl Argument {
+    pub fn positions(arguments: &[Self]) -> impl Iterator<Item = (Id, Position)> + '_ {
         let (mut ordinary, mut spread) = (0, false);
-        self.arguments.iter().map(move |argument| {
+        arguments.iter().map(move |argument| {
             spread |= argument.spread;
             let position = if spread {
                 Position::AtLeast(ordinary)
@@ -735,6 +740,8 @@ pub(super) struct Iteration {
     /// (row 9), so it yields nothing (`Solver::iterates`). Without a
     /// default, the iteration's located unknown stays.
     pub defaulted: bool,
+    /// Map and Set constructors skip GetIterator for a null or undefined input.
+    pub optional_iterable: bool,
 }
 /// ECMA-262 `CopyDataProperties` (rows 4 and 6, V4e): an object spread's
 /// `PropertyDefinitionEvaluation`, a JSX spread attribute's (the props
@@ -855,6 +862,10 @@ pub(super) enum Allocation {
     /// An array: its own fields and its elements, then `Array.prototype`
     /// and `Object.prototype`.
     Array,
+    /// Objects with ECMA-262 [[MapData]] or [[SetData]] internal slots.
+    Map,
+    Set,
+    MapIterator,
     /// A callable object: exact own fields, then `Function.prototype`
     /// and `Object.prototype`. Callability remains owned by `Function`.
     Function,
@@ -961,6 +972,14 @@ impl Property {
     ) -> Member {
         let member = match graph.allocations[&owner] {
             Allocation::Object | Allocation::ClassPrototype => object,
+            Allocation::Map | Allocation::Set | Allocation::MapIterator => {
+                super::solve::builtin_methods::collection_member(
+                    graph.allocations[&owner],
+                    key,
+                    access,
+                    object,
+                )
+            }
             Allocation::Array => array,
             Allocation::Function => function,
             Allocation::Class => class,
@@ -996,6 +1015,8 @@ enum Storage {
     UnknownKey,
     Backing(Id, Option<Key>),
     Elements,
+    CollectionValues,
+    MapKeys,
     Accessor(Option<Key>, Definition),
     Prototype,
     /// Row 37: the string and symbol values under which computed or dynamic
@@ -2565,6 +2586,33 @@ impl Graph {
     pub fn elements(&mut self, owner: Id) -> Id {
         self.storage(owner, Storage::Elements)
     }
+    /// CreateArrayFromList of a Map entry, at the iterator call or direct iteration.
+    pub fn entry_pair(&mut self, at: StepAt<'_>) -> Id {
+        let pair = self.node(
+            site("entry_pair", None, None, self.located(at)),
+            Report::Origin,
+        );
+        self.allocations.insert(pair, Allocation::Array);
+        pair
+    }
+
+    /// CreateMapIterator's key+value case. Array positions share one slot.
+    pub fn fill_entry(&mut self, map: Id, elements: Id, at: StepAt<'_>) {
+        let keys = self.map_keys(map);
+        let values = self.collection_values(map);
+        self.edge(keys, elements, Some(step(StepName::ElementsStore, at)));
+        self.edge(values, elements, Some(step(StepName::ElementsStore, at)));
+    }
+
+    /// ECMA-262 [[MapData]] keys. OrdinaryGet never addresses these.
+    pub fn map_keys(&mut self, owner: Id) -> Id {
+        self.storage(owner, Storage::MapKeys)
+    }
+    /// [[MapData]] values or [[SetData]] elements. As with array storage,
+    /// registering these slots links both existing and later external escapes.
+    pub fn collection_values(&mut self, owner: Id) -> Id {
+        self.storage(owner, Storage::CollectionValues)
+    }
     /// Register `slot`, an async function's return slot or a literal
     /// `import()`'s resolved value, as the resolution slot of its
     /// `async_result` `owner` (V4c, V4d): storage, so that it escapes with
@@ -2622,6 +2670,16 @@ impl Graph {
             Storage::Field(key) => ("field", Some(key.clone())),
             Storage::Backing(_, key) => ("field", key.clone()),
             Storage::Elements => ("elements", None),
+            Storage::MapKeys => ("map_keys", None),
+            Storage::CollectionValues => (
+                match self.allocations[&owner] {
+                    Allocation::Map => "map_values",
+                    Allocation::Set => "set_elements",
+                    Allocation::MapIterator => "iterator_values",
+                    _ => unreachable!("collection storage"),
+                },
+                None,
+            ),
             Storage::UnknownKey => ("field", None),
             Storage::Prototype => ("prototype_link", None),
             Storage::Keys => ("keys", None),
@@ -2643,10 +2701,11 @@ impl Graph {
         if matches!(storage, Storage::UnknownKey | Storage::Backing(_, None)) {
             site.role = Some("unknown_key".into());
         }
-        let report = if matches!(
-            storage,
-            Storage::Accessor(..) | Storage::Prototype | Storage::Keys | Storage::NullPrototype
-        ) {
+        let report = if kind == "iterator_values"
+            || matches!(
+                storage,
+                Storage::Accessor(..) | Storage::Prototype | Storage::Keys | Storage::NullPrototype
+            ) {
             Report::Internal
         } else {
             Report::Destination

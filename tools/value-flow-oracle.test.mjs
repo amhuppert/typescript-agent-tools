@@ -573,7 +573,7 @@ if (!process.env.VALUE_FLOW_ORACLE_CHILD) {
       { env: { ...outer, VALUE_FLOW_ORACLE_CHILD: '1' }, encoding: 'utf8', timeout: 120_000 });
     assert.equal(child.status, 0, child.stdout + child.stderr);
     const skips = child.stdout.match(/^ok \d+ - .* # SKIP .*$/gm) ?? [];
-    assert.equal(skips.length, 31, child.stdout);
+    assert.equal(skips.length, 32, child.stdout);
     for (const skip of skips) assert.ok(skip.endsWith(`# SKIP no tsparse at ${missing}; build it or set TSPARSE`), skip);
     assert.match(child.stdout, /^# pass 0$/m);
     assert.match(child.stdout, /^# fail 0$/m);
@@ -777,6 +777,14 @@ test('built-in array method summaries reach what execution observes', { skip: un
   assert.equal(report.summary.byOrigin, 18);
   assert.equal(report.summary.byUnknown, 1);
   assert.equal(report.summary.staticCases, 19);
+});
+
+test('Map and Set values reach the places observed during construction and iteration', { skip: unavailable }, () => {
+  const report = runOracle({ fixtures: [path.join(fixtures, 'collections')] });
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.status, 'passed');
+  assert.equal(report.summary.byOrigin, 23);
+  assert.equal(report.summary.staticCases, 23);
 });
 
 test('runtime string/number keys and widened stores retain authored payloads', { skip: unavailable }, () => {

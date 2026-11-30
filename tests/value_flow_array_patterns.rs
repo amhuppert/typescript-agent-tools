@@ -635,7 +635,7 @@ const OPERANDS: &str = "export {};\ndeclare const outside: any[];\nconst [fromOu
 #[test]
 fn an_operand_that_is_not_an_array_keeps_the_iteration_rules_located_unknown() {
     // The iteration rule's treatment of any other operand is unchanged: an
-    // external value, a `Map`, a string and an object with a project
+    // external value, a string and an object with a project
     // iterator each make the iteration a located unknown there, which the
     // yields receive and the operand escapes into. An array spread beside
     // such a spread keeps its ordinary element.
@@ -663,12 +663,15 @@ fn an_operand_that_is_not_an_array_keeps_the_iteration_rules_located_unknown() {
         ))),
         "{reported:?}"
     );
-    let (outcome, found, reported) = flow(text, "gotMapKey", Direction::Sources);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, json!([]));
-    assert!(!reported.is_empty(), "{reported:?}");
-    let (outcome, _, reported) = flow(text, "mk", Direction::Sinks);
-    assert_eq!(outcome, Outcome::Partial, "{reported:?}");
+    complete_sources(
+        text,
+        "gotMapKey",
+        json!([
+            object(text, "mk"),
+            site(text, "literal", "const mapped = new Map([[mk, 1]]);", "1")
+        ]),
+    );
+    complete_sinks(text, "mk", &["gotMapKey"]);
     let (outcome, found, reported) = flow(text, "gotCh", Direction::Sources);
     assert_eq!(outcome, Outcome::Partial);
     assert_eq!(found, json!([]));

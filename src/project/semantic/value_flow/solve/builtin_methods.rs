@@ -1,53 +1,46 @@
-//! Summaries of built-in array methods (V4h-1; docs/flow-design.md Part V,
-//! "Built-in method summaries"). The one owner of which built-in members a
-//! call carries values through instead of entering external code, and of
-//! what each summary carries.
-//!
-//! A built-in member is a terminus: its body is not examined. Under
-//! `unmodified_builtins` the methods of `Array.prototype` keep their
-//! ECMA-262 definitions, so where a method call's receiver is an array the
-//! project created, the call does what the method's definition does with
-//! project values. Such a call has a callee slot of its own, which every
-//! result of the member's read reaches; the read's own slot, which a
-//! selection of the read answers, holds the terminus for every receiver,
-//! and once solved stands for the callee in `--sinks` (`ArrayMethods::finish`).
-//! The read hands an array receiver here (`Solver::summarize`), and its
-//! terminus reaches the read's slot only; every other receiver's terminus
-//! reaches the callee as well, and the call enters external code as it did
-//! before (`Solver::enter_external`). A callback is
-//! called through the ordinary call machinery: one call record per method
-//! call, registered as any call is (`Solver::register_call`), whose
-//! arguments are an element, an index and the receiver. A spread argument's
-//! slot already holds what its iteration yields (the iteration row). Elements
-//! stay index-insensitive, and a new array a method returns is one
-//! `array_method_result` origin per call site.
+//! ECMA-262 method summaries for project arrays, maps and sets (V4h).
+//! One table chooses the behavior by receiver origin and exact callee name.
+//! Every callee read still reports its built-in terminus. A summarized call
+//! has a separate slot so other values of the receiver can dispatch as usual.
+//! See `BuiltinMethods::finish` for selection of the read itself.
 use super::super::graph::{
-    Access, Allocation, Argument, Call, Filter, Graph, Id, KeyClass, Report, StepAt, StepName,
-    site, step,
+    Access, Allocation, Argument, Call, Filter, Graph, Id, Key, KeyClass, Member, Position, Report,
+    StepAt, StepName, site, step,
 };
 use super::registry::{SlotTable, Table};
 use super::{AnalysisError, Control, FastMap, Solver};
 
-/// The receiver kinds a summary applies to: an array the project created,
-/// an array literal, a rest array or an array a summary returns
-/// (`Graph::kind` of an `Allocation::Array`). Every other receiver,
-/// template strings arrays included, keeps the terminus.
+/// Allocations whose built-in methods have value summaries. Template
+/// strings arrays and collection iterators retain ordinary external calls.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Receiver {
     Array,
+    Map,
+    Set,
 }
 impl Receiver {
     fn of(graph: &Graph, origin: Id) -> Option<Self> {
-        (graph.allocations.get(&origin) == Some(&Allocation::Array)
-            && matches!(graph.kind(origin), "array_literal" | "rest" | RESULT))
-        .then_some(Self::Array)
+        match graph.allocations.get(&origin) {
+            Some(Allocation::Array)
+                if matches!(
+                    graph.kind(origin),
+                    "array_literal" | "rest" | RESULT | "entry_pair"
+                ) =>
+            {
+                Some(Self::Array)
+            }
+            Some(Allocation::Map) => Some(Self::Map),
+            Some(Allocation::Set) => Some(Self::Set),
+            _ => None,
+        }
     }
 }
 /// The origin kind of a new array a summary returns.
 const RESULT: &str = "array_method_result";
 
 /// What a summarized method does with project values.
-struct Summary {
+#[derive(Clone, Copy)]
+struct ArrayMethod {
     /// Argument 0 is called with an element, its index and the receiver,
     /// with argument 1 (`thisArg`) as its `this`; neither may be a spread.
     callback: bool,
@@ -83,22 +76,38 @@ enum Contents {
     /// What the callback returns, flattened one level.
     FlatReturns,
 }
-const fn callback(result: Output) -> Summary {
-    Summary {
+const fn callback(result: Output) -> ArrayMethod {
+    ArrayMethod {
         callback: true,
         stores_arguments: false,
         no_arguments: false,
         result,
     }
 }
-const fn plain(result: Output) -> Summary {
-    Summary {
+const fn plain(result: Output) -> ArrayMethod {
+    ArrayMethod {
         callback: false,
         stores_arguments: false,
         no_arguments: false,
         result,
     }
 }
+#[derive(Clone, Copy)]
+enum Summary {
+    Array(ArrayMethod),
+    Insert,
+    Get,
+    Iterator(MapYield),
+    Membership,
+    Clear,
+}
+#[derive(Clone, Copy)]
+enum MapYield {
+    Key,
+    Value,
+    Entry,
+}
+
 /// The one table: per receiver kind and method name, its summary, each
 /// taken from its ECMA-262 definition (`unmodified_builtins` keeps them):
 ///
@@ -124,49 +133,127 @@ const fn plain(result: Output) -> Summary {
 ///   with `ToString` (adopted assumption 6): no project value flows and no
 ///   argument escapes.
 ///
-/// The methods are those the reference corpus calls on project arrays
-/// (V4h-1 census, docs/value-flow-array-methods-evidence.md); every other
-/// name keeps the terminus.
-const ARRAY: &[(&str, Summary)] = &[
-    (
-        "push",
-        Summary {
-            callback: false,
-            stores_arguments: true,
-            no_arguments: false,
-            result: Output::Computed(KeyClass::Numeric),
-        },
-    ),
-    ("map", callback(Output::NewArray(Contents::Returns))),
-    ("filter", callback(Output::NewArray(Contents::Elements))),
-    ("find", callback(Output::Element)),
-    ("forEach", callback(Output::Undefined)),
-    ("some", callback(Output::Computed(KeyClass::Boolean))),
-    ("every", callback(Output::Computed(KeyClass::Boolean))),
-    ("flatMap", callback(Output::NewArray(Contents::FlatReturns))),
-    ("slice", plain(Output::NewArray(Contents::Elements))),
-    (
-        "flat",
-        Summary {
-            callback: false,
-            stores_arguments: false,
-            no_arguments: true,
-            result: Output::NewArray(Contents::FlatElements),
-        },
-    ),
-    ("includes", plain(Output::Computed(KeyClass::Boolean))),
-    ("indexOf", plain(Output::Computed(KeyClass::Numeric))),
-    ("join", plain(Output::Computed(KeyClass::AnyString))),
-];
-fn summary(receiver: Receiver, name: &str) -> Option<&'static Summary> {
-    match receiver {
-        Receiver::Array => ARRAY
-            .iter()
-            .find(|(method, _)| *method == name)
-            .map(|(_, summary)| summary),
-    }
+/// - `Map.prototype.set` and `Set.prototype.add` update [[MapData]] and
+///   [[SetData]] and return their receiver. `Map.prototype.get` reads a value.
+/// - `Map.prototype.keys`, `.values` and `.entries` use CreateMapIterator
+///   with key, value and key+value respectively.
+/// - `Map.prototype.has` / `.delete` and `Set.prototype.has` / `.delete`
+///   return booleans. Both prototypes' `clear` returns undefined. Storage
+///   is flow insensitive, so no operation removes an earlier source.
+fn summary(receiver: Receiver, name: &str) -> Option<Summary> {
+    use Receiver::{Array, Map, Set};
+    Some(match (receiver, name) {
+        (Map, "set") | (Set, "add") => Summary::Insert,
+        (Map, "get") => Summary::Get,
+        (Map, "keys") => Summary::Iterator(MapYield::Key),
+        (Map, "values") => Summary::Iterator(MapYield::Value),
+        (Map, "entries") => Summary::Iterator(MapYield::Entry),
+        (Map | Set, "has" | "delete") => Summary::Membership,
+        (Map | Set, "clear") => Summary::Clear,
+        (Array, name) => Summary::Array(match name {
+            "push" => ArrayMethod {
+                stores_arguments: true,
+                ..plain(Output::Computed(KeyClass::Numeric))
+            },
+            "map" => callback(Output::NewArray(Contents::Returns)),
+            "filter" => callback(Output::NewArray(Contents::Elements)),
+            "find" => callback(Output::Element),
+            "forEach" => callback(Output::Undefined),
+            "some" | "every" => callback(Output::Computed(KeyClass::Boolean)),
+            "flatMap" => callback(Output::NewArray(Contents::FlatReturns)),
+            "slice" => plain(Output::NewArray(Contents::Elements)),
+            "flat" => ArrayMethod {
+                no_arguments: true,
+                ..plain(Output::NewArray(Contents::FlatElements))
+            },
+            "includes" => plain(Output::Computed(KeyClass::Boolean)),
+            "indexOf" => plain(Output::Computed(KeyClass::Numeric)),
+            "join" => plain(Output::Computed(KeyClass::AnyString)),
+            _ => return None,
+        }),
+        _ => return None,
+    })
 }
 impl Summary {
+    fn fits(self, call: &Call) -> bool {
+        match self {
+            Self::Array(method) => method.fits(call),
+            _ => true,
+        }
+    }
+}
+
+/// OrdinaryGet on Map.prototype, Set.prototype and %MapIteratorPrototype%.
+/// Both `get Map.prototype.size` and `get Set.prototype.size` produce a number.
+pub(in crate::project::semantic::value_flow) fn collection_member(
+    kind: Allocation,
+    key: &Key,
+    access: Access,
+    object: Member,
+) -> Member {
+    if access != Access::Load {
+        return object;
+    }
+    let name = match key {
+        Key::Text(name) => name.as_str(),
+        Key::Symbol("iterator" | "toStringTag") => return Member::Field { terminus: true },
+        _ => return object,
+    };
+    let builtin = match kind {
+        Allocation::MapIterator => matches!(
+            name,
+            "next"
+                | "map"
+                | "filter"
+                | "take"
+                | "drop"
+                | "flatMap"
+                | "reduce"
+                | "toArray"
+                | "forEach"
+                | "some"
+                | "every"
+                | "find"
+        ),
+        Allocation::Map | Allocation::Set => {
+            if name == "size" {
+                return Member::Computed;
+            }
+            let (receiver, other) = if kind == Allocation::Map {
+                (
+                    Receiver::Map,
+                    matches!(name, "forEach" | "getOrInsert" | "getOrInsertComputed"),
+                )
+            } else {
+                (
+                    Receiver::Set,
+                    matches!(
+                        name,
+                        "forEach"
+                            | "keys"
+                            | "values"
+                            | "entries"
+                            | "union"
+                            | "intersection"
+                            | "difference"
+                            | "symmetricDifference"
+                            | "isSubsetOf"
+                            | "isSupersetOf"
+                            | "isDisjointFrom"
+                    ),
+                )
+            };
+            other || summary(receiver, name).is_some()
+        }
+        _ => unreachable!("collection member"),
+    };
+    if builtin {
+        Member::Field { terminus: true }
+    } else {
+        object
+    }
+}
+impl ArrayMethod {
     /// Whether `call`'s arguments have the shape the summary reads.
     fn fits(&self, call: &Call) -> bool {
         let arguments = &call.arguments;
@@ -188,12 +275,16 @@ impl Summary {
 }
 
 /// The summarized method calls and their solver state.
-pub(super) struct ArrayMethods {
+pub(super) struct BuiltinMethods {
     /// Per exact property read that is the callee of a method call whose
     /// name the table lists, with its receiver as the call's receiver: the
-    /// call, its summary and the slot through which the array receivers'
+    /// call and the slot through which the summarized receivers'
     /// terminus reaches the read's own slot.
-    reads: FastMap<usize, (usize, &'static Summary, Id)>,
+    reads: FastMap<usize, (usize, Id)>,
+    /// Direct Map iteration allocates its pair at the iteration site.
+    pub(super) pairs: FastMap<usize, Id>,
+    /// Per iterator-producing call, the slot collecting keys, values or pair elements.
+    iterator_targets: FastMap<usize, Id>,
     /// Per such call, in call order, its callee slot and the read's slot.
     views: Vec<(Id, Id)>,
     /// Per such call, once an array receiver reached it: the slot of its
@@ -203,18 +294,29 @@ pub(super) struct ArrayMethods {
     /// (`Solver::flatten`).
     pub flattened: SlotTable<Vec<Id>>,
 }
-impl ArrayMethods {
+impl BuiltinMethods {
     /// The summarized method calls of `graph`, each given a callee slot of
     /// its own: the read's results reach it, and from it the read's slot
     /// (`Solver::summarize`). Made before the solver reads any operation.
     pub fn new(graph: &mut Graph) -> Self {
+        #[allow(clippy::disallowed_methods, reason = "existence only")]
+        let collections = graph
+            .allocations
+            .values()
+            .any(|a| matches!(a, Allocation::Map | Allocation::Set));
+        #[allow(clippy::disallowed_methods, reason = "fixed array in receiver order")]
+        let eligible = |name: &str, call: Option<&Call>| {
+            [Receiver::Array, Receiver::Map, Receiver::Set]
+                .into_iter()
+                .filter(move |r| collections || *r == Receiver::Array)
+                .filter_map(|r| summary(r, name))
+                .any(|s| call.is_none_or(|c| s.fits(c)))
+        };
         let mut by_value = FastMap::default();
         for (index, property) in graph.properties.iter().enumerate() {
             if property.access == Access::Load
                 && let Some(key) = &property.key
-                && key
-                    .text()
-                    .is_some_and(|name| summary(Receiver::Array, name).is_some())
+                && key.text().is_some_and(|name| eligible(name, None))
             {
                 by_value.insert(property.value, index);
             }
@@ -231,8 +333,7 @@ impl ArrayMethods {
                     .key
                     .as_ref()
                     .and_then(|k| k.text())
-                && let Some(summary) = summary(Receiver::Array, name)
-                && summary.fits(call)
+                && eligible(name, Some(call))
                 && graph.values[call.callee].is_empty()
                 && graph.edges.incoming(call.callee).is_empty()
             {
@@ -258,12 +359,14 @@ impl ArrayMethods {
                     Report::Internal,
                 );
                 graph.edge(builtin, read, None);
-                reads.insert(property, (index, summary, builtin));
+                reads.insert(property, (index, builtin));
                 views.push((callee, read));
             }
         }
         Self {
             reads,
+            iterator_targets: FastMap::default(),
+            pairs: FastMap::default(),
             views,
             calls: FastMap::default(),
             flattened: SlotTable::new(Table::Flattened),
@@ -283,8 +386,8 @@ impl ArrayMethods {
 
 impl Solver {
     /// The lookup of `property` on `receiver`, itself the candidate, found
-    /// a member of `Array.prototype`. If `property` is a summarized method
-    /// call's callee and `receiver` an array the project created, apply the
+    /// a built-in prototype member. If `property` is a summarized method
+    /// call's callee and `receiver` matches that summary, apply the
     /// summary for that receiver and answer `true`: the terminus reaches the
     /// read's own slot, not the call's callee. Otherwise answer `false`, and
     /// the terminus reaches the callee too (`Solver::builtin`), as every
@@ -296,15 +399,108 @@ impl Solver {
         receiver: Id,
         control: &Control,
     ) -> Result<bool, AnalysisError> {
-        let Some(&(call, summary, builtin)) = self.array_methods.reads.get(&property) else {
+        let Some(&(call, builtin)) = self.builtin_methods.reads.get(&property) else {
             return Ok(false);
         };
-        if Receiver::of(graph, receiver).is_none() {
+        let Some(kind) = Receiver::of(graph, receiver) else {
             return Ok(false);
-        }
+        };
+        let name = graph.properties[property]
+            .key
+            .as_ref()
+            .and_then(|k| k.text())
+            .expect("summarized name");
+        let Some(summary) = summary(kind, name).filter(|s| s.fits(&graph.calls[call])) else {
+            return Ok(false);
+        };
         // The read still yields the built-in member; only the call skips it.
         let terminus = self.terminus_of(graph, property, super::BUILTIN_MEMBER);
         graph.edge(terminus, builtin, None);
+        let summary = match summary {
+            Summary::Array(method) => method,
+            Summary::Get => {
+                let values = graph.collection_values(receiver);
+                graph.edge(
+                    values,
+                    graph.calls[call].value,
+                    Some(step(StepName::ElementsLoad, StepAt::Call(call))),
+                );
+                return Ok(true);
+            }
+            Summary::Insert => {
+                let values = graph.collection_values(receiver);
+                let map = kind == Receiver::Map;
+                let first = if map {
+                    graph.map_keys(receiver)
+                } else {
+                    values
+                };
+                let arguments = graph.calls[call].arguments.clone();
+                let at = StepAt::Call(call);
+                for (arg, pos) in Argument::positions(&arguments) {
+                    if matches!(pos, Position::Exact(0) | Position::AtLeast(0)) {
+                        graph.edge(arg, first, Some(step(StepName::ElementsStore, at)));
+                    }
+                    if map && matches!(pos, Position::Exact(1) | Position::AtLeast(0..=1)) {
+                        graph.edge(arg, values, Some(step(StepName::ElementsStore, at)));
+                    }
+                }
+                let slot = graph.calls[call].receiver.expect("method receiver");
+                graph.transfer(
+                    slot,
+                    graph.calls[call].value,
+                    Some(step(StepName::Receiver, at)),
+                    Filter::Origin(receiver),
+                );
+                return Ok(true);
+            }
+            Summary::Iterator(yields) => {
+                let at = StepAt::Call(call);
+                let target = *self
+                    .builtin_methods
+                    .iterator_targets
+                    .entry(call)
+                    .or_insert_with(|| {
+                        let iter = graph.node(
+                            site("map_iterator", None, None, graph.located(at)),
+                            Report::Origin,
+                        );
+                        graph.allocations.insert(iter, Allocation::MapIterator);
+                        graph.edge(iter, graph.calls[call].value, None);
+                        let target = graph.collection_values(iter);
+                        if matches!(yields, MapYield::Entry) {
+                            let pair = graph.entry_pair(at);
+                            graph.edge(pair, target, None);
+                            graph.elements(pair)
+                        } else {
+                            target
+                        }
+                    });
+                match yields {
+                    MapYield::Entry => graph.fill_entry(receiver, target, at),
+                    MapYield::Key | MapYield::Value => {
+                        let source = if matches!(yields, MapYield::Key) {
+                            graph.map_keys(receiver)
+                        } else {
+                            graph.collection_values(receiver)
+                        };
+                        graph.edge(source, target, Some(step(StepName::ElementsLoad, at)));
+                    }
+                }
+                return Ok(true);
+            }
+            Summary::Membership => {
+                // The call site's one computed result across Map and Set receivers.
+                self.method_call(
+                    graph,
+                    call,
+                    plain(Output::Computed(KeyClass::Boolean)),
+                    control,
+                )?;
+                return Ok(true);
+            }
+            Summary::Clear => return Ok(true),
+        };
         let (items, arrays) = self.method_call(graph, call, summary, control)?;
         let at = StepAt::Call(call);
         let elements = graph.elements(receiver);
@@ -333,10 +529,10 @@ impl Solver {
         &mut self,
         graph: &mut Graph,
         call: usize,
-        summary: &'static Summary,
+        summary: ArrayMethod,
         control: &Control,
     ) -> Result<(Id, Id), AnalysisError> {
-        if let Some(&state) = self.array_methods.calls.get(&call) {
+        if let Some(&state) = self.builtin_methods.calls.get(&call) {
             return Ok(state);
         }
         let location = graph.calls[call].location.clone();
@@ -349,7 +545,7 @@ impl Solver {
             site("receiver", None, None, location.clone()),
             Report::Internal,
         );
-        self.array_methods.calls.insert(call, (items, arrays));
+        self.builtin_methods.calls.insert(call, (items, arrays));
         let value = graph.calls[call].value;
         let computed = |graph: &mut Graph, class: KeyClass| {
             let origin = graph.node(
@@ -432,7 +628,7 @@ impl Solver {
     /// other object on an edge of its own as it arrives (`flatten`).
     fn flatten_into(&mut self, graph: &mut Graph, from: Id, into: Id) {
         graph.transfer(from, into, None, Filter::Primitives);
-        self.array_methods
+        self.builtin_methods
             .flattened
             .entry(&mut self.marks, from)
             .push(into);

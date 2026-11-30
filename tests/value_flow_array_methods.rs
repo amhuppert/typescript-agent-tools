@@ -527,7 +527,7 @@ const OTHER_READS: &str = "export {};\ndeclare const ext: { find(f: (x: object) 
 fn a_summarized_name_read_on_any_other_receiver_keeps_its_unknown_in_both_directions() {
     // Review round 1: a method read spelled with a summarized name on a
     // receiver that is no project array (an external object, its field, a
-    // string, a `Set`, a `Map`, `Object.keys`'s result, an awaited external
+    // string, `Object.keys`'s result, an awaited external
     // array, as `threads.map` in `src/lib/notepads/service.ts`) answers
     // `partial` with an unknown at the read in both directions, as before.
     let p = Program::new(OTHER_READS);
@@ -535,8 +535,6 @@ fn a_summarized_name_read_on_any_other_receiver_keeps_its_unknown_in_both_direct
         ("const r0 = ext.find((x) => x === a);", "find"),
         ("const r1 = ext.items.find((x) => x === a);", "find"),
         ("const r2 = \"a,b\".slice(1).indexOf(\"b\");", "indexOf"),
-        ("set.forEach((x) => {});", "forEach"),
-        ("m.forEach((x) => {});", "forEach"),
         ("const r3 = Object.keys(a).map((k) => k);", "map"),
         ("  return threads.map((thread) => ({ ...thread }));", "map"),
     ] {
@@ -552,6 +550,22 @@ fn a_summarized_name_read_on_any_other_receiver_keeps_its_unknown_in_both_direct
                 "{token} in {context} {direction:?}: {reported:?}"
             );
         }
+    }
+    for (context, member) in [
+        ("set.forEach((x) => {});", "set.forEach"),
+        ("m.forEach((x) => {});", "m.forEach"),
+    ] {
+        let (outcome, _, reported) = p.flow_at(context, "forEach", Direction::Sources);
+        assert_eq!(outcome, Outcome::Partial);
+        assert_eq!(
+            reported,
+            vec![
+                external(p.at(context, member)),
+                external(p.at(context, context.trim_end_matches(';')))
+            ]
+        );
+        let (outcome, found, _) = p.flow_at(context, "forEach", Direction::Sinks);
+        assert_eq!((outcome, found), (Outcome::Complete, json!([])));
     }
     // A string literal's `slice` read: its sources are the built-in member,
     // and nothing leaves it, as before.

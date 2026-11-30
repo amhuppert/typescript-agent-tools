@@ -1084,7 +1084,7 @@ import are its `json_module` value, as the binder resolves them.
 | Async function call; `await e`; async `return e`; `import()` resolution | the call's value is the function's `async_result`. Two resolution operations differ and are not merged. An `async_result` is **standard** when its `then` and `constructor` lookups, both watched full property reads, can yield only the built-in `Promise.prototype` members (no own, inherited, unknown-key or accessor candidate in the universe, and no unknown, later arrivals included; an escaped origin's fields and unknown-key field always count, because external code may define `then` or `constructor` on it). **PromiseResolve**, used by `await e`, `for await` over a synchronous iterable and the awaited results of `await using`: an `async_result` whose `constructor` lookup yields only the built-in contributes its own resolution slot without consulting `then` (the engine uses the internal `then`); otherwise the value goes through thenable resolution below. Every other value is resolved by thenable resolution. **Thenable resolution**, used by an async function's `return e` (into its resolution slot), by `import()` (the namespace) and by PromiseResolve's fallback, performs `Get(v, "then")` as a full property read on each origin (getters invoked). An escaped origin's `then` field and unknown-key field always count in that read, because external code may define `then` on it. If that read may yield any in-universe candidate (an own `then` on an `async_result`, a module namespace exporting `then`, an inherited, unknown-key or accessor `then`) or an unknown, the operation is a deferral at the site: the value escapes and the result receives the unknown (`unsupported_semantic_form` for in-universe candidates, `external_code` for unknowns). Otherwise a **standard** `async_result` contributes its resolution slot, and any other non-thenable origin contributes itself. An `async_result` whose `then` is the built-in but whose `constructor` may be a project value is a deferral at the site: the built-in `then` performs `SpeciesConstructor`, which reads `constructor` and its `Symbol.species` and may run project getters with that object as receiver. No built-in terminus other than `Promise.prototype` has `then`, and `unmodified_builtins` keeps it standard. All lookups are watched, so later candidates replay. Rejections follow the `throw` row | ECMA-262 `AsyncBlockStart`, `Promise Resolve Functions`, `NewPromiseResolveThenableJob`, `PromiseResolve`, `Await`, `ContinueDynamicImport` |
 | `throw e`; `catch (x)`; rejection | value → the **handler** of the throw site. That is the catch binding of the innermost enclosing `try … catch` in the same function; else the innermost enclosing `using` scope (below); else the thrown slot of the site's owner. **Owners:** a function body and its parameter defaults belong to that function; instance field and `accessor` initializers belong to the class's constructor (explicit or implicit, so they reach the `new` or `super(…)` site); static blocks, static initializers, computed member names, decorators and the `extends` expression belong to the code around the class definition; module or script top-level code belongs to its top level. Every dispatched call (implicit calls included) adds callee thrown slot → handler of the call or operation site. **Rejection** is the thrown slot of an `async_result`'s function, routed wherever that `async_result` is resolved: PromiseResolve at `await`, `for await` or `await using` → handler of that site; thenable resolution in an async `return` → the returning function's thrown slot (a `try` around `return p` does not catch it); `import()` resolution → the module's top-level thrown slot → handler of the awaiting site. **`using` scopes:** a block, function body or module with a `using` or `await using` declaration is a handler of its own. Values thrown inside it, and by its dispose calls, go to the next handler outward, and also escape at the scope's first such declaration, because the runtime may wrap them in a `SuppressedError` (a built-in object whose `error` and `suppressed` fields hold them). `x` ← its handler's values and its own `external_code` unknown at the `catch` (the runtime and code outside the project may throw, including the `TypeError` of a nullish read). Where thrown values can leave the project, the thrown slot escapes. That is: an escaped function's or uncalled export's thrown slot, at its entry site; a module's or script's top-level thrown slot, at its file; and every **async function's** thrown slot, at the function, because a rejection nobody awaits reaches the host's `unhandledRejection` handler. This also covers an `async_result` that escapes | ECMA-262 `ThrowStatement`, `TryStatement`, `Await`, `Promise Resolve Functions`, `DisposeResources`, `HostPromiseRejectionTracker` |
 | `new.target` | the **`new.target` slot** of the expression's this-container (`GetThisEnvironment`: an arrow uses its enclosing non-arrow function's slot). Construction dispatch stores the constructed callee there; `super(…)` forwards the incoming value to the base constructor's slot; an ordinary call stores nothing (implicit `undefined`). External entry of a constructible function or class (escape, or an uncalled export) stores the function itself and the entry's unknown (external code may construct it with any `newTarget`, for example through `Reflect.construct`). TypeScript rejects `new.target` in field initializers and static blocks (TS17013) | ECMA-262 `EvaluateNew`, `[[Construct]]`, `GetNewTarget`, `SuperCall` |
-| `for (… of e)`, `[...e]`, array patterns, spread arguments | each operand origin first looks up `Symbol.iterator` as a full property read. When that read can yield only the built-in terminus (no own, inherited or accessor candidate in the universe, later arrivals included; an unknown-key field counts when the origin escaped, since external code may store under any key, and otherwise only if the possible keys of some dynamic store on that origin include that symbol), the **standard protocol** applies. For `array_literal`, `rest` and template strings array origins the standard array iterator performs `Get(O, index)`, so the yields are one numeric known-key read on the operand through the ordinary lookup row: its own elements, then along its prototype chain each candidate's elements or numeric fields, unknown-key fields, getters (called with the operand) and the read's unknowns at unknown or escaped candidates. An array whose prototype was set to another array therefore yields that array's elements too. A `json_module` origin yields itself and its unknown-key field (an escaped JSON array that external code extends therefore yields that code's unknown), and characters of strings are `computed`. When it may yield an in-universe candidate or an unknown, the iteration is a deferral at its site: the operand escapes, and the yields receive the unknown (the elements of an array operand are kept as well, because the standard branch may also run) | ECMA-262 `GetIterator`, `CreateArrayIterator`, `%ArrayIteratorPrototype%.next`, `CreateStringIterator` |
+| `for (… of e)`, `[...e]`, array patterns, spread arguments | A project Map yields one index-insensitive entry pair per iteration site. A project Set yields elements. An iterator returned by a Map summary yields the keys, values or pair from that call site. Collection constructor arguments use this same iteration. For array protocol lookup, each operand origin first looks up `Symbol.iterator` as a full property read. When that read can yield only the built-in terminus (no own, inherited or accessor candidate in the universe, later arrivals included; an unknown-key field counts when the origin escaped, since external code may store under any key, and otherwise only if the possible keys of some dynamic store on that origin include that symbol), the **standard protocol** applies. For `array_literal`, `rest` and template strings array origins the standard array iterator performs `Get(O, index)`, so the yields are one numeric known-key read on the operand through the ordinary lookup row: its own elements, then along its prototype chain each candidate's elements or numeric fields, unknown-key fields, getters (called with the operand) and the read's unknowns at unknown or escaped candidates. An array whose prototype was set to another array therefore yields that array's elements too. A `json_module` origin yields itself and its unknown-key field (an escaped JSON array that external code extends therefore yields that code's unknown), and characters of strings are `computed`. When it may yield an in-universe candidate or an unknown, the iteration is a deferral at its site: the operand escapes, and the yields receive the unknown (the elements of an array operand are kept as well, because the standard branch may also run) | ECMA-262 `GetIterator`, `CreateArrayIterator`, `%ArrayIteratorPrototype%.next`, `CreateStringIterator` |
 | `for await (… of e)` | as `for … of`, with `Symbol.asyncIterator` looked up first: the standard protocol applies only when both lookups can yield only built-in termini (an array has no built-in `Symbol.asyncIterator`). Then, for `array_literal` and `rest` origins, PromiseResolve of each element (the sync-to-async iterator awaits each value); otherwise a deferral as for `for … of` | ECMA-262 `GetIterator` (async), `CreateAsyncFromSyncIterator` |
 | `for (k in e)` | `k` ← `computed` | ECMA-262 |
 | Destructuring patterns (declarations, parameters, assignments) | property → field read; element → elements; rest → a new `rest` origin with copied fields or elements; defaults → also the default's value | ECMA-262 `BindingInitialization`, `DestructuringAssignmentEvaluation` |
@@ -1187,14 +1187,13 @@ fixed by the origin kind:
   not create are calls to external callees: their receivers and arguments
   escape, `cb`'s parameter is an unknown at the call, and a later read of
   the receiver's elements is an unknown at that escape. The one exception
-  is a summarized method call on an array the project created (next item).
-- **Built-in method summaries (V4h-1).** Under `unmodified_builtins` the
-  methods of `Array.prototype` keep their ECMA-262 definitions, so a method
-  call `xs.m(…)` whose method the summary table lists carries values as the
-  definition does for each receiver origin that is an array the project
-  created: an `array_literal`, an array `rest`, or an `array_method_result`
-  (template strings arrays, JSON values and every other kind keep the
-  terminus). Such a call has a callee slot of its own, which every result
+  is a summarized method call on an array or collection the project created (next item).
+- **Built-in method summaries (V4h-1 and V4h-2).** Under `unmodified_builtins`,
+  each receiver origin selects a summary by its allocation kind and method
+  name. Project `map` and `set` origins use the collection rules below.
+  Array summaries apply to `array_literal`, array `rest`, `array_method_result`
+  and `entry_pair` origins. Template strings arrays and JSON values retain the
+  external terminus. Such a call has a callee slot of its own, which every result
   of the member's read reaches; once solved, the read's slot also takes
   every relation leaving the callee, so the read's `--sinks` are the
   callee's whatever the receiver. The read itself still yields the terminus
@@ -1203,9 +1202,10 @@ fixed by the origin kind:
   receiver of the same call it does, and the call then enters external
   code as above (its receiver slot, arrays included, escapes as a whole, as
   before). The table, its one owner
-  `value_flow/solve/array_methods.rs`, takes only the methods the
-  reference corpus calls on project arrays (the census in
-  [the V4h-1 evidence](value-flow-array-methods-evidence.md)):
+  `value_flow/solve/builtin_methods.rs`, covers methods observed on these
+  receivers in production. The array rows follow the
+  [V4h-1 census](value-flow-array-methods-evidence.md). The collection rows
+  follow the [V4h-2 census](value-flow-collections-evidence.md).
 
   | Method | ECMA-262 definition | Summary |
   | --- | --- | --- |
@@ -1219,6 +1219,19 @@ fixed by the origin kind:
   | `slice` | `Array.prototype.slice` | a new array of the receiver's elements |
   | `flat` | `Array.prototype.flat`, `FlattenIntoArray` | without an argument: a new array of the receiver's elements flattened one level; `flat(depth)` is not summarized |
   | `includes`, `indexOf`, `join` | `Array.prototype.includes`, `Array.prototype.indexOf`, `Array.prototype.join` | a `computed` boolean, number or string; no project value flows and no argument escapes |
+
+  Library-global `new Map(iterable?)` and `new Set(iterable?)` create one
+  `map` or `set` origin per site. `Map.set(k, v)` and `Set.add(v)` return the
+  receiver. `Map.get(k)` reads any stored value. `Map.keys()`, `values()` and
+  `entries()` create a `map_iterator` that yields keys, values or an
+  `entry_pair` array. Direct Map iteration yields pairs and direct Set
+  iteration yields elements. A loop, spread, array pattern or collection
+  constructor consumes those yields. Array positions mix, including the two
+  positions of an entry. On both collections `has` and `delete` return
+  computed booleans, `clear` has no project value, and `size` is computed.
+  The `map_keys`, `map_values` and `set_elements` destinations name their
+  owner. Field reads and object spread use ordinary property storage. Passing a collection to external code exchanges its contents with
+  the unknown at the call. Other built-in calls keep their external boundary.
 
   A callback method performs `Call(callbackfn, thisArg, « kValue, 𝔽(k),
   O »)`: one call record per method call, dispatched by the call row like
@@ -1645,9 +1658,7 @@ like any other bodiless code: `p.then(cb)` escapes `p` and `cb`, so
 `cb`'s parameter reports an `external_code` unknown at that call. The
 exception is the built-in method summaries (V4h-1, "Built-in method
 summaries" above): the array methods the reference corpus calls most,
-on arrays the project created, carry their values; `Map`, `Set`,
-`Object`, `Promise` and `JSON` methods and every other built-in call stay
-external. The likeliest first candidate is `x instanceof Error` (and `Date`,
+on project arrays, and the V4h-2 methods on project collections, carry their values. Other built-in calls keep their external boundary. The likeliest first candidate is `x instanceof Error` (and `Date`,
 `Promise`, `HTMLElement`, …): an external right operand makes its
 `[Symbol.hasInstance]` call external, so `x` escapes, although the built-in
 constructors inherit `Function.prototype[Symbol.hasInstance]`, which runs no
@@ -2085,7 +2096,7 @@ result is `partial` with an escape at `send(token)`, whether it can is unknown.
 | Keep the solved graph in the service per generation | Same interface | Same | Adds retained memory near the 2 GB ceiling and invalidation on every edit; no measured need | Rejected. |
 | Call-site context sensitivity (k-CFA) for the solution | Same interface | More precise dispatch | Multiplies graph size | Rejected; matching in the search covers the common wrapper case. |
 | Flow-sensitive reaching definitions for locals | A slot answer would vary by read position | `let` reassignment precision | Moderate | Deferred: most bindings in the target projects are `const`. |
-| Summaries of built-in methods | Same interface | Fewer unknowns | Each summary is a hand-written model to prove | Taken for the array methods the corpus calls most on project arrays (V4h-1); `Map` and `Set` next (V4h-2); the rest deferred. |
+| Summaries of built-in methods | Same interface | Fewer unknowns | Each summary is a hand-written model to prove | Taken for the array methods the corpus calls most on project arrays (V4h-1); project `Map` and `Set` (V4h-2); the rest deferred. |
 | A global effect envelope, or C-V0l's scoped consumers relating every external boundary to every property access, shared binding, iteration, `in` test and other boundary's retained values | Same interface | Sound, but each corpus root listed all 1,140,013 unknowns; the scoped form took 19 s for 250 calls and 250 reads | Grows with the product of project-wide sets | Rejected 2026-11-10 (charter decision "Capability F Part V: uncertainty model"): **located unknowns under `unmodified_builtins`** chosen; [rejected variants of the assumption and the rest](value-flow-uncertainty-design.md#8-alternatives-considered). |
 
 ## Why this fulfills F and keeps downstream work separate

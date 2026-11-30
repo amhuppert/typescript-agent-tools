@@ -18,10 +18,10 @@ use crate::resources::Control;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use watches::{OwnerRead, Watches};
 
-mod array_methods;
+pub(super) mod builtin_methods;
 mod registry;
 mod watches;
-use array_methods::ArrayMethods;
+use builtin_methods::BuiltinMethods;
 use registry::{Marks, SlotTable, Table};
 
 pub(super) fn solve(graph: &mut Graph, control: &Control) -> Result<(), AnalysisError> {
@@ -35,7 +35,7 @@ fn solve_with(graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisEr
 fn run(solver: Solver, graph: &mut Graph, control: &Control) -> Result<Solver, AnalysisError> {
     let solver = propagate_all(solver, graph, control)?;
     graph.settle();
-    solver.array_methods.finish(graph);
+    solver.builtin_methods.finish(graph);
     Ok(solver)
 }
 fn propagate_all(
@@ -298,7 +298,7 @@ struct Solver {
     held: FastSet<Id>,
 
     /// The summarized built-in array method calls (V4h-1).
-    array_methods: ArrayMethods,
+    builtin_methods: BuiltinMethods,
     /// Per property operation, its built-in member read, its computed own
     /// value, its deferred special writes and its deferred receiver
     /// read; per store and receiver reason, its unmodeled-receiver effect.
@@ -407,7 +407,7 @@ struct FinishCounts {
 impl Solver {
     fn new(graph: &mut Graph, control: &Control) -> Result<Self, AnalysisError> {
         // First: it gives summarized method calls their own callee slots.
-        let array_methods = ArrayMethods::new(graph);
+        let builtin_methods = BuiltinMethods::new(graph);
         // ECMA-262 GetIterator over each spread argument's operand: one full
         // `Symbol.iterator` lookup, then the standard array iterator's
         // `Get(O, index)`, a numeric known-key read (rows 6 and 8).
@@ -607,7 +607,7 @@ impl Solver {
             hub_entered: FastSet::default(),
             held: FastSet::default(),
 
-            array_methods,
+            builtin_methods,
             terminus: FastMap::default(),
             computed: HashMap::new(),
             special_writes: HashSet::new(),
@@ -1211,9 +1211,9 @@ impl Solver {
             self.prototype_value(graph, slot, origin);
         }
         // Adds edges only: V4h-1's one-level flattening.
-        if self.array_methods.flattened.holds(&self.marks, slot) {
-            for index in 0..self.array_methods.flattened.count(slot) {
-                let into = self.array_methods.flattened.at(slot, index);
+        if self.builtin_methods.flattened.holds(&self.marks, slot) {
+            for index in 0..self.builtin_methods.flattened.count(slot) {
+                let into = self.builtin_methods.flattened.at(slot, index);
                 self.flatten(graph, slot, into, origin);
             }
         }
@@ -3987,22 +3987,21 @@ impl Solver {
         self.register_call(graph, call, control)?;
         Ok(())
     }
-    /// ECMA-262 GetIterator and IteratorStepValue over one operand origin.
-    /// A built-in array (an array literal or a rest array) yields its
-    /// elements, never itself, through a `spread` step at the iteration;
-    /// later stores reach it along that edge. Iterating any other value may
-    /// call code, a string's included in this slice: one located effect
-    /// per iteration and operand reason (an unknown operand's own, else
-    /// `unsupported_semantic_form`), whatever the iteration's consumer, and
-    /// its yields are that effect. An operand that may also hold an array
-    /// keeps the array's elements.
-    /// The one rule for a default in front of an array pattern (a
-    /// parameter's, an element's, a key's; review round 4): the pattern
-    /// never iterates the known `undefined` the default replaces
-    /// (`Iteration::defaulted`), and its element defaults do not count it.
+    /// A defaulted array pattern skips the undefined input its default
+    /// replaces. Map and Set constructors skip both null and undefined.
+    /// Other inputs enter the shared iteration rule.
     fn iterates(graph: &Graph, iteration: usize, origin: Id) -> bool {
-        !(graph.iterations[iteration].defaulted && graph.is_undefined(origin))
+        let input = &graph.iterations[iteration];
+        !(input.defaulted && graph.is_undefined(origin)
+            || input.optional_iterable && graph.nullish_origins.contains(&origin))
     }
+    /// ECMA-262 GetIterator and IteratorStepValue for one operand origin.
+    /// Arrays and project Sets yield their elements. A project Map yields an
+    /// entry pair, and a Map iterator yields keys, values or entry pairs.
+    /// A JSON value yields itself and its unknown-key field. A spread edge
+    /// at the iteration carries each yield, including later stores.
+    /// An unmodeled iterable contributes a located unknown beside any
+    /// modeled yields from other origins in the same operand.
     fn iterate(&mut self, graph: &mut Graph, iteration: usize, origin: Id) {
         if !Self::iterates(graph, iteration, origin) {
             return;
@@ -4023,30 +4022,42 @@ impl Solver {
             graph.edge(stored, yielded, Some(step(StepName::Spread, at)));
             return;
         }
-        let source = if graph.allocations.get(&origin) == Some(&Allocation::Array) {
-            graph.elements(origin)
-        } else {
-            let reason = graph
-                .reason(origin)
-                .unwrap_or(Reason::UnsupportedSemanticForm)
-                .as_str()
-                .to_owned();
-            // Row 8: a deferral at the iteration, kept for every operand but
-            // an array or a JSON value (V4e-2 models no other iterator). The
-            // operand escapes into its unknown, which the yields receive.
-            if let Some(&unknown) = self.iterated.get(&(iteration, reason.clone())) {
-                unknown
-            } else {
-                let operand = graph.iterations[iteration].operand;
-                let unknown = graph.reason_unknown(
+        let source = match graph.allocations.get(&origin) {
+            Some(Allocation::Map) => {
+                let pair = *self
+                    .builtin_methods
+                    .pairs
+                    .entry(iteration)
+                    .or_insert_with(|| graph.entry_pair(at));
+                let elements = graph.elements(pair);
+                graph.fill_entry(origin, elements, at);
+                pair
+            }
+            Some(Allocation::Set | Allocation::MapIterator) => graph.collection_values(origin),
+            Some(Allocation::Array) => graph.elements(origin),
+            _ => {
+                let reason = graph
+                    .reason(origin)
+                    .unwrap_or(Reason::UnsupportedSemanticForm)
+                    .as_str()
+                    .to_owned();
+                // Row 8: outside the array, JSON, Map, Set and Map iterator
+                // cases above, the operand escapes at the iteration and its
+                // yields receive the unknown for this site and reason.
+                if let Some(&unknown) = self.iterated.get(&(iteration, reason.clone())) {
+                    unknown
+                } else {
+                    let operand = graph.iterations[iteration].operand;
+                    let unknown = graph.reason_unknown(
                     graph.located(at),
                     Reason::of(&reason),
                     "iteration of a value other than an array literal or rest array is not modeled; its iterator may run code, so the values it yields are unknown",
                     Some(operand),
                 );
-                self.iterated.insert((iteration, reason), unknown);
-                graph.edge(operand, unknown, Some(step(StepName::Escape, at)));
-                unknown
+                    self.iterated.insert((iteration, reason), unknown);
+                    graph.edge(operand, unknown, Some(step(StepName::Escape, at)));
+                    unknown
+                }
             }
         };
         graph.edge(source, yielded, Some(step(StepName::Spread, at)));
@@ -9249,6 +9260,57 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         let name = "chained maps";
         linear_pattern_work(name, chained_maps);
         assert_method_answers("chained-maps-answer", chained_maps, &[("got", 1)]);
+    }
+
+    fn collection_program(body: String) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"target":"ESNext","lib":["esnext"],"module":"ESNext"}}"#
+                    .into(),
+            ),
+            ("main.ts", format!("export {{}};\n{body}")),
+        ]
+    }
+
+    fn set_then_get_and_iterate(size: usize) -> Vec<(&'static str, String)> {
+        let mut body = String::from("const map = new Map();\n");
+        for i in 0..size {
+            body.push_str(&format!("map.set(0, {{ item: {i} }});\n"));
+        }
+        body.push_str(
+            "const got = map.get(0);\nfor (const pair of map) { const looped = pair[1]; }\n",
+        );
+        collection_program(body)
+    }
+
+    fn chained_collections(size: usize) -> Vec<(&'static str, String)> {
+        let mut body = String::from("const c0 = new Set([{}]);\n");
+        for i in 1..=size {
+            body.push_str(&format!("const c{i} = new Set(c{});\n", i - 1));
+        }
+        body.push_str(&format!("const [got] = c{size};\n"));
+        collection_program(body)
+    }
+
+    #[test]
+    fn many_map_stores_then_one_read_and_iteration_are_linear() {
+        linear_pattern_work("map stores and iteration", set_then_get_and_iterate);
+        assert_method_answers(
+            "map values",
+            set_then_get_and_iterate,
+            &[("got", NESTED[0])],
+        );
+    }
+
+    #[test]
+    fn many_collection_constructors_in_a_chain_are_linear() {
+        linear_pattern_work("collection constructor chain", chained_collections);
+        assert_method_answers(
+            "collection chain result",
+            chained_collections,
+            &[("got", 1)],
+        );
     }
 
     /// V4e-1, owner answer `97fef2e6`: `size` external calls whose results

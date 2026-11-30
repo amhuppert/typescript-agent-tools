@@ -195,10 +195,20 @@ under `unmodified_builtins`, instead of entering external code:
 - Nothing escapes at these calls: `includes`, `indexOf` and `join` carry
   no project value and their arguments stay in the project.
 
-Every other built-in call keeps the external treatment: any other method
-(`sort`, `reduce`, `splice`, …), `Map`, `Set`, `Object`, `Promise` and
-`JSON` methods, and these methods on any other receiver (an external
-array, a string, a JSON value, a template strings array). A receiver slot
+Library-global `new Map(iterable?)` and `new Set(iterable?)` create one
+`map` or `set` origin per site. `Map.set(k, v)` and `Set.add(v)` return the
+receiver. `Map.get(k)` reads any stored value. `Map.keys()`, `values()` and
+`entries()` create a `map_iterator` that yields keys, values or an
+`entry_pair` array. Direct Map iteration yields pairs and direct Set
+iteration yields elements. A loop, spread, array pattern or collection
+constructor consumes those yields. Array positions mix, including the two
+positions of an entry. An empty Map can still contribute an entry pair.
+When a Map or Set instance overrides `Symbol.iterator`, a complete iteration
+answer can omit values yielded by that override. On both collections `has` and `delete` return
+computed booleans, `clear` has no project value, and `size` is computed.
+The `map_keys`, `map_values` and `set_elements` destinations name their
+owner. Field reads and object spread use ordinary property storage. Passing a collection to external code exchanges its contents with
+the unknown at the call. Other built-in calls keep their external boundary. This includes array methods such as `sort`, either collection’s `forEach`, Set iterator methods and static calls such as `Array.from`. A receiver slot
 that holds a project array beside such a value gets the summary for the
 array and the external call for the rest, at which the whole receiver
 escapes as before. A callback that is not a project function is a call to
@@ -306,7 +316,8 @@ transfer, fixed parameters included, has none, as an external caller's
 argument has none. Text prints `via spread at main.ts:5:12`, `via argument at
 main.ts:5:1` and, for the exact prefix, `via argument 1 at main.ts:5:1`.
 
-Iterating any other value may run iterator code with writes or callbacks:
+Map, Set and the three Map iterators expand through their ordinary iteration rule.
+Iterating an unmodeled value may run iterator code with writes or callbacks:
 strings (in this slice), other objects, functions, primitives and unknown
 values. Each is a located effect at the spread, whatever the callee's
 parameters or the use of the call's result: `external_code` for an external
@@ -753,7 +764,7 @@ read (V4b, R13). Ordinary exact public-key class fields, identifier parameter
 properties and static blocks are modeled by V3p under the retained TypeScript
 field-emission options; exact public auto-accessor backing transfers are modeled
 by V3r. Other symbol keys, decorators, general descriptor mutation, the
-iteration of anything but an array or a JSON value, async iteration and
+iteration of an unmodeled iterable, async iteration and
 disposal stay deferred; unsupported initializer expressions retain their
 located effects.
 
@@ -857,7 +868,7 @@ and `import()` of a module in the examined universe:
   and async calls, V4d that of JSON module imports, V4e-1 those of object
   patterns, object rest and object spread, and V4e-2 those of array
   patterns, array spreads and `for … of`, below);
-- a `for … in` key is computed; the iteration of a value other than an array
+- a `for … in` key is computed; the iteration of an unmodeled iterable
   is a deferral at the iteration (row 8);
 - a generator call's value is a deferral at the call; its `yield` operands
   escape at the `yield`, and its return slot (`--returns`) holds its
@@ -1182,7 +1193,7 @@ Rows 4, 6 and 8 for arrays. Each form reads its operand through the
 iteration that spread arguments use (ECMA-262 `GetIterator` and
 `IteratorStepValue`): an array literal or a rest array (`template_strings`
 and `template_raw` included, and since V4h-1 the `array_method_result` a
-summarized array method returns) yields its elements, a JSON value yields itself
+summarized array method returns) yields its elements. A Set yields elements, a Map yields entry pairs, and a Map iterator yields its keys, values or pairs. A JSON value yields itself
 and its unknown-key field, and any other operand keeps that iteration's
 located unknown, `external_code` for an external value, else the operand's
 own reason or `unsupported_semantic_form`, into which the operand escapes.

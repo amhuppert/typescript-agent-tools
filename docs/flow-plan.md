@@ -5896,6 +5896,18 @@ token differential differs in one of 9,962 requests, the upstream sweep is
 unchanged and the complete Rust suite passes (`vrun-6c7283b1`). V4h-2 does
 not start before the margin is restored.
 
+**V4h-2 status (2026-11-29, uncommitted candidate).** The production census
+found 618 library-global Map constructions and 787 Set constructions.
+Construction, collection storage, direct iteration, Map iterators and
+receiver-qualified method summaries are implemented. Both collections'
+`forEach` and the Set iterator methods retain their external boundary under
+the run owner's census ruling. Both the core and final candidate passed the corrected footprint and
+live-edge census limits. The final run used 361.89–362.28 G instructions,
+22.85 MB more adjusted census storage and 42.53 MB more mean footprint.
+The 3,144 strict requests matched byte-for-byte. Across the historical
+token samples, 15 answers changed through newly modeled collections.
+The runtime oracle passed all 33 tests. [V4h-2 evidence](value-flow-collections-evidence.md)
+
 #### V4p. Property access under the adopted assumptions
 
 *Thesis: a property operation is resolved once for each receiver into

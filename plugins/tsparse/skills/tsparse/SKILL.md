@@ -297,7 +297,7 @@ Other keys (`"01"`, `"1.0"`, `"-0"`, `extra`) are the array's named fields.
 Holes add nothing; `[a] = xs` is a pattern and allocates nothing. A read of
 an `Array.prototype` or `Object.prototype` key (`map`, `push`, `toString`)
 is an `external_code` unknown, and calling one is an external call whose
-effects make answers partial, with one exception (V4h-1): `push`, `map`,
+effects make answers partial, except for the following summaries. `push`, `map`,
 `filter`, `find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`,
 `includes`, `indexOf` and `join` called on an array the project created (an
 array literal, a rest array, or an `array_method_result` array one of them
@@ -306,10 +306,22 @@ arguments (spread elements included) to the elements; a callback receives
 each element, a `computed` index and the array, and `thisArg` as `this`;
 `map`, `flatMap`, `filter`, `slice` and `flat()` return a new
 `array_method_result` array (one per call site), `find` an element, the
-rest a `computed` value or nothing; nothing escapes there. Every other
-built-in call stays external: other methods (`sort`, `reduce`, `splice`),
-`Map`/`Set`/`Object`/`Promise`/`JSON` methods, and these methods on an
-external array, a string or a JSON value. A callback that is not a project
+rest a `computed` value or nothing; nothing escapes there.
+
+Library-global `new Map(iterable?)` and `new Set(iterable?)` create one
+`map` or `set` origin per site. `Map.set(k, v)` and `Set.add(v)` return the
+receiver. `Map.get(k)` reads any stored value. `Map.keys()`, `values()` and
+`entries()` create a `map_iterator` that yields keys, values or an
+`entry_pair` array. Direct Map iteration yields pairs and direct Set
+iteration yields elements. A loop, spread, array pattern or collection
+constructor consumes those yields. Array positions mix, including the two
+positions of an entry. On both collections `has` and `delete` return
+computed booleans, `clear` has no project value, and `size` is computed.
+The `map_keys`, `map_values` and `set_elements` destinations name their
+owner. Field reads and object spread use ordinary property storage. Passing a collection to external code exchanges its contents with
+the unknown at the call. Other built-in calls keep their external boundary. These include `forEach` on either collection and `Set.keys()`, `Set.values()` and `Set.entries()`.
+
+A callback that is not a project
 function is an external call at the method call. `arr.length` stays
 computed. Admitted length
 writes on actual arrays invoke shared conversion hooks on the RHS; ordinary
@@ -369,7 +381,7 @@ An array-literal spread (`[...xs, y]`), `for … of` and an array pattern (in
 a declaration, a parameter, an assignment, a `for … of` head, or nested in
 another pattern) use the same iteration: an array literal, a rest array or
 an `array_method_result` (`for (const x of xs.filter(f))`) yields its
-elements, and any other operand is the iteration's located
+elements. A Set yields elements, a Map yields pairs and a Map iterator yields keys, values or pairs. An unmodeled operand is the iteration's located
 unknown, which the operand escapes into. Elements are index-insensitive:
 every element of an array pattern receives every element of the array, so
 `const [a, b] = [x, y]` gives `a` both values; select the element read you

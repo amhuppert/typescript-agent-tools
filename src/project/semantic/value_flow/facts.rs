@@ -648,6 +648,9 @@ pub(super) fn dynamic_keys(kind: Allocation, access: Access) -> Vec<&'static str
         Allocation::RegExp => vec![REGEXP_LAST_INDEX],
         Allocation::Function | Allocation::Class => FUNCTION_COMPUTED.to_vec(),
         Allocation::Object
+        | Allocation::Map
+        | Allocation::Set
+        | Allocation::MapIterator
         | Allocation::ClassPrototype
         | Allocation::AsyncResult
         | Allocation::Json
@@ -4179,6 +4182,7 @@ impl Facts {
                                 yielded,
                                 location: loc(target),
                                 defaulted,
+                                optional_iterable: false,
                             });
                             for (position, &element) in
                                 syntax::ids(target_node, "elements").iter().enumerate()
@@ -5887,7 +5891,7 @@ impl Facts {
                             .ok_or_else(|| super::super::internal("call has no runtime callee"))?;
                         // A spread's own slot holds what its iteration
                         // yields (its row); the graph positions each one.
-                        let arguments = syntax::ids(node, "arguments")
+                        let arguments: Vec<Argument> = syntax::ids(node, "arguments")
                             .iter()
                             .map(|&a| {
                                 let value = value!(a).ok_or_else(|| {
@@ -5898,6 +5902,58 @@ impl Facts {
                             })
                             .collect::<Result<_, AnalysisError>>()?;
                         let construction = node.syntax_kind == K::NewExpression;
+                        // ECMA-262 Map ( [ iterable ] ) and Set ( [ iterable ] ):
+                        // lexical identity of the direct constructor, independent of its type.
+                        if construction
+                            && let Some(callee) = syntax::id(node, "expression")
+                            && ast.node(callee).syntax_kind == K::Identifier
+                            && let Some(name @ ("Map" | "Set")) = ast.identifier_name(callee)
+                            && project
+                                .bindings
+                                .library_global_at(file, ast.token_span(callee), name)
+                                .is_some()
+                        {
+                            let map = name == "Map";
+                            self.allocation(
+                                current,
+                                if map { "map" } else { "set" },
+                                if map {
+                                    Allocation::Map
+                                } else {
+                                    Allocation::Set
+                                },
+                            );
+                            for (operand, position) in Argument::positions(&arguments) {
+                                if !matches!(
+                                    position,
+                                    super::graph::Position::Exact(0)
+                                        | super::graph::Position::AtLeast(0)
+                                ) {
+                                    break;
+                                }
+                                let values = self.graph.collection_values(current);
+                                let yielded = if map {
+                                    let entry = self
+                                        .graph
+                                        .node(site("entry", None, None, loc(id)), Report::Internal);
+                                    // AddEntriesFromIterable reads Get(nextItem, "0") and "1".
+                                    let keys = self.graph.map_keys(current);
+                                    self.field_load(entry, "0", keys, loc(id));
+                                    self.field_load(entry, "1", values, loc(id));
+                                    entry
+                                } else {
+                                    values
+                                };
+                                self.graph.iterations.push(Iteration {
+                                    operand,
+                                    yielded,
+                                    location: loc(id),
+                                    defaulted: false,
+                                    optional_iterable: true,
+                                });
+                            }
+                            continue;
+                        }
                         let instance = construction.then(|| {
                             self.graph
                                 .node(site("instance", None, None, loc(id)), Report::Internal)
@@ -6155,6 +6211,7 @@ impl Facts {
                                     yielded,
                                     location: loc(element),
                                     defaulted: false,
+                                    optional_iterable: false,
                                 });
                                 let elements = self.graph.elements(current);
                                 self.graph.edge(
@@ -6210,6 +6267,7 @@ impl Facts {
                         yielded: current,
                         location: loc(id),
                         defaulted: false,
+                        optional_iterable: false,
                     });
                 }
                 // An allocating array literal's elision or spread: its row
@@ -6899,6 +6957,7 @@ impl Facts {
                             yielded,
                             location: loc(id),
                             defaulted: false,
+                            optional_iterable: false,
                         });
                         yielded
                     } else if node.syntax_kind == K::ForOfStatement {
@@ -7234,6 +7293,7 @@ impl Facts {
                                         yielded,
                                         location: loc(operand),
                                         defaulted: false,
+                                        optional_iterable: false,
                                     });
                                     Argument {
                                         value: yielded,

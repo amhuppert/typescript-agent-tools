@@ -340,12 +340,26 @@ a rest array or an `array_method_result` array one of them returned) carry
 values as their ECMA-262 definitions do (V4h-1): `push` adds its arguments
 to the elements, a callback receives each element, a `computed` index and
 the array (`thisArg` as `this`), and `map`, `flatMap`, `filter`, `slice` and
-`flat()` return a new array per call site; every other built-in call stays
-external. `arr.length` is `computed`,
+`flat()` return a new array per call site.
+
+Library-global `new Map(iterable?)` and `new Set(iterable?)` create one
+`map` or `set` origin per site. `Map.set(k, v)` and `Set.add(v)` return the
+receiver. `Map.get(k)` reads any stored value. `Map.keys()`, `values()` and
+`entries()` create a `map_iterator` that yields keys, values or an
+`entry_pair` array. Direct Map iteration yields pairs and direct Set
+iteration yields elements. A loop, spread, array pattern or collection
+constructor consumes those yields. Array positions mix, including the two
+positions of an entry. On both collections `has` and `delete` return
+computed booleans, `clear` has no project value, and `size` is computed.
+The `map_keys`, `map_values` and `set_elements` destinations name their
+owner. Field reads and object spread use ordinary property storage. Passing a collection to external code exchanges its contents with
+the unknown at the call. Other built-in calls keep their external boundary.
+
+`arr.length` is `computed`,
 and a `length` write stays deferred. An array-literal spread, `for … of` and
 an array pattern iterate an array into its elements, index-insensitive (every
 element of a pattern receives every element), with a rest element a new
-`rest` array of them; other operands are the iteration's located unknown. An object pattern element (in a declaration, a parameter or an assignment) reads its key on the matched value, getters invoked, and its default applies only where that read may be `undefined`; object rest is a new `rest` object holding the other own properties, and an object spread (a JSX spread attribute included) copies its operand's own properties as own data, getters invoked, so an own `"__proto__"` key stays a field. An elements sink names its `owner` and has no `key`. A call's
+`rest` array of them. Unmodeled iterables yield the iteration's located unknown. An object pattern element (in a declaration, a parameter or an assignment) reads its key on the matched value, getters invoked, and its default applies only where that read may be `undefined`; object rest is a new `rest` object holding the other own properties, and an object spread (a JSX spread attribute included) copies its operand's own properties as own data, getters invoked, so an own `"__proto__"` key stays a field. An elements sink names its `owner` and has no `key`. A call's
 spread argument (`f(head, ...xs)`) passes the elements of each array literal,
 rest array, `template_strings` array or `template_raw` array `xs` holds,
 never the array, through a `spread` step: arguments
