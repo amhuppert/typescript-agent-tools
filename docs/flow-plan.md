@@ -6254,6 +6254,8 @@ give. V4g decides them; none is a V4d acceptance criterion.
 *Thesis: every escape, external entry and uncalled export is a located
 unknown, and no result claims completeness across them.*
 
+**V5 status (2026-11-30).** The corpus-scope proof passed with 32 final-answer cases and a library test combining L1–L13 in one project at three sizes. Four isolated one-line mutations made the corresponding reason assertions fail. The review added exact span checks, checks for spurious concrete paths, external construction at the declaration of a subclass with an implicit constructor, trap keys, uncalled returns, catch entry without an examined throw, async-generator exits, iteration patterns and spreads, literal imports and component JSX. It corrected the summary escape of a non-awaited dynamic import and the external iterator lookup of an escaped project array. The second review showed that an escaped promise’s resolution reports the escape in `--sinks` only. It also pinned per-use external reads, one exit across an async throw chain, explicit `super(message)` arguments and receivers, and `yield*` delegation. The call-argument spread, multi-child fragment and separate JSX key cases also pin their own boundary sites. The two pre-change corpus answers each reach 220 external sites and eight full slots. The table corrections, differing selector directions, validation receipts and cost measurements are in [V5 evidence](value-flow-unknowns-evidence.md).
+
 - **Depends on:** V4.
 - **Owns:** `value_flow/solve.rs` (escape propagation, export reachability),
   `value_flow/facts.rs` (unknown classification), `value_flow/search.rs`

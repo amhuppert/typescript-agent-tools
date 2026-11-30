@@ -1433,7 +1433,7 @@ result reports exactly the unknowns its search reaches over those edges.
 - `--sources` reports the entry unknowns reached backward from the root
   ("values may come from external code"); `--sinks` reports the exit unknowns
   reached forward ("may flow into external code"). Where external code shares
-  a slot (escaped storage, a script-global binding, an exchanged binding),
+  a writable slot (an escaped field, a mutable script-global binding, an exchanged binding),
   its unknown is both an entry and an exit of that slot and is reported in
   both directions.
 
@@ -1460,8 +1460,10 @@ Escape:
   - An origin escaping because an escaped origin holds it is linked hub to
     hub with that holder, once per (holder, held origin) pair. It is never
     linked to each of the holder's escape sites.
-  - Each storage slot of an escaped origin, including storage created later,
-    is linked to its own origin's hubs.
+  - Each writable storage slot of an escaped origin, including storage created
+    later, connects to both of its origin's hubs. A promise's resolution slot
+    is read-only and connects only to the outbound hub. External code can
+    observe the value with which the promise settles.
 
   An origin's reported escape sites are therefore its own and, through the
   chain, those of every escaped origin that holds it. For a field of an
@@ -1581,6 +1583,9 @@ their own bounded domains:
     because module namespace objects reject writes. A known-key read
     therefore finds only the modules exporting that name, and a dynamic read
     takes the union of every field, as any dynamic read does.
+  - When the promise is not directly awaited, the summary escapes at the
+    import call. A value held by one of its exports reaches that call in
+    `--sinks`, even when the promise is unused.
   - A namespace exporting `then` is not fed in. Dynamic import may
     assimilate it, so it escapes at its `then` export's declaration.
   - Search reports the module namespaces the summary stands for, as origins,
@@ -1592,30 +1597,34 @@ transfer rows.
 
 | Unknown | Reason | Located at | Reported in |
 | --- | --- | --- | --- |
-| A read of an external value (a library global, an ambient declaration, an import resolving outside the universe or not at all, a binding with no examined definition, a host object such as `import.meta`) | `external_code` | the read (each use has its own; values the project writes to such a binding still reach its later reads through the binding) | `--sources` of the read's value; `--sinks` of a slot holding it |
+| A read of an external value (a library global, an ambient declaration, an import resolving outside the universe or not at all, a binding with no examined definition, a host object such as `import.meta`) | `external_code` | the read (each use has its own; values the project writes to such a binding still reach its later reads through the binding) | `--sources` of the read's value |
+| A property read on an external receiver | `external_code` | the property read | both for the property expression itself. Its value also receives the receiver’s unknown. A local binding initialized from the read reaches these entries in `--sources` |
 | A write to an external binding or one with no examined definition | `external_code` | the write | `--sinks` of the written value |
-| The value of a call whose callee may be external or unknown; its arguments and receiver | `external_code` | the call | `--sources` of the value; `--sinks` of each argument and the receiver |
+| A call whose callee may be external or unknown, including a literal `import()` resolving outside the universe or to no program file | `external_code` | the call | `--sources` of the value; `--sinks` of each argument and the receiver |
 | A read of a built-in member (a key of the origin's built-in terminus, or any dynamic key) | `external_code` | the read | `--sources` of the read's value |
 | A value stored into a field, element or unknown-key field of an external value (an escape) | `external_code` | the store | `--sinks` of the stored value |
 | External construction (arguments, construction receiver, constructed callee; result and post-`super` `this`) | `external_code` | the `new`, `super(…)` or class declaration | `--sinks` of the escaping values; `--sources` of the result and `this` |
-| Storage of an escaped origin (external code may read or write it) | `external_code` | ordinary escape sites and one unknown at the origin for external thrown-slot exits, including those reached through holders. The thrown-slot reason is `external_code` whichever exit the throwing function escaped through | both, for that origin's fields, elements, unknown-key field and resolution |
+| Storage of an escaped origin | `external_code` | ordinary escape sites and one unknown at the origin for external thrown-slot exits, including those reached through holders. The thrown-slot reason is `external_code` whichever exit the throwing function escaped through | both for writable fields, elements and the unknown-key field. Only `--sinks` reports the escape of a promise’s read-only resolution. Its `--returns --sources` still follows the values returned by the async function |
 | A parameter, `this`, `new.target` or the arguments of an escaped function; its return | `external_code` | its escape sites (as for storage) | `--sources` of the parameters, `this` and `new.target`; `--sinks` of returned values |
 | A parameter, `this` or `new.target` of an uncalled export, function or class (see "Examined universe"); its return or instances | `external_code` | the function or class declaration | `--sources` of the parameters, `this` and `new.target`; `--sinks` of the escaping values |
-| A lookup that visits an escaped origin, or an unknown or external value, other than the receiver | `external_code` | the property operation | `--sinks` of the receiver and of a stored value |
+| A lookup that visits an escaped origin, or an unknown or external value, other than the receiver | `external_code` for exits, candidate’s reason for a load | the property operation | `--sinks` of the receiver and of a stored value. A load also takes an unknown of the candidate’s reason there in `--sources`, alongside the prototype’s escape sites. A value stored through an escaped prototype also reaches its escape sites in `--sinks` |
 | A key passed to a possible trap: a get, set or `in` whose lookup visits an unknown or escaped origin, or a `delete` or definition on a possibly unknown receiver | `external_code` | the property operation | `--sinks` of the key's string and symbol values |
 | A script-global binding (shared with every script in the realm) | `external_code` | the binding's declaration | both for a mutable binding; `--sinks` only for an immutable one |
 | A `catch` binding (V4f, including its own unknown when no examined value is thrown) | `external_code` | the `catch` | `--sources` of the binding |
 | External thrown slots of a file, async function, uncalled export or escaped function (V4f-c) | `external_code` | one reachable file or function exit per sinks walk through the shared terminal | `--sinks` of values thrown there |
 | Deferred beyond V4f: values thrown in a `using` scope or by its dispose calls (the runtime may wrap them in a `SuppressedError`) | `external_code` | the scope's first `using` or `await using` declaration | `--sinks` of those values |
-| A resolution (`await`, async `return`, `for await`, `import()`) of an unknown, or a thenable resolution whose `then` lookup may find an in-universe candidate (including an own `then` on an `async_result` or a namespace exporting `then`, and PromiseResolve of an `async_result` whose `constructor` may be a project value) | `external_code` / `unsupported_semantic_form` | the `await`, `return`, `for await` or `import()` | `--sources` of its value; `--sinks` of the resolved value |
-| Iteration (`for … of`, `for await`, spread, array pattern) of anything but an array-kind origin, a JSON value or a string, or of one whose `Symbol.iterator` or `Symbol.asyncIterator` lookup may find an in-universe candidate or an unknown | `external_code` if the value is external, else `unsupported_semantic_form` | the iteration | `--sources` of the yields; `--sinks` of the iterable |
+| A resolution (`await`, async `return`, `import()`) of an unknown, or a thenable resolution whose `then` lookup may find an in-universe candidate (including an own `then` on an `async_result` or a namespace exporting `then`, and PromiseResolve of an `async_result` whose `constructor` may be a project value) | `external_code` / `unsupported_semantic_form` | the `await`, `return` or `import()` | `--sources` of its value; `--sinks` of the resolved value |
+| Synchronous iteration (`for … of`, spread, array pattern) of an unmodeled iterable, including a string. Arrays, JSON values, project Maps and Sets and modeled Map iterators have transfers. An array whose iterator lookup may find project code or an unknown also has an iteration boundary | the reason of the unknown operand or iterator lookup, including `external_code` for a project array whose iterator lookup reaches an external unknown. A known unsupported operand or project iterator candidate gives `unsupported_semantic_form` | the iteration | `--sources` of the yields; `--sinks` of the iterable |
 | A located deferral: generators and `yield`, and other forms not yet modeled | `unsupported_semantic_form` | the construct | `--sinks` of its operands; `--sources` of its value and targets |
+| A `for await` statement (interim) | `unsupported_semantic_form` | the statement | `--sinks` of the iterable and `--sources` of the loop target |
+| A `using` or `await using` resource (interim) | `unsupported_semantic_form` | the resource declaration | `--sinks` of the resource. The binding retains its initializer’s identity |
 | Decorators: the domain above | `unsupported_semantic_form` | the class's first decorator | `--sinks` of decorator values, the class, its prototype, its instances, decorated initial values and metadata-serialized classes; `--sources` of the class binding and the decorated members |
 | Direct `eval`: the environment domain above, through its scopes' environment hubs | `unsupported_semantic_form` | the call | both, for each visible binding and the this-container's `this`, arguments and `new.target`; `--sinks` of the home object |
 | `arguments` | `unsupported_semantic_form` | the expression | `--sinks` of every argument of every call to its function; `--sources` of the expression |
-| A non-literal `import()` reaching a module outside the universe; a namespace exporting `then` that dynamic import may assimilate | `external_code` | the call; the `then` export | `--sources` of the resolution (the summary's in-universe namespaces are origins); `--sinks` of that namespace and its exports |
+| A non-literal `import()` may load external code. Its summary namespace escapes if the promise is not directly awaited. A namespace exporting `then` may be assimilated | `external_code` | the call for the external resolution and the escaping summary, the `then` export for assimilation | `--sources` of the resolution at the call, alongside the summary’s in-universe namespace origins. `--sinks` of the summary’s exports at the call when the summary escapes. The namespace with a `then` export and its exports reach that declaration in `--sinks` |
 | A JSX element whose factory is external (an external call: tag, props and children escape), and every element where the transform is off (`jsx` unset, `preserve` or `react-native`) | `external_code` | the element | `--sinks` of the arguments or operands; `--sources` of the element |
-| A property name with no exact spelling (an unpaired surrogate); the key is treated as dynamic | `unrepresentable_identity` | the name | both, for that operation's value or stored value only |
+| A property name with no exact spelling (an unpaired surrogate); the key is treated as dynamic | `unrepresentable_identity` | the name | `--sources` of the load’s value or `--sinks` of the stored value |
+| A full slot (adopted assumption 7) | `too_many_values` | the slot | either direction when the walk crosses it. Earlier values continue and later arrivals stop there |
 
 `with` stays a whole-input binder refusal. `new.target` is a slot (transfer
 table), whose entry values are the rows above.
@@ -2020,8 +2029,10 @@ function stays `complete`. With an in-universe factory (`"jsxFactory": "h"`
 resolving to a project `h`), the element is a call of `h`: `--sources` of
 `h`'s `props.data` reports `rows`.
 
-**Unsupported form.** `for (const v of gen())` with `function* gen()`:
-`--sources` of `v`: `unsupported_semantic_form` at `gen()`; `partial`.
+**Unsupported form.** With `function* gen()`, `--sources` of `v` in
+`for (const v of gen()) { … }` is `partial`. It reports
+`unsupported_semantic_form` at the whole loop. Selecting the generator call’s
+value reports its own deferral at `gen()`.
 `gen`'s body is still modeled: its parameters receive the arguments of
 `gen()`, and the values it yields escape at each `yield`.
 

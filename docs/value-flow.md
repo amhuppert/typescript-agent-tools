@@ -332,10 +332,10 @@ strings (in this slice), other objects, functions, primitives and unknown
 values. Each is a located effect at the spread, whatever the callee's
 parameters or the use of the call's result: `external_code` for an external
 value (such as an uncalled export's parameter), the unknown's own reason
-for another unknown, else `unsupported_semantic_form`. That effect is also
-what the iteration yields, and it makes every answer partial under the
-effect boundary below. An operand that may also hold an array keeps the
-array's elements. External call results and unexamined globals retain their
+for another unknown, else `unsupported_semantic_form`. The yielded value reports
+that site in `--sources`, and the spread operand reports it in `--sinks`.
+Unrelated values stay complete. An operand that may also hold an array keeps
+the array's elements. External call results and unexamined globals retain their
 original call/identifier uncertainty. If used as a spread operand, their
 unknown values also reach the iteration owner and retain its located effect. A
 spread in an array literal (`[...xs]`), `for … of` and an array pattern use
@@ -763,8 +763,7 @@ below. A read of an external receiver retains the receiver's uncertainty and
 its own located external-read unknown. Other unmodeled receiver reads retain
 their unsupported uncertainty. A write through an external receiver
 (V3f, [evidence](value-flow-v3f-evidence.md); V4a2) sends the stored value out
-at the assignment and into the receiver: `--sinks` of the value reports the
-store. It changes no other object's reads. `a.__proto__[0] = f` and
+at the assignment. Select the value with `--sinks` to see the store. It changes no other object's reads. `a.__proto__[0] = f` and
 `a.constructor.prototype[0] = f` may write `Array.prototype[0]`, but a change
 to a built-in object is outside coverage under `unmodified_builtins`, so
 `b[0]` on another array stays complete. A write to a deferred receiver (a
@@ -870,10 +869,10 @@ V4b-1 locates the solver's former effects (uncertainty design, section 5):
 
 V4b-2 locates the facts-side forms other than JSX, decorators, direct `eval`
 and `import()` of a module in the examined universe:
-- `for await`, the patterns of `for … in`, `for await` and `catch` heads,
-  and `using` retain their located deferrals: their operands escape
-  there, and the values they produce and the names they bind are that
-  unknown (rows 4, 8, 23; V4c replaced the interim deferrals of `await`
+- A `using` or `await using` resource escapes at its declaration. The binding holds its initializer’s value (row 23).
+- `for await` and the patterns of `for … in`, `for await` and `catch` heads
+  retain their located deferrals. Their operands escape there and their targets receive
+  the unknown (rows 4 and 8; V4c replaced the interim deferrals of `await`
   and async calls, V4d that of JSON module imports, V4e-1 those of object
   patterns, object rest and object spread, and V4e-2 those of array
   patterns, array spreads and `for … of`, below);
@@ -1205,7 +1204,9 @@ and its unknown-key field, and any other operand keeps that iteration's
 located unknown, `external_code` for an external value, else the operand's
 own reason or `unsupported_semantic_form`, into which the operand escapes.
 An escaped array, or one whose `Symbol.iterator` lookup may find project
-code or an unknown, is the same deferral beside its elements.
+code or an unknown, keeps its elements alongside a deferral at the iteration.
+If an external call such as `files.sort()` receives the array, an external
+iterator lookup gives `external_code` at a later `for … of` over `files`.
 - **Array patterns** in declarations, parameters (rest parameters
   included) and assignments, nested in other array or object patterns, and
   in the head of a `for … of`. Elements are index-insensitive: every element

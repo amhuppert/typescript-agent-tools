@@ -6794,23 +6794,21 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         }
     }
 
+    fn exception_chain(size: usize) -> String {
+        let mut code = String::from("export {}; function f0() { throw {}; }\n");
+        for i in 1..size {
+            code.push_str(&format!("function f{i}() {{ f{}(); }}\n", i - 1));
+        }
+        code.push_str(&format!(
+            "try {{ f{}(); }} catch (e) {{ const observed = e; }}",
+            size - 1
+        ));
+        code
+    }
+
     #[test]
     fn exception_chain_is_linear() {
-        exception_shape(
-            "exception-chain",
-            |size| {
-                let mut code = String::from("export {}; function f0() { throw {}; }\n");
-                for i in 1..size {
-                    code.push_str(&format!("function f{i}() {{ f{}(); }}\n", i - 1));
-                }
-                code.push_str(&format!(
-                    "try {{ f{}(); }} catch (e) {{ const observed = e; }}",
-                    size - 1
-                ));
-                code
-            },
-            |_| 1,
-        );
+        exception_shape("exception-chain", exception_chain, |_| 1);
     }
     #[test]
     fn thrown_objects_crossing_async_exits_store_additive_edges_and_escape_records() {
@@ -6877,38 +6875,41 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         }
     }
 
+    fn throwing_callees(size: usize) -> String {
+        let mut code = String::from("export {};\n");
+        for i in 0..size {
+            code.push_str(&format!("function f{i}() {{ throw {{}}; }}\n"));
+        }
+        code.push_str("try {");
+        for i in 0..size {
+            code.push_str(&format!("f{i}();"));
+        }
+        code.push_str("} catch (e) { const observed = e; }");
+        code
+    }
+
     #[test]
     fn many_throwing_callees_are_linear() {
-        exception_shape(
-            "throwing-callees",
-            |size| {
-                let mut code = String::from("export {};\n");
-                for i in 0..size {
-                    code.push_str(&format!("function f{i}() {{ throw {{}}; }}\n"));
-                }
-                code.push_str("try {");
-                for i in 0..size {
-                    code.push_str(&format!("f{i}();"));
-                }
-                code.push_str("} catch (e) { const observed = e; }");
-                code
-            },
-            |size| size,
-        );
+        exception_shape("throwing-callees", throwing_callees, |size| size);
     }
+    fn catching_callers(size: usize) -> String {
+        let mut code = String::from("export {}; function fail() { throw {}; }\n");
+        for i in 0..size {
+            code.push_str(&format!(
+                "function f{i}() {{ try {{ fail(); }} catch (e) {{ const {} = e; }} }} f{i}();\n",
+                if i == 0 {
+                    "observed".into()
+                } else {
+                    format!("caught{i}")
+                }
+            ));
+        }
+        code
+    }
+
     #[test]
     fn many_catching_callers_are_linear() {
-        exception_shape(
-            "catching-callers",
-            |size| {
-                let mut code = String::from("export {}; function fail() { throw {}; }\n");
-                for i in 0..size {
-                    code.push_str(&format!("function f{i}() {{ try {{ fail(); }} catch (e) {{ const {} = e; }} }} f{i}();\n", if i==0 {"observed".into()} else {format!("caught{i}")}));
-                }
-                code
-            },
-            |_| 1,
-        );
+        exception_shape("catching-callers", catching_callers, |_| 1);
     }
 
     /// V4c (rows 2 and 3): a chain of `size` async functions, each awaiting
@@ -7114,89 +7115,99 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         }
     }
 
-    #[test]
-    fn one_object_escaping_at_many_calls_with_many_field_reads_is_linear_work() {
+    fn escaping_object_fields(size: usize) -> String {
         // L2: one object with `size` fields escapes at `size` calls, and
         // each field is read once in the project.
-        assert_linear_escape("escaping object fields", |size| {
-            let mut main = external_functions(size);
-            main.push_str("const o = {\n");
-            for index in 0..size {
-                main.push_str(&format!("  f{index}: {index},\n"));
-            }
-            main.push_str("};\n");
-            for index in 0..size {
-                main.push_str(&format!("x{index}(o);\nconst r{index} = o.f{index};\n"));
-            }
-            main
-        });
+        let mut main = external_functions(size);
+        main.push_str("const o = {\n");
+        for index in 0..size {
+            main.push_str(&format!("  f{index}: {index},\n"));
+        }
+        main.push_str("};\n");
+        for index in 0..size {
+            main.push_str(&format!("x{index}(o);\nconst r{index} = o.f{index};\n"));
+        }
+        main
+    }
+
+    #[test]
+    fn one_object_escaping_at_many_calls_with_many_field_reads_is_linear_work() {
+        assert_linear_escape("escaping object fields", escaping_object_fields);
+    }
+
+    fn retained_callbacks(size: usize) -> String {
+        // L3: `size` callbacks, each retained at its own external call, then
+        // `size` later external calls. Replaying each retained callback at
+        // every later call is quadratic (R5).
+        let mut main = external_functions(2 * size);
+        for index in 0..size {
+            main.push_str(&format!("x{index}((p{index}: unknown) => p{index});\n"));
+        }
+        for index in size..2 * size {
+            main.push_str(&format!("x{index}(0);\n"));
+        }
+        main
     }
 
     #[test]
     fn callbacks_retained_at_their_own_calls_beside_later_calls_are_linear_work() {
-        // L3: `size` callbacks, each retained at its own external call, then
-        // `size` later external calls. Replaying each retained callback at
-        // every later call is quadratic (R5).
-        assert_linear_escape("retained callbacks", |size| {
-            let mut main = external_functions(2 * size);
-            for index in 0..size {
-                main.push_str(&format!("x{index}((p{index}: unknown) => p{index});\n"));
-            }
-            for index in size..2 * size {
-                main.push_str(&format!("x{index}(0);\n"));
-            }
-            main
-        });
+        assert_linear_escape("retained callbacks", retained_callbacks);
+    }
+
+    fn shared_script_bindings(size: usize) -> String {
+        // L4: a script with `size` global bindings and `size` external
+        // calls. Exchanging every binding with every call is quadratic (R4).
+        let mut main = String::from("declare function ext(x: unknown): void;\n");
+        for index in 0..size {
+            main.push_str(&format!("var g{index} = {{ v: {index} }};\n"));
+        }
+        for index in 0..size {
+            main.push_str(&format!("ext({index});\nvar r{index} = g{index};\n"));
+        }
+        main
     }
 
     #[test]
     fn script_global_bindings_beside_many_external_calls_are_linear_work() {
-        // L4: a script with `size` global bindings and `size` external
-        // calls. Exchanging every binding with every call is quadratic (R4).
-        assert_linear_escape("script globals", |size| {
-            let mut main = String::from("declare function ext(x: unknown): void;\n");
-            for index in 0..size {
-                main.push_str(&format!("var g{index} = {{ v: {index} }};\n"));
-            }
-            for index in 0..size {
-                main.push_str(&format!("ext({index});\nvar r{index} = g{index};\n"));
-            }
-            main
-        });
+        assert_linear_escape("script globals", shared_script_bindings);
+    }
+
+    fn array_iterations(size: usize) -> String {
+        // L7: `size` array iterations (argument spreads) and `size` external
+        // calls. Joining every call to every iteration is quadratic (R6).
+        let mut main = external_functions(size);
+        main.push_str("function take(...xs: unknown[]) { return xs; }\n");
+        for index in 0..size {
+            main.push_str(&format!(
+                "const a{index} = [{{ e: {index} }}];\nconst t{index} = take(...a{index});\nx{index}(0);\n"
+            ));
+        }
+        main
     }
 
     #[test]
     fn array_iterations_beside_many_external_calls_are_linear_work() {
-        // L7: `size` array iterations (argument spreads) and `size` external
-        // calls. Joining every call to every iteration is quadratic (R6).
-        assert_linear_escape("iterations", |size| {
-            let mut main = external_functions(size);
-            main.push_str("function take(...xs: unknown[]) { return xs; }\n");
-            for index in 0..size {
-                main.push_str(&format!(
-                    "const a{index} = [{{ e: {index} }}];\nconst t{index} = take(...a{index});\nx{index}(0);\n"
-                ));
-            }
-            main
-        });
+        assert_linear_escape("iterations", array_iterations);
+    }
+
+    fn escaped_prototype_reads(size: usize) -> String {
+        // L8: `size` reads on `size` fresh instances of a class whose
+        // prototype escaped once. Each read sends its receiver out once
+        // (R8a), and each receiver links to the prototype's hubs once.
+        let mut main = String::from(
+            "export {};\ndeclare function inspect(v: unknown): void;\nclass Shape { area() { return 1; } }\ninspect(Shape.prototype);\n",
+        );
+        for index in 0..size {
+            main.push_str(&format!(
+                "const i{index} = new Shape();\nconst r{index} = i{index}.area;\n"
+            ));
+        }
+        main
     }
 
     #[test]
     fn reads_on_fresh_instances_of_an_escaped_prototype_are_linear_work() {
-        // L8: `size` reads on `size` fresh instances of a class whose
-        // prototype escaped once. Each read sends its receiver out once
-        // (R8a), and each receiver links to the prototype's hubs once.
-        assert_linear_escape("escaped prototype reads", |size| {
-            let mut main = String::from(
-                "export {};\ndeclare function inspect(v: unknown): void;\nclass Shape { area() { return 1; } }\ninspect(Shape.prototype);\n",
-            );
-            for index in 0..size {
-                main.push_str(&format!(
-                    "const i{index} = new Shape();\nconst r{index} = i{index}.area;\n"
-                ));
-            }
-            main
-        });
+        assert_linear_escape("escaped prototype reads", escaped_prototype_reads);
     }
 
     /// Counted work of a boundary-free input whose receivers share one
@@ -8144,48 +8155,50 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         main
     }
 
-    #[test]
-    fn a_chain_escaping_at_many_calls_links_each_holder_once_in_linear_work() {
+    fn escaping_chain(size: usize) -> String {
         // Shape L10 (docs/value-flow-uncertainty-design.md, section 6): a
         // chain of `size` objects linked by `next`, whose root is passed to
         // `size` external calls. Linking every object of the chain to every
         // call's unknown is quadratic; chained hubs link each (holder, held)
         // pair once.
-        let input = |size| {
-            let mut main = external_functions(size);
-            main.push_str(&format!("const o{size} = {{ leaf: 0 }};\n"));
-            for index in (0..size).rev() {
-                main.push_str(&format!("const o{index} = {{ next: o{} }};\n", index + 1));
-            }
-            for index in 0..size {
-                main.push_str(&format!("x{index}(o0);\n"));
-            }
-            main
-        };
-        assert_linear_escape("escaping chain", input);
+        let mut main = external_functions(size);
+        main.push_str(&format!("const o{size} = {{ leaf: 0 }};\n"));
+        for index in (0..size).rev() {
+            main.push_str(&format!("const o{index} = {{ next: o{} }};\n", index + 1));
+        }
+        for index in 0..size {
+            main.push_str(&format!("x{index}(o0);\n"));
+        }
+        main
     }
 
     #[test]
-    fn a_container_of_methods_escaping_at_many_calls_enters_each_method_once_in_linear_work() {
+    fn a_chain_escaping_at_many_calls_links_each_holder_once_in_linear_work() {
+        assert_linear_escape("escaping chain", escaping_chain);
+    }
+
+    fn escaping_methods(size: usize) -> String {
         // Shape L11: one container with `size` object-valued fields, each
         // holding a method, passed to `size` external calls. Entering every
         // method at every call is quadratic; each method is entered once,
         // through its own hubs.
-        let input = |size| {
-            let mut main = external_functions(size);
-            main.push_str("const container = {\n");
-            for index in 0..size {
-                main.push_str(&format!(
-                    "  f{index}: {{ m(p{index}: unknown) {{ return p{index}; }} }},\n"
-                ));
-            }
-            main.push_str("};\n");
-            for index in 0..size {
-                main.push_str(&format!("x{index}(container);\n"));
-            }
-            main
-        };
-        assert_linear_escape("escaping methods", input);
+        let mut main = external_functions(size);
+        main.push_str("const container = {\n");
+        for index in 0..size {
+            main.push_str(&format!(
+                "  f{index}: {{ m(p{index}: unknown) {{ return p{index}; }} }},\n"
+            ));
+        }
+        main.push_str("};\n");
+        for index in 0..size {
+            main.push_str(&format!("x{index}(container);\n"));
+        }
+        main
+    }
+
+    #[test]
+    fn a_container_of_methods_escaping_at_many_calls_enters_each_method_once_in_linear_work() {
+        assert_linear_escape("escaping methods", escaping_methods);
     }
 
     /// `count` objects whose built-in `toString` reads are exits that are not
@@ -8799,6 +8812,52 @@ function dispatch(event: object): Result { const handler = registry.handler; con
                 assert_eq!(results.len(), scaling_sizes()[0]);
             },
         );
+    }
+
+    /// One project and solve per size. Each module keeps the lexical scope of
+    /// its standalone shape. Only L4 is a script. L9 sees all their exports
+    /// but reads its own distinct k0..kN names.
+    #[test]
+    fn combined_unknown_table_shapes_are_linear() {
+        let _sizes = below_limit();
+        assert_linear_files("combined L1-L13", |size| {
+            let mut files = non_literal_imports(size, false);
+            files[0].1 = r#"{"compilerOptions":{"noLib":true,"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true,"jsx":"react-jsx","jsxImportSource":"ext","moduleDetection":"legacy"}}"#.to_owned();
+            files.extend([
+                ("unrelated.ts", unrelated_calls_and_reads(size)),
+                ("fields.ts", escaping_object_fields(size)),
+                ("callbacks.ts", retained_callbacks(size)),
+                ("script.ts", shared_script_bindings(size)),
+                ("generators.ts", deferred_calls_beside_unrelated_reads(size)),
+                ("exceptions.ts", exception_chain(size)),
+                ("throwing.ts", throwing_callees(size)),
+                ("catching.ts", catching_callers(size)),
+                ("async.ts", async_chain(size)),
+                ("iterations.ts", array_iterations(size)),
+                ("instances.ts", escaped_prototype_reads(size)),
+                ("chain.ts", escaping_chain(size)),
+                ("methods.ts", escaping_methods(size)),
+            ]);
+            for (name, generated) in [
+                (
+                    "decorators.ts",
+                    decorated_classes_beside_unrelated_reads(size),
+                ),
+                ("environments.ts", eval_environments(size)),
+            ] {
+                for (path, source) in generated {
+                    if path == "main.ts" {
+                        files.push((name, source));
+                    }
+                }
+            }
+            for (path, source) in jsx_elements_beside_unrelated_reads(size) {
+                if !matches!(path, "tsconfig.json" | "main.ts") {
+                    files.push((path, source));
+                }
+            }
+            files
+        });
     }
 
     /// L9 again with literal imports (V4d, design section 6): `size`
