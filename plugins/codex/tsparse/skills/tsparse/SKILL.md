@@ -68,7 +68,7 @@ Every selector is exact so a typo or overloaded name never silently targets the 
 
 ## Runtime Value Relationships (`--value-flow`)
 
-Thrown values reach `catch` bindings across calls and through `await`. A catch binding always includes an `external_code` unknown because the runtime and external code can throw. An escaped function or uncalled export can throw to external code at its entry site. Uncaught top-level values escape at the file. Every async function also exposes its thrown values at the function, where an unhandled rejection can reach the host. A generator body’s throws reach the iteration deferral at its call.
+Thrown values reach `catch` bindings across calls and through `await`. A catch binding always includes an `external_code` unknown because the runtime and external code can throw. Thrown values can leave examined code at an escaped function, an uncalled export, the file top level or an async function with a possibly unhandled rejection. For these exits, `--sinks` reports one reachable `external_code` site. When an object or callable leaves this way, its storage or callable entry has an `external_code` unknown at its origin. A generator body’s throws reach the iteration deferral at its call.
 
 Choose exactly one of `--sources` or `--sinks`. Select declarations with
 `--name` (dotted containment and optional FILE narrowing), or tokens with

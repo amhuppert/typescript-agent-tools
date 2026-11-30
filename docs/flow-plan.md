@@ -6158,6 +6158,16 @@ changed only external exit or storage unknowns in 32 requests. All 1,037 corpus 
 bindings kept their known origins, and the 24 exception oracle observations
 passed by origin. [Ruling and validation](value-flow-exceptions-evidence.md#v4f-c-acceptance-boundary)
 
+**Owner status (2026-11-30): V4f-c reviewed and committed as a checkpoint
+(`480fdf6`).** Run `run-c901be9d-241b-47b4-b0c5-f7416813cf54`, one full
+review round, both reviewers passing. V4f (`840aaa4`), V4f-c and the compact
+property-lookup records (V7j, next) are accepted together, on the owner's
+checks of the final bytes: release build, six roots on a quiet machine,
+token differential, upstream sweep and the complete Rust suite. Until then
+neither checkpoint counts as accepted. After them the interim time ceiling
+has under 1 s left on every root; an increment that adds solver time needs
+time work first or the user's decision.
+
 - **Moves:** row 7 to the Part V `throw` row. That brings in:
   - per-function thrown slots and their handler owners, so initializers
     reach the `new` site (P27);
