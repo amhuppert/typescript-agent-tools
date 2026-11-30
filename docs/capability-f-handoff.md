@@ -607,10 +607,43 @@ Progress since then:
 - **Not summarized, by the run's census of `module-const`:** `sort` 163
   calls on project arrays, `at` 21, `shift` 20, `entries` 20, `splice` 19,
   `pop` 19, `reduce` 19, `findIndex` 14, `reverse` 14, `unshift` 7.
-- **Next.** Restore margin before `Map` and `Set`: measure where V4h-1's
-  memory went, then the recorded layout candidates (the 68-byte side-table
-  record, the steps' own file table) and locations built with each parsed
-  tree. Then V4h-2, measured early against the ceilings.
+- **V7i accepted (2026-11-29), commit `d3d7115`: margin restored, answers
+  unchanged.** Run `run-0a809ff6-c336-4132-ac85-687f5602cf4c`, one round of
+  fixes. V4h-1's memory was mostly capacity doublings: the duplicate-edge
+  index (218 MB) and three escape tables (76 MB). What shipped: the index
+  at 5 B a slot (436 to 168 MB), side-table records by kind (285 to
+  101 MB), a `Place` in each step instead of the steps' file table, and
+  token positions recorded on the parse workers (fact collection about 2 s
+  shorter). Owner checks on the accepted bytes: all six roots keep their
+  recorded answers in 358 to 362 G instructions and 54 to 56 s, with peaks
+  of 5,800 to 6,089 MB, so growth over the freed base is 4.1 to 4.4 GB;
+  the strict set and the token sample are byte-identical, the upstream
+  sweep is unchanged and the complete Rust suite passes. See
+  [the evidence](value-flow-margin-evidence.md).
+- **The margin a feature increment has.** 38 to 42 G instructions, 4 to
+  6 s and 460 to 750 MB. V4h-1 cost 44 G and about 500 MB. Footprint moves
+  by 150 to 330 MB between runs of one binary, so judge memory on more
+  than one run and on the census sum (4,871,790,759 B requested at the end
+  of solving on `module-const`), which does not move. The metadata records
+  are at 2,042,026 of 2,097,152: the next node-adding increment doubles
+  that table (+84 MB).
+- **Measuring one increment's memory** needs a census of the source just
+  before it; a census row is retained capacity, not how full a table is.
+  Tests of the parse-worker path must build under a request's control,
+  because the controlled lexer takes its own trivia path.
+- **Seats from the next run onward (user, 2026-11-29).** Implementer GPT-6.2
+  Astra at high reasoning (Codex, `gpt-6.2-astra`, `reasoning: high`); the
+  two blocking reviewers stay GPT-6.2 Astra xhigh and Fable 5.2 xhigh.
+  This replaces the Opus implementer wherever this document names it.
+- **An idea not yet put to the user.** An option that leaves test files
+  out of the value-flow universe (2,200 of the corpus's 5,325 files) would
+  cut cost far more than a layout step, but it changes what
+  `closed_project` means. Raise it if `Map` and `Set` do not fit.
+- **Next.** V4h-2, `Map` and `Set` summaries, measured as soon as the core
+  works, with stop lines under the ceilings; then V4f. The post-acceptance
+  checks are one script, `.cc/temp/perf-investigation/post-accept-all.sh`
+  (local): release build, six roots, token differential, upstream sweep,
+  complete Rust suite.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object
@@ -708,13 +741,13 @@ per-generation semantic caching remains deferred.
 
 ## Workflow settings and practice
 
-The user's latest explicit preference (2026-11-02) is **Claude Opus 5.5 high
-implementers for future workflows**, retaining the **sole Astra xhigh reviewer**.
-This supersedes the former Astra-only implementation fallback. Discover the
-currently installed Claude model ID and parameter schema before launch; do not
-copy the old Astra implementer setting or assume an old Claude alias is current.
-The durable session note is `capability-f-workflow-models` (old alias:
-`capability-f-astra-only`).
+The user's latest explicit preference (2026-11-29) is **GPT-6.2 Astra high
+implementers** (Codex, `gpt-6.2-astra`, `reasoning: high`) with **two blocking
+reviewers, GPT-6.2 Astra xhigh and Fable 5.2 xhigh**. This supersedes the
+Claude Opus 5.5 implementer preference of 2026-11-02 and the sole Astra
+reviewer. A run in flight keeps its seats. The durable session note
+`capability-f-workflow-models` has the exact seat settings; check the
+installed model IDs and parameter schema before launch.
 
 Use `.agents/skills/command-center/cc-cli/SKILL.md` and
 `.agents/skills/command-center/run-planning/SKILL.md`. `cctl` leaf help owns current

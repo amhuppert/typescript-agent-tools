@@ -7151,6 +7151,19 @@ binary `v4h1-accepted-release-tsparse` (commit `1115218`).
   code changed, so the measurements stand.
 - **Scope:** no behavior, output or distribution surface changes.
 
+Status (2026-11-29), V7i accepted, commit `d3d7115`. Run
+`run-0a809ff6-c336-4132-ac85-687f5602cf4c`, one round of fixes. Owner checks
+on the accepted bytes (tree `eed13ea8…`): all six corpus roots keep the
+answers recorded after V7b, in 358 to 362 G instructions and 54 to 56 s at
+a load average of 2.5 to 2.8, with peaks of 5,800 to 6,089 MB. Over the
+freed base of about 1.72 GB that is 4.1 to 4.4 GB of growth against
+4,832 MB, a margin of 460 to 750 MB; the instruction margin is 38 to 42 G.
+The token differential is byte-identical to V4h-1's records (9,962
+requests), the upstream sweep is unchanged and the complete Rust suite
+passes (`vrun-54ab81c8`). V4h-1 cost 44 G and about 500 MB, so V4h-2 is
+measured as soon as its core works and stops for the owner if it crosses
+its stop lines.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
