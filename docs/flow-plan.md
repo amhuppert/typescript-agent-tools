@@ -6077,21 +6077,36 @@ ordinary edges, and nothing runs again because an object changed later.*
 
 #### V4f. Exceptions
 
+**Implementation status (2026-11-30).** V4f routes explicit throws, dispatched
+calls and awaited rejections through the enclosing protected block or the
+execution owner. It includes constructor initializers, async return adoption,
+catch-entry uncertainty and external or host exits. After review, observed
+project promises retain their rejection at await and adoption, and a generator
+body’s throws reach the call’s iteration deferral. Async generators also have
+the host rejection exit. The scope table above
+governs disposal, asynchronous iteration and dynamic-import rejection.
+The early `module-const` run cleared all three stop lines, and the first
+release candidate cleared both memory lines. The owner excluded the two throttled
+instruction pairs. After validation the machine was above the permitted load,
+so counting pairs for the reviewed source are missing. Build a release from
+that source for its quiet pairs and the owner’s six-root pass, which decides
+the ceilings before any commit. All 45 value-flow roots, the runtime oracle
+and the classified strict and token comparisons passed. The ruling and receipts are in [the V4f evidence](value-flow-exceptions-evidence.md).
+
 - **Moves:** row 7 to the Part V `throw` row. That brings in:
   - per-function thrown slots and their handler owners, so initializers
     reach the `new` site (P27);
-  - rejection routing at PromiseResolve (`await`, `for await`,
-    `await using`) and at async `return`;
-  - the escape of every async function's thrown slot;
-  - `using` scopes as handlers that escape their values at the first
-    declaration.
+  - rejection routing at `await` and at async `return`;
+  - the escape of every async function's thrown slot.
+  Disposal scopes retain the deferral at their first declaration. Async
+  iteration and dynamic-import rejection retain their previous treatment.
 - **Red:** `tests/value_flow_exceptions.rs` (new). It covers:
   - `throw`/`catch` across functions;
   - a throw inside a callback escaped to an external call, which escapes at
     that call;
   - rejection through `await` and through `return p` in a relay (P23);
   - an unawaited rejection reported at the async function (P23);
-  - a `using` block whose dispose and body both throw (P24);
+  - the existing located disposal deferral for `using` and `await using`;
   - a field initializer's throw reaching the `new` site (P27);
   - a `catch` that receives only the throws its `try` can reach;
   - a module top-level throw.

@@ -229,6 +229,8 @@ pub(super) enum StepName {
     Select,
     Setter,
     Spread,
+    Throw,
+    Catch,
     UnknownKeyLoad,
     UnknownKeyStore,
 }
@@ -255,6 +257,8 @@ impl StepName {
             Self::Select => "select",
             Self::Setter => "setter",
             Self::Spread => "spread",
+            Self::Throw => "throw",
+            Self::Catch => "catch",
             Self::UnknownKeyLoad => "unknown_key_load",
             Self::UnknownKeyStore => "unknown_key_store",
         }
@@ -597,6 +601,7 @@ pub(super) struct Function {
     /// The return slot. For an async function it is the resolution slot of
     /// its `async_result`: what its `return` operands resolve to (V4c).
     pub returns: Id,
+    pub thrown: Id,
     /// An async function's `async_result` origin (row 3, V4c): the value of
     /// every call, one per function, whose resolution slot is `returns`.
     pub result: Option<Id>,
@@ -621,6 +626,7 @@ impl Function {
         rest: Option<Id>,
         receiver: Option<Id>,
         returns: Id,
+        thrown: Id,
     ) -> Self {
         Self {
             origin,
@@ -628,6 +634,7 @@ impl Function {
             rest,
             receiver,
             returns,
+            thrown,
             result: None,
             generator: false,
             return_exits: Vec::new(),
@@ -803,7 +810,7 @@ pub(super) enum Resolve {
     /// at an async function's `return`: a full `then` read on every value, and
     /// a returned `async_result` gives its resolution slot only when its
     /// `then` and `constructor` yield only the built-ins.
-    Return,
+    Return(Id),
     /// The same thenable resolution of a module's namespace at a literal
     /// `import()` (row 11, V4d; ECMA-262 `ContinueDynamicImport`): a
     /// namespace exporting `then` is a deferral at the import (P20).
@@ -1031,6 +1038,7 @@ enum Storage {
 /// replacement objects, but not this class's unrelated final returns. Selecting
 /// either set never invokes construction.
 pub(super) struct Class {
+    pub error_base: bool,
     /// InitializeInstanceElements and constructor entry share this slot.
     pub receiver: Id,
     /// Incoming allocation before a derived super call binds this.
@@ -1100,6 +1108,60 @@ pub(super) struct EscapeCounts {
     /// Calls of `Graph::link`, those that find an existing edge included.
     pub link_calls: usize,
 }
+/// ECMA-262 ThrowStatement and TryStatement. Only the protected block
+/// redirects abrupt completion to the catch. Function bodies and defaults
+/// start a new owner. A bindingless catch consumes the value.
+/// The ordered boundaries survive syntax release so implicit calls created
+/// during solving can use their operation's location exactly like a throw.
+#[derive(Default)]
+pub(super) struct Handlers {
+    files: FastMap<String, Vec<(SourcePosition, Option<Id>)>>,
+}
+impl Handlers {
+    pub fn file(
+        &mut self,
+        file: &str,
+        top: Id,
+        mut regions: Vec<(SourcePosition, SourcePosition, Option<Id>)>,
+    ) {
+        regions.sort_unstable_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+        let mut table = vec![(SourcePosition { line: 0, column: 0 }, Some(top))];
+        let mut stack = Vec::new();
+        let mut current = Some(top);
+        for (start, end, handler) in regions {
+            while let Some((finish, outer)) = stack.last().copied() {
+                if finish > start {
+                    break;
+                }
+                stack.pop();
+                current = outer;
+                table.push((finish, outer));
+            }
+            if start < end {
+                stack.push((end, current));
+                table.push((start, handler));
+                current = handler;
+            }
+        }
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the lexical stack is a Vec, unwound from innermost to outermost"
+        )]
+        table.extend(stack.into_iter().rev());
+        self.files.insert(file.to_owned(), table);
+    }
+
+    pub fn at(&self, location: &Location) -> Result<Option<Id>, AnalysisError> {
+        let table = self.files.get(&location.file).ok_or_else(|| {
+            super::super::internal(&format!(
+                "missing exception handler table for {}",
+                location.file
+            ))
+        })?;
+        Ok(table[table.partition_point(|&(start, _)| start <= location.start) - 1].1)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Graph {
     /// The nodes and their side tables: the one owner of node layout.
@@ -1116,6 +1178,7 @@ pub(super) struct Graph {
     /// The steps edges and search-only relations hold, by handle.
     steps: Steps,
     pub functions: Vec<Function>,
+    pub handlers: Handlers,
     pub calls: Vec<Call>,
     pub conversions: Vec<Conversion>,
     pub deletions: Vec<Deletion>,
@@ -1200,7 +1263,7 @@ pub(super) struct Graph {
     pub module_namespaces: FastSet<Id>,
     /// Each `async_result`'s resolution slot: an async function's return
     /// slot, or a literal `import()`'s resolved value (V4c, V4d).
-    pub resolution_slots: FastMap<Id, Id>,
+    pub resolution_slots: FastMap<Id, (Id, Option<Id>)>,
     /// Storage that external code holding its owner may read but never
     /// write: an `async_result`'s resolution slot (V4c). Escape links it
     /// outward only.
@@ -1320,7 +1383,41 @@ pub(super) struct Graph {
     /// solver's escape replay.
     pub escapes: Vec<Id>,
 }
+/// Places where an exception can leave examined code.
+pub(super) enum ThrownExit {
+    File,
+    AsyncFunction,
+    ExternalEntry(Id),
+    GeneratorCall(Id),
+    EscapedFunction(Id),
+}
+
 impl Graph {
+    /// ECMA-262 ScriptEvaluation, ThrowStatement and HostPromiseRejectionTracker.
+    /// A top-level completion reaches the host at its file, and a possibly
+    /// unhandled rejection at its async function. External callers receive
+    /// abrupt completions at the same entry or escape hubs as normal returns.
+    pub fn escape_thrown(&mut self, thrown: Id, exit: ThrownExit) {
+        let unknown = match exit {
+            ThrownExit::EscapedFunction(owner) => {
+                self.leave_hub(owner, thrown);
+                return;
+            }
+            ThrownExit::ExternalEntry(unknown) | ThrownExit::GeneratorCall(unknown) => unknown,
+            ThrownExit::File => self.unknown(
+                self.location(thrown),
+                "external_code",
+                "an uncaught top-level exception reaches the host",
+            ),
+            ThrownExit::AsyncFunction => self.unknown(
+                self.location(thrown),
+                "external_code",
+                "the host may receive an unhandled rejection from this async function",
+            ),
+        };
+        self.edge(thrown, unknown, Some(node_step(StepName::Escape, unknown)));
+    }
+
     #[cfg(test)]
     pub fn storage_counts(&self) -> serde_json::Value {
         // Exact retained collection lengths; direct vector capacity bytes are
@@ -2618,8 +2715,8 @@ impl Graph {
     /// `async_result` `owner` (V4c, V4d): storage, so that it escapes with
     /// its owner and export reachability follows it, but read-only, because
     /// no code other than the function or the host settles the promise.
-    pub fn resolution_slot(&mut self, owner: Id, slot: Id) {
-        self.resolution_slots.insert(owner, slot);
+    pub fn resolution_slot(&mut self, owner: Id, slot: Id, rejected: Option<Id>) {
+        self.resolution_slots.insert(owner, (slot, rejected));
         self.read_only.insert(slot);
         self.owned.entry(owner).or_default().push(slot);
         if self.storage_linked(owner) {

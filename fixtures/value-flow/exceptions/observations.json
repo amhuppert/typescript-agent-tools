@@ -1,0 +1,371 @@
+{
+ "basis": "ECMA-262 exception handling and host rejection delivery.",
+ "entry": "main.ts",
+ "complete": false,
+ "emitDiagnostics": [],
+ "runtime": [
+  "outside.js"
+ ],
+ "slots": [
+  {
+   "name": "local",
+   "file": "main.ts",
+   "line": "  const local = e;",
+   "binding": "local",
+   "observe": [
+    {
+     "after": "  const local = e;",
+     "value": "local"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "one",
+   "file": "main.ts",
+   "line": "  const one = e;",
+   "binding": "one",
+   "observe": [
+    {
+     "after": "  const one = e;",
+     "value": "one"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "two",
+   "file": "main.ts",
+   "line": "  const two = e;",
+   "binding": "two",
+   "observe": [
+    {
+     "after": "  const two = e;",
+     "value": "two"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "rethrow",
+   "file": "main.ts",
+   "line": "  const rethrow = e;",
+   "binding": "rethrow",
+   "observe": [
+    {
+     "after": "  const rethrow = e;",
+     "value": "rethrow"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "inCatch",
+   "file": "main.ts",
+   "line": "  const inCatch = e;",
+   "binding": "inCatch",
+   "observe": [
+    {
+     "after": "  const inCatch = e;",
+     "value": "inCatch"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "inFinally",
+   "file": "main.ts",
+   "line": "  const inFinally = e;",
+   "binding": "inFinally",
+   "observe": [
+    {
+     "after": "  const inFinally = e;",
+     "value": "inFinally"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "onlyFinally",
+   "file": "main.ts",
+   "line": "  const onlyFinally = e;",
+   "binding": "onlyFinally",
+   "observe": [
+    {
+     "after": "  const onlyFinally = e;",
+     "value": "onlyFinally"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "constructorBody",
+   "file": "main.ts",
+   "line": "  const constructorBody = e;",
+   "binding": "constructorBody",
+   "observe": [
+    {
+     "after": "  const constructorBody = e;",
+     "value": "constructorBody"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "fromInitializer",
+   "file": "main.ts",
+   "line": "  const fromInitializer = e;",
+   "binding": "fromInitializer",
+   "observe": [
+    {
+     "after": "  const fromInitializer = e;",
+     "value": "fromInitializer"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "superField",
+   "file": "main.ts",
+   "line": "  const superField = e;",
+   "binding": "superField",
+   "observe": [
+    {
+     "after": "  const superField = e;",
+     "value": "superField"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "read",
+   "file": "main.ts",
+   "line": "  const read = e;",
+   "binding": "read",
+   "observe": [
+    {
+     "after": "  const read = e;",
+     "value": "read"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "written",
+   "file": "main.ts",
+   "line": "  const written = e;",
+   "binding": "written",
+   "observe": [
+    {
+     "after": "  const written = e;",
+     "value": "written"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "callback",
+   "file": "main.ts",
+   "line": "  const callback = e;",
+   "binding": "callback",
+   "observe": [
+    {
+     "after": "  const callback = e;",
+     "value": "callback"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "arrayCallback",
+   "file": "main.ts",
+   "line": "  const arrayCallback = e;",
+   "binding": "arrayCallback",
+   "observe": [
+    {
+     "after": "  const arrayCallback = e;",
+     "value": "arrayCallback"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "awaited",
+   "file": "main.ts",
+   "line": "  const awaited = e;",
+   "binding": "awaited",
+   "observe": [
+    {
+     "after": "  const awaited = e;",
+     "value": "awaited"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "relayed",
+   "file": "main.ts",
+   "line": "  const relayed = e;",
+   "binding": "relayed",
+   "observe": [
+    {
+     "after": "  const relayed = e;",
+     "value": "relayed"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "errorField",
+   "file": "main.ts",
+   "line": "  const errorField = (e as ProjectError).detail;",
+   "binding": "errorField",
+   "observe": [
+    {
+     "after": "  const errorField = (e as ProjectError).detail;",
+     "value": "errorField"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "defaultArgument",
+   "file": "main.ts",
+   "line": "  const defaultArgument = e;",
+   "binding": "defaultArgument",
+   "observe": [
+    {
+     "after": "  const defaultArgument = e;",
+     "value": "defaultArgument"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "staticBlock",
+   "file": "main.ts",
+   "line": "  const staticBlock = e;",
+   "binding": "staticBlock",
+   "observe": [
+    {
+     "after": "  const staticBlock = e;",
+     "value": "staticBlock"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "staticField",
+   "file": "main.ts",
+   "line": "  const staticField = e;",
+   "binding": "staticField",
+   "observe": [
+    {
+     "after": "  const staticField = e;",
+     "value": "staticField"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "computedName",
+   "file": "main.ts",
+   "line": "  const computedName = e;",
+   "binding": "computedName",
+   "observe": [
+    {
+     "after": "  const computedName = e;",
+     "value": "computedName"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "heritage",
+   "file": "main.ts",
+   "line": "  const heritage = e;",
+   "binding": "heritage",
+   "observe": [
+    {
+     "after": "  const heritage = e;",
+     "value": "heritage"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "observedOriginal",
+   "file": "main.ts",
+   "line": "  const observedOriginal = e;",
+   "binding": "observedOriginal",
+   "observe": [
+    {
+     "after": "  const observedOriginal = e;",
+     "value": "observedOriginal"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  },
+  {
+   "name": "observedAdopted",
+   "file": "main.ts",
+   "line": "  const observedAdopted = e;",
+   "binding": "observedAdopted",
+   "observe": [
+    {
+     "after": "  const observedAdopted = e;",
+     "value": "observedAdopted"
+    }
+   ],
+   "tags": [
+    "exception"
+   ]
+  }
+ ]
+}

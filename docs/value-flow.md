@@ -58,6 +58,16 @@ conditional alternatives accumulate. Computation produces a new origin:
 `a === b` does not transfer either operand into its result. Selected converting operators invoke the shared V3w hooks, retaining built-in
 and external uncertainty; compound and update write-back uses these shared hooks.
 
+## Thrown values and rejections
+
+Thrown values reach `catch` bindings across calls and through `await`. A catch binding always includes an `external_code` unknown because the runtime and external code can throw. An escaped function or uncalled export can throw to external code at its entry site. Uncaught top-level values escape at the file. Every async function also exposes its thrown values at the function, where an unhandled rejection can reach the host.
+
+A catch protects its try block. A throw from the catch or finally clause goes outward. In an async function, returning a promise forwards its rejection to the caller. Use `await` inside the try block to catch that rejection there. Attaching an observer with `p.catch(…)` leaves the original project promise’s rejection available to a later `await p` or async `return p`. The calls `p.catch(…)`, `p.then(a, b)`, `Promise.all(…)` and `Promise.reject(…)` remain external. For example, a catch around `await Promise.all(xs.map(async …))` can report an unknown and omit the value thrown by a callback.
+
+A generator body can throw when iteration advances. Its thrown values reach the located iteration deferral at the generator call. Generator parameter defaults run during the call itself. The analysis currently sends their thrown values to the same iteration deferral, so a catch around `g()` can omit an exception from a default initializer. Async generator failures can also reach the host at the generator function. Disposal, `for await` and generator protocol methods retain their existing boundaries.
+
+Constructor calls share receiver and return slots across construction sites. If `a()` and `b()` each throw a different `new D()` for the same project error class, a catch around `a()` alone can list both allocations. The path shows which throw reaches the handler. The allocation list reflects what can flow through the shared constructor.
+
 ## Plain-object fields (V3b)
 
 Each object literal is one allocation origin, and each of its fields is one
@@ -861,10 +871,9 @@ V4b-1 locates the solver's former effects (uncertainty design, section 5):
 V4b-2 locates the facts-side forms other than JSX, decorators, direct `eval`
 and `import()` of a module in the examined universe:
 - `for await`, the patterns of `for … in`, `for await` and `catch` heads,
-  `throw`, `catch` bindings and `using` are deferrals at their site until
-  V4f and the later breadth session model them: their operands escape
+  and `using` retain their located deferrals: their operands escape
   there, and the values they produce and the names they bind are that
-  unknown (rows 4, 7, 8, 23; V4c replaced the interim deferrals of `await`
+  unknown (rows 4, 8, 23; V4c replaced the interim deferrals of `await`
   and async calls, V4d that of JSON module imports, V4e-1 those of object
   patterns, object rest and object spread, and V4e-2 those of array
   patterns, array spreads and `for … of`, below);
@@ -1026,9 +1035,8 @@ resolution row of `docs/flow-design.md` Part V;
   deferral beside the resolution already made (a sound superset);
 - witnesses gain the `await` step, at the `await`; a resolution through an
   async `return` is a `return` step at that `return`;
-- rejection routing waits for V4f: a thrown value keeps its escape at the
-  `throw`. `for await` and `await using` keep their present rows until V4e;
-  a literal `import()` is V4d's (below).
+- an awaited rejection reaches the handler around the `await`. An async
+  `return p` forwards a rejection to the returning function’s thrown slot.
 
 V4d models modules, namespaces, enums and JSON: the import/export row,
 rows 11, 25 and 40 of the [uncertainty design](value-flow-uncertainty-design.md),
@@ -1050,8 +1058,7 @@ and the namespace and enum rows of Part V
   Module namespace objects reject writes, so external code holding one
   cannot give it a `then`. A specifier resolved outside the universe, or
   naming no program file (an ambient `declare module`), is `external_code`
-  at the call; one that resolves to nothing fails the load. Rejection
-  waits for V4f;
+  at the call; one that resolves to nothing fails the load. Dynamic-import rejection remains deferred.
 - a JSON module's value is one `json_module` origin per file, located at its
   value; its default and namespace imports, `import = require`, a re-export
   of it, and a dynamic import's resolution are that value, and a re-exported
@@ -1184,7 +1191,7 @@ the property-read, object-literal and destructuring rows of
 - an array pattern, also inside an object pattern, and the pattern of a
   `for … of` head are modeled by V4e-2 (below); the pattern of a
   `for … in`, `for await` or `catch` head keeps row 4's interim deferral
-  until V4f and the later breadth session. Non-enumerable own properties (a
+  for the later breadth session. Non-enumerable own properties (a
   function's `prototype`) are copied too, a superset.
 
 ### Array patterns, array rest and spread, and `for … of` (V4e-2)

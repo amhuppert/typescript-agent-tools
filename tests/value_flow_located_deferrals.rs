@@ -103,8 +103,7 @@ fn a_nullish_read_has_no_unknown() {
 #[test]
 fn a_nullish_read_inside_try_leaves_the_catch_its_own_unknown() {
     // Row 9: the TypeError a nullish read throws is covered by the `catch`
-    // binding's own unknown. Row 7 (interim, until V4f): the binding is its
-    // own unknown at the `catch` clause, and the nullish read adds nothing,
+    // binding's external unknown at the clause. The nullish read adds nothing,
     // so its value is empty and `complete`.
     let text = "export {};\nfunction lookup(): { x: number } | null { return null; }\ntry {\n  const v = lookup()!.x;\n} catch (error) {\n  const caught = error;\n}\n";
     let (outcome, found, reported) = flow(text, "caught", Direction::Sources);
@@ -112,7 +111,7 @@ fn a_nullish_read_inside_try_leaves_the_catch_its_own_unknown() {
     assert_eq!(found, serde_json::json!([]));
     assert_eq!(
         reported,
-        [unsupported(
+        [external(
             "main.ts:5 catch (error) {\n  const caught = error;\n}"
         )]
     );
@@ -948,21 +947,25 @@ fn for_of_yields_array_elements_other_iteration_is_a_deferral_and_for_in_keys_ar
 }
 
 #[test]
-fn a_thrown_value_escapes_at_its_throw_and_a_catch_binding_is_its_own_unknown() {
-    // Row 7, interim: thrown values escape at the `throw`; the `catch`
-    // binding is its own unknown at the clause.
+fn a_caught_value_reaches_its_binding_beside_the_external_unknown() {
     let text = format!(
         "export {{}};\nconst thrown = {{ t: 1 }};\nlet caught: unknown;\ntry {{ throw thrown; }} catch (error) {{ caught = error; }}\n{UNRELATED}"
     );
-    let (outcome, _, reported) = flow(&text, "thrown", Direction::Sinks);
-    assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(reported, [unsupported("main.ts:4 throw thrown;")]);
+    let (outcome, sinks, reported) = flow(&text, "thrown", Direction::Sinks);
+    assert_eq!(outcome, Outcome::Complete);
+    assert!(reported.is_empty());
+    assert!(
+        sinks
+            .as_array()
+            .unwrap()
+            .contains(&json!(["variable", "main.ts:3 caught"]))
+    );
     let (outcome, found, reported) = flow(&text, "caught", Direction::Sources);
     assert_eq!(outcome, Outcome::Partial);
-    assert_eq!(found, serde_json::json!([]));
+    assert_eq!(found, json!([["object_literal", "main.ts:2 { t: 1 }"]]));
     assert_eq!(
         reported,
-        [unsupported("main.ts:4 catch (error) { caught = error; }")]
+        [external("main.ts:4 catch (error) { caught = error; }")]
     );
     unrelated_complete(&text);
 }

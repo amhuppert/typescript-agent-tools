@@ -8,7 +8,7 @@ use super::super::{Source, location};
 use super::graph::{
     Access, Allocation, Argument, Call, Class, Copy, Definition, Function, Graph, Id,
     Initialization, Iteration, Key, Member, PatternDefault, Property, Report, Resolution, Resolve,
-    RuntimeEntry, StepAt, StepName, constructor_key, field_step, node_step, proto_key,
+    RuntimeEntry, StepAt, StepName, ThrownExit, constructor_key, field_step, node_step, proto_key,
     prototype_key, raw_key, site, step,
 };
 use crate::analysis::AnalysisError;
@@ -3186,9 +3186,19 @@ impl Facts {
                 let receiver = self
                     .graph
                     .node(site("this", None, None, loc(id)), Report::Destination);
-                let base = syntax::heritage_elements(ast, id, K::ExtendsKeyword)
+                let heritage = syntax::heritage_elements(ast, id, K::ExtendsKeyword)
                     .first()
-                    .and_then(|&base| value!(base));
+                    .copied();
+                let base = heritage.and_then(|base| value!(base));
+                let error_base = heritage
+                    .and_then(|base| syntax::id(ast.node(base), "expression"))
+                    .is_some_and(|callee| {
+                        ast.identifier_name(callee) == Some("Error")
+                            && project
+                                .bindings
+                                .library_global_at(file, ast.token_span(callee), "Error")
+                                .is_some()
+                    });
                 let input = if base.is_some() {
                     // Lookup must watch these slots before a heritage value arrives.
                     self.graph.prototype_links(origin);
@@ -3201,6 +3211,7 @@ impl Facts {
                 self.graph.classes.insert(
                     origin,
                     Class {
+                        error_base,
                         receiver,
                         input,
                         base,
@@ -3214,11 +3225,43 @@ impl Facts {
             }
         }
         let mut functions = FastMap::default();
+        let mut handler_regions = Vec::new();
+        let mut header_values = FastMap::default();
+        let top = self.graph.node(
+            site("thrown", None, None, loc(ast.root_id())),
+            Report::Internal,
+        );
+        self.graph.escape_thrown(top, ThrownExit::File);
+        let mut region = |id, handler| {
+            let (start, end) = positions.of(id);
+            handler_regions.push((start, end, handler));
+        };
         let mut rejected_rests = FastSet::default();
         for &id in &runtime {
             control.check().map_err(super::super::resource_failure)?;
             let node = ast.node(id);
             let kind = node.syntax_kind;
+            if kind == K::TryStatement
+                && let Some(clause) = syntax::id(node, "catchClause")
+                && let Some(block) = syntax::id(node, "tryBlock")
+            {
+                let caught = syntax::id(ast.node(clause), "variableDeclaration").map(|_| {
+                    let location = loc(clause);
+                    let slot = self.graph.node(
+                        site("caught", None, None, location.clone()),
+                        Report::Internal,
+                    );
+                    let unknown = self.graph.unknown(
+                        location,
+                        "external_code",
+                        "the runtime or external code may throw at this catch",
+                    );
+                    self.graph.edge(unknown, slot, None);
+                    header_values.insert(clause, slot);
+                    slot
+                });
+                region(block, caught);
+            }
             let mut names = Vec::new();
             if matches!(
                 kind,
@@ -3380,7 +3423,16 @@ impl Facts {
                         .or_default()
                         .push(self.graph.functions.len());
                 }
-                let mut function = Function::new(origin, fixed, rest, receiver, returns);
+                let thrown = self
+                    .graph
+                    .node(site("thrown", None, None, loc(id)), Report::Internal);
+                if let Some(body) = syntax::id(node, "body") {
+                    region(body, Some(thrown));
+                }
+                for &parameter in parameters {
+                    region(parameter, Some(thrown));
+                }
+                let mut function = Function::new(origin, fixed, rest, receiver, returns, thrown);
                 if flags.is_generator() {
                     // Row 16: each call's value is a deferral at the call.
                     function.generator = true;
@@ -3392,12 +3444,35 @@ impl Facts {
                         .graph
                         .node(site("async_result", None, None, loc(id)), Report::Origin);
                     self.allocation(result, "async_result", Allocation::AsyncResult);
-                    self.graph.resolution_slot(result, returns);
+                    self.graph.resolution_slot(result, returns, Some(thrown));
                     function.result = Some(result);
+                }
+                if flags.is_async() {
+                    self.graph.escape_thrown(thrown, ThrownExit::AsyncFunction);
                 }
                 self.graph.functions.push(function);
             }
         }
+        // InitializeInstanceElements runs at construction. Only the initializer
+        // belongs to this owner: a computed name, heritage or static field
+        // executes where the class is defined.
+        #[allow(
+            clippy::iter_over_hash_type,
+            reason = "Handlers::file sorts all regions by source span before building the index"
+        )]
+        for (&class, &constructor) in &classes {
+            if let Some(&function) = functions.get(&constructor.unwrap_or(class)) {
+                for &member in syntax::ids(ast.node(class), "members") {
+                    if ast.node(member).syntax_kind == K::PropertyDeclaration
+                        && !syntax::is_static(ast, member)
+                        && let Some(initializer) = syntax::id(ast.node(member), "initializer")
+                    {
+                        region(initializer, Some(self.graph.functions[function].thrown));
+                    }
+                }
+            }
+        }
+        self.graph.handlers.file(display, top, handler_regions);
         // Runtime PutValue applies after type erasure, whereas TS accessKind
         // is a source-reference role query. Record the canonical write-only
         // targets here so erased wrappers cannot accidentally invoke a getter.
@@ -3406,9 +3481,6 @@ impl Facts {
         // site, into which the construct's operands escape and which its
         // value and targets receive. Keyed by the site's node (file-local).
         let mut deferrals: FastMap<NodeId, Id> = FastMap::default();
-        // The value a `for … of`, `for … in` or `catch` header gives its
-        // declaration, by statement or clause.
-        let mut header_values: FastMap<NodeId, Id> = FastMap::default();
         // Row 19: the file's binder scopes, once a direct eval needs them,
         // and the environment hubs of each scope that holds one, by scope.
         let mut environments: Option<crate::project::binding::environments::Environments> = None;
@@ -3473,7 +3545,7 @@ impl Facts {
                     self.graph.resolutions.push(Resolution {
                         operand: from,
                         value: returns,
-                        resolve: Resolve::Return,
+                        resolve: Resolve::Return(self.graph.functions[function].thrown),
                         location: loc(site),
                     });
                 } else {
@@ -5233,11 +5305,19 @@ impl Facts {
                                 transfer!(
                                     initializer,
                                     target,
-                                    Some(if node.syntax_kind == K::Parameter {
-                                        StepName::ParameterDefault
-                                    } else {
-                                        StepName::Initialize
-                                    }),
+                                    Some(
+                                        if parents[id.index()]
+                                            .is_some_and(
+                                                |p| ast.node(p).syntax_kind == K::CatchClause
+                                            )
+                                        {
+                                            StepName::Catch
+                                        } else if node.syntax_kind == K::Parameter {
+                                            StepName::ParameterDefault
+                                        } else {
+                                            StepName::Initialize
+                                        }
+                                    ),
                                 );
                             }
                         } else if header_declaration(ast, parents, id) {
@@ -5834,7 +5914,7 @@ impl Facts {
                         let resolved = self
                             .graph
                             .node(site("expression", None, None, loc(id)), Report::Internal);
-                        self.graph.resolution_slot(current, resolved);
+                        self.graph.resolution_slot(current, resolved, None);
                         let operand = self
                             .graph
                             .node(site("expression", None, None, loc(id)), Report::Internal);
@@ -6908,32 +6988,24 @@ impl Facts {
                         escape!(field!("expression"), unknown, id);
                     }
                 }
-                // Row 7 (interim, until V4f): a thrown value escapes at its
-                // `throw`; `try` transfers nothing; a `catch` binding is its
-                // own unknown at the clause.
                 K::ThrowStatement => {
-                    let unknown = deferral!(
-                        id,
-                        "unsupported_semantic_form",
-                        "a thrown value escapes here; routing it to its handler is deferred"
-                    );
-                    escape!(field!("expression"), unknown, id);
+                    if let Some(target) = self.graph.handlers.at(&loc(id))?
+                        && let Some(from) = field!("expression")
+                    {
+                        self.graph
+                            .edge(from, target, Some(step(StepName::Throw, place(id))));
+                    }
                 }
                 K::TryStatement => {}
                 K::CatchClause => {
-                    let unknown = deferral!(
-                        id,
-                        "unsupported_semantic_form",
-                        "the caught value may be any value its try block throws, or a runtime error; it is unknown here"
-                    );
-                    header_values.insert(id, unknown);
-                    if let Some(declaration) = syntax::id(node, "variableDeclaration")
+                    if let Some(&caught) = header_values.get(&id)
+                        && let Some(declaration) = syntax::id(node, "variableDeclaration")
                         && let Some(name) = syntax::id(ast.node(declaration), "name")
                         && ast.node(name).syntax_kind != K::Identifier
                     {
                         // A pattern binds from the caught value.
                         let pattern = pattern!(declaration);
-                        self.graph.edge(unknown, pattern, None);
+                        self.graph.edge(caught, pattern, None);
                     }
                 }
                 // Row 8 (V4e-2): `ForIn/OfBodyEvaluation` of a `for … of`

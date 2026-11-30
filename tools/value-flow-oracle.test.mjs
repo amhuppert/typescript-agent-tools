@@ -573,7 +573,7 @@ if (!process.env.VALUE_FLOW_ORACLE_CHILD) {
       { env: { ...outer, VALUE_FLOW_ORACLE_CHILD: '1' }, encoding: 'utf8', timeout: 120_000 });
     assert.equal(child.status, 0, child.stdout + child.stderr);
     const skips = child.stdout.match(/^ok \d+ - .* # SKIP .*$/gm) ?? [];
-    assert.equal(skips.length, 32, child.stdout);
+    assert.equal(skips.length, 33, child.stdout);
     for (const skip of skips) assert.ok(skip.endsWith(`# SKIP no tsparse at ${missing}; build it or set TSPARSE`), skip);
     assert.match(child.stdout, /^# pass 0$/m);
     assert.match(child.stdout, /^# fail 0$/m);
@@ -1234,4 +1234,12 @@ console.log(JSON.stringify(values));
   assert.equal(runtime.signal, null);
   assert.equal(runtime.status, 0, runtime.stderr);
   assert.deepEqual(JSON.parse(runtime.stdout), [2,true,true,'number',true,0,true,0,2,2,2,true,true,2,0]);
+});
+
+test('throws reach the catch values observed by the runtime', { skip: unavailable }, () => {
+  const report = runOracle({ fixtures: [path.join(fixtures, 'exceptions')] });
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.status, 'passed');
+  assert.equal(report.summary.byOrigin, 24);
+  assert.equal(report.summary.staticCases, 24);
 });

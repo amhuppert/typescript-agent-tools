@@ -23,6 +23,8 @@ operation; a text match cannot tell a symbol from its spelling.
 | Where a value comes from or goes at run time | `--value-flow` with `--sources` or `--sinks` | it follows bindings, calls, fields and array elements, including `push`, `map`, `filter`, `find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`, `includes`, `indexOf` and `join` on arrays the project created. Direct library-global `new Map` and `new Set` create `map` and `set` origins. `Map.set/get` and `Set.add` carry stored values, with destinations `map_keys`, `map_values` and `set_elements`. Map `keys/values/entries` return a `map_iterator`. Iteration yields keys, values or an `entry_pair` from a Map, and elements from a Set. Both collections summarize `has/delete/clear` and `size`. Other built-in calls keep their external boundary. These include `forEach` on either collection and `Set.keys()`, `Set.values()` and `Set.entries()`. |
 | Whether a file parses | `--check` | it parses as TypeScript 7 does; it does not type-check |
 
+Thrown values reach `catch` bindings across calls and through `await`. A catch binding always includes an `external_code` unknown because the runtime and external code can throw. An escaped function or uncalled export can throw to external code at its entry site. Uncaught top-level values escape at the file. Every async function also exposes its thrown values at the function, where an unhandled rejection can reach the host. A generator body’s throws reach the iteration deferral at its call.
+
 Keep text search for:
 
 - Comments, string contents, configuration, and documentation.

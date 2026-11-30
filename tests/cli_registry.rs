@@ -743,6 +743,8 @@ fn value_flow_help_supports_object_super_without_obsolete_deferrals() {
     // V4b-2 (rows 3 and 16): async functions and generators are modeled.
     assert!(!folded.contains("async/generators remain deferred"));
     assert!(folded.contains("async functions and generators are modeled functions"));
+    assert!(folded.contains("thrown values reach catch bindings across calls and through await"));
+    assert!(folded.contains("a catch binding always includes an external_code unknown"));
     // V4c (rows 2 and 3): `await` and async calls are no longer deferred
     // forms; an async call's value is its `async_result`, `await` is
     // PromiseResolve and an async return thenable resolution.

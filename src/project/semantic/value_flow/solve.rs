@@ -1022,7 +1022,7 @@ impl Solver {
                 if self.resolution_operands.holds(&self.marks, slot) {
                     for index in 0..self.resolution_operands.count(slot) {
                         let resolution = self.resolution_operands.at(slot, index);
-                        self.resolve(graph, resolution, origin);
+                        self.resolve(graph, resolution, origin)?;
                     }
                 }
                 self.arrived(graph, slot, origin);
@@ -2169,6 +2169,24 @@ impl Solver {
                 self.external_super(graph, derived, unknown);
             }
         }
+        if graph.functions[function].result.is_none()
+            && !graph.functions[function].generator
+            && let Some(handler) = if self.implicit_supers.contains(&call) {
+                // A synthesized super call executes inside the derived
+                // constructor, even if several new sites share the call.
+                self.functions
+                    .get(&graph.super_calls[&call])
+                    .map(|&f| graph.functions[f].thrown)
+            } else {
+                graph.handlers.at(&graph.calls[call].location)?
+            }
+        {
+            // As for normal returns, dispatch connects two existing slots.
+            // Calls in the same protected region share this transfer. A
+            // distinct step per call would build parallel edges between
+            // the same slots and scan them again at each dispatch.
+            graph.edge(graph.functions[function].thrown, handler, None);
+        }
         self.called.insert(function);
         self.entered.insert(function);
         if let Some(instance) = instance {
@@ -2196,13 +2214,20 @@ impl Solver {
         let returns = if graph.functions[function].generator {
             // Row 16: a generator call's value is a generator object whose
             // iteration is deferred, one unknown at the call.
-            *self.generator_calls.entry(call).or_insert_with(|| {
+            let unknown = *self.generator_calls.entry(call).or_insert_with(|| {
                 graph.unknown(
                     graph.calls[call].location.clone(),
                     "unsupported_semantic_form",
                     "a generator call returns a generator object whose iteration is deferred; its yields are unknown",
                 )
-            })
+            });
+            // GeneratorResume (or AsyncGeneratorResume) can deliver a throw
+            // when iteration advances. Row 16 represents this at the call.
+            graph.escape_thrown(
+                graph.functions[function].thrown,
+                super::graph::ThrownExit::GeneratorCall(unknown),
+            );
+            unknown
         } else {
             graph.functions[function].call_value()
         };
@@ -4516,19 +4541,44 @@ impl Solver {
     /// `constructor`. A candidate either finds is a deferral
     /// (`defer_resolution`); otherwise the pair is decided once the solver is
     /// otherwise idle (`decide`).
-    fn resolve(&mut self, graph: &mut Graph, resolution: usize, origin: Id) {
+    fn resolve(
+        &mut self,
+        graph: &mut Graph,
+        resolution: usize,
+        origin: Id,
+    ) -> Result<(), AnalysisError> {
         if !self.resolved.insert((resolution, origin)) {
-            return;
+            return Ok(());
         }
         if let Some(reason) = graph.reason(origin) {
             self.defer_resolution(graph, resolution, origin, reason);
-            return;
+            return Ok(());
         }
         let Some(&kind) = graph.allocations.get(&origin) else {
             self.contribute(graph, resolution, origin);
-            return;
+            return Ok(());
         };
         let promise = kind == Allocation::AsyncResult;
+        // ECMA-262 Await and async return adoption can observe the original
+        // promise's rejection even when external code may have changed its
+        // constructor or then. Keep that possibility alongside the deferral.
+        if promise && let Some(&(_, Some(thrown))) = graph.resolution_slots.get(&origin) {
+            let target = match graph.resolutions[resolution].resolve {
+                Resolve::Await => graph
+                    .handlers
+                    .at(&graph.resolutions[resolution].location)?
+                    .map(|handler| (handler, StepName::Await)),
+                Resolve::Return(adopter) => Some((adopter, StepName::Return)),
+                Resolve::Import => None,
+            };
+            if let Some((handler, name)) = target {
+                graph.edge(
+                    thrown,
+                    handler,
+                    Some(step(name, StepAt::Resolution(resolution))),
+                );
+            }
+        }
         let mut names = Vec::with_capacity(2);
         // PromiseResolve takes a standard promise's own resolution and never
         // reads its `then` (P19); thenable resolution always does.
@@ -4577,6 +4627,7 @@ impl Solver {
             self.lookups.push_back((property, origin, origin, false));
         }
         self.undecided.push((resolution, origin));
+        Ok(())
     }
     /// A probed pair whose lookups found nothing but the built-ins resolves:
     /// a standard `async_result` to its resolution slot, any other value to
@@ -4617,11 +4668,11 @@ impl Solver {
         );
         let name = match resolve {
             Resolve::Await => StepName::Await,
-            Resolve::Return => StepName::Return,
+            Resolve::Return(_) => StepName::Return,
             Resolve::Import => StepName::Import,
         };
         let at = StepAt::Resolution(resolution);
-        if let Some(&slot) = graph.resolution_slots.get(&origin) {
+        if let Some(&(slot, _)) = graph.resolution_slots.get(&origin) {
             graph.edge(slot, value, Some(step(name, at)));
         } else {
             graph.transfer(operand, value, Some(step(name, at)), Filter::Origin(origin));
@@ -4663,7 +4714,7 @@ impl Solver {
             Resolve::Await => {
                 "await may run code here: the awaited value may be a thenable, or a promise whose constructor may not be the built-in, which this analysis does not run; the value escapes here and its resolution is unknown"
             }
-            Resolve::Return => {
+            Resolve::Return(_) => {
                 "an async return may run code here: the returned value may be a thenable, or a promise whose then or constructor may not be the built-in, which this analysis does not run; the value escapes here and its resolution is unknown"
             }
             Resolve::Import => {
@@ -4745,6 +4796,18 @@ impl Solver {
         };
         let unknown = graph.boundary_at(at, "call may enter external or deferred runtime code; values, writes and callback effects are unknown");
         self.external.insert(call, unknown);
+        // ECMA-262 Error(message, options) constructs with NewTarget.
+        // A derived instance retains its project fields after super().
+        if let Some(class) = graph.super_calls.get(&call)
+            && graph.classes[class].error_base
+            && let Some(receiver) = graph.calls[call].receiver
+        {
+            graph.receiver_edge(
+                receiver,
+                graph.calls[call].value,
+                step(StepName::Receiver, StepAt::Call(call)),
+            );
+        }
         if let Some(&class) = graph.super_calls.get(&call) {
             self.external_super(graph, class, unknown);
         }
@@ -4922,6 +4985,10 @@ impl Solver {
             graph.enter_hub(key, target);
         }
         graph.leave_hub(key, returns);
+        graph.escape_thrown(
+            graph.functions[function].thrown,
+            super::graph::ThrownExit::EscapedFunction(key),
+        );
         // Row 21: external code may construct an escaped constructor.
         // The function itself arrives from each slot it escapes through
         // (`Solver::cross`).
@@ -4960,6 +5027,10 @@ impl Solver {
             graph.edge(unknown, target, Some(node_step(name, unknown)));
         }
         graph.edge(returns, unknown, Some(node_step(StepName::Escape, unknown)));
+        graph.escape_thrown(
+            graph.functions[function].thrown,
+            super::graph::ThrownExit::ExternalEntry(unknown),
+        );
         // Row 21: an uncalled export may be constructed outside.
         let origin = graph.functions[function].origin;
         if let Some(new_target) = graph.functions[function].new_target
@@ -6664,6 +6735,95 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         assert_unrelated_read_complete(
             "deferred-calls-answer",
             &deferred_calls_beside_unrelated_reads(scaling_sizes()[0]),
+        );
+    }
+
+    fn exception_shape(
+        name: &str,
+        build: impl Fn(usize) -> String,
+        expected: impl Fn(usize) -> usize,
+    ) {
+        let sizes = [16, 32, 64];
+        let mut steps = Vec::new();
+        let mut inclusions = Vec::new();
+        let mut edges = Vec::new();
+        for size in sizes {
+            let wanted = expected(size);
+            generated(name, size, &build(size), |solver, graph| {
+                let root = (0..graph.nodes.len())
+                    .find(|&node| {
+                        graph.kind(node) == "variable"
+                            && graph.site(node).name.as_deref() == Some("observed")
+                    })
+                    .unwrap();
+                let (origins, _) = super::super::search::search(
+                    graph,
+                    root,
+                    crate::value_flow::Direction::Sources,
+                    &Control::new(Limits::default(), None),
+                )
+                .unwrap();
+                assert_eq!(origins.len(), wanted, "{name} size {size}");
+                assert!(origins.iter().all(|r| r.site.kind == "object_literal"));
+                steps.push(solver.work);
+                inclusions.push(graph.values.iter().map(ValueSet::len).sum());
+                edges.push(graph.edges.len());
+            });
+        }
+        for counts in [steps, inclusions, edges] {
+            assert_linear(name, &sizes, &counts);
+        }
+    }
+
+    #[test]
+    fn exception_chain_is_linear() {
+        exception_shape(
+            "exception-chain",
+            |size| {
+                let mut code = String::from("export {}; function f0() { throw {}; }\n");
+                for i in 1..size {
+                    code.push_str(&format!("function f{i}() {{ f{}(); }}\n", i - 1));
+                }
+                code.push_str(&format!(
+                    "try {{ f{}(); }} catch (e) {{ const observed = e; }}",
+                    size - 1
+                ));
+                code
+            },
+            |_| 1,
+        );
+    }
+    #[test]
+    fn many_throwing_callees_are_linear() {
+        exception_shape(
+            "throwing-callees",
+            |size| {
+                let mut code = String::from("export {};\n");
+                for i in 0..size {
+                    code.push_str(&format!("function f{i}() {{ throw {{}}; }}\n"));
+                }
+                code.push_str("try {");
+                for i in 0..size {
+                    code.push_str(&format!("f{i}();"));
+                }
+                code.push_str("} catch (e) { const observed = e; }");
+                code
+            },
+            |size| size,
+        );
+    }
+    #[test]
+    fn many_catching_callers_are_linear() {
+        exception_shape(
+            "catching-callers",
+            |size| {
+                let mut code = String::from("export {}; function fail() { throw {}; }\n");
+                for i in 0..size {
+                    code.push_str(&format!("function f{i}() {{ try {{ fail(); }} catch (e) {{ const {} = e; }} }} f{i}();\n", if i==0 {"observed".into()} else {format!("caught{i}")}));
+                }
+                code
+            },
+            |_| 1,
         );
     }
 
