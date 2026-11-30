@@ -674,11 +674,70 @@ Progress since then:
   pattern sees keys beside values; one corpus shape turns `partial`),
   `Array.from` of a `Set` (20 production sites), `forEach` and the `Set`
   iterators, and the edge vector's growth policy.
-- **Next.** V4f, `throw` and `catch`: thrown values travel up the call
-  graph, so it is measured as soon as `throw`, the call edge and `catch`
-  work, with stop lines. The post-acceptance checks are one script,
-  `.cc/temp/perf-investigation/post-accept-all.sh` (local): release build,
-  six roots, token differential, upstream sweep, complete Rust suite.
+- **V4f, V4f-c and V7j (2026-11-30): reviewed and committed as
+  checkpoints `840aaa4`, `480fdf6`, `deaeb3f`; acceptance against the time
+  ceiling is the user's decision.**
+  - *V4f* (`run-d4a4769b…`, two review rounds): a thrown value reaches the
+    `catch` binding that receives it, across calls (constructors with field
+    initializers, accessors, callbacks) and through `await` and async
+    `return`; a `catch` binding always carries its own `external_code`
+    unknown; a throw in a generator body reaches the call's iteration
+    deferral; constructing a project class that directly extends `Error`
+    yields the instance. `using` scopes, promise methods and generator
+    methods stay as they were.
+  - *V4f-c* (`run-c901be9d…`): external thrown slots share one terminal and
+    each escaping object or callable has one located unknown for its storage
+    or entry, in place of a link from every thrown object to every exit
+    (805 objects times 22,841 exits, 6.09 M edges).
+  - *V7j* (`run-7edb2b07…`): `Watches::owner_parts` records go from 56 B to
+    16 B (checked 32-bit indices, 16-bit ids of distinct `OwnerRead`
+    states); the table goes from 478 MB to 143 MB.
+  - Owner checks on the final bytes: six roots keep their recorded answers
+    in 381 to 386 G, peaks 5,846 to 6,039 MB (growth 4.1 to 4.3 GB); wall
+    time 59.1 to 59.5 s on five roots and 59.0 to 60.0 s on `observe-target`
+    in three quiet reruns (61.8 s on its first run after the build); token
+    requests byte-identical to V4f's; sweep unchanged; complete Rust suite
+    passes. Evidence: [exceptions](value-flow-exceptions-evidence.md),
+    [margin](value-flow-margin-evidence.md).
+- **What V4f costs and why.** About 19 G instructions and 3.5 s, nearly all
+  in solving: 1.06 M of the 1.12 M extra property lookups read a value that
+  came through a `catch` binding, and the corpus's 1,037 `catch` bindings
+  hold about 70 values each. Measured and not adopted: a cap of 32 or 64
+  values on thrown slots and `catch` bindings (about 4 to 5 G back, and a
+  handler can name fewer values), and routing only decided promises (about
+  13 G back, and it loses the rejection of every promise that reached
+  external code, which is most of them here). One error object still has
+  about 28,000 unknowns in its sinks.
+- **A cost that arrives with a review fix is not in the first candidate's
+  measurement.** V4f's first candidate measured cheap; review round 1's
+  fix, which was right, tripled the values in thrown slots. Have the
+  implementer build and measure a release of the reviewed source whenever a
+  review fix touches solver code.
+- **Measuring on this machine.** It throttles (`pmset -g therm`, processor
+  limit under 100) after about an hour of builds and tests, and other
+  sessions load it; both inflate instructions by 5 to 8% and wall time by
+  far more. A pair counts only with the limit at 100 and a baseline run in
+  its usual range; state an instruction stop line relative to the paired
+  baseline. The first corpus run after a build reads 2 s slow. A census
+  stop line counts an append-only vector by its length, a hash table in
+  full. `post-accept-all.sh` waits for a quiet machine before the corpus
+  pass and removes the idle service a suite run leaves.
+- **No time margin remains.** Under 1 s on every root against 60 s, and 14
+  to 19 G against 400 G. An increment that adds solver work will cross the
+  wall-time ceiling. Recorded ways to buy time: collapsing unfiltered
+  cycles (not measured since the cap), an exact optimization of
+  catch-derived lookups (not measured), leaving test files out of the
+  universe (2,200 of 5,325 corpus files; changes what `closed_project`
+  means; not yet put to the user), and `execute_then` (1 to 2.4 s).
+- **Checkpoint commits.** When a reviewed increment is over a ceiling and a
+  follow-up will fix it, commit it marked as a checkpoint, so the follow-up
+  is reviewed as a small diff; say in the message and the plan that it is
+  not accepted, and run the owner's checks once on the final bytes.
+- **Next.** V5, the end-to-end proof of the unknown table for the forms the
+  corpus uses (one test per row; no solver change expected), then V6
+  (call/return pairing in the search), V7's budget rule, V8 (display caps,
+  service parity, distribution), C-V1 and D. The post-acceptance checks are
+  one script, `.cc/temp/perf-investigation/post-accept-all.sh` (local).
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

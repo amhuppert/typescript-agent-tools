@@ -7302,6 +7302,22 @@ the candidate and 0.600 G on the baseline. No behavior, output or distribution s
 The common V4f / V4f-c / V7j acceptance gate remains the owner's pass on
 the final bytes. See the V7j section of `docs/value-flow-margin-evidence.md`.
 
+Status (2026-11-30), V7j reviewed and committed (`deaeb3f`). Run
+`run-7edb2b07-7ff3-4e55-98d9-aabf497b5f64`, one full review round, both
+reviewers passing. Owner checks on the final bytes of V4f, V4f-c and V7j
+(tree `0d22efbc…`, release `384f2814…`): all six corpus roots keep the
+answers recorded after V7b, in 381 to 386 G instructions (ceiling 400 G)
+with peaks of 5,846 to 6,039 MB, which is 4.1 to 4.3 GB of growth over the
+freed base (ceiling 4,832 MB). The earlier token requests are byte-identical
+to V4f's records, the upstream sweep is unchanged and the complete Rust
+suite passes (`vrun-03319d77`). Wall time is at the 60 s interim ceiling:
+five roots read 59.1 to 59.5 s; `observe-target` read 61.8 s on the first
+run after the build and 60.0, 59.0 and 59.1 s on three reruns at a
+processor limit of 100 and a load of 2.7 to 3.1. Whether that is inside the
+ceiling, and how the ceiling is to be read with no margin left, is the
+user's decision; until it is made the three commits (`840aaa4`, `480fdf6`,
+`deaeb3f`) are reviewed checkpoints.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows
