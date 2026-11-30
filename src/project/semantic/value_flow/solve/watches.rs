@@ -5,16 +5,16 @@
 //! through its owner's field union (`Graph::own_fields`). Solver code records
 //! and forgets lookups only through this owner, which keeps its tables and
 //! their indexes consistent.
-use super::super::graph::{Id, Member};
+use super::super::graph::{Id, Member, narrow};
 use crate::hash::{FastMap, FastSet};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
 /// The owner state that the owner part of one lookup reads: the part of
 /// `Solver::access` that names only the operation and the visited owner, not
 /// the receiver. Its edges and records are a function of the operation, the
 /// owner and this state, and adding them again adds nothing, so a later
 /// receiver that finds the same state skips them (`Watches::owner_part`).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum OwnerRead {
     /// A dynamic load's own reads (`Solver::dynamic_access`): the owner's
     /// unknown-key field, its field union (`Graph::own_fields`), elements,
@@ -72,6 +72,72 @@ impl OwnerRead {
 /// The parts `OwnerRead::part` names.
 const PARTS: [u8; 4] = [0, 1, 2, 3];
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct OwnerPartKey {
+    property: u32,
+    origin: u32,
+    part: u8,
+}
+
+impl OwnerPartKey {
+    fn new(property: usize, origin: Id, part: u8) -> Self {
+        Self {
+            property: narrow(property),
+            origin: narrow(origin),
+            part,
+        }
+    }
+}
+
+/// Only the last state ID lives in each lookup record. States are interned
+/// for the lifetime of the request, so forgetting a pair never recycles an ID.
+#[derive(Default)]
+struct OwnerParts {
+    records: FastMap<OwnerPartKey, u16>,
+    states: Vec<OwnerRead>,
+    ids: HashMap<OwnerRead, u16>,
+}
+
+impl OwnerParts {
+    fn record(&mut self, property: usize, origin: Id, read: OwnerRead) -> bool {
+        let entry = self
+            .records
+            .entry(OwnerPartKey::new(property, origin, read.part()));
+        if let Entry::Occupied(previous) = &entry
+            && self.states[usize::from(*previous.get())] == read
+        {
+            return false;
+        }
+        let id = self.ids.entry(read).or_insert_with(|| {
+            let id = u16::try_from(self.states.len())
+                .expect("value-flow owner states outgrew 16-bit handles");
+            self.states.push(read);
+            id
+        });
+        entry.insert_entry(*id);
+        true
+    }
+
+    fn forget_pair(&mut self, property: usize, origin: Id) {
+        for part in PARTS {
+            self.records
+                .remove(&OwnerPartKey::new(property, origin, part));
+        }
+    }
+
+    fn forget_operation(&mut self, property: usize) {
+        let property = narrow(property);
+        #[allow(clippy::disallowed_methods, reason = "removal by a pure predicate")]
+        self.records.retain(|key, _| key.property != property);
+    }
+
+    #[cfg(test)]
+    fn stored(&self, property: usize, origin: Id, part: u8) -> (usize, OwnerRead) {
+        let id = usize::from(self.records[&OwnerPartKey::new(property, origin, part)]);
+        (id, self.states[id])
+    }
+}
+
 /// A dynamic lookup's walk of one owner (`Solver::dynamic_access`): its exact
 /// children, in key order, and how many of the names the owner gained under
 /// which a walk may need a child (`Graph::walk_names_since`) it has
@@ -105,7 +171,7 @@ pub(super) struct Watches {
     /// Per `(property, origin)`, the owner state its owner part last ran
     /// with. Forgotten with any lookup of the pair, so that a lookup run
     /// again by the owner's escape or relink runs the owner part again.
-    owner_parts: FastMap<(usize, Id, u8), OwnerRead>,
+    owner_parts: OwnerParts,
     /// `(property, receiver, identity)` reads and writes of generated
     /// backing already linked (`Watches::backing`).
     backing: FastSet<(usize, Id, Id)>,
@@ -191,7 +257,7 @@ impl Watches {
                 .into_iter()
                 .map(|property| (property, FastSet::default()))
                 .collect(),
-            owner_parts: FastMap::default(),
+            owner_parts: OwnerParts::default(),
             backing: FastSet::default(),
             walks: FastMap::default(),
             forgets: 0,
@@ -227,12 +293,7 @@ impl Watches {
         let every = self.every_owner_part;
         #[cfg(not(test))]
         let every = false;
-        if self
-            .owner_parts
-            .insert((property, origin, read.part()), read)
-            == Some(read)
-            && !every
-        {
+        if !self.owner_parts.record(property, origin, read) && !every {
             return false;
         }
         #[cfg(test)]
@@ -322,9 +383,7 @@ impl Watches {
     }
     /// Forget every owner part of `(property, origin)`.
     fn forget_owner_part(&mut self, property: usize, origin: Id) {
-        for part in PARTS {
-            self.owner_parts.remove(&(property, origin, part));
-        }
+        self.owner_parts.forget_pair(property, origin);
         self.forgets += 1;
     }
     /// Forget lookup `(property, receiver, origin)` and the owner part of
@@ -349,8 +408,7 @@ impl Watches {
             // is still forgotten whole, by examining every lookup.
             #[allow(clippy::disallowed_methods, reason = "removal by a pure predicate")]
             self.looked_up.retain(|&(p, _, _)| p != property);
-            #[allow(clippy::disallowed_methods, reason = "removal by a pure predicate")]
-            self.owner_parts.retain(|&(p, _, _), _| p != property);
+            self.owner_parts.forget_operation(property);
             #[allow(clippy::disallowed_methods, reason = "removal by a pure predicate")]
             self.walks.retain(|&(p, _), _| p != property);
             self.forgets += 1;
@@ -367,9 +425,7 @@ impl Watches {
         )]
         for (receiver, origin) in entries.drain() {
             self.looked_up.remove(&(property, receiver, origin));
-            for part in PARTS {
-                self.owner_parts.remove(&(property, origin, part));
-            }
+            self.owner_parts.forget_pair(property, origin);
             self.walks.remove(&(property, origin));
         }
         self.forgets += 1;
@@ -426,6 +482,201 @@ impl Watches {
 #[allow(clippy::disallowed_methods, reason = "test assertions build no answer")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_owner_part_key_and_record_take_12_and_16_bytes() {
+        fn sizes<K, V>(_: &FastMap<K, V>) -> [usize; 2] {
+            [size_of::<K>(), size_of::<(K, V)>()]
+        }
+        let watches = Watches::new([]);
+        assert_eq!(
+            sizes(&watches.owner_parts.records),
+            [12, 16],
+            "3.73 million owner parts crossed a capacity step: 56 bytes per record took 478 MB"
+        );
+    }
+
+    #[test]
+    fn owner_parts_round_trip_and_intern_every_distinct_state() {
+        let mut reads = vec![
+            OwnerRead::Dynamic,
+            OwnerRead::Json,
+            OwnerRead::Primitive,
+            OwnerRead::KeyEscape,
+            OwnerRead::Inherited,
+            OwnerRead::JsonInherited,
+        ];
+        for member in [
+            Member::Field { terminus: false },
+            Member::Field { terminus: true },
+            Member::Elements,
+            Member::DefinedOrComputed,
+            Member::DefinedOrDeferred("a"),
+            Member::DefinedOrDeferred("b"),
+            Member::PrototypeSetter,
+            Member::Computed,
+            Member::ArrayLength,
+            Member::DeferredWrite("a"),
+            Member::DeferredWrite("b"),
+        ] {
+            for flags in 0..16 {
+                reads.push(OwnerRead::Exact {
+                    member,
+                    unknown_keys: flags & 1 != 0,
+                    descriptor: flags & 2 != 0,
+                    field_data: flags & 4 != 0,
+                    own_data: flags & 8 != 0,
+                });
+            }
+        }
+        let mut watches = Watches::new([]);
+        let mut distinct = FastSet::default();
+        for (property, &read) in reads.iter().enumerate() {
+            assert!(watches.owner_part(property, 0, read));
+            assert!(!watches.owner_part(property, 0, read));
+            let (id, stored) = watches.owner_parts.stored(property, 0, read.part());
+            assert!(
+                stored == read,
+                "stored state differs at property {property}"
+            );
+            assert!(distinct.insert(id), "different states shared ID {id}");
+            assert!(watches.owner_part(property, 1, read));
+            assert_eq!(watches.owner_parts.stored(property, 1, read.part()).0, id);
+        }
+        // Look every state up again after growth, on a new pair.
+        for (property, &read) in reads.iter().enumerate().rev() {
+            let (id, stored) = watches.owner_parts.stored(property, 0, read.part());
+            assert!(stored == read);
+            assert!(watches.owner_part(property, 2, read));
+            assert_eq!(watches.owner_parts.stored(property, 2, read.part()).0, id);
+        }
+
+        // The two string-carrying members compare their contents, including
+        // when equal text comes from a different address.
+        for member in [Member::DeferredWrite, Member::DefinedOrDeferred] {
+            let exact = |text| OwnerRead::Exact {
+                member: member(text),
+                unknown_keys: true,
+                descriptor: false,
+                field_data: true,
+                own_data: false,
+            };
+            let property = reads.len();
+            let equal = &"ba"[1..];
+            assert!(watches.owner_part(property, 0, exact("a")));
+            assert!(!watches.owner_part(property, 0, exact(equal)));
+            assert!(watches.owner_part(property, 1, exact(equal)));
+            assert_eq!(
+                watches.owner_parts.stored(property, 0, 0).0,
+                watches.owner_parts.stored(property, 1, 0).0
+            );
+        }
+    }
+
+    #[test]
+    fn forgetting_owner_parts_preserves_neighboring_pairs_and_operations() {
+        let mut watches = Watches::new([1, 2]);
+        let parts = |w: &mut Watches, p, o| {
+            [
+                OwnerRead::Json,
+                OwnerRead::KeyEscape,
+                OwnerRead::Inherited,
+                OwnerRead::JsonInherited,
+            ]
+            .map(|r| w.owner_part(p, o, r))
+        };
+        for p in [1, 2] {
+            for o in [3, 4] {
+                assert!(watches.first(p, o, o));
+                assert_eq!(parts(&mut watches, p, o), [true; 4]);
+            }
+        }
+        watches.wake(1, 3);
+        assert!(watches.first(1, 3, 3));
+        assert_eq!(parts(&mut watches, 1, 3), [true; 4]);
+        assert_eq!(parts(&mut watches, 1, 4), [false; 4]);
+        assert_eq!(parts(&mut watches, 2, 3), [false; 4]);
+        watches.forget(1);
+        for o in [3, 4] {
+            assert_eq!(parts(&mut watches, 1, o), [true; 4]);
+            assert_eq!(parts(&mut watches, 1, o), [false; 4]);
+            assert_eq!(parts(&mut watches, 2, o), [false; 4]);
+        }
+    }
+
+    #[test]
+    fn forgetting_an_operation_by_scan_reruns_only_its_parts() {
+        let mut parts = OwnerParts::default();
+        let reads = [
+            OwnerRead::Dynamic,
+            OwnerRead::KeyEscape,
+            OwnerRead::Inherited,
+            OwnerRead::JsonInherited,
+        ];
+        for property in [1, 2] {
+            for origin in [1, 2] {
+                for read in reads {
+                    assert!(parts.record(property, origin, read));
+                }
+            }
+        }
+
+        parts.forget_operation(1);
+        for property in [1, 2] {
+            for origin in [1, 2] {
+                for read in reads {
+                    assert_eq!(parts.record(property, origin, read), property == 1);
+                    assert!(!parts.record(property, origin, read));
+                }
+            }
+        }
+    }
+
+    fn assert_limit(message: &str, run: impl FnOnce() -> bool) {
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .expect_err("a compact handle past its limit must fail the request");
+        let reason = failure
+            .downcast_ref::<String>()
+            .expect("checked conversion");
+        assert!(reason.starts_with(message), "{reason}");
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn operation_and_origin_keep_their_last_32_bit_index() {
+        let last = u32::MAX as usize;
+        for operation in [true, false] {
+            let mut watches = Watches::new([]);
+            let mut record = |i| {
+                let (p, o) = if operation { (i, 0) } else { (0, i) };
+                watches.owner_part(p, o, OwnerRead::Json)
+            };
+            for i in [0, last - 1, last] {
+                assert!(record(i));
+                assert!(!record(i));
+            }
+            assert_limit("value-flow graph outgrew 32-bit ids", || record(last + 1));
+        }
+    }
+
+    #[test]
+    fn all_65536_states_fit_and_one_more_fails_the_request() {
+        let mut watches = Watches::new([]);
+        // Occupy earlier ID slots without constructing thousands of static member names.
+        watches
+            .owner_parts
+            .states
+            .resize(65534, OwnerRead::Primitive);
+        assert!(watches.owner_part(0, 0, OwnerRead::Dynamic));
+        assert!(watches.owner_part(0, 0, OwnerRead::Json));
+        assert_eq!(watches.owner_parts.stored(0, 0, 0).0, 65535);
+        // A known state still works on a new record when every ID is taken.
+        assert!(watches.owner_part(1, 0, OwnerRead::Dynamic));
+        assert_eq!(watches.owner_parts.stored(1, 0, 0).0, 65534);
+        assert_limit("value-flow owner states outgrew 16-bit handles", || {
+            watches.owner_part(0, 0, OwnerRead::Inherited)
+        });
+    }
 
     /// Owner 100 is watched by lookups 1 to 5 of receiver 7, where 1 is a
     /// runtime-key operation. Owner 200's watcher (6) never runs again for

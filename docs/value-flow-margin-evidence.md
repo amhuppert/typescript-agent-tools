@@ -435,3 +435,114 @@ iteration methods the module denies), before any run used it.
 - **The baseline:** the freed base and the load line still move by 150 to
   330 MB between runs of one binary, more than the margin a feature
   increment is judged by.
+
+## V7j. Compact property-lookup records (2026-11-30)
+
+The key in `Watches::owner_parts` stores the property and origin as checked
+32-bit indices and the lookup part as one byte. The value is a 16-bit ID.
+A repeated lookup compares the previously indexed `OwnerRead` directly.
+A new or changed record interns the full value by its existing derived
+equality, including both string-carrying `Member` variants. Each request
+owns its state IDs until it finishes. Pair and operation removal discard
+the same records as before.
+
+From `edges.rs` this takes the compact handle and the equality check against
+its referent. The watch table has deletions, so it retains its existing hash
+table. From `nodes.rs` it takes a checked index into a side vector.
+tsz's `crates/tsz-solver/src/intern/core/interner/storage.rs` keeps a full-value
+map to IDs and a vector for the reverse lookup. Here both are request-local.
+
+Property and origin indices through 4,294,967,295 use `graph::narrow`.
+State IDs 0 through 65,535 represent 65,536 distinct reads. At capacity a
+known read still gets its original ID. The next distinct read fails the
+checked conversion before insertion. As in V7d, the semantic worker turns
+an exhausted representation into the request failure `Internal`.
+
+No behavior changes, so there is no failing answer test to write. No existing
+test expectation or distribution surface changed.
+
+The five tests added to `watches.rs` on the measured candidate cover the actual map's key and record
+size, 182 distinct states (all variants, every member, both field termini,
+both string payloads, and all 16 flag combinations), all four parts across
+pair and operation removal, and the three representation limits. The state
+limit test occupies the earlier vector slots and exercises the last two IDs,
+reuse at capacity and the first unrepresentable ID.
+
+The old layout and test scaffold failed four assertions in `vrun-9cc4d385`,
+including 24/56 B against 12/16 B. The measured candidate’s library passed in
+`vrun-4eae834d`. Throwaway faults in
+`vrun-1fb94b3f` retained a forgotten pair or operation, stored the wrong
+state, or wrapped the property, origin or state ID. Each of the six ran
+the intended test and failed its assertion.
+
+### Measured cost on `module-const`
+
+| End-of-solve census | Key / record B | Live records | Usable capacity | Row B |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline `45f0517f99d6` | 24 / 56 | 3,727,428 | 7,340,032 | 478,150,653 |
+| V7j `2e1a0b6138b9` | 12 / 16 | 3,727,428 | 7,340,032 | 142,606,333 |
+
+The table row fell by **335,544,320 B**. The 16 distinct states cost 498 B in the vector and 1,311 B in its index. Each census row is the allocator’s fall in live requested bytes on dropping the table, less the census row name. The neighboring `looked_up` set still stores three word-sized indices per key, 3,343,469 live keys and 104,857,599 B on both sides. Other word-indexed watch rows include `owners` (74,149,250 B) and `runtime` (3,658,357 B). Both censuses counted 47,439,560 solver ticks, 26,344,232 inclusions and 18,377,853 edges.
+
+The plain binaries were `.cc/temp/perf-investigation/v4fc-accepted-release-tsparse` (baseline) and `.cc/temp/v7j/candidate-tsparse` (V7j). Each request ran alone through `profile-run.sh` with 600,000 ms, 14,000 MiB and sampling disabled. Peak is the process’s peak memory footprint from `/usr/bin/time -l`, in decimal MB. Conditions below are from launch. The closing processor limit was also 100 on each run.
+
+| Pair / order | Binary SHA-256 prefix | CPU limit | Load 1 / 5 / 15 min | Instructions G | Real s | Peak MB |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| b1 | `9f3a2e945e17` | 100 | 3.42 3.24 3.31 | 381.340 | 59.91 | 6,427.861 |
+| c1 | `ffb0d7d372ce` | 100 | 3.08 3.17 3.28 | 381.711 | 59.31 | 5,875.446 |
+| c2 | `ffb0d7d372ce` | 100 | 3.47 3.26 3.30 | 381.223 | 59.43 | 5,905.703 |
+| b2 | `9f3a2e945e17` | 100 | 3.20 3.21 3.28 | 381.940 | 59.83 | 6,412.882 |
+
+Mean peak fell from 6,420.371 to 5,890.574 MB, a saving of **529.797 MB**. Mean instructions went from 381.640 to 381.467 G (−0.172 G), meeting the mean-instruction target. The paired differences were +0.372 G and −0.717 G. Repeat runs differed by 0.488 G on the candidate and 0.600 G on the baseline, so these measurements do not establish an instruction saving. Both baselines qualified at or below 386 G.
+
+All six `module-const` processes reproduced the recorded 36 destinations and 228 unknowns. Their full stdout had one SHA-256, `618e1f17336cfedb…`, including both plain candidate runs. Raw conditions, stderr, JSON and exit records are in `.cc/temp/perf-investigation/v7j-*`; the build and comparison receipts are in `.cc/temp/v7j/`. The census executables there are `{baseline,candidate}-census/target/release/tsparse`.
+
+### Answer and work comparisons
+
+The plain releases matched in exit status, stdout and stderr on all 3,144
+strict requests and all 13,622 token requests across the ten samples in
+`.cc/temp/v4fc/final/samples.txt`. Neither binary returned `Internal`.
+The historical fixture came from `d7e7067^` for each comparison and was
+removed afterwards. `strict.json` and the ten pairs of token JSONL files in
+`.cc/temp/v7j/` identify the results. The runtime oracle passed all 34 tests.
+
+The library value-flow tests ran one thread at a time, including ignored
+tests, on scratch copies of `480fdf6` and the measured candidate. Both
+copies printed the solver tick and all ten scalar watch counters at the
+end of propagation. The comparison keyed output by test name, including
+the first output line. All 1,015 numeric lines from the 189 existing tests
+matched, including 581 per-solve counter rows and every printed scaling
+series. The candidate also passed the five new tests. The logs and
+`equal-count-lines.txt` are in `.cc/temp/v7j/`.
+
+| Check | Passing receipts |
+| --- | --- |
+| Release and census builds | `vrun-10146b75`, `vrun-53da22b3`, `vrun-9ca45ba4` |
+| Format, lint and library (both touched modules) | `vrun-b042658e`, `vrun-123173ac`, `vrun-4eae834d` |
+| 44 value-flow roots in batches of 8/8/8/8/8/4 | `vrun-d15f9934`, `vrun-ea92f581`, `vrun-a55dd5bd`, `vrun-c6e1a733`, `vrun-8954e5e8`, `vrun-01c90f8b` |
+| Isolated value-flow CLI, process limits, runtime oracle | `vrun-1930f7f4`, `vrun-b00a2d18`, `vrun-2131c28a` |
+| Strict set and token sample comparisons | `vrun-ec37af18`, `vrun-a60580d1`, `vrun-98b3239b` |
+| Baseline, candidate and per-test count comparison | `vrun-d1695bd3`, `vrun-bcfbff36`, `vrun-3b56079d` |
+
+The measured source diff is `.cc/temp/v7j/candidate.diff` (SHA-256
+`ea48458120e5…`). The final process check found zero worktree test
+executables or reference services running. Final acceptance of V4f, V4f-c
+and V7j together remains with the run owner on the final bytes.
+
+### Review follow-up
+
+A sixth test calls `OwnerParts::forget_operation` directly. It records all
+four lookup parts for operations 1 and 2 on origins 1 and 2, then forgets
+operation 1. Its four parts run again on both origins and skip on the next
+visit. Operation 2 continues to skip on both origins. With the scan
+filtering by origin, the new test alone failed on the crossed key (1, 2)
+(`vrun-82b72603`). The review change is confined to the test module and
+documentation. The cost, token and scaling measurements above use the
+first candidate.
+
+The library passed with the reviewed predicate (`vrun-9f4cef5a`). All 3,144
+strict responses again matched on the measured releases (`vrun-af087b46`).
+The final checks passed for format and lint (`vrun-7cccdd2c`, `vrun-0b23664c`),
+the value-flow integration roots (`vrun-7241c659`, `vrun-fed1158e`, `vrun-211c10df`, `vrun-43aec3c9`, `vrun-1e161232`, `vrun-82254e6b`),
+the isolated CLI, process limits and runtime oracle (`vrun-ed4cdfc0`, `vrun-d9301168`, `vrun-5512f5f4`).
+Full receipts and the test-only diff are in `.cc/temp/v7j/advice/`.

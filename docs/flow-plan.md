@@ -7291,6 +7291,17 @@ passes (`vrun-54ab81c8`). V4h-1 cost 44 G and about 500 MB, so V4h-2 is
 measured as soon as its core works and stops for the owner if it crosses
 its stop lines.
 
+**V7j (2026-11-30). Compact property-lookup records.** The candidate stores
+a 12 B key and a 16 B record behind `Watches`. Its six new tests cover
+layout, state identity, forgetting and checked representation limits.
+On `module-const` the census row fell by 335.544 MB. Two qualifying
+alternating pairs showed a 529.797 MB reduction in mean peak footprint.
+Mean retired instructions met the target (candidate minus baseline, −0.172 G).
+Its magnitude was smaller than the repeat-run differences of 0.488 G on
+the candidate and 0.600 G on the baseline. No behavior, output or distribution surface changed.
+The common V4f / V4f-c / V7j acceptance gate remains the owner's pass on
+the final bytes. See the V7j section of `docs/value-flow-margin-evidence.md`.
+
 ### V8. Display caps, service and distribution of the operation
 
 *Thesis: `--value-flow` is bounded, identical by service and direct, follows

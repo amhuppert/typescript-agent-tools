@@ -897,7 +897,7 @@ pub(super) enum Allocation {
     Enum,
 }
 /// What an exact key addresses on a receiver of one allocation kind.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Member {
     /// The receiver's own field under the key. `terminus`: a read also
     /// reaches the kind's built-in chain, which has the key.
