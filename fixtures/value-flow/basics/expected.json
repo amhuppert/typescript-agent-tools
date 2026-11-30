@@ -14,7 +14,7 @@
   ],
   "wrapper_soundness": [{"name":"resultA","own_tag":"A"},{"name":"resultB","own_tag":"B"}],
   "sinks_first_include": ["constant","changing","value","resultA","wrapped","chosen","input","exportedResult"],
-  "sinks_first_exclude": ["computed","second","fromImport"],
+  "sinks_first_exclude": ["computed","second","fromImport","resultB"],
   "returns_identity_origins": ["A","B"],
   "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"]
 }

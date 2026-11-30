@@ -2972,6 +2972,8 @@ impl Facts {
             (display, start, end)
         };
         let mut erased = FastMap::default();
+        let read_start = self.reads.len();
+        let write_start = self.external_writes.len();
         let mut runtime = Vec::new();
         let mut slots = FastMap::default();
         // The final-tree traversal and erasure (`erasure`) remain the syntax
@@ -3260,7 +3262,7 @@ impl Facts {
                     header_values.insert(clause, slot);
                     slot
                 });
-                region(block, caught);
+                region(block, super::graph::Region::Protected(caught));
             }
             let mut names = Vec::new();
             if matches!(
@@ -3427,10 +3429,10 @@ impl Facts {
                     .graph
                     .node(site("thrown", None, None, loc(id)), Report::Internal);
                 if let Some(body) = syntax::id(node, "body") {
-                    region(body, Some(thrown));
+                    region(body, super::graph::Region::Body(thrown));
                 }
                 for &parameter in parameters {
-                    region(parameter, Some(thrown));
+                    region(parameter, super::graph::Region::Body(thrown));
                 }
                 let mut function = Function::new(origin, fixed, rest, receiver, returns, thrown);
                 if flags.is_generator() {
@@ -3467,12 +3469,15 @@ impl Facts {
                         && !syntax::is_static(ast, member)
                         && let Some(initializer) = syntax::id(ast.node(member), "initializer")
                     {
-                        region(initializer, Some(self.graph.functions[function].thrown));
+                        region(
+                            initializer,
+                            super::graph::Region::Body(self.graph.functions[function].thrown),
+                        );
                     }
                 }
             }
         }
-        self.graph.handlers.file(display, top, handler_regions);
+        let nested = self.graph.handlers.file(display, top, handler_regions);
         // Runtime PutValue applies after type erasure, whereas TS accessKind
         // is a source-reference role query. Record the canonical write-only
         // targets here so erased wrappers cannot accidentally invoke a getter.
@@ -4468,6 +4473,13 @@ impl Facts {
                                 .and_then(|&function| self.graph.functions[function].receiver)
                         }
                     });
+                if let Some(slot) = target
+                    && syntax::this_container(ast, parents, at, true, false).is_some_and(
+                        |container| ast.node(container).syntax_kind == K::ArrowFunction,
+                    )
+                {
+                    self.graph.captured.insert(slot);
+                }
                 target.unwrap_or_else(|| {
                     self.graph.unknown(
                         loc(at),
@@ -7763,6 +7775,27 @@ impl Facts {
                 kind if syntax::is_token(kind) && !syntax::is_expression_node(ast, parents, id) => {
                 }
                 _ => no_row!(id),
+            }
+        }
+        // Only nested functions can capture a local. Ask about the actual
+        // evaluated reads and writes, after erasure, using the same lexical
+        // boundaries as function bodies and parameter defaults.
+        if nested {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "both inputs are slices of the file’s lexical reads and writes"
+            )]
+            for (binding, _, at) in self.reads[read_start..]
+                .iter()
+                .chain(&self.external_writes[write_start..])
+            {
+                let (file, start, _) = self.graph.nodes.place(*binding);
+                if file == display {
+                    let owner = self.graph.handlers.function(file, start);
+                    if owner != Some(top) && owner != self.graph.handlers.function(file, at.start) {
+                        self.graph.captured.insert(*binding);
+                    }
+                }
             }
         }
         // A public selection is itself a consumer, even if this syntax row

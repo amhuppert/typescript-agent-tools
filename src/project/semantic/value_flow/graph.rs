@@ -591,7 +591,7 @@ impl Position {
 pub(super) struct Function {
     pub origin: Id,
     /// The fixed parameters by runtime position; an erased `this` has none.
-    fixed: Vec<Id>,
+    pub fixed: Vec<Id>,
     /// The elements of the rest parameter's own array, never the binding,
     /// which holds the array itself.
     rest: Option<Id>,
@@ -1115,19 +1115,35 @@ pub(super) struct EscapeCounts {
 /// during solving can use their operation's location exactly like a throw.
 #[derive(Default)]
 pub(super) struct Handlers {
-    files: FastMap<String, Vec<(SourcePosition, Option<Id>)>>,
+    files: FastMap<String, Vec<(SourcePosition, Handler)>>,
+}
+/// A catch changes the destination of a throw. Bodies, parameters and
+/// instance initializers also change the function whose locals execute here.
+#[derive(Clone, Copy)]
+pub(super) enum Region {
+    Protected(Option<Id>),
+    Body(Id),
+}
+#[derive(Clone, Copy)]
+struct Handler {
+    target: Option<Id>,
+    function: Id,
 }
 impl Handlers {
     pub fn file(
         &mut self,
         file: &str,
         top: Id,
-        mut regions: Vec<(SourcePosition, SourcePosition, Option<Id>)>,
-    ) {
+        mut regions: Vec<(SourcePosition, SourcePosition, Region)>,
+    ) -> bool {
         regions.sort_unstable_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
-        let mut table = vec![(SourcePosition { line: 0, column: 0 }, Some(top))];
+        let mut current = Handler {
+            target: Some(top),
+            function: top,
+        };
+        let mut table = vec![(SourcePosition { line: 0, column: 0 }, current)];
         let mut stack = Vec::new();
-        let mut current = Some(top);
+        let mut nested = false;
         for (start, end, handler) in regions {
             while let Some((finish, outer)) = stack.last().copied() {
                 if finish > start {
@@ -1139,8 +1155,17 @@ impl Handlers {
             }
             if start < end {
                 stack.push((end, current));
-                table.push((start, handler));
-                current = handler;
+                match handler {
+                    Region::Protected(target) => current.target = target,
+                    Region::Body(function) => {
+                        nested |= current.function != top;
+                        current = Handler {
+                            target: Some(function),
+                            function,
+                        };
+                    }
+                }
+                table.push((start, current));
             }
         }
         #[allow(
@@ -1149,16 +1174,27 @@ impl Handlers {
         )]
         table.extend(stack.into_iter().rev());
         self.files.insert(file.to_owned(), table);
+        nested
+    }
+
+    fn region(&self, file: &str, start: SourcePosition) -> Option<Handler> {
+        let table = self.files.get(file)?;
+        Some(table[table.partition_point(|&(boundary, _)| boundary <= start) - 1].1)
+    }
+
+    pub fn function(&self, file: &str, start: SourcePosition) -> Option<Id> {
+        self.region(file, start).map(|region| region.function)
     }
 
     pub fn at(&self, location: &Location) -> Result<Option<Id>, AnalysisError> {
-        let table = self.files.get(&location.file).ok_or_else(|| {
-            super::super::internal(&format!(
-                "missing exception handler table for {}",
-                location.file
-            ))
-        })?;
-        Ok(table[table.partition_point(|&(start, _)| start <= location.start) - 1].1)
+        self.region(&location.file, location.start)
+            .map(|region| region.target)
+            .ok_or_else(|| {
+                super::super::internal(&format!(
+                    "missing exception handler table for {}",
+                    location.file
+                ))
+            })
     }
 }
 
@@ -1185,6 +1221,12 @@ pub(super) struct Graph {
     pub functions: Vec<Function>,
     pub handlers: Handlers,
     pub calls: Vec<Call>,
+    /// Dispatch's existing duplicate index, retained for witness search.
+    pub dispatched: FastSet<(usize, usize)>,
+    pub authored_calls: usize,
+    pub callback_calls: FastSet<usize>,
+    /// Bindings or receivers a nested function reads or writes.
+    pub captured: FastSet<Id>,
     pub conversions: Vec<Conversion>,
     pub deletions: Vec<Deletion>,
     /// Per property read or `delete` value node, its reference evaluation.
@@ -3234,6 +3276,10 @@ impl Graph {
             start,
             end,
         }
+    }
+    pub fn argument_place(&self, step: StepId) -> Option<Place> {
+        let parts = &self.steps.parts[step.0.get() as usize - 1];
+        matches!(parts.name, StepName::Argument | StepName::Receiver).then_some(parts.place)
     }
     /// The public step of a handle, made where search reports a witness.
     pub fn public_step(&self, id: StepId) -> Step {

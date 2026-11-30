@@ -276,7 +276,6 @@ struct Solver {
     /// Edges the array pattern defaults' decisions inspected
     /// (`may_yield_undefined`), counted for the scaling tests.
     default_work: usize,
-    dispatched: FastSet<(usize, usize)>,
     implicit: FastSet<(usize, Id, Id)>,
     /// Lookup watches internal links with the original receiver, including
     /// candidates that arrive after the operation was first dispatched.
@@ -408,6 +407,7 @@ struct FinishCounts {
 }
 impl Solver {
     fn new(graph: &mut Graph, control: &Control) -> Result<Self, AnalysisError> {
+        graph.authored_calls = graph.calls.len();
         // First: it gives summarized method calls their own callee slots.
         let builtin_methods = BuiltinMethods::new(graph);
         // ECMA-262 GetIterator over each spread argument's operand: one full
@@ -597,7 +597,6 @@ impl Solver {
             default_values,
             applied_defaults: FastSet::default(),
             default_work: 0,
-            dispatched: FastSet::default(),
             implicit: FastSet::default(),
             prototypes: SlotTable::new(Table::Prototypes),
             lookups: VecDeque::new(),
@@ -2146,7 +2145,7 @@ impl Solver {
             self.enter_unknown(graph, call, origin);
             return Ok(());
         };
-        if !self.dispatched.insert((call, function)) {
+        if !graph.dispatched.insert((call, function)) {
             return Ok(());
         }
         // Row 24: a construction of `origin` gives it as `newTarget` to every
@@ -8299,6 +8298,63 @@ function dispatch(event: object): Result { const handler = registry.handler; con
         })
     }
 
+    /// Work includes summary entries, indexed dispatches and continuations
+    /// joined, as well as the queue and actual graph edges. Each generated
+    /// program must also produce the selected call's single, exact origin.
+    fn matching_scale(label: &str, body: impl Fn(usize) -> String) {
+        let sizes = [16, 32, 64];
+        let counts: Vec<_> = sizes.iter().map(|&size| {
+            let main = format!("export {{}};\nconst x = 'x';\nconst y = 'y';\n{}\nconst chosen = f0(x);\nconst other = f0(y);", body(size));
+            generated(label, size, &main, |_, graph| {
+                let root = (0..graph.nodes.len()).find(|&n| graph.kind(n) == "variable" && graph.site(n).name.as_deref() == Some("chosen")).expect("chosen");
+                let mut work = 0;
+                let (results, unknowns) = super::super::search::search_counted(graph, root,
+                    crate::value_flow::Direction::Sources, &Control::new(Limits::default(), None), &mut work).unwrap();
+                assert!(unknowns.is_empty(), "{unknowns:?}");
+                assert_eq!(results.len(), 1, "{label} at {size}");
+                assert_eq!(results[0].site.location.start.line, 2);
+                work
+            })
+        }).collect();
+        assert_linear(label, &sizes, &counts);
+    }
+
+    #[test]
+    fn matching_many_calls_of_one_wrapper_is_linear() {
+        matching_scale("matching sites", |n| {
+            let mut body = String::from("function f0(v) { return v; }\n");
+            for i in 0..n {
+                body.push_str(&format!("const unused{i} = f0({i});\n"));
+            }
+            body
+        });
+    }
+
+    #[test]
+    fn matching_nested_wrappers_is_linear() {
+        matching_scale("matching chain", |n| {
+            let mut body = format!("function f{n}(v) {{ return v; }}\n");
+            for i in 0..n {
+                body.push_str(&format!("function f{i}(v) {{ return f{}(v); }}\n", i + 1));
+            }
+            body
+        });
+    }
+
+    #[test]
+    fn matching_mutually_recursive_wrappers_is_linear() {
+        matching_scale("matching recursion", |n| {
+            let mut body = String::from("function f0(v) { return true ? v : f1(v); }\n");
+            for i in 1..n {
+                body.push_str(&format!(
+                    "function f{i}(v) {{ return f{}(v); }}\n",
+                    (i + 1) % n
+                ));
+            }
+            body
+        });
+    }
+
     /// A chain of `size` objects escaping at one call, which `cur` walks: it
     /// holds every object and every object's marker.
     fn traversed_chain(size: usize) -> String {
@@ -9647,9 +9703,8 @@ function dispatch(event: object): Result { const handler = registry.handler; con
     /// V4e-1's recorded shape, asserted linear (design section 6,
     /// "Totals"): each call's unknown stays at its own node, and every slot
     /// of the helper and of the callers holds the one `external_code`
-    /// marker. The answer is unchanged: every call's own unknown reaches
-    /// every caller (context insensitive), which is sound, and the two
-    /// reads of an external value add their own.
+    /// marker. The paired answer for s0 reaches its own external call and
+    /// the two reads of an external value.
     #[test]
     fn external_results_read_through_a_destructuring_helper_are_linear_work() {
         let name = "external results through a destructuring helper";
@@ -9662,11 +9717,9 @@ function dispatch(event: object): Result { const handler = registry.handler; con
                     .len()
             },
         );
-        assert_eq!(
-            counts[0].1,
-            scaling_sizes()[0] + 2,
-            "{name}: the answer of s0"
-        );
+        for (_, unknowns) in &counts {
+            assert_eq!(*unknowns, 3, "{name}: the answer of s0");
+        }
         let work: Vec<_> = counts.into_iter().map(|(work, _)| work).collect();
         assert_linear_counts(name, &work, true);
     }

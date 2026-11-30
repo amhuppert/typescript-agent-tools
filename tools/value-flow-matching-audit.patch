@@ -1,0 +1,239 @@
+--- a/src/project/semantic/value_flow/search.rs
++++ b/src/project/semantic/value_flow/search.rs
+@@ -39,6 +39,7 @@
+     control: &Control,
+     work: &mut usize,
+ ) -> Result<(Vec<Relationship>, Vec<Unknown>), AnalysisError> {
++    eprintln!("v6-dispatch {}", graph.dispatched.len());
+     let reached = walk(graph, root, direction, Filter::All, true, control, work)?;
+     let mut results: Vec<Relationship> = reached
+         .origins
+@@ -223,6 +224,13 @@
+     Empty,
+     Step(StepId),
+     Join(usize),
++    Crossing {
++        entering: bool,
++        function: usize,
++        call: usize,
++    },
++    At(Id),
++    Global,
+ }
+ #[derive(Default)]
+ struct Trails(Vec<(Trail, Trail)>);
+@@ -251,6 +259,7 @@
+             match trail {
+                 Trail::Empty => {}
+                 Trail::Step(step) => found.push(step),
++                Trail::Crossing { .. } | Trail::At(_) | Trail::Global => {}
+                 Trail::Join(index) => {
+                     let (left, right) = self.0[index];
+                     stack.push(right);
+@@ -259,6 +268,82 @@
+             }
+         }
+         found
++    }
++}
++
++fn audit_local(graph: &Graph, function: usize, node: Id) -> bool {
++    let f = &graph.functions[function];
++    if graph.captured.contains(&node) {
++        return false;
++    }
++    if node == f.returns || f.receiver == Some(node) || f.fixed.contains(&node) {
++        return true;
++    }
++    if !matches!(graph.kind(node), "variable" | "expression") {
++        return false;
++    }
++    let (file, position, _) = graph.nodes.place(node);
++    graph.handlers.function(file, position) == Some(f.thrown)
++}
++
++impl Trails {
++    fn audit(
++        &self,
++        graph: &Graph,
++        node: Id,
++        prefix: Trail,
++        suffix: Trail,
++        path: &[StepId],
++        direction: Direction,
++    ) {
++        let mut stack = vec![suffix, prefix];
++        let mut calls = Vec::new();
++        while let Some(trail) = stack.pop() {
++            match trail {
++                Trail::Join(i) => {
++                    let (l, r) = self.0[i];
++                    stack.extend([r, l]);
++                }
++                Trail::At(n) => {
++                    if calls
++                        .last()
++                        .is_some_and(|&(f, _)| !audit_local(graph, f, n))
++                    {
++                        calls.clear();
++                    }
++                }
++                Trail::Global => calls.clear(),
++                Trail::Crossing {
++                    entering: true,
++                    function,
++                    call,
++                } => calls.push((function, call)),
++                Trail::Crossing {
++                    entering: false,
++                    function,
++                    call,
++                } => {
++                    let Some((f, c)) = calls.pop() else { continue };
++                    if f == function && c != call {
++                        let mut site = serde_json::to_value(graph.site(node)).unwrap();
++                        if let Some(mut unknown) = graph.node_unknown(node) {
++                            unknown.message = graph.message(node).to_string();
++                            site = serde_json::to_value(unknown).unwrap();
++                        }
++                        site.as_object_mut().unwrap().remove("path");
++                        eprintln!(
++                            "v6-crossed {}",
++                            serde_json::json!({"site":site,"path":public_path(graph,path,direction),"entry":graph.calls[c].location,"exit":graph.calls[call].location,"function":graph.location(graph.functions[f].origin)})
++                        );
++                        break;
++                    }
++                    if f != function {
++                        calls.clear();
++                    }
++                }
++                _ => {}
++            }
++        }
+     }
+ }
+
+@@ -438,18 +523,7 @@
+     /// bindings, exceptions, and uncertain ownership, drops the call.
+     fn local(&self, graph: &Graph, mode: Mode, node: Id) -> bool {
+         let Mode::Inside(id) = mode else { return false };
+-        let f = &graph.functions[self.records[id].function];
+-        if graph.captured.contains(&node) {
+-            return false;
+-        }
+-        if node == f.returns || f.receiver == Some(node) || f.fixed.contains(&node) {
+-            return true;
+-        }
+-        if !matches!(graph.kind(node), "variable" | "expression") {
+-            return false;
+-        }
+-        let (file, position, _) = graph.nodes.place(node);
+-        graph.handlers.function(file, position) == Some(f.thrown)
++        audit_local(graph, self.records[id].function, node)
+     }
+ }
+
+@@ -599,6 +673,7 @@
+ ) -> Result<Reached, AnalysisError> {
+     // A primitive return cannot reach a construction result in either direction;
+     // nor can an arrow in a mixed callee slot acquire a constructed sink.
++    let auditing = std::env::var_os("V6_UNPAIRED").is_some() && boundaries.is_some();
+     let mut summaries = Summaries::default();
+     let mut visited = Visited::new();
+     let mut alive_sets = Alive::default();
+@@ -693,7 +768,11 @@
+                 continue;
+             }
+             if reported_unknowns.insert(node) {
+-                reached.unknowns.push((node, trails.steps(prefix, path)));
++                let steps = trails.steps(prefix, path);
++                if auditing {
++                    trails.audit(graph, node, prefix, path, &steps, direction);
++                }
++                reached.unknowns.push((node, steps));
+             }
+             continue;
+         }
+@@ -707,6 +786,16 @@
+             let witness = steps
+                 .last()
+                 .expect("a thrown exit has an incoming escape step");
++            if auditing {
++                trails.audit(
++                    graph,
++                    graph.thrown_sites[witness],
++                    prefix,
++                    path,
++                    &steps,
++                    direction,
++                );
++            }
+             reached.unknowns.push((graph.thrown_sites[witness], steps));
+         }
+         let full = graph.full(node);
+@@ -722,6 +811,9 @@
+                 if reported_unknowns.insert(unknown) {
+                     let mut witness = trails.steps(prefix, path);
+                     witness.push(step);
++                    if auditing {
++                        trails.audit(graph, unknown, prefix, path, &witness, direction);
++                    }
+                     reached.unknowns.push((unknown, witness));
+                 }
+             }
+@@ -784,7 +876,11 @@
+             }
+         };
+         if reported && reported_nodes.insert(node) {
+-            reached.origins.push((node, trails.steps(prefix, path)));
++            let steps = trails.steps(prefix, path);
++            if auditing {
++                trails.audit(graph, node, prefix, path, &steps, direction);
++            }
++            reached.origins.push((node, steps));
+         }
+         let step = Step {
+             root,
+@@ -817,7 +913,24 @@
+             } else {
+                 path
+             };
+-            let witness = trails.extend(path, &steps);
++            let mut witness = trails.extend(path, &steps);
++            if auditing {
++                if through_hub {
++                    witness = trails.join(witness, Trail::Global);
++                }
++                if let Some((entry, function, call)) = boundary {
++                    witness = trails.join(
++                        witness,
++                        Trail::Crossing {
++                            entering: entry == (direction == Direction::Sinks),
++                            function,
++                            call,
++                        },
++                    );
++                }
++                witness = trails.join(witness, Trail::At(target));
++            }
++            let boundary = if auditing { None } else { boundary };
+             let item = Item {
+                 node: target,
+                 mode,
+@@ -846,6 +959,16 @@
+                 if !summaries.local(graph, item.mode, item.node) {
+                     item.path = trails.join(summaries.prefix(item.mode), item.path);
+                     item.mode = Mode::Free;
++                }
++                if graph.thrown_exit == Some(item.node)
++                    && direction == Direction::Sinks
++                    && let Some(step) = steps.last()
++                {
++                    let exit = graph.thrown_sites[step];
++                    eprintln!(
++                        "v6-terminal {}",
++                        serde_json::json!({"location":graph.location(exit),"message":graph.message(exit)})
++                    );
+                 }
+                 let key = (item.mode, item.node, item.filter, item.reasons);
+                 if let Some(alive) = admit(&mut visited, &mut alive_sets, key, item.alive) {

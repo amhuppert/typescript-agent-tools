@@ -734,6 +734,9 @@ fn value_flow_help_supports_object_super_without_obsolete_deferrals() {
     let published = help(&fixture, &["--value-flow", "--help"]);
     assert!(published.contains("Object-literal methods and accessors support super properties"));
     let folded = published.to_lowercase();
+    assert!(folded.contains("returns to the call it entered by"));
+    assert!(folded.contains("dispatch through a parameter or field can combine callers"));
+    assert!(folded.contains("witnesses show possible flows and do not prove execution"));
     for sentence in folded.split('.') {
         assert!(
             !(sentence.contains("object-literal super") && sentence.contains("remain deferred")),

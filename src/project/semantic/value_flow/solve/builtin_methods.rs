@@ -602,6 +602,7 @@ impl Solver {
                 spread: false,
             };
             let callback = graph.calls.len();
+            graph.callback_calls.insert(callback);
             graph.calls.push(Call {
                 callee,
                 instance: None,

@@ -98,14 +98,9 @@ fn each_method_of_a_container_escaping_at_many_calls_reports_every_call() {
 
 #[test]
 fn a_marked_root_keeps_its_answer_under_the_guard_in_both_directions() {
-    // The guard's `identity` case. Both calls share `identity`, so without
-    // call/return pairing `a` receives `external()`'s value too, and its
-    // `--sources` answer reports that unknown: the guard, which runs only for
-    // a reason the answer lacks, accepts it. With V6's pairing the same
-    // marker stays in `a`'s solution while the answer drops it; the guard's
-    // unpaired traversal still reaches the call, so `a` stays `complete`
-    // (search.rs tests). `--sinks` of the parameter holds the same marker
-    // and reports exits only.
+    // Both calls contribute to the solved parameter. Pairing lets a return
+    // that parameter's object without the external unknown of b. The guard
+    // still finds the marker's source in the unpaired graph.
     let text = "export {};\ndeclare function external(): object;\nfunction identity(v: object): object { return v; }\nconst a = identity({});\nconst b = identity(external());\n";
     let fixture = support::project(&[("main.ts", text)]);
     let project = fixture.load();
@@ -115,11 +110,15 @@ fn a_marked_root_keeps_its_answer_under_the_guard_in_both_directions() {
     );
 
     let result = selected(&project, named("a"), Direction::Sources);
-    assert_eq!(result.outcome, Outcome::Partial, "{result:?}");
+    assert_eq!(result.outcome, Outcome::Complete, "{result:?}");
     assert_eq!(
         origins(&fixture, &result),
         serde_json::json!([["object_literal", "main.ts:4 {}"]])
     );
+    assert!(result.coverage.unknowns.is_empty());
+
+    let result = selected(&project, named("b"), Direction::Sources);
+    assert_eq!(result.outcome, Outcome::Partial);
     assert_eq!(unknowns(&fixture, &result), std::slice::from_ref(&call));
     assert_eq!(
         steps(&fixture, &result.coverage.unknowns[0].path),
@@ -127,7 +126,7 @@ fn a_marked_root_keeps_its_answer_under_the_guard_in_both_directions() {
             ["escape", "main.ts:5 external()"],
             ["argument", 1, "main.ts:5 identity(external())"],
             ["return", "main.ts:3 return v;"],
-            ["initialize", "main.ts:4 a = identity({})"]
+            ["initialize", "main.ts:5 b = identity(external())"]
         ])
     );
 

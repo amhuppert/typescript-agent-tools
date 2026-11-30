@@ -6318,6 +6318,15 @@ direction**, and that the selected flow reaches nothing else. The
 
 ### V6. Call/return pairing
 
+Implemented in the witness search for ordinary project calls, methods,
+constructors and modeled array callbacks. The strict comparison removed nine
+results. The token samples removed 19 results and changed one kept witness.
+The final paired measurements on module-const, class-returns and observe-target
+ranged from −0.67 G to +0.66 G instructions against the accepted release.
+All six corpus answers retained their results and unknowns. Predicate-mode
+awaits the owner’s quiet measurement. The [matching evidence](value-flow-matching-evidence.md)
+records the individual comparisons and rulings on thrown exits and quiet runs.
+
 *Thesis: a path that enters a function through a call returns only to that
 call.*
 

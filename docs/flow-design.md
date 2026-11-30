@@ -1015,9 +1015,9 @@ Internal slots (expression values, the **thrown** slot of each function
 origin and of each module or script top level, the all-arguments and
 `new.target` slots of a function, each origin's keys slot, escape and
 environment hubs) are never reported. A slot is **local** to a function when it is that function's
-parameter, `this`, return, or a binding declared in it, and no nested function
-references it (an arrow function that uses `this` references its enclosing
-function's `this`). Every other slot (module-level and captured bindings,
+expression slot or synchronous return, or an uncaptured parameter, `this`
+or binding declared in it. An arrow that uses `this` captures its enclosing
+function's receiver. A nested write also captures a binding. Every other slot (module-level and captured bindings,
 fields, elements including rest arrays', resolutions, thrown slots) is **global**.
 The distinction drives call/return matching only.
 
@@ -1723,6 +1723,14 @@ mode. Summaries are computed on demand and memoized
 for the request; recursion resolves by fixpoint. Any path through a global
 slot (a field, a captured or module binding) switches to Free, which is the
 sound loss of context. Backward search is the mirror image.
+
+The witness search matches ordinary project calls, methods, constructors and
+project callbacks invoked by a modeled array method. It recognizes arguments
+and receivers by the call step and the target entry, and a return by the
+call's result slot. Async resolutions and `await`, thrown slots and handlers,
+generators, escaped functions, implicit accessor and conversion calls, and
+base construction through a derived class’s shared receiver retain Free traversal. An ambiguous call boundary also stays Free. A shared thrown
+terminal reports its first reachable exit under pairing.
 
 ## Selection and roots
 

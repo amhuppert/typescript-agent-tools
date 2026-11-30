@@ -40,9 +40,9 @@ fn function_fields_use_actual_receivers_and_keep_parameter_positions_separate() 
         ["object_literal", "app.ts:2 {run: take}"],
         ["object_literal", "app.ts:4 {run: alias.run}"]
     ]);
-    for name in ["seen", "one", "two"] {
-        complete(&project, &fixture, name, receivers.clone());
-    }
+    complete(&project, &fixture, "seen", receivers.clone());
+    complete(&project, &fixture, "one", json!([receivers[0]]));
+    complete(&project, &fixture, "two", json!([receivers[1]]));
     let first = selected(
         &project,
         at(&fixture, "app.ts", text, "first: any", "first"),
@@ -224,14 +224,13 @@ fn member_tags_and_every_modeled_array_keep_receiver_identity() {
             .iter()
             .any(|s| s.step == "argument" && s.index == Some(2))
     );
-    let receivers = json!([
-        ["array_literal", "app.ts:6 [self]"],
-        ["rest", "app.ts:8 ...items: any[]"],
-        ["template_raw", "app.ts:11 `raw`"],
-        ["template_strings", "app.ts:11 `raw`"]
-    ]);
-    for name in ["fromArray", "fromRest", "fromStrings", "fromRaw"] {
-        complete(&project, &fixture, name, receivers.clone());
+    for (name, kind, site) in [
+        ("fromArray", "array_literal", "app.ts:6 [self]"),
+        ("fromRest", "rest", "app.ts:8 ...items: any[]"),
+        ("fromStrings", "template_strings", "app.ts:11 `raw`"),
+        ("fromRaw", "template_raw", "app.ts:11 `raw`"),
+    ] {
+        complete(&project, &fixture, name, json!([[kind, site]]));
     }
 }
 

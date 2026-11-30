@@ -1,5 +1,6 @@
 {
  "pre_change": "f96e33a (v7a-accepted-release-tsparse, 6d442bbd)",
+ "matching": "V6 removes only results reached through another call site from the V7a expectations.",
  "requests": [
   {
    "fixture": "under",

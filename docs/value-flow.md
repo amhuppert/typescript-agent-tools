@@ -477,7 +477,7 @@ Each `new` site owns one `instance` origin at the whole expression. Its fields
 have that instance as owner. Different sites stay distinct; several possible
 constructors at one site share the instance, which names no single constructor
 owner. Constructor values reach a `constructed` destination at that site.
-Function receiver/return slots remain context-insensitive across new sites.
+The solver shares a constructor’s receiver and return slots across new sites. A witness through its local slots returns to the same construction site.
 
 The result conservatively keeps the instance plus object-valued explicit
 returns, including functions, arrays and regexp literals. Primitive and null
@@ -747,9 +747,9 @@ returns.
 
 Results and unknowns are ordered by location and kind/reason, with one
 breadth-first witness per site. Source paths run from origin to selected root;
-sink paths run from root to destination. Witnesses explain possible transfers,
-not proven executions. Answers include the selected caller's own origins, but can
-combine different callers of an identity wrapper. V6 owns call/return pairing.
+sink paths run from root to destination.
+
+A path through a project function's local parameters, receiver and bindings returns to the call it entered by. For example, the sources of `a = wrap(x)` exclude `y` from a second call `wrap(y)` when `wrap` returns its argument. A field, element or captured binding can carry values between callers. Dispatch through a parameter or field also combines possible targets. A witness shows a possible flow. It does not prove that execution took that path.
 
 `complete` means no unknown is reached within the stated model and universe;
 absence then means no modeled relationship. `partial` means at least one

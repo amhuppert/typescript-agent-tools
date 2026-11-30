@@ -362,9 +362,8 @@ fn strings_are_argument_one_and_substitutions_bind_fixed_and_rest_parameters_unc
 
 #[test]
 fn aliases_and_every_possible_tag_receive_the_call_and_return_their_own_results() {
-    // chosen may hold left or right; left returns its strings array, right
-    // its substitution. Returns are context-insensitive: left's return holds
-    // both sites' arrays.
+    // Both targets of chosen remain possible. Each tag returns the strings
+    // array or substitution it received at that particular call.
     let text = concat!(
         "const a = {tag: \"a\"};\n",
         "function left(strings: any, value: any) { const fromLeft = value; return strings; }\n",
@@ -386,17 +385,13 @@ fn aliases_and_every_possible_tag_receive_the_call_and_return_their_own_results(
         &project,
         &fixture,
         "viaAlias",
-        json!([strings(7, "`x${a}`"), strings(8, "`y${a}`")]),
+        json!([strings(7, "`x${a}`")]),
     );
     complete(
         &project,
         &fixture,
         "viaChosen",
-        json!([
-            literal(1, "a"),
-            strings(7, "`x${a}`"),
-            strings(8, "`y${a}`")
-        ]),
+        json!([literal(1, "a"), strings(8, "`y${a}`")]),
     );
 }
 

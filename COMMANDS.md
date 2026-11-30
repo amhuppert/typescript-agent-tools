@@ -295,6 +295,8 @@ tsparse --doctor [--project TSCONFIG] [--json [--pretty]]
 
 ## Runtime value relationships
 
+A path through a project function's locals returns to the call it entered by. Shared storage and dispatch through a parameter or field can combine callers. Witnesses show possible flows and do not prove execution.
+
 ```sh
 tsparse --value-flow --project tsconfig.json --name value --sources
 tsparse --value-flow --project tsconfig.json --at src/app.ts:8:19 --sinks
@@ -464,7 +466,7 @@ This query scans the whole searched universe on each request. It has no
 measured cost claim or `--limit`; do not issue it in loops. The dynamic oracle
 checks the repository's authored fixtures (V2, V3a, V3b, V3e, V3g, V3h, V3i, V3j, V3k, V3m, V3n, V3o, V3p, V3q). The
 iteration other than of arrays and JSON values, V4–V5 runtime breadth/escape
-precision, V6 paired returns, V7 graph budgets and V8 display caps/remaining
+precision, V7 graph budgets and V8 display caps/remaining
 refresh proof remain open. See [the bounded contract](docs/value-flow.md).
 
 

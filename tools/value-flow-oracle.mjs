@@ -829,7 +829,7 @@ function compareStatic(fixture, project, ask, failures) {
   for (const row of expected.wrapper_soundness ?? []) {
     request(`wrapper ${row.name}`, ['--name', row.name, '--sources'], (answer, problem) => {
       const own = tagged(row.own_tag);
-      if (!own || !origins(answer).some(origin => isDeepStrictEqual(origin, own))) problem(`its own caller's origin ${own ? showOrigins([own]) : row.own_tag} is not reported`);
+      if (!own || !isDeepStrictEqual(origins(answer), [own])) problem(`expected only its own caller's origin ${own ? showOrigins([own]) : row.own_tag}`);
       complete(answer, problem);
       if (!answer.results.every(result => result.path.some(step => step.step === 'argument') && result.path.some(step => step.step === 'return')))
         problem('a result is not explained through an argument and a return');

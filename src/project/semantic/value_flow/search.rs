@@ -1,8 +1,11 @@
-//! Deterministic witnesses over solved runtime edges. V6 adds paired returns.
+//! Deterministic call/return-matched witnesses over solved runtime edges.
 use super::graph::{Filter, Graph, Id, Reason, Report, StepId};
+use super::nodes::Place;
 use crate::analysis::AnalysisError;
+use crate::hash::FastMap;
 use crate::resources::Control;
 use crate::value_flow::{Direction, Relationship, Unknown};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A witness in handles; public steps are made only for a reported path.
 fn public_path(
@@ -17,7 +20,6 @@ fn public_path(
     }
     steps
 }
-use std::collections::{BTreeSet, VecDeque};
 
 pub(super) fn search(
     graph: &Graph,
@@ -37,7 +39,7 @@ pub(super) fn search_counted(
     control: &Control,
     work: &mut usize,
 ) -> Result<(Vec<Relationship>, Vec<Unknown>), AnalysisError> {
-    let reached = walk(graph, root, direction, Filter::All, control, work)?;
+    let reached = walk(graph, root, direction, Filter::All, true, control, work)?;
     let mut results: Vec<Relationship> = reached
         .origins
         .iter()
@@ -100,6 +102,7 @@ pub(super) fn sites(
         slot,
         Direction::Sources,
         Filter::Reason(reason),
+        false,
         control,
         &mut 0,
     )?;
@@ -166,6 +169,7 @@ fn walk(
     root: Id,
     direction: Direction,
     filter: Filter,
+    paired: bool,
     control: &Control,
     work: &mut usize,
 ) -> Result<Reached, AnalysisError> {
@@ -174,23 +178,279 @@ fn walk(
         Direction::Sinks => ALL_REASONS,
     };
     let start = Item {
+        mode: Mode::Free,
         node: root,
         filter,
         reasons,
         alive: ALL_ALIVE,
-        path: Vec::new(),
+        path: Trail::Empty,
     };
-    walk_from(graph, root, direction, vec![start], control, work)
+    let boundaries = if paired {
+        *work += graph.dispatched.len();
+        Some(Boundaries::new(graph, control)?)
+    } else {
+        None
+    };
+    walk_from(
+        graph,
+        root,
+        direction,
+        vec![start],
+        boundaries.as_ref(),
+        control,
+        work,
+        &mut Trails::default(),
+    )
 }
 
 /// One queued node of a walk: the restriction and reasons it carries, the
 /// values still alive on its path (`Alive`), and its steps from the root.
+#[derive(Clone, Copy)]
 struct Item {
+    mode: Mode,
     node: Id,
     filter: Filter,
     reasons: u8,
     alive: u32,
-    path: Vec<StepId>,
+    path: Trail,
+}
+
+/// A local witness segment. Joining a nested summary to its caller costs
+/// one pair of handles, regardless of nesting depth. Expand only an answer
+/// or a relay's initial witness, iteratively so recursion needs no stack.
+#[derive(Clone, Copy)]
+enum Trail {
+    Empty,
+    Step(StepId),
+    Join(usize),
+}
+#[derive(Default)]
+struct Trails(Vec<(Trail, Trail)>);
+impl Trails {
+    fn join(&mut self, left: Trail, right: Trail) -> Trail {
+        match (left, right) {
+            (Trail::Empty, trail) | (trail, Trail::Empty) => trail,
+            pair => {
+                self.0.push(pair);
+                Trail::Join(self.0.len() - 1)
+            }
+        }
+    }
+
+    fn extend(&mut self, mut path: Trail, steps: &[StepId]) -> Trail {
+        for &step in steps {
+            path = self.join(path, Trail::Step(step));
+        }
+        path
+    }
+
+    fn steps(&self, prefix: Trail, suffix: Trail) -> Vec<StepId> {
+        let mut stack = vec![suffix, prefix];
+        let mut found = Vec::new();
+        while let Some(trail) = stack.pop() {
+            match trail {
+                Trail::Empty => {}
+                Trail::Step(step) => found.push(step),
+                Trail::Join(index) => {
+                    let (left, right) = self.0[index];
+                    stack.push(right);
+                    stack.push(left);
+                }
+            }
+        }
+        found
+    }
+}
+
+/// Inside an activation summary, stop at its exits and wake matching callers.
+/// Free paths can leave a function through any call.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+enum Mode {
+    #[default]
+    Free,
+    Inside(usize),
+}
+
+#[derive(Default)]
+struct Boundaries {
+    entries: FastMap<Id, Option<usize>>,
+    returns: FastMap<Id, usize>,
+    calls: FastMap<(usize, Place), Option<usize>>,
+}
+
+impl Boundaries {
+    /// The step on an argument or receiver edge names the dispatch site.
+    /// The (unlabelled) return edge ends at the call's value. A synthetic
+    /// call that shares both a function and a place makes that key ambiguous.
+    fn new(graph: &Graph, control: &Control) -> Result<Self, AnalysisError> {
+        let mut index = Self::default();
+        #[allow(
+            clippy::iter_over_hash_type,
+            clippy::disallowed_methods,
+            reason = "membership-only indexes over dispatch, the fixed parameter vector and optional receiver; ambiguous keys are independent of insertion order"
+        )]
+        for (i, &(call, function)) in graph.dispatched.iter().enumerate() {
+            if i % 65_536 == 0 {
+                control.check().map_err(super::super::resource_failure)?;
+            }
+            let f = &graph.functions[function];
+            if f.generator || f.result.is_some() || graph.escaped_externally(f.origin) {
+                continue;
+            }
+            let c = &graph.calls[call];
+            let Some(place) = graph.nodes.find_place(&c.location) else {
+                continue;
+            };
+            let eligible = (call < graph.authored_calls || graph.callback_calls.contains(&call))
+                && !graph.super_calls.contains_key(&call)
+                && place == graph.nodes.node_place(c.value);
+            index
+                .calls
+                .entry((function, place))
+                .and_modify(|v| *v = None)
+                .or_insert(eligible.then_some(call));
+            if eligible && index.returns.insert(f.returns, function).is_none() {
+                for &entry in f.fixed.iter().chain(&f.receiver) {
+                    index
+                        .entries
+                        .entry(entry)
+                        .and_modify(|owner| {
+                            if *owner != Some(function) {
+                                *owner = None;
+                            }
+                        })
+                        .or_insert(Some(function));
+                }
+            }
+        }
+        Ok(index)
+    }
+
+    fn edge(
+        &self,
+        graph: &Graph,
+        from: Id,
+        to: Id,
+        steps: &[StepId],
+    ) -> Option<(bool, usize, usize)> {
+        let (entry, function, place) = match steps {
+            [s] => (
+                true,
+                self.entries.get(&to).copied().flatten()?,
+                graph.argument_place(*s)?,
+            ),
+            [] => (false, *self.returns.get(&from)?, graph.nodes.node_place(to)),
+            _ => return None,
+        };
+        let call = self.calls.get(&(function, place)).copied().flatten()?;
+        (entry || graph.calls[call].value == to).then_some((entry, function, call))
+    }
+}
+
+/// The continuations waiting on a summary, and the exits found so far.
+/// Either may arrive first, including on a recursive call.
+struct Summary {
+    function: usize,
+    prefix: Trail,
+    /// Per call site, join callers and exits only at that site.
+    continuations: BTreeMap<usize, Continuations>,
+}
+
+#[derive(Default)]
+struct Continuations {
+    callers: BTreeMap<Mode, Trail>,
+    exits: Vec<Item>,
+}
+
+impl Continuations {
+    fn resume(prefix: Trail, mode: Mode, exit: &Item, trails: &mut Trails) -> Item {
+        let mut item = *exit;
+        item.mode = mode;
+        item.path = trails.join(prefix, exit.path);
+        item
+    }
+}
+
+#[derive(Default)]
+struct Summaries {
+    ids: BTreeMap<(usize, Id, Filter, u8, u32), usize>,
+    records: Vec<Summary>,
+}
+
+impl Summaries {
+    fn enter(
+        &mut self,
+        function: usize,
+        call: usize,
+        mut item: Item,
+        trails: &mut Trails,
+    ) -> Vec<Item> {
+        let key = (function, item.node, item.filter, item.reasons, item.alive);
+        let prefix = self.prefix(item.mode);
+        let id = *self.ids.entry(key).or_insert_with(|| {
+            self.records.push(Summary {
+                function,
+                prefix: trails.join(prefix, item.path),
+                continuations: BTreeMap::new(),
+            });
+            self.records.len() - 1
+        });
+        let continuations = self.records[id].continuations.entry(call).or_default();
+        let mut ready = Vec::new();
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            continuations.callers.entry(item.mode)
+        {
+            for exit in &continuations.exits {
+                ready.push(Continuations::resume(item.path, item.mode, exit, trails));
+            }
+            entry.insert(item.path);
+        }
+        item.mode = Mode::Inside(id);
+        item.path = Trail::Empty;
+        ready.push(item);
+        ready
+    }
+
+    fn leave(&mut self, id: usize, call: usize, item: Item, trails: &mut Trails) -> Vec<Item> {
+        let record = &mut self.records[id];
+        let continuations = record.continuations.entry(call).or_default();
+        let ready = continuations
+            .callers
+            .iter()
+            .map(|(&mode, prefix)| Continuations::resume(*prefix, mode, &item, trails))
+            .collect();
+        continuations.exits.push(item);
+        ready
+    }
+
+    fn prefix(&self, mode: Mode) -> Trail {
+        match mode {
+            Mode::Free => Trail::Empty,
+            Mode::Inside(id) => self.records[id].prefix,
+        }
+    }
+
+    /// A synchronous return, the function's expression slots, and its own
+    /// uncaptured parameters, receiver and bindings are local. The lexical
+    /// region uses the slot's existing source position. A nested read or
+    /// write captures a binding, including a lexical arrow's use of this.
+    /// Every other slot, including heap storage of any origin, module
+    /// bindings, exceptions, and uncertain ownership, drops the call.
+    fn local(&self, graph: &Graph, mode: Mode, node: Id) -> bool {
+        let Mode::Inside(id) = mode else { return false };
+        let f = &graph.functions[self.records[id].function];
+        if graph.captured.contains(&node) {
+            return false;
+        }
+        if node == f.returns || f.receiver == Some(node) || f.fixed.contains(&node) {
+            return true;
+        }
+        if !matches!(graph.kind(node), "variable" | "expression") {
+            return false;
+        }
+        let (file, position, _) = graph.nodes.place(node);
+        graph.handlers.function(file, position) == Some(f.thrown)
+    }
 }
 
 /// No full slot on the path constrains the values.
@@ -281,14 +541,14 @@ pub(super) fn alive_interned() -> usize {
 /// that no earlier path did, so a node is visited at most once per root
 /// value, however many paths reach it (owner ruling 1 of V7b's fourth
 /// review): a value is alive at a node if some path carried it there.
-type Visited = std::collections::BTreeMap<(Id, Filter, u8), u32>;
+type Visited = std::collections::BTreeMap<(Mode, Id, Filter, u8), u32>;
 
 /// Record that a path reached `key` with `alive`: the grown union to visit
 /// it with, or `None` when it brings nothing new.
 fn admit(
     visited: &mut Visited,
     sets: &mut Alive,
-    key: (Id, Filter, u8),
+    key: (Mode, Id, Filter, u8),
     alive: u32,
 ) -> Option<u32> {
     match visited.get(&key).copied() {
@@ -323,16 +583,23 @@ fn relay_operands(graph: &Graph, node: Id) -> Vec<Id> {
 }
 
 /// `walk` from the given items, which all start at `root`'s walk.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the relay walk shares the graph, limits, work counter and witness segments"
+)]
 fn walk_from(
     graph: &Graph,
     root: Id,
     direction: Direction,
     starts: Vec<Item>,
+    boundaries: Option<&Boundaries>,
     control: &Control,
     work: &mut usize,
+    trails: &mut Trails,
 ) -> Result<Reached, AnalysisError> {
     // A primitive return cannot reach a construction result in either direction;
     // nor can an arrow in a mixed callee slot acquire a constructed sink.
+    let mut summaries = Summaries::default();
     let mut visited = Visited::new();
     let mut alive_sets = Alive::default();
     let mut queue = VecDeque::new();
@@ -340,7 +607,7 @@ fn walk_from(
         if let Some(alive) = admit(
             &mut visited,
             &mut alive_sets,
-            (start.node, start.filter, start.reasons),
+            (start.mode, start.node, start.filter, start.reasons),
             start.alive,
         ) {
             start.alive = alive;
@@ -352,7 +619,7 @@ fn walk_from(
     // the one an answer keeps (`search_counted`).
     let mut reported_unknowns = BTreeSet::new();
     // The relays a `--sinks` walk met, each once, with its witness.
-    let mut relays: Vec<(Id, Vec<StepId>)> = Vec::new();
+    let mut relays: Vec<(Id, Trail)> = Vec::new();
     let mut relays_met = BTreeSet::new();
     let mut reached = Reached {
         origins: Vec::new(),
@@ -364,6 +631,7 @@ fn walk_from(
     let mut expanded = BTreeSet::new();
     let mut ticks = 0usize;
     while let Some(Item {
+        mode,
         node,
         filter,
         reasons,
@@ -372,7 +640,7 @@ fn walk_from(
     }) = queue.pop_front()
     {
         // A later path grew this node's union, and its item visits it.
-        if visited.get(&(node, filter, reasons)) != Some(&alive) {
+        if visited.get(&(mode, node, filter, reasons)) != Some(&alive) {
             continue;
         }
         if ticks % 65_536 == 0 {
@@ -380,6 +648,7 @@ fn walk_from(
         }
         ticks += 1;
         *work += 1;
+        let prefix = summaries.prefix(mode);
         let report = graph.report(node);
         // A marker is not a located unknown: it stands for the unknowns of
         // its reason whose nodes the walk reaches over edges. No edge
@@ -401,29 +670,30 @@ fn walk_from(
                             if let Some(alive) = admit(
                                 &mut visited,
                                 &mut alive_sets,
-                                (operand, filter, reasons),
+                                (Mode::Free, operand, filter, reasons),
                                 alive,
                             ) {
                                 queue.push_back(Item {
+                                    mode: Mode::Free,
                                     node: operand,
                                     filter,
                                     reasons,
                                     alive,
-                                    path: path.clone(),
+                                    path: trails.join(prefix, path),
                                 });
                             }
                         }
                     }
                     Direction::Sinks => {
                         if relays_met.insert(node) {
-                            relays.push((node, path));
+                            relays.push((node, trails.join(prefix, path)));
                         }
                     }
                 }
                 continue;
             }
             if reported_unknowns.insert(node) {
-                reached.unknowns.push((node, path));
+                reached.unknowns.push((node, trails.steps(prefix, path)));
             }
             continue;
         }
@@ -433,12 +703,11 @@ fn walk_from(
             && direction == Direction::Sinks
             && reported_unknowns.insert(node)
         {
-            let witness = path
+            let steps = trails.steps(prefix, path);
+            let witness = steps
                 .last()
                 .expect("a thrown exit has an incoming escape step");
-            reached
-                .unknowns
-                .push((graph.thrown_sites[witness], path.clone()));
+            reached.unknowns.push((graph.thrown_sites[witness], steps));
         }
         let full = graph.full(node);
         let standing = graph.standing(node);
@@ -451,7 +720,7 @@ fn walk_from(
             entries.extend_from_slice(standing);
             for (unknown, step) in entries {
                 if reported_unknowns.insert(unknown) {
-                    let mut witness = path.clone();
+                    let mut witness = trails.steps(prefix, path);
                     witness.push(step);
                     reached.unknowns.push((unknown, witness));
                 }
@@ -515,7 +784,7 @@ fn walk_from(
             }
         };
         if reported && reported_nodes.insert(node) {
-            reached.origins.push((node, path.clone()));
+            reached.origins.push((node, trails.steps(prefix, path)));
         }
         let step = Step {
             root,
@@ -526,29 +795,63 @@ fn walk_from(
         let mut next = neighbors(graph, step, node, &mut expanded, work);
         // Fields of one allocation share its location: their key orders them.
         next.sort_by(|a, b| graph.compare_sites(a.0, b.0));
-        for (target, filter, reasons, steps) in next {
+        for (target, filter, reasons, steps, through_hub) in next {
             // Only unknowns pass a reason filter: without a reason left,
             // nothing beyond is reported.
             let unknowns_only = matches!(filter, Filter::Reason(_) | Filter::Unknowns);
-            if filter != Filter::Empty
-                && !(unknowns_only && reasons == 0)
-                && let Some(alive) = admit(
-                    &mut visited,
-                    &mut alive_sets,
-                    (target, filter, reasons),
-                    alive,
-                )
-            {
-                let mut witness = path.clone();
-                // An ordered step list.
-                witness.extend_from_slice(&steps);
-                queue.push_back(Item {
-                    node: target,
-                    filter,
-                    reasons,
-                    alive,
-                    path: witness,
-                });
+            if filter == Filter::Empty || unknowns_only && reasons == 0 {
+                continue;
+            }
+            let (from, to) = match direction {
+                Direction::Sinks => (node, target),
+                Direction::Sources => (target, node),
+            };
+            let boundary = if through_hub {
+                None
+            } else {
+                boundaries.and_then(|b| b.edge(graph, from, to, &steps))
+            };
+            let mode = if through_hub { Mode::Free } else { mode };
+            let path = if through_hub {
+                trails.join(prefix, path)
+            } else {
+                path
+            };
+            let witness = trails.extend(path, &steps);
+            let item = Item {
+                node: target,
+                mode,
+                filter,
+                reasons,
+                alive,
+                path: witness,
+            };
+            let ready = match boundary {
+                Some((entry, function, call)) if entry == (direction == Direction::Sinks) => {
+                    summaries.enter(function, call, item, trails)
+                }
+                Some((_, function, call)) if matches!(mode, Mode::Inside(id) if summaries.records[id].function == function) =>
+                {
+                    let Mode::Inside(id) = mode else {
+                        unreachable!()
+                    };
+                    summaries.leave(id, call, item, trails)
+                }
+                _ => vec![item],
+            };
+            if boundary.is_some() {
+                *work += 1 + ready.len();
+            }
+            for mut item in ready {
+                if !summaries.local(graph, item.mode, item.node) {
+                    item.path = trails.join(summaries.prefix(item.mode), item.path);
+                    item.mode = Mode::Free;
+                }
+                let key = (item.mode, item.node, item.filter, item.reasons);
+                if let Some(alive) = admit(&mut visited, &mut alive_sets, key, item.alive) {
+                    item.alive = alive;
+                    queue.push_back(item);
+                }
             }
         }
     }
@@ -563,15 +866,25 @@ fn walk_from(
                 let filter = Filter::Reason(Reason::TooManyValues);
                 let reasons = carried(graph, Direction::Sources, operand, filter, TOO_MANY_VALUES);
                 starts.push(Item {
+                    mode: Mode::Free,
                     node: operand,
                     filter,
                     reasons,
                     alive: ALL_ALIVE,
-                    path: path.clone(),
+                    path,
                 });
             }
         }
-        let behind = walk_from(graph, root, Direction::Sources, starts, control, work)?;
+        let behind = walk_from(
+            graph,
+            root,
+            Direction::Sources,
+            starts,
+            boundaries,
+            control,
+            work,
+            trails,
+        )?;
         for (unknown, path) in behind.unknowns {
             if reported_unknowns.insert(unknown) {
                 reached.unknowns.push((unknown, path));
@@ -614,7 +927,7 @@ fn neighbors(
     node: Id,
     expanded: &mut BTreeSet<(Id, Filter, u8)>,
     work: &mut usize,
-) -> Vec<(Id, Filter, u8, Vec<StepId>)> {
+) -> Vec<(Id, Filter, u8, Vec<StepId>, bool)> {
     let Step {
         root,
         filter,
@@ -632,7 +945,7 @@ fn neighbors(
             let narrowed = graph.intersect(filter, Filter::Origin(*origin));
             if narrowed != Filter::Empty {
                 let reasons = carried(graph, direction, *origin, narrowed, reasons);
-                found.push((*origin, narrowed, reasons, vec![*step]));
+                found.push((*origin, narrowed, reasons, vec![*step], false));
             }
         }
     }
@@ -645,7 +958,7 @@ fn neighbors(
             *work += 1;
             let narrowed = graph.intersect(filter, Filter::Origin(*origin));
             if narrowed != Filter::Empty && graph.values[root].contains(*origin) {
-                found.push((*target, narrowed, reasons, vec![*step]));
+                found.push((*target, narrowed, reasons, vec![*step], false));
             }
         }
     }
@@ -708,7 +1021,7 @@ fn neighbors(
                 frames.push((other, filter, reasons, steps, list(other)));
             }
         } else {
-            found.push((other, filter, reasons, steps));
+            found.push((other, filter, reasons, steps, at != node));
         }
     }
     found
@@ -737,12 +1050,13 @@ pub(super) fn guard(
     if missing.is_empty() {
         return Ok(());
     }
-    // The walk is unpaired until V6 pairs `--sources`; this one stays so.
+    // Propagation combines calls. The guard checks that same unpaired graph.
     let reached: BTreeSet<&str> = walk(
         graph,
         root,
         Direction::Sources,
         Filter::All,
+        false,
         control,
         &mut 0,
     )?

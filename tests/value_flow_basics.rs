@@ -110,13 +110,12 @@ fn identity_wrappers_are_sound_and_computation_does_not_transfer_identity() {
             false,
         );
         let own = format!("{{tag: {:?}}}", row["own_tag"].as_str().unwrap());
-        assert!(
-            result
-                .results
-                .iter()
-                .any(|r| snippet(&fixture, &r.site.location) == own),
-            "{result:?}"
-        );
+        let actual: Vec<_> = result
+            .results
+            .iter()
+            .map(|r| snippet(&fixture, &r.site.location))
+            .collect();
+        assert_eq!(actual, [own], "{result:?}");
         assert_eq!(result.outcome, Outcome::Complete);
         assert!(
             result

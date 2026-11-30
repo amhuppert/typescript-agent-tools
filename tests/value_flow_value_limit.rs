@@ -13,12 +13,12 @@
 //! - a selection whose root is a view of a full slot names it;
 //! - a callback turned away is entered with the unknown;
 //! - an object turned away makes no lookup on its class external;
-//! - under and at the limit, answers are byte for byte the pre-change
-//!   binary's; over it, the unknown appears; markers do not count.
+//! - under and at the limit, each call returns its own argument. Above the
+//!   limit the unknown appears. Markers do not count toward the limit.
 //!
 //! Expected answers come from the rule in `docs/flow-design.md` (Part V,
 //! adopted assumptions) and, under and at the limit, from the pre-change
-//! binary (`fixtures/value-flow/value-limit`), not from this tool's output.
+//! binary with other callers removed (`fixtures/value-flow/value-limit`).
 #[path = "support/value_flow_rows.rs"]
 mod rows;
 mod support;
@@ -163,21 +163,20 @@ fn a_use_of_the_helpers_result_names_the_slot_and_lists_only_what_it_kept() {
         let context = format!("const r{index} =");
         let answer = program.query(&context, &format!("r{index}"), Direction::Sources);
         answer.assert_partial(&[parameter()]);
-        assert_eq!(answer.result.results.len(), LIMIT, "r{index}");
-        let kept = format!("main.ts:{} {{ n: 0 }}", object_line(0));
-        let turned = format!("main.ts:{} {{ n: {last} }}", object_line(last));
-        assert!(answer.has_site(&kept), "{:?}", answer.sites());
-        assert!(!answer.has_site(&turned), "{:?}", answer.sites());
+        let expected = if index == 0 {
+            vec![format!("main.ts:{} {{ n: 0 }}", object_line(0))]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(answer.sites(), expected, "r{index}");
     }
 }
 
-/// Under and at the limit, each answer is the pre-change binary's, byte
-/// for byte: `fixtures/value-flow/value-limit/{under,at}` hold the helper
-/// with 255 and 256 objects and that binary's answers to six requests each
-/// (`requests.json`; commit `f96e33a`), its project path written
-/// `<project>`.
+/// Under and at the limit the fixtures keep the V7a answers from
+/// `f96e33a`, with only the other call sites removed for V6. The shared
+/// parameter still reaches every caller. Compare the entire CLI output.
 #[test]
-fn answers_under_and_at_the_limit_are_the_pre_change_answers() {
+fn answers_under_and_at_the_limit_match_the_paired_fixtures() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/value-flow/value-limit");
     let requests: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("requests.json")).unwrap())
@@ -245,7 +244,10 @@ fn markers_do_not_count_toward_the_limit() {
     // full, so no value is turned away.
     let program = Program::new(helper_program(LIMIT, MARKERS));
     let answer = program.query("const r0 =", "r0", Direction::Sources);
-    let unknowns = answer.unknowns();
+    assert_eq!(answer.result.outcome, Outcome::Complete);
+    assert!(answer.unknowns().is_empty());
+    let shared = program.query("function pass(value: object)", "value", Direction::Sources);
+    let unknowns = shared.unknowns();
     let reasons: Vec<_> = unknowns.iter().map(|(reason, _)| reason.as_str()).collect();
     assert_eq!(
         reasons,
@@ -271,7 +273,9 @@ fn a_full_slot_still_takes_markers() {
     // The markers arrive after the slot filled and still flow onward.
     let program = Program::new(helper_program(LIMIT + 1, MARKERS));
     let answer = program.query("const r0 =", "r0", Direction::Sources);
-    let unknowns = answer.unknowns();
+    answer.assert_partial(&[parameter()]);
+    let shared = program.query("function pass(value: object)", "value", Direction::Sources);
+    let unknowns = shared.unknowns();
     let reasons: Vec<_> = unknowns.iter().map(|(reason, _)| reason.as_str()).collect();
     assert_eq!(
         reasons,
@@ -570,17 +574,7 @@ fn a_value_refused_beside_a_kept_one_is_not_listed_downstream() {
     let program = Program::new(text);
     let answer = program.query("const out", "out", Direction::Sources);
     answer.assert_partial(&[too_many(program.site("function pass(", "value"))]);
-    assert_eq!(answer.result.results.len(), LIMIT);
-    assert!(
-        !answer.has_site(&program.site("const fresh", "{ f: 1 }")),
-        "{:?}",
-        answer.sites()
-    );
-    assert!(
-        answer.has_site(&program.site("const o0", "{ n: 0 }")),
-        "{:?}",
-        answer.sites()
-    );
+    assert_eq!(answer.sites(), [program.site("const o0", "{ n: 0 }")]);
 }
 
 #[test]
