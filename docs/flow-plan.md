@@ -6093,6 +6093,44 @@ that source for its quiet pairs and the owner’s six-root pass, which decides
 the ceilings before any commit. All 45 value-flow roots, the runtime oracle
 and the classified strict and token comparisons passed. The ruling and receipts are in [the V4f evidence](value-flow-exceptions-evidence.md).
 
+**Owner status (2026-11-30): reviewed, committed as a checkpoint (`840aaa4`),
+not accepted against the ceilings.** Run
+`run-d4a4769b-d6af-4121-b4b4-3d9285c6b1c9`, two review rounds. Owner checks
+on the reviewed bytes (tree `3181a811…`, release `4e92e6ae…`): all six
+corpus roots keep their recorded answers, one of 9,962 earlier token
+requests differs as expected (a thrown object's sinks complete at its
+`catch`), the upstream sweep is unchanged and the complete Rust suite passes
+(`vrun-e3ca5e0c`). Cost, on alternating `module-const` pairs against the
+V4h-2 binary on a slow machine: 393.5 and 397.7 G against 362.6 and 369.8 G,
+and peaks of 6,954 and 7,033 MB against 5,894 and 6,116 MB; at near-normal
+speed 390.7 G, 62.9 s and 6,720 MB, about 5.0 GB of growth against
+4,832 MB.
+
+The cause, from the owner's census of the reviewed source:
+
+- Edges 16.91 M before V4f, 18.28 M on the first candidate, 24.47 M as
+  reviewed; values in thrown slots 383 k then 1.81 M; `watches.owner_parts`,
+  `held_escapes` and `direct_escapes` doubled.
+- The rejection edges are not the cost: 40,831 pairs of an `await` or async
+  `return` and an async result exist, and 26,365 of 28,535 such sites see
+  one result.
+- 436 escape hubs have 1,000 or more outgoing edges, 3.58 M together. The
+  largest are instances of project error classes (`throw new
+  PersistenceError(…)` in `src/lib/state-store`), each with about 19,480:
+  8,956 to other hubs and 10,519 to unknowns. A thrown object that travels
+  up the call graph is linked to every exit it passes (async functions,
+  uncalled exports, files, escaped functions): objects times exits. The
+  first candidate had 81 such hubs at 5,045; review round 1's fix, which
+  routes the rejection of every async result, lets the hot thrown slots
+  reach the rest.
+- Bounding the async results followed per `await` at 8 removes 5,634 pairs
+  and 2.9 M edges and leaves 3.3 M above the first candidate.
+
+Next: a cost correction as its own reviewed increment (V4f-c), which keeps
+the routing and changes how a thrown value's leaving the project is
+represented. Scripts and runs: `.cc/temp/perf-investigation/v4f-spike-*.py`,
+`v4f-review-census`, `v4f-spike-cap8`, `v4f-fanout` (local).
+
 - **Moves:** row 7 to the Part V `throw` row. That brings in:
   - per-function thrown slots and their handler owners, so initializers
     reach the `new` site (P27);
