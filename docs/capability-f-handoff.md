@@ -3,6 +3,212 @@
 Prepared 2026-11-06 for the next owner of `typescript-agent-tools#1`.
 This is a point-in-time handoff, not a new design approval or acceptance waiver.
 
+## Handoff 2026-11-30: start here (development moves to another machine)
+
+Work paused here at the user's request, after increment V6, so that
+development can move to a machine with more memory. This section is the
+entry point for the next owner. Everything below it is the record that led
+here: the long "Update 2026-11-10" list is in order of time, and its last
+bullets are the most recent lessons.
+
+### Where things stand
+
+- **Branch.** All work is committed on
+  `csm/ticket-proposal-typescript-navigation-analysis-and-editing-tools-for-agents-3-746a03`,
+  which branches from commit `1d20353` of `main`; its head is the commit
+  that adds this section. It has never been pushed, merged or released;
+  those stay the user's decisions. The working tree is clean and no run is
+  active.
+- **Capability F Part V (`tsparse --value-flow`) is implemented through V6.**
+  Accepted this session, newest first:
+
+  | Increment | Commit | What it is |
+  | --- | --- | --- |
+  | V6 | `290a6f3` | the search pairs each call with its return |
+  | V5 | `95df3c8` | end-to-end proof of the unknown table, 32 cases |
+  | V7j | `deaeb3f` | compact property-lookup records |
+  | V4f-c | `480fdf6` | a thrown value leaves the project without a record per exit |
+  | V4f | `840aaa4` | `throw`, `catch` and rejection |
+  | V4h-2 | `a1c1401` | `Map` and `Set` summaries |
+  | V7i | `d3d7115` | margin restored under the ceilings |
+  | V4h-1 | `1115218` | array method summaries |
+
+  Earlier increments are in "Update 2026-11-10" and in
+  [the plan](flow-plan.md), which has a dated status entry for each.
+- **The governing charter is version 15** (a copy is in the bundle). Its
+  limits for the six frozen corpus roots: 400 G instructions retired per
+  root, the binding measure; 65 s of wall time on a quiet machine as the
+  median of three runs; 4.5 GiB (4,832 MB) of request growth over the loaded
+  project. The 30 s limit is the final gate, judged later with
+  demand-driven facts. An increment over a limit is not accepted without the
+  user's decision.
+- **Last measurements on the old machine** (Intel Core i9-9880H, 16 logical
+  processors, 17 GB of memory, macOS 15.7.7, rustc 1.99.1):
+  all six corpus roots keep their recorded
+  answers on the branch head's code, in 382 to 387 G instructions and 60.5
+  to 63.4 s, with peaks of 5,882 to 6,092 MB, which is 4.2 to 4.4 GB of
+  request growth over a freed base of about 1.72 GB. The token differential
+  and the upstream sweep are as expected. See the plan's V6 status entry.
+
+### What was not done before the move
+
+- **The complete Rust suite has not run on the bytes of V5 and V6.** It last
+  passed on V7j (`vrun-03319d77`). V5 and V6 ran the library root, every
+  `tests/value_flow_*.rs` root and the runtime oracle in their runs. Run
+  `cctl validate run test --scope full --queue-if-busy --timeout 2h` first
+  on the new machine; it also proves the new environment.
+- **The handoff's older sections were not rewritten.** "Resume here" and
+  what follows it date from 2026-11-06 and are superseded wherever this
+  section or the 2026-11-10 list says otherwise.
+
+### First steps on the new machine
+
+1. **Get the branch.** It exists only on the old machine. The user carries
+   it as a git bundle (made from `origin/main..<branch>`; fetch it into a
+   clone that has `origin/main`) or pushes it.
+2. **Restore the unversioned context.** Unzip the handoff bundle at the root
+   of the new worktree; its paths are relative to that root, under `.cc/`,
+   which this repository ignores. `.cc/handoff/README.md` lists the contents
+   and the old absolute paths that scripts and token samples still contain
+   and that need rewriting.
+3. **Recreate the frozen corpus** with `.cc/handoff/corpus/README.md` (the
+   Command Center repository at commit `aa484f4`, four overlay files,
+   `bun install --frozen-lockfile`, a checksum list to verify it), and clone
+   the upstream TypeScript repository at the commit that file names, for the
+   sweep.
+4. **Prove the environment:** `cctl validate run format`, `lint`,
+   `test --scope full` and `semantic`. `docs/validation.md` says how the
+   pinned TypeScript 7.0.2 compilers are found.
+5. **Re-baseline before any measurement is compared.** Build a release of
+   the branch head (`cctl validate run storage-benchmark-build`) and run the
+   six roots with `.cc/temp/perf-investigation/post-accept-corpus.sh`. Every
+   root must print `SAME as recorded` against
+   `.cc/temp/v7b/corpus-answers/`. Record instructions, wall time and peak
+   footprint of each root on the new machine.
+6. **Put the limits to the user again.** The charter's figures are this
+   machine's. On another processor the same binary retires a different
+   number of instructions and takes a different time, so 400 G and 65 s mean
+   nothing there until restated. Bring the user the new machine's readings
+   of the branch head beside the old ones and ask for the limits in the new
+   machine's terms. On the old machine the head sat about 4.5% under the
+   instruction limit and about 5 s under the wall-time limit. The memory
+   limit is a footprint in bytes and should carry over, but measure it: page
+   size and allocator differ between processors.
+7. **Regenerate what embeds this machine.** Saved release binaries and token
+   records stayed behind. Token records contain absolute project paths, so
+   the "previous accepted records" for the token differential must be
+   produced again on the new machine from the branch head
+   (`.cc/temp/perf-investigation/post-accept-all.sh` shows the commands).
+
+### What comes next in the plan
+
+In order, from [the plan](flow-plan.md); read each entry before briefing it:
+
+1. **V7, the budget rule.** `Limits` gains value-flow limits with tests just
+   under, at and over each. The plan's V7 gate text (30 s and 2 GiB, "stop
+   phase V and return to design") is superseded by the charter's limits
+   above; the measurement and the limit tests remain.
+2. **V8.** Display caps (defaults 200 results, 50 unknowns, 16 steps) with a
+   continuation command, identity of service and direct answers, a refresh
+   journey, and every agent surface. Answers today are uncapped: one thrown
+   error object has about 28,000 unknowns in its sinks.
+3. **C-V1**, the corpus checkpoint through the service; V5's evidence has
+   its baseline distribution of unknowns.
+4. **D**, completion, with the final validation batches the plan lists.
+5. **Recorded obligations** must each be closed or accepted by the user
+   before D (charter, "review bound"). They are in the plan's status entries
+   of V4p (deferral-reason order, a RegExp dynamic store and `flags`, a
+   class-walk test), V7b (a derived class's `external_code` after a
+   turn-away, two witness shapes, the dynamic-import summary), V4e-2 (a
+   nested impossible default, a query rooted at an empty binding, a default
+   that evaluates to `undefined`, two object-pattern defects), V4h-1 (array
+   methods not summarized: `sort` 163 calls, then `at`, `shift`, `entries`,
+   `splice`, `pop`, `reduce`), V4h-2 (positions in entry pairs,
+   `Array.from` of a `Set`, `forEach` and the `Set` iterators) and V4f
+   (`using` scopes, promise methods, a generator's parameter defaults, every
+   construction site of an error class listed at a `catch`).
+6. **Part N and the rest of Capability F** are as the older sections of this
+   document and the plan describe; nothing in them changed this session.
+
+Ways to buy time or memory, none measured since they were recorded:
+collapsing unfiltered copy cycles in the solver; an exact optimization of
+the property lookups on values that came through a `catch` binding (1.06 M
+lookups, about 17 G instructions); a growth policy for the edge vector (it
+reserves 940 MB for about 510 MB in use, not resident); leaving test files
+out of the analyzed universe (2,200 of the corpus's 5,325 files), which
+changes what `closed_project` means and has not been put to the user.
+
+### How the work is run
+
+- **Roles.** The run owner (this role) writes each brief, rules on the
+  implementer's questions and the reviewers' findings, runs the checks on
+  the accepted bytes and commits. Implementation and review happen in
+  Command Center runs (`cctl run launch --file <payload>`).
+- **Seats (user, 2026-11-29).** Implementer GPT-6.2 Astra at high reasoning
+  (Codex backend); two blocking reviewers, GPT-6.2 Astra xhigh and Fable 5.2
+  xhigh. The exact settings are in the memory note
+  `capability-f-workflow-models` (exported in the bundle) and in every
+  launch payload of the bundle, for example
+  `.cc/temp/perf-investigation/v6-launch.json`.
+- **Briefs.** The bundle has every brief of this session
+  (`.cc/temp/perf-investigation/*-brief.md`, `*-launch.json`) and every
+  ruling (`*-answer-*.md`). What made them work is in the 2026-11-10 list:
+  measure first and stop lines with a question to the owner; three kinds of
+  accepted difference with a family script; tests "shown to fail without
+  the behavior they pin"; the reviewers' blocking test (a lost flow or a
+  wrong `complete`, and a named place in the corpus's production code);
+  have the implementer measure a release of the reviewed source whenever a
+  review fix touches solver code.
+- **Owner's checks on accepted bytes.**
+  `.cc/temp/perf-investigation/post-accept-all.sh LABEL TREE
+  PREVIOUS_TOKEN_DIR [yes|no]`: release build, the six roots on a quiet
+  machine against the recorded answers, the token differential, the
+  upstream sweep and, with `yes`, the complete Rust suite. A change of
+  tests and documents only needs no corpus pass.
+- **Commits.** The owner commits the accepted tree itself, so that the
+  committed bytes are the reviewed ones. Find the accepted tree in
+  `cctl run audit --view=reviews --context=<run>.agent --full --json --
+  <run>` (the receipt `snapshot:git:<tree>:…` of the accepted candidate);
+  verify that the working tree equals it
+  (`GIT_INDEX_FILE=<tmp> git read-tree HEAD`, `git add -A`,
+  `git write-tree` with the same temporary index); then
+  `NEW=$(git commit-tree <tree> -p <head> -F <message file>)`,
+  `git update-ref refs/heads/<branch> $NEW <head>`, `git read-tree $NEW`,
+  `git update-index -q --refresh`. That bypasses the pre-commit hook, so
+  regenerate the Codex package afterwards with
+  `skill-sync plugin --from plugins/tsparse --to plugins/codex/tsparse
+  --override` and commit it with the plan and handoff update. Messages end
+  with the co-author line the session's instructions give.
+- **Standing constraints.** Stay inside the session worktree. No push, merge
+  or release without the user. Never a bare `git stash`. `--apply` and
+  `tools/editing-flows.mjs` write files: use a disposable copy. Never edit
+  `plugins/codex` by hand. Do not edit tracked files while a run is active.
+  The frozen corpus directory is read-only. `~/gitlab/tsz` is read-only
+  reference, never built or run, and its `AGENTS.md` is not ours. Nothing
+  about the user or the project goes into requests to outside services.
+- **Scope rules the user set (charter).** New work covers the constructs the
+  Command Center corpus uses. A result may be wrong on code almost never
+  seen in practice when that buys speed or simplicity, each such assumption
+  with the user's sign-off (seven are adopted and listed in the charter).
+  Existing functionality may be removed when it serves only code outside
+  that scope and causes hard performance or review problems. Avoid
+  redundant validation.
+
+### What is in the bundle and what stayed behind
+
+The bundle (`.cc/handoff/README.md` inside it has the full list): the
+charter; the ticket's attachments; the documents and scripts the runs
+produced; the owner's briefs, launch payloads, rulings, questions,
+measurement notes and check scripts; the recorded corpus answers; the token
+samples and their programs; an export of the 22 shared memory notes; and the
+recipe and checksums for the frozen corpus.
+
+Stayed on the old machine, about 41 GB under `.cc/temp/`: build directories,
+saved release binaries of each accepted increment, raw answers, token
+records, sweep outputs, and each run's local receipts, which the evidence
+documents cite by path. None of it is needed to continue; a receipt that a
+later question depends on would have to be produced again.
+
 ## Update 2026-11-10: read this before "Resume here"
 
 Charter version 3 records two decisions approved on 2026-11-10. They replace the
@@ -749,10 +955,18 @@ Progress since then:
   When only tests and documents change, the run's strict and token
   comparisons and test roots are the evidence; the owner verifies that the
   source diff is confined to test modules and commits.
-- **Next.** V6 (call/return pairing in the search), then V7's budget rule,
-  V8 (display caps, service parity, distribution), C-V1 and D. The
-  post-acceptance checks are one script,
-  `.cc/temp/perf-investigation/post-accept-all.sh` (local).
+- **V6 accepted (2026-11-30), commit `290a6f3`.** Run `run-31847eed…`, one
+  full review round. The search pairs each call with its return: two modes
+  in the one traversal of `search.rs`, summaries on demand with a fixpoint
+  under recursion, and a release of the pending call at shared storage.
+  Pairing only removes results; the six corpus answers are unchanged, and
+  the cost is the search's 0.3 to 0.5 s. Two owner rulings, word for word in
+  [the evidence](value-flow-matching-evidence.md): a value leaving by a
+  throw is reported at the first exit the paired walk reaches, and a
+  measurement pair counts only if both runs finish in under 70 s.
+- **Next.** See "Handoff 2026-11-30: start here" at the top of this
+  document: the move to another machine, then V7's budget rule, V8, C-V1
+  and D.
 - **Owner rulings during V4b**, recorded in the plan's V4b status entries:
   design section 5 and Part V are the contract and section 9 is an incomplete
   migration list; colliding definitions keep every candidate; a non-object

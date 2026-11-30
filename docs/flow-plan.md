@@ -6327,6 +6327,20 @@ All six corpus answers retained their results and unknowns. Predicate-mode
 awaits the owner’s quiet measurement. The [matching evidence](value-flow-matching-evidence.md)
 records the individual comparisons and rulings on thrown exits and quiet runs.
 
+Status (2026-11-30), V6 accepted, commit `290a6f3`. Run
+`run-31847eed-6185-40cc-bc94-5d7c17a68216`, one full review round, both
+reviewers passing. Owner checks on the accepted bytes (tree `d74ef677…`):
+all six corpus roots keep the answers recorded after V7b, in 382 to 387 G
+instructions (ceiling 400 G) and 60.5 to 63.4 s at a processor limit of 100
+and a load of 2.7 to 2.9 (ceiling 65 s), with peaks of 5,882 to 6,092 MB,
+which is 4.2 to 4.4 GB of growth (ceiling 4,832 MB). `predicate-mode` reads
+382 G, which closes the open measurement. The token differential differs
+from V7j's records in 13 of 9,962 requests: 19 results removed, one kept
+witness changed, nothing gained, as the run classified. The upstream sweep
+is unchanged. **The complete Rust suite was not run on V5's and V6's
+bytes**: work paused here for a move to another machine, and the suite is
+the first step there (it last passed on V7j, `vrun-03319d77`).
+
 *Thesis: a path that enters a function through a call returns only to that
 call.*
 

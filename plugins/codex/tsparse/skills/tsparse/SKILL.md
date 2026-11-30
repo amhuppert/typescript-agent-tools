@@ -68,6 +68,8 @@ Every selector is exact so a typo or overloaded name never silently targets the 
 
 ## Runtime Value Relationships (`--value-flow`)
 
+A path through a project function's local parameters, receiver and bindings returns to the call it entered by. For example, the sources of `a = wrap(x)` exclude `y` from a second call `wrap(y)` when `wrap` returns its argument. A field, element or captured binding can carry values between callers. Dispatch through a parameter or field also combines possible targets. A witness shows a possible flow. It does not prove that execution took that path.
+
 Thrown values reach `catch` bindings across calls and through `await`. A catch binding always includes an `external_code` unknown because the runtime and external code can throw. Thrown values can leave examined code at an escaped function, an uncalled export, the file top level or an async function with a possibly unhandled rejection. For these exits, `--sinks` reports one reachable `external_code` site. When an object or callable leaves this way, its storage or callable entry has an `external_code` unknown at its origin. A generator body’s throws reach the iteration deferral at its call.
 
 Choose exactly one of `--sources` or `--sinks`. Select declarations with
