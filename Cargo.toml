@@ -10,9 +10,20 @@ license = "MIT"
 [lib]
 name = "typescript_parser"
 
+# `clippy.toml` lists hash-order methods; value-flow denies the lint
+# (docs/value-flow-determinism-evidence.md), every other module allows it.
+[lints.clippy]
+disallowed_methods = "allow"
+
 [[bin]]
 name = "tsparse"
 path = "src/main.rs"
+
+[features]
+# A diagnostic build for value-flow speed work: `TSPARSE_VALUE_FLOW_DIGEST`
+# prints each request's solution digest on stderr
+# (src/project/semantic/value_flow/graph/digest.rs). Release builds leave it off.
+solution-digest = []
 
 [dependencies]
 nom = "8.0.0"

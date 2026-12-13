@@ -1,0 +1,22 @@
+{
+  "compiler": "7.0.2",
+  "at": {
+    "file": "cases.ts",
+    "line": 3,
+    "column": 25
+  },
+  "kind": "expression",
+  "location": {
+    "file": "cases.ts",
+    "start": {
+      "line": 3,
+      "column": 25
+    },
+    "end": {
+      "line": 3,
+      "column": 30
+    }
+  },
+  "guarded": "string",
+  "unguarded": "string | number"
+}

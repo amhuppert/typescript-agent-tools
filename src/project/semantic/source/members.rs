@@ -219,6 +219,21 @@ impl Source<'_, '_> {
             != 0)
     }
 
+    /// `ast.HasStaticModifier`: the declaration's own `static` modifier.
+    /// Unlike `IsStatic`, it does not count a static block.
+    pub(in crate::project::semantic) fn declaration_has_static_modifier(
+        &mut self,
+        declaration: DeclarationIdentity,
+    ) -> Result<bool, DemandError> {
+        let captured = self.syntax(declaration.file)?;
+        let node = captured.ast.node(declaration.node);
+        Ok(syntax::has_modifier(
+            &captured.ast,
+            node,
+            SyntaxKind::StaticKeyword,
+        ))
+    }
+
     /// `ast.IsStatic` on the actual declaration, including static blocks.
     pub(in crate::project::semantic) fn declaration_is_static(
         &mut self,
@@ -655,6 +670,9 @@ impl Source<'_, '_> {
     /// `isAssignmentToReadonlyEntity` and `getFlowTypeOfAccessExpression`
     /// consume actual declaration/access ancestry. Before-use ordering has
     /// its own complete operation and does not borrow these syntax facts.
+    /// The second `assumeUninitialized` gate (a `BinaryExpression` value
+    /// declaration) needs an expando assignment, its only TypeScript-file
+    /// producer, which this profile does not bind.
     pub(in crate::project::semantic) fn property_access_context(
         &mut self,
         declaration: DeclarationIdentity,

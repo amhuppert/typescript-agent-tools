@@ -1,0 +1,143 @@
+{
+  "at": {
+    "file": "member.tsx",
+    "line": 2,
+    "column": 28
+  },
+  "groups": [
+    {
+      "origins": [
+        {
+          "kind": "PropertySignature",
+          "location": {
+            "file": "member.tsx",
+            "start": {
+              "line": 2,
+              "column": 28
+            },
+            "end": {
+              "line": 2,
+              "column": 46
+            }
+          }
+        }
+      ],
+      "occurrences": [
+        {
+          "file": "member.tsx",
+          "start": {
+            "line": 2,
+            "column": 28
+          },
+          "end": {
+            "line": 2,
+            "column": 46
+          }
+        },
+        {
+          "file": "member.tsx",
+          "start": {
+            "line": 8,
+            "column": 29
+          },
+          "end": {
+            "line": 8,
+            "column": 47
+          }
+        },
+        {
+          "file": "member.tsx",
+          "start": {
+            "line": 12,
+            "column": 7
+          },
+          "end": {
+            "line": 12,
+            "column": 25
+          }
+        },
+        {
+          "file": "member.tsx",
+          "start": {
+            "line": 13,
+            "column": 33
+          },
+          "end": {
+            "line": 13,
+            "column": 51
+          }
+        },
+        {
+          "file": "member.tsx",
+          "start": {
+            "line": 14,
+            "column": 33
+          },
+          "end": {
+            "line": 14,
+            "column": 51
+          }
+        }
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "file": "member.tsx",
+      "start": {
+        "line": 2,
+        "column": 28
+      },
+      "end": {
+        "line": 2,
+        "column": 46
+      }
+    },
+    {
+      "file": "member.tsx",
+      "start": {
+        "line": 8,
+        "column": 29
+      },
+      "end": {
+        "line": 8,
+        "column": 47
+      }
+    },
+    {
+      "file": "member.tsx",
+      "start": {
+        "line": 12,
+        "column": 7
+      },
+      "end": {
+        "line": 12,
+        "column": 25
+      }
+    },
+    {
+      "file": "member.tsx",
+      "start": {
+        "line": 13,
+        "column": 33
+      },
+      "end": {
+        "line": 13,
+        "column": 51
+      }
+    },
+    {
+      "file": "member.tsx",
+      "start": {
+        "line": 14,
+        "column": 33
+      },
+      "end": {
+        "line": 14,
+        "column": 51
+      }
+    }
+  ],
+  "codes": [],
+  "demandFailures": []
+}

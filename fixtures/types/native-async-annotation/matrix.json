@@ -1,0 +1,167 @@
+[
+  {
+    "name": "void",
+    "profile": "valid",
+    "file": "void.ts"
+  },
+  {
+    "name": "void",
+    "profile": "loose",
+    "file": "void.ts"
+  },
+  {
+    "name": "void",
+    "profile": "nocheck",
+    "file": "void.ts"
+  },
+  {
+    "name": "value",
+    "profile": "valid",
+    "file": "value.ts"
+  },
+  {
+    "name": "alias",
+    "profile": "valid",
+    "file": "alias.ts"
+  },
+  {
+    "name": "other",
+    "profile": "valid",
+    "file": "other.ts"
+  },
+  {
+    "name": "structural",
+    "profile": "valid",
+    "file": "structural.ts"
+  },
+  {
+    "name": "scalar",
+    "profile": "valid",
+    "file": "scalar.ts"
+  },
+  {
+    "name": "scalar",
+    "profile": "missing",
+    "file": "scalar.ts"
+  },
+  {
+    "name": "scalar",
+    "profile": "kind",
+    "file": "scalar.ts"
+  },
+  {
+    "name": "scalar",
+    "profile": "arity",
+    "file": "scalar.ts"
+  },
+  {
+    "name": "scalar",
+    "profile": "nocheck",
+    "file": "scalar.ts"
+  },
+  {
+    "name": "any",
+    "profile": "valid",
+    "file": "any.ts"
+  },
+  {
+    "name": "error",
+    "profile": "valid",
+    "file": "error.ts"
+  },
+  {
+    "name": "error",
+    "profile": "missing",
+    "file": "error.ts"
+  },
+  {
+    "name": "checked-bad",
+    "profile": "valid",
+    "file": "checked-bad.ts"
+  },
+  {
+    "name": "checked-recursive",
+    "profile": "valid",
+    "file": "checked-recursive.ts"
+  },
+  {
+    "name": "quiet-nil",
+    "profile": "valid",
+    "file": "quiet-nil.ts"
+  },
+  {
+    "name": "global-then",
+    "profile": "missing",
+    "file": "global-then.ts"
+  },
+  {
+    "name": "global-then",
+    "profile": "kind",
+    "file": "global-then.ts"
+  },
+  {
+    "name": "global-then",
+    "profile": "arity",
+    "file": "global-then.ts"
+  },
+  {
+    "name": "awaited-missing",
+    "profile": "valid",
+    "file": "awaited-missing.ts"
+  },
+  {
+    "name": "display",
+    "profile": "valid",
+    "file": "display.ts"
+  },
+  {
+    "name": "display-repaired",
+    "profile": "valid",
+    "file": "display-repaired.ts"
+  },
+  {
+    "name": "optional",
+    "profile": "valid",
+    "file": "optional.ts"
+  },
+  {
+    "name": "optional",
+    "profile": "loose",
+    "file": "optional.ts"
+  },
+  {
+    "name": "method",
+    "profile": "valid",
+    "file": "method.ts"
+  },
+  {
+    "name": "function",
+    "profile": "valid",
+    "file": "function.ts"
+  },
+  {
+    "name": "ordinary",
+    "profile": "valid",
+    "file": "ordinary.ts"
+  },
+  {
+    "name": "ordinary",
+    "profile": "missing",
+    "file": "ordinary.ts"
+  },
+  {
+    "name": "unannotated",
+    "profile": "valid",
+    "file": "unannotated.ts"
+  },
+  {
+    "name": "generic",
+    "profile": "valid",
+    "file": "generic.ts"
+  },
+  {
+    "name": "unannotated",
+    "profile": "missing",
+    "file": "unannotated.ts"
+  }
+]

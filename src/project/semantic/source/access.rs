@@ -292,6 +292,26 @@ impl Source<'_, '_> {
         let name = captured.node_at(root.site)?;
         access_name_text(inputs, root.file, &captured.ast, name)
     }
+
+    /// The key a property access's name reads or writes at run time (ECMA-262
+    /// `EvaluatePropertyAccessWithIdentifierKey`: the StringValue of its
+    /// IdentifierName). Unlike `access_name_text`'s symbol spelling, a name
+    /// beginning with `__` has no added escape (`Ast::identifier_name`).
+    pub(in crate::project::semantic) fn access_name_key(
+        &mut self,
+        root: ExpressionRoot,
+    ) -> Result<String, AnalysisError> {
+        let inputs = self.inputs;
+        let captured = self.syntax(root.file)?;
+        let name = captured.node_at(root.site)?;
+        // The same exact-text admission as the symbol spelling.
+        access_name_text(inputs, root.file, &captured.ast, name)?;
+        captured
+            .ast
+            .identifier_name(name)
+            .map(str::to_owned)
+            .ok_or_else(|| super::super::internal("access name has no identifier text"))
+    }
 }
 
 impl Source<'_, '_> {
@@ -310,6 +330,68 @@ impl Source<'_, '_> {
                 return Ok(Some(super::DeclarationIdentity::new(node.file, id)));
             }
             next = captured.parents[id.index()];
+        }
+        Ok(None)
+    }
+
+    /// A private identifier expression's exact text (`node.Text()`, `#`
+    /// included), the name `getSymbolForPrivateIdentifierExpression` looks
+    /// up. A spelling without an exact scalar identity is
+    /// `UnrepresentableIdentity`.
+    pub(in crate::project::semantic) fn private_identifier_text(
+        &mut self,
+        root: ExpressionRoot,
+    ) -> Result<String, super::super::model::DemandError> {
+        let inputs = self.inputs;
+        let captured = self.syntax(root.file)?;
+        let id = captured.node_at(root.site)?;
+        if captured.ast.node(id).syntax_kind != SyntaxKind::PrivateIdentifier {
+            return Err(
+                super::super::internal("private name text needs a private identifier").into(),
+            );
+        }
+        super::reference_imports::exact_text(inputs, root.file, &captured.ast, id)
+    }
+
+    /// `lookupSymbolForPrivateIdentifierDeclaration` / `getSymbolForPrivateIdentifierExpression`:
+    /// resolve exact private text in lexical class Members before Exports. The
+    /// binding key is GetSymbolNameForPrivateIdentifier, never a receiver type.
+    /// The checker observes each class identity; runtime consumers need only
+    /// the immutable binding answer and do not acquire checker state.
+    pub(in crate::project::semantic) fn lookup_private_identifier_declaration(
+        &mut self,
+        description: &str,
+        location: super::DeclarationIdentity,
+        consumer: Option<&crate::references::Location>,
+        mut observe: impl FnMut(crate::project::binding::NativeSymbolIdentity),
+    ) -> Result<
+        Option<(
+            super::DeclarationIdentity,
+            crate::project::binding::ReadOrigin,
+        )>,
+        super::super::model::DemandError,
+    > {
+        use crate::project::binding::NativePropertyKey;
+        let mut class = self.private_identifier_containing_class(location)?;
+        while let Some(current) = class {
+            let symbol = self.raw_symbol_of_declaration(current)?;
+            let identity = symbol.native_identity();
+            observe(identity);
+            let key = NativePropertyKey::private(identity, description);
+            for exports in [false, true] {
+                if let Some(table) = self.bindings().raw_symbol_table(symbol, exports) {
+                    let found = self
+                        .bindings()
+                        .reference_raw_table_lookup(table, &key)
+                        .map_err(|error| {
+                            super::super::binding_failure(self.inputs, consumer, error)
+                        })?;
+                    if let Some(found) = found {
+                        return Ok(Some((current, found)));
+                    }
+                }
+            }
+            class = self.containing_class(current)?;
         }
         Ok(None)
     }

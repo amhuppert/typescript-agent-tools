@@ -12,6 +12,7 @@ TypeScript 7.0.2 defines expected behavior. `docs/references.md` and `docs/navig
 - Before changing an exit code or output channel, read `docs/navigation.md#exit-codes-and-channels`.
 - Before running an editing flow, know that `--apply` and `tools/editing-flows.mjs` write files; point them at a disposable copy of the project.
 - Before measuring the service, know that it is one background process per user, configuration spelling, and build; `tsparse --doctor --project CONFIG` reports the one a measurement would reach.
+- Before designing a data structure, algorithm, or optimization, look for an existing solution in tsz, the Rust TypeScript compiler (github.com/tsz-org/tsz; local clone `~/gitlab/tsz`, read only). Take what fits a tool for agents and keeps one owner per decision, and treat tsz's performance claims as hypotheses until measured here.
 
 # Keep agent distribution surfaces current
 When a change adds, removes, or alters a CLI operation, flag, selector rule, output cap, exit/failure code, service behavior, or editing contract, update the external agent surfaces in the same change before finishing:

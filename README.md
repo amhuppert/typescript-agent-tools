@@ -60,9 +60,10 @@ Definitions and construction queries use that same program. File-only test
 outlines and statement selection also accept JavaScript; edits remain
 TypeScript-only.
 
-Project queries (references, definitions, construction sites, types, and outline and show with
-`--project`) automatically start a local service and reuse its snapshot across
-CLI invocations. Every query checks the captured inputs; changed sources,
+Project queries (references, definitions, types, construction sites, value flow,
+and outline and show with `--project`)
+automatically start a local service and reuse its snapshot across CLI
+invocations. Every query checks the captured inputs; changed sources,
 configuration, or resolution inputs trigger a full rebuild. A failed refresh
 reports its error. A source, configuration, or package manifest that is not a
 regular file, such as a pipe, is refused with `PATH: not a regular file`
@@ -114,19 +115,70 @@ compatibility limits, and the [CLI reference](docs/cli-reference.md#references) 
 ./target/release/tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests
 ```
 
-Type queries report a summary and, with `--expand`, a bounded graph. Member
-references follow resolved receiver/member identities. Bare reference names
+Type queries report a summary and, with `--expand`, a bounded graph.
+`--name` or a declaration anchor asks for the declaration's type. At a use,
+`--at` follows TypeScript's control-flow narrowing. Member searches
+(`--references`) and object literal searches (`--constructs`) use the same
+narrowing for receivers and contextual types. Member references match
+resolved receiver and member identities. Bare reference names
 keep their lexical search and disclose matching members that were not searched.
-Partial results report their gaps or issues and exit 1. See the
+Partial results exit 1. Check the reported gaps or issues before ruling
+out a match. See the
 [type and member query guide](docs/types.md) for selection, limits, and failures.
 
-Read-only CLI queries default to a 6144 MiB process-memory threshold and a
-60-second deadline. Set positive `TSPARSE_MAX_MEMORY_MB` and
+Read-only CLI queries default to an 8192 MiB process-memory threshold and a
+120-second deadline. Set positive `TSPARSE_MAX_MEMORY_MB` and
 `TSPARSE_QUERY_TIMEOUT_MS` values to change them; a running service keeps the
 values it started with, which `--doctor --project CONFIG` reports, so stop it
 first. A limit failure discards that process and its cache, and the next service
 request restarts it. Memory is sampled and may overshoot. Edit application is
 outside the watchdog, and the Rust library does not terminate its caller.
+
+## Trace possible runtime values
+
+For a small example, use `{"compilerOptions":{"strict":true},"files":["app.ts"]}`
+in `tsconfig.json` and this module in `app.ts`.
+
+```ts
+function label(id: string | number) {
+  if (typeof id === "string") return id;
+  return "guest";
+}
+const nameTag = label("Ada");
+export {};
+```
+
+```sh
+./target/release/tsparse --type --project tsconfig.json --at app.ts:2:38 --direct
+./target/release/tsparse --value-flow --project tsconfig.json --at app.ts:5:7 --sources --direct
+```
+
+The first query reports `string` for the guarded use of `id`. The second
+traces `nameTag` back to both `"Ada"` and `"guest"`. Value flow combines
+branches, so even a `complete` answer can include a path this call never
+takes. Use `--sinks` instead of `--sources` to follow values to destinations.
+
+- `complete` (exit 0) means no unknown was reached within the searched
+  project and [model assumptions](docs/flow-design.md#examined-universe).
+  It assumes unmodified built-ins, source semantics and a closed project.
+  For example, an export called inside the project can have outside callers
+  the query never sees.
+  Implicit `undefined` is omitted, and computed accessors can be missed.
+- `partial` (exit 1) still gives paths. Inspect the located unknowns
+  (`coverage.unknowns` in JSON) before drawing conclusions from a missing
+  result.
+- During analysis each slot keeps the first 256 distinct value origins.
+  Unknown markers don't count. Passing the same object to a parameter 257
+  times counts once, while 257 separate occurrences of the same literal
+  can overflow it. Overflow adds `too_many_values` and can lose later flows.
+- Display limits hide results, unknowns or path steps without changing
+  counts, coverage or exit. `--limit all` shows the whole answer but
+  cannot recover values lost to overflow.
+
+Each request analyzes the whole searched project. On a 16 GiB machine
+run one at a time across all services and allow for [cleanup after the
+reply](ENVELOPE.md#capability-f-value-flow-exception-approved-2026-11-30).
+See the [value-flow options](docs/cli-reference.md#value-flow).
 
 ## Navigate declarations
 

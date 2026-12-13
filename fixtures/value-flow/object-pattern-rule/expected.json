@@ -1,0 +1,119 @@
+{
+ "basis": "Authored from the destructuring rows (rows 4 and 6) under O1's one rule for object and array patterns, before any product run on this fixture: a member target of an object destructuring assignment is written only and its selection holds what is assigned (the target holder.p holds pv); a key whose value is a known undefined (void 0) takes its default instead and binds only the default (fromOnly, fromGiven, fromAssigned, fromShort, fromInner); a key that may hold a defined value binds it beside the default (fromM holds mv and md, in source order).",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "at": [
+    "main.ts",
+    6,
+    13
+   ],
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromP",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromQ",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ev\"}"
+    ]
+   ]
+  },
+  {
+   "name": "setTo",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"gv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromOnly",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"od\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromGiven",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pd\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromAssigned",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ad\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromShort",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sd\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromInner",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"nd\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromM",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"mv\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"md\"}"
+    ]
+   ]
+  }
+ ]
+}

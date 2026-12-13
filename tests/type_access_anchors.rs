@@ -1,4 +1,4 @@
-//! Access anchors preserve the exact native operation and its flow admission.
+//! Access anchors preserve the exact native operation and its flow type.
 mod support;
 
 use support::{Fixture, position};
@@ -102,32 +102,28 @@ fn access_flow_distinguishes_unrelated_assignment_from_optional_refinement() {
     let fixture = fixture();
     for config in ["tsconfig.json", "loose.json", "exact.json"] {
         let project = fixture.load_config(config);
-        for name in ["unrelatedRead", "assignedRead"] {
+        for (name, summary) in [
+            (
+                "unrelatedRead",
+                if config == "loose.json" {
+                    "string"
+                } else {
+                    "string | undefined"
+                },
+            ),
+            ("assignedRead", "string"),
+        ] {
             let request = TypeRequest::new(TypeQuery::At {
                 file: fixture.path("cases.ts"),
                 position: position(SOURCE, SOURCE.find(&format!("const {name}")).unwrap() + 6),
             });
             let answer = project.type_of(request);
-            if name == "assignedRead" && config != "loose.json" {
-                assert!(
-                    matches!(answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                    "optional assignment refinement requires F"
-                );
-            } else {
-                let Ok(TypeAnswer::Selected(result)) = answer else {
-                    panic!("{config}/{name}: {answer:?}");
-                };
-                assert_eq!(
-                    result.description.summary,
-                    if config == "loose.json" {
-                        "string"
-                    } else {
-                        "string | undefined"
-                    },
-                    "{config}/{name}"
-                );
-            }
+            let Ok(TypeAnswer::Selected(result)) = answer else {
+                panic!("{config}/{name}: {answer:?}");
+            };
+            assert_eq!(result.outcome, TypeOutcome::Found, "{config}/{name}");
+            assert_eq!(result.description.summary, summary, "{config}/{name}");
+            assert!(result.issues.is_empty(), "{config}/{name}: {result:?}");
         }
     }
 }

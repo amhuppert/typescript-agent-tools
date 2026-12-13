@@ -121,8 +121,9 @@ impl Evaluator<'_, '_> {
                 Ok(())
             })();
             // Node is owned, immutable output syntax. Clone is the native deep
-            // clone, with no checker reads; raw source-free evidence is copied
-            // and remains unobserved until the outer diagnostic entry returns.
+            // clone, with no checker reads. Copy acquisition-bound locations
+            // unchanged, even when replay has a different consumer. Source-free
+            // markers remain unbound until observation of the returned copy.
             return cached
                 .result
                 .clone()

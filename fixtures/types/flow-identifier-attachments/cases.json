@@ -1,0 +1,55 @@
+[
+  {
+    "name": "attachedLocal",
+    "source": "export function sample(value: string | number): void {\nif (typeof value === \"string\") {\n/*#query*/value;\n}\n}\n",
+    "summary": "string",
+    "diagnostics": []
+  },
+  {
+    "name": "absentLocal",
+    "source": "export function sample(value: string | number): void {\nif (typeof value === \"string\") {\nreturn;\n/*#query*/value;\n}\n}\n",
+    "summary": "string | number",
+    "diagnostics": []
+  },
+  {
+    "name": "absentTypeQuery",
+    "source": "export function sample(value: string | number): void {\nif (typeof value === \"string\") {\nreturn;\ntype Snapshot = typeof /*#query*/value;\n}\n}\n",
+    "summary": "string | number",
+    "diagnostics": []
+  },
+  {
+    "name": "absentAlias",
+    "source": "import { value } from \"./values\";\nexport function sample(): void {\nreturn;\n/*#query*/value;\n}\n",
+    "summary": "string | number",
+    "diagnostics": []
+  },
+  {
+    "name": "absentAliasTypeQuery",
+    "source": "import { value } from \"./values\";\nexport function sample(): void {\nreturn;\ntype Snapshot = typeof /*#query*/value;\n}\n",
+    "summary": "string | number",
+    "diagnostics": []
+  },
+  {
+    "name": "absentTarget",
+    "source": "export function sample(receiver: number, index: number): void {\nreturn;\n/*#query*/receiver[index] = 1;\n}\n",
+    "summary": "number",
+    "diagnostics": []
+  },
+  {
+    "name": "absentTargetRecovery",
+    "source": "export function sample(receiver: number): void {\nreturn;\n/*#query*/receiver[MissingIndex] = 1;\n}\n",
+    "summary": "number",
+    "diagnostics": [
+      2304
+    ]
+  },
+  {
+    "name": "disabledAbsentTarget",
+    "source": "export function sample(index: number): void {\nlet other: any;\nconst seed: number = 1;\n/*guards*/const receiver = seed;\nreturn;\n/*#query*/receiver[index] = 1;\n}\n",
+    "summary": "any",
+    "diagnostics": [
+      2563
+    ],
+    "guards": 2000
+  }
+]

@@ -68,6 +68,21 @@ impl<'a> File<'a> {
             Owner::Retained(file) => file.module,
         }
     }
+    /// `bindContainer` / `declareModuleMember`: names contributed to the
+    /// script global environment or a valid global augmentation. A declaration
+    /// name belongs to its retained lexical scope, not its own source extent.
+    pub(super) fn global_declarations(self) -> impl Iterator<Item = &'a Decl> {
+        self.decls().iter().filter(move |decl| {
+            decl.export
+                .as_deref()
+                .is_some_and(|(host, _)| matches!(host, Host::Global))
+                || decl.lexical.is_some_and(|scope| {
+                    !self.module()
+                        && self.scopes()[scope.index()].kind == super::collect::ScopeKind::Root
+                })
+        })
+    }
+
     pub(super) fn declaration(self) -> bool {
         match self.owner {
             Owner::Loading(file) => file.facts.declaration,
@@ -90,6 +105,13 @@ impl<'a> File<'a> {
         match self.owner {
             Owner::Loading(file) => file.facts.json.as_deref(),
             Owner::Retained(file) => file.json.as_deref(),
+        }
+    }
+    /// What the file's JSX lowers to (`program::jsx`).
+    pub(super) fn jsx(self) -> &'a crate::project::program::jsx::FileJsx {
+        match self.owner {
+            Owner::Loading(file) => &file.jsx,
+            Owner::Retained(file) => &file.jsx,
         }
     }
     pub(super) fn modules(self) -> &'a [super::ModuleResolution] {

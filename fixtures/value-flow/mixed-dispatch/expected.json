@@ -1,0 +1,46 @@
+{
+  "basis": "Authored value inclusion: both implementations receive item; the idle instance never flows to pick.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "structuralResult",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ]
+    },
+    {
+      "name": "declaredResult",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ]
+    },
+    {
+      "name": "structuralStored",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ]
+    },
+    {
+      "name": "declaredStored",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ]
+    }
+  ]
+}

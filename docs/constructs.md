@@ -174,9 +174,13 @@ literals in the files searched, `coverage.examined` those whose construction
 was asked, and `coverage.sites` the sites. `filters.allLiterals` echoes the
 flag. A literal whose context or presence cannot be established is a gap
 located at the literal, with Q3's reasons, and the outcome is `partial` (exit
-1). Common gaps are reads that need flow narrowing (`flow_required`) in a
-call's other arguments or in a spread literal's members, JSX attribute
-contexts, assignments to properties, and invalid spreads. Memory, time and
+1). Construction dependencies, including other call arguments and spread
+members, use the same implemented control-flow narrowing as use-site
+`--type --at` queries. Declaration selection asks the declaration's type.
+Remaining gaps include JSX attribute contexts, unsupported property targets
+and invalid/recovery dependencies such as invalid spreads. This is checker
+typing, not runtime value flow, which is the separate, partly implemented
+[`--value-flow`](value-flow.md) operation (Part V). Memory, time and
 internal failures end the query, as for `--type`; the same
 [process limits](types.md#process-protection) apply.
 
@@ -188,7 +192,8 @@ argument contexts, which resolve the enclosing call. On a project of 4,275
 files and 110,159 literals, the default universe examined 6–14% of them; a
 warm service answered in 14–23 s, and a direct run took 21–31 s including
 about 7 s of loading. `--all-literals` took about 74 s and 6.1 GB there,
-past the default 60 s deadline and near the memory threshold
+past the 60 s deadline that was then the default (it is now 120 s) and near
+the memory threshold
 ([process limits](types.md#process-protection)): narrow it with `--file` or
 `--no-tests`, or raise `TSPARSE_QUERY_TIMEOUT_MS`. The
 [measurements](constructs-design.md#measurement-gate) are recorded in the

@@ -238,6 +238,9 @@ impl Cap<'_> {
             List::Sites => ("site", "sites"),
             List::Lacks => ("lacking property", "lacking properties"),
             List::Gaps => ("gap", "gaps"),
+            List::Results => ("result", "results"),
+            List::Unknowns => ("unknown", "unknowns"),
+            List::Steps => ("step", "steps"),
         };
         let mut line = format!(
             "\n… {withheld} more {}",
@@ -270,7 +273,10 @@ impl Cap<'_> {
             | List::DiffLines
             | List::Sites
             | List::Lacks
-            | List::Gaps => {
+            | List::Gaps
+            | List::Results
+            | List::Unknowns
+            | List::Steps => {
                 line.push_str(&format!("; see all with: {command}"));
                 if !self.display.spill {
                     line.push_str(&format!(
@@ -382,8 +388,20 @@ fn exited(code: u8) -> Result<(), Undelivered> {
 /// Deliver an outcome whose one form here is a diagnostic, such as a syntax
 /// error, on stderr, exiting with `code`.
 pub(crate) fn diagnostic(code: u8, text: &str) -> Delivered {
-    eprintln!("{text}");
+    to_stderr(text);
     Delivered(code)
+}
+
+/// Write `text` and a newline to stderr, the one channel of a text
+/// diagnostic. The exit code the caller returns already carries the
+/// outcome, so a stderr that cannot be written (full, closed, read-only)
+/// loses only the text: never a panic, as `eprintln!` would be, and never
+/// a second outcome.
+fn to_stderr(text: &str) {
+    match writeln!(io::stderr().lock(), "{text}") {
+        Ok(()) => {}
+        Err(_lost) => {}
+    }
 }
 
 /// The exit code of a failure of each category, the one owner of that
@@ -409,7 +427,7 @@ pub(crate) fn category_code(category: Category) -> u8 {
 pub(crate) fn fail(route: Route, failure: Failure) -> Delivered {
     let code = category_code(failure.category());
     if route.format == Format::Text || failure.code() == Code::WriteOutput {
-        eprintln!("{}", failure.text());
+        to_stderr(&failure.text());
         return Delivered(code);
     }
     let output = match failure.category() {

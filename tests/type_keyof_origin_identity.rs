@@ -3,7 +3,7 @@ mod support;
 
 use support::{Fixture, position};
 use typescript_parser::types::{
-    TypeAnswer, TypeNodeData, TypeOutcome, TypeQuery, TypeRef, TypeRequest,
+    TypeAnswer, TypeNodeData, TypeOutcome, TypeQuery, TypeQuestion, TypeRef, TypeRequest,
 };
 
 const SOURCE: &str = include_str!("../fixtures/types/native-keyof-origin-identity/cases.ts");
@@ -96,4 +96,83 @@ fn a_plain_union_cannot_absorb_a_later_keyof_origin() {
 #[test]
 fn a_keyof_origin_cannot_absorb_a_later_plain_union() {
     check_origin("indexFirst", "\"first\" | \"second\"");
+}
+
+fn check_instantiation(name: &str) {
+    let inputs: serde_json::Value = serde_json::from_str(include_str!(
+        "../fixtures/types/native-keyof-origin-identity/instantiation.json"
+    ))
+    .unwrap();
+    let case = &inputs["cases"][name];
+    let source = case["source"].as_str().unwrap();
+    let fixture = Fixture::new(&[
+        ("tsconfig.json", &inputs["config"].to_string()),
+        (
+            "globals.d.ts",
+            include_str!("../fixtures/types/flow-families/globals.d.ts"),
+        ),
+        ("case.ts", source),
+    ]);
+    let offset = source.rfind("query").unwrap();
+    let start = position(source, offset);
+    let answer = fixture.load().type_of(TypeRequest {
+        query: TypeQuery::At {
+            file: fixture.path("case.ts"),
+            position: start,
+        },
+        expand: false,
+        depth: 2,
+    });
+    let Ok(TypeAnswer::Selected(result)) = answer else {
+        panic!("{name}: {answer:?}");
+    };
+    assert_eq!(result.outcome, TypeOutcome::Found, "{name}");
+    assert_eq!(result.target.kind, TypeQuestion::Value, "{name}");
+    assert_eq!(result.target.location.file, "case.ts", "{name}");
+    assert_eq!(result.target.location.start, start, "{name}");
+    assert_eq!(
+        result.target.location.end,
+        position(source, offset + "query".len()),
+        "{name}"
+    );
+    assert!(result.issues.is_empty(), "{name}: {:?}", result.issues);
+    assert!(!result.description.summary_truncated, "{name}");
+    assert_eq!(result.description.summary, case["summary"], "{name}");
+}
+
+#[test]
+fn instantiation_preserves_keyof_interface_with_template_index() {
+    check_instantiation("avalid");
+}
+
+#[test]
+fn instantiation_preserves_keyof_alias_with_template_index() {
+    check_instantiation("aplain");
+}
+
+#[test]
+fn instantiation_preserves_keyof_non_generic_target_with_template_index() {
+    check_instantiation("apure");
+}
+
+#[test]
+fn raw_anonymous_and_symbol_keys_and_direct_substitution() {
+    for name in ["araw", "aanon", "afixed", "adirect"] {
+        check_instantiation(name);
+    }
+}
+
+#[test]
+fn instantiation_preserves_named_union_grouping() {
+    check_instantiation("acomp");
+}
+
+#[test]
+fn instantiation_preserves_distributed_intersection_grouping() {
+    check_instantiation("ainter");
+}
+
+#[test]
+fn invalid_generic_index_is_excluded_before_substitution() {
+    check_instantiation("ainvalid");
 }

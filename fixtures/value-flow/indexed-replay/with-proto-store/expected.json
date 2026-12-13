@@ -1,0 +1,16 @@
+{
+  "sources": [
+    {
+      "name": "independent"
+    },
+    {
+      "name": "observed"
+    },
+    {
+      "name": "captured"
+    },
+    {
+      "name": "payload"
+    }
+  ]
+}

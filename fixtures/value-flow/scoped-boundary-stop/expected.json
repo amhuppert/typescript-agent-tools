@@ -1,0 +1,21 @@
+{
+  "basis": "ECMA-262 OrdinaryGet calls a getter with the actual receiver, but install() installs it on Object.prototype, a built-in object: under unmodified_builtins that change is excluded, so observed holds only its initial value, complete (uncertainty design R8). V4a2 removed C-V0l's join of every boundary with every public property read; its earlier expectations are retained in docs/value-flow-c-v0l-evidence.md.",
+  "assumptions": [
+    "closed_project",
+    "unmodified_builtins",
+    "source_semantics"
+  ],
+  "sources": [
+    {
+      "name": "observed",
+      "outcome": "complete",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"initial\"}"
+        ]
+      ]
+    }
+  ]
+}

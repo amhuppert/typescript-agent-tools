@@ -1,0 +1,360 @@
+{
+ "basis": "ECMA-262 BindingInitialization and DestructuringAssignmentEvaluation of array patterns (IteratorBindingInitialization, IteratorDestructuringAssignmentEvaluation), ArrayAccumulation of a spread, and ForIn/OfBodyEvaluation, executed: each array pattern element takes the iterator's next value, so a and b are first and second, afterHole is holed, nested is inner, id is idValue and listed is listed; a default runs only when the step gives undefined: missing is fallback, present is present; take's parameter pattern binds pv; the assignment pattern stores av into assigned and holder.slot; head is h and the rest array holds t; the spread copies sa before sy; the loops bind iv, rowId, kv and vv, and the assignment head stores iv into target; the caller of split binds lo and hi. outside.js returns an array holding the object give received, credited to the unknown at the iteration of the external value.",
+ "entry": "main.ts",
+ "complete": false,
+ "emitDiagnostics": [],
+ "runtime": [
+  "outside.js"
+ ],
+ "slots": [
+  {
+   "name": "fromA",
+   "file": "main.ts",
+   "line": "const fromA = a;",
+   "binding": "fromA",
+   "observe": [
+    {
+     "after": "const fromA = a;",
+     "value": "fromA"
+    }
+   ],
+   "tags": [
+    "first"
+   ]
+  },
+  {
+   "name": "fromB",
+   "file": "main.ts",
+   "line": "const fromB = b;",
+   "binding": "fromB",
+   "observe": [
+    {
+     "after": "const fromB = b;",
+     "value": "fromB"
+    }
+   ],
+   "tags": [
+    "second"
+   ]
+  },
+  {
+   "name": "fromHole",
+   "file": "main.ts",
+   "line": "const fromHole = afterHole;",
+   "binding": "fromHole",
+   "observe": [
+    {
+     "after": "const fromHole = afterHole;",
+     "value": "fromHole"
+    }
+   ],
+   "tags": [
+    "holed"
+   ]
+  },
+  {
+   "name": "fromMissing",
+   "file": "main.ts",
+   "line": "const fromMissing = missing;",
+   "binding": "fromMissing",
+   "observe": [
+    {
+     "after": "const fromMissing = missing;",
+     "value": "fromMissing"
+    }
+   ],
+   "tags": [
+    "fallback"
+   ]
+  },
+  {
+   "name": "fromPresent",
+   "file": "main.ts",
+   "line": "const fromPresent = present;",
+   "binding": "fromPresent",
+   "observe": [
+    {
+     "after": "const fromPresent = present;",
+     "value": "fromPresent"
+    }
+   ],
+   "tags": [
+    "present"
+   ]
+  },
+  {
+   "name": "fromNested",
+   "file": "main.ts",
+   "line": "const fromNested = nested;",
+   "binding": "fromNested",
+   "observe": [
+    {
+     "after": "const fromNested = nested;",
+     "value": "fromNested"
+    }
+   ],
+   "tags": [
+    "inner"
+   ]
+  },
+  {
+   "name": "fromId",
+   "file": "main.ts",
+   "line": "const fromId = id;",
+   "binding": "fromId",
+   "observe": [
+    {
+     "after": "const fromId = id;",
+     "value": "fromId"
+    }
+   ],
+   "tags": [
+    "idValue"
+   ]
+  },
+  {
+   "name": "fromListed",
+   "file": "main.ts",
+   "line": "const fromListed = listed;",
+   "binding": "fromListed",
+   "observe": [
+    {
+     "after": "const fromListed = listed;",
+     "value": "fromListed"
+    }
+   ],
+   "tags": [
+    "listed"
+   ]
+  },
+  {
+   "name": "gotP",
+   "file": "main.ts",
+   "line": "  const gotP = p;",
+   "binding": "gotP",
+   "observe": [
+    {
+     "after": "  const gotP = p;",
+     "value": "gotP"
+    }
+   ],
+   "tags": [
+    "pv"
+   ]
+  },
+  {
+   "name": "fromAssigned",
+   "file": "main.ts",
+   "line": "const fromAssigned = assigned;",
+   "binding": "fromAssigned",
+   "observe": [
+    {
+     "after": "const fromAssigned = assigned;",
+     "value": "fromAssigned"
+    }
+   ],
+   "tags": [
+    "av"
+   ]
+  },
+  {
+   "name": "fromMember",
+   "file": "main.ts",
+   "line": "const fromMember = holder.slot;",
+   "binding": "fromMember",
+   "observe": [
+    {
+     "after": "const fromMember = holder.slot;",
+     "value": "fromMember"
+    }
+   ],
+   "tags": [
+    "av"
+   ]
+  },
+  {
+   "name": "fromHead",
+   "file": "main.ts",
+   "line": "const fromHead = head;",
+   "binding": "fromHead",
+   "observe": [
+    {
+     "after": "const fromHead = head;",
+     "value": "fromHead"
+    }
+   ],
+   "tags": [
+    "h"
+   ]
+  },
+  {
+   "name": "fromTail",
+   "file": "main.ts",
+   "line": "const fromTail = tail[0];",
+   "binding": "fromTail",
+   "observe": [
+    {
+     "after": "const fromTail = tail[0];",
+     "value": "fromTail"
+    }
+   ],
+   "tags": [
+    "t"
+   ]
+  },
+  {
+   "name": "fromMerged",
+   "file": "main.ts",
+   "line": "const fromMerged = merged[0];",
+   "binding": "fromMerged",
+   "observe": [
+    {
+     "after": "const fromMerged = merged[0];",
+     "value": "fromMerged"
+    }
+   ],
+   "tags": [
+    "sa"
+   ]
+  },
+  {
+   "name": "gotItem",
+   "file": "main.ts",
+   "line": "  const gotItem = item;",
+   "binding": "gotItem",
+   "observe": [
+    {
+     "after": "  const gotItem = item;",
+     "value": "gotItem"
+    }
+   ],
+   "tags": [
+    "iv"
+   ]
+  },
+  {
+   "name": "gotRow",
+   "file": "main.ts",
+   "line": "  const gotRow = rid;",
+   "binding": "gotRow",
+   "observe": [
+    {
+     "after": "  const gotRow = rid;",
+     "value": "gotRow"
+    }
+   ],
+   "tags": [
+    "rowId"
+   ]
+  },
+  {
+   "name": "gotKey",
+   "file": "main.ts",
+   "line": "  const gotKey = key;",
+   "binding": "gotKey",
+   "observe": [
+    {
+     "after": "  const gotKey = key;",
+     "value": "gotKey"
+    }
+   ],
+   "tags": [
+    "kv"
+   ]
+  },
+  {
+   "name": "gotValue",
+   "file": "main.ts",
+   "line": "  const gotValue = value;",
+   "binding": "gotValue",
+   "observe": [
+    {
+     "after": "  const gotValue = value;",
+     "value": "gotValue"
+    }
+   ],
+   "tags": [
+    "vv"
+   ]
+  },
+  {
+   "name": "fromTarget",
+   "file": "main.ts",
+   "line": "const fromTarget = target;",
+   "binding": "fromTarget",
+   "observe": [
+    {
+     "after": "const fromTarget = target;",
+     "value": "fromTarget"
+    }
+   ],
+   "tags": [
+    "iv"
+   ]
+  },
+  {
+   "name": "fromLow",
+   "file": "main.ts",
+   "line": "const fromLow = low;",
+   "binding": "fromLow",
+   "observe": [
+    {
+     "after": "const fromLow = low;",
+     "value": "fromLow"
+    }
+   ],
+   "tags": [
+    "lo"
+   ]
+  },
+  {
+   "name": "fromHigh",
+   "file": "main.ts",
+   "line": "const fromHigh = high;",
+   "binding": "fromHigh",
+   "observe": [
+    {
+     "after": "const fromHigh = high;",
+     "value": "fromHigh"
+    }
+   ],
+   "tags": [
+    "hi"
+   ]
+  },
+  {
+   "name": "gotOutside",
+   "file": "main.ts",
+   "line": "const [gotOutside] = list();",
+   "binding": "gotOutside",
+   "observe": [
+    {
+     "after": "const [gotOutside] = list();",
+     "value": "gotOutside"
+    }
+   ],
+   "tags": [
+    "held"
+   ],
+   "unknown": {
+    "reason": "external_code",
+    "site": [
+     "main.ts",
+     "[gotOutside]"
+    ],
+    "path": [
+     [
+      "spread",
+      "main.ts",
+      "[gotOutside]"
+     ],
+     [
+      "initialize",
+      "main.ts",
+      "gotOutside"
+     ]
+    ]
+   }
+  }
+ ]
+}

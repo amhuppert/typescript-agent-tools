@@ -1,0 +1,555 @@
+[
+  {
+    "name": "void",
+    "profile": "valid",
+    "file": "void.ts",
+    "at": {
+      "file": "void.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "void",
+    "profile": "loose",
+    "file": "void.ts",
+    "at": {
+      "file": "void.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "void",
+    "profile": "nocheck",
+    "file": "void.ts",
+    "at": {
+      "file": "void.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "value",
+    "profile": "valid",
+    "file": "value.ts",
+    "at": {
+      "file": "value.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "alias",
+    "profile": "valid",
+    "file": "alias.ts",
+    "at": {
+      "file": "alias.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "other",
+    "profile": "valid",
+    "file": "other.ts",
+    "at": {
+      "file": "other.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "structural",
+    "profile": "valid",
+    "file": "structural.ts",
+    "at": {
+      "file": "structural.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "scalar",
+    "profile": "valid",
+    "file": "scalar.ts",
+    "at": {
+      "file": "scalar.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "scalar",
+    "profile": "missing",
+    "file": "scalar.ts",
+    "at": {
+      "file": "scalar.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2318,
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "scalar",
+    "profile": "kind",
+    "file": "scalar.ts",
+    "at": {
+      "file": "scalar.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2316,
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "scalar",
+    "profile": "arity",
+    "file": "scalar.ts",
+    "at": {
+      "file": "scalar.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2317,
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "scalar",
+    "profile": "nocheck",
+    "file": "scalar.ts",
+    "at": {
+      "file": "scalar.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "any",
+    "profile": "valid",
+    "file": "any.ts",
+    "at": {
+      "file": "any.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "error",
+    "profile": "valid",
+    "file": "error.ts",
+    "at": {
+      "file": "error.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2304
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "error",
+    "profile": "missing",
+    "file": "error.ts",
+    "at": {
+      "file": "error.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2304
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "checked-bad",
+    "profile": "valid",
+    "file": "checked-bad.ts",
+    "at": {
+      "file": "checked-bad.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      1058,
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "checked-recursive",
+    "profile": "valid",
+    "file": "checked-recursive.ts",
+    "at": {
+      "file": "checked-recursive.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      1062,
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "quiet-nil",
+    "profile": "valid",
+    "file": "quiet-nil.ts",
+    "at": {
+      "file": "quiet-nil.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "global-then",
+    "profile": "missing",
+    "file": "global-then.ts",
+    "at": {
+      "file": "global-then.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2318,
+      1058,
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "global-then",
+    "profile": "kind",
+    "file": "global-then.ts",
+    "at": {
+      "file": "global-then.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      1058,
+      2695,
+      2316
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "global-then",
+    "profile": "arity",
+    "file": "global-then.ts",
+    "at": {
+      "file": "global-then.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      1058,
+      2695,
+      2317
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "awaited-missing",
+    "profile": "valid",
+    "file": "awaited-missing.ts",
+    "at": {
+      "file": "awaited-missing.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2304,
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "display",
+    "profile": "valid",
+    "file": "display.ts",
+    "at": {
+      "file": "display.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2304,
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "display-repaired",
+    "profile": "valid",
+    "file": "display-repaired.ts",
+    "at": {
+      "file": "display-repaired.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "optional",
+    "profile": "valid",
+    "file": "optional.ts",
+    "at": {
+      "file": "optional.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "optional",
+    "profile": "loose",
+    "file": "optional.ts",
+    "at": {
+      "file": "optional.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      1064
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "method",
+    "profile": "valid",
+    "file": "method.ts",
+    "at": {
+      "file": "method.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "function",
+    "profile": "valid",
+    "file": "function.ts",
+    "at": {
+      "file": "function.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "ordinary",
+    "profile": "valid",
+    "file": "ordinary.ts",
+    "at": {
+      "file": "ordinary.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "ordinary",
+    "profile": "missing",
+    "file": "ordinary.ts",
+    "at": {
+      "file": "ordinary.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "unannotated",
+    "profile": "valid",
+    "file": "unannotated.ts",
+    "at": {
+      "file": "unannotated.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "generic",
+    "profile": "valid",
+    "file": "generic.ts",
+    "at": {
+      "file": "generic.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "unannotated",
+    "profile": "missing",
+    "file": "unannotated.ts",
+    "at": {
+      "file": "unannotated.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  }
+]

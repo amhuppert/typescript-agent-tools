@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
-import {compilerHookOracle} from './type-oracle.mjs';
+import {frozenFixture} from './type-oracle.mjs';
 import {assertFixtureCapture} from './type-oracle-fixture.mjs';
 import {lineStarts,position} from './semantic-oracle.mjs';
 const root=path.resolve('fixtures/types/native-mapping-depth-resources');
+const {compilerHookOracle}=frozenFixture(root);
 test('native prewarmed nested mappings and flat controls preserve exact final choices',async()=>{
  const rows=[];
  for(const variant of JSON.parse(fs.readFileSync(path.join(root,'variants.json'),'utf8'))) {

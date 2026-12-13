@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"target":"ES2018","module":"ESNext","lib":["es2018"],"types":[]},"files":["value-async.ts"]}

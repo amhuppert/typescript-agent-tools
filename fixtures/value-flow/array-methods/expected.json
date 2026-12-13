@@ -1,0 +1,249 @@
+{
+ "basis": "Origins authored from the V4h-1 summaries (docs/flow-design.md Part V, built-in method summaries) for a receiver that is an array the project created: push adds every argument and spread element to the receiver's elements (index-insensitive, so pushed[1] holds pa and pb); a callback receives an element, the index and the receiver, and thisArg as this; map's new array holds what the callback returns (the wrapped literal or its element), flatMap's that flattened one level; filter and slice copy the receiver's elements, flat flattens them one level, find returns one; a chain follows each new array; the value-free methods let nothing escape. A callback that is not a project function is a call to external code, whose unknown is the element read's source; its witness is the product's, checked against the external-call row.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "fromPushed",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pa\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pb\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromLooped",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"lp\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMapped",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ma\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"wrapped\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotElement",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fa\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotReceiverItem",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fa\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromReference",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fa\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromThis",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ta\"}"
+    ]
+   ]
+  },
+  {
+   "name": "self",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"owner\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromFilter",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fl\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromFind",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fd\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotEach",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fe\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotSome",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"so\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotEvery",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ev\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromFlatMap",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fm\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromSlice",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sl\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromFlat",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ft\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromChain",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ch\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromIncs",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"inc\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromOutside",
+   "outcome": "partial",
+   "origins": [],
+   "unknowns": [
+    {
+     "reason": "external_code",
+     "site": [
+      "main.ts",
+      "[oa].map(ident)"
+     ],
+     "path": [
+      [
+       "escape",
+       "main.ts",
+       "[oa].map(ident)"
+      ],
+      [
+       "field_load",
+       "main.ts",
+       "[oa].map(ident)[0]"
+      ],
+      [
+       "initialize",
+       "main.ts",
+       "fromOutside = [oa].map(ident)[0]"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

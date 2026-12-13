@@ -1,0 +1,11 @@
+{
+  "basis": "ECMA-262: evaluating an object literal creates a new object each time, return passes its operand to the call, and initialization and assignment hold the same object. Design Part V gives an origin one identity regardless of how many times its site executes, so both calls of make return the one made origin, and every binding holds exactly that origin. make has two callers and no export; no other value reaches these bindings. Hand authored from these rules before any oracle or product run on this fixture.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"name": "make", "returns": true, "origins": [["main.ts", "object_literal", "{tag: \"made\"}"]]},
+    {"name": "first", "origins": [["main.ts", "object_literal", "{tag: \"made\"}"]]},
+    {"name": "second", "origins": [["main.ts", "object_literal", "{tag: \"made\"}"]]},
+    {"name": "alias", "origins": [["main.ts", "object_literal", "{tag: \"made\"}"]]},
+    {"name": "latest", "origins": [["main.ts", "object_literal", "{tag: \"made\"}"]]}
+  ]
+}

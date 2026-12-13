@@ -349,11 +349,6 @@ impl Evaluator<'_, '_> {
                                     no_cache_check: false,
                                 });
                             }
-                            Node::Pending { site, message } => {
-                                let cause =
-                                    super::super::super::location(self.inputs, file, site.span);
-                                return Err(self.flow_required(&cause, message));
-                            }
                             Node::SwitchClause {
                                 statement,
                                 start,

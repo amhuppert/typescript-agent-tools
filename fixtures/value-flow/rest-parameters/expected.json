@@ -1,0 +1,23 @@
+{
+  "basis": "ECMA-262 FunctionDeclarationInstantiation (each fixed parameter is bound to its argument, or its default when the argument is undefined, and a trailing rest parameter to a new array of the arguments after the fixed ones, even when there are none), EvaluateCall, [[Get]], assignment and return; TypeScript 7.0.2 erases the this parameter, which takes no argument, and the annotations. Design Part V and plan V3g: each function's rest parameter is one rest origin, an array whose one index-insensitive elements slot every extra argument of every call enters; the binding holds that array, never its contents, and two functions' arrays never merge. The origin is context-insensitive, so extra, fromAll, fromOne and fromTwo report every payload any call stored, more than one execution observes; swapped reports both arrays its binding may hold, and deep both elements of wrap's array, the payload and the array itself. all is a static-only container row. Nothing is exported or external and the program has no deferred form, so every answer is complete. Hand authored from these rules before any product or oracle run on this fixture.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"name": "fixed", "origins": [["main.ts", "object_literal", "{tag: \"head\"}"]]},
+    {"name": "extra", "origins": [["main.ts", "object_literal", "{tag: \"second\"}"], ["main.ts", "object_literal", "{tag: \"third\"}"]]},
+    {"name": "all", "origins": [["main.ts", "rest", "...tail: any[]"]]},
+    {"name": "fromAll", "origins": [["main.ts", "object_literal", "{tag: \"second\"}"], ["main.ts", "object_literal", "{tag: \"third\"}"]]},
+    {"name": "fromOne", "origins": [["main.ts", "object_literal", "{tag: \"one\"}"], ["main.ts", "object_literal", "{tag: \"two\"}"]]},
+    {"name": "fromTwo", "origins": [["main.ts", "object_literal", "{tag: \"one\"}"], ["main.ts", "object_literal", "{tag: \"two\"}"]]},
+    {"name": "fromOther", "origins": [["main.ts", "object_literal", "{tag: \"other\"}"]]},
+    {"name": "thisValue", "origins": [["main.ts", "object_literal", "{tag: \"given\"}"]]},
+    {"name": "thisExtra", "origins": [["main.ts", "object_literal", "{tag: \"spare\"}"]]},
+    {"name": "chosen", "origins": [["main.ts", "object_literal", "{tag: \"given\"}"], ["main.ts", "object_literal", "{tag: \"fallback\"}"]]},
+    {"name": "defaultExtra", "origins": [["main.ts", "object_literal", "{tag: \"spare\"}"]]},
+    {"name": "viaArrow", "origins": [["main.ts", "object_literal", "{tag: \"arrowed\"}"]]},
+    {"name": "viaExpression", "origins": [["main.ts", "object_literal", "{tag: \"expressed\"}"]]},
+    {"name": "swapped", "origins": [["main.ts", "object_literal", "{tag: \"original\"}"], ["main.ts", "object_literal", "{tag: \"replaced\"}"]]},
+    {"name": "deep", "origins": [["main.ts", "object_literal", "{tag: \"nested\"}"], ["main.ts", "rest", "...wrapItems: any[]"]]},
+    {"name": "handled", "origins": [["main.ts", "object_literal", "{tag: \"argument\"}"]]},
+    {"name": "invoked", "origins": [["main.ts", "object_literal", "{tag: \"argument\"}"]]}
+  ]
+}

@@ -19,6 +19,7 @@ use crate::service::{self, Status};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
+use typescript_parser::allocator::{HugePages, Observed};
 
 /// The command that stops the project's service, whose replacement reads
 /// the environment of the request that starts it.
@@ -114,35 +115,140 @@ fn checks(project: Option<&str>) -> Vec<Check> {
         let status = service::observe(config);
         checks.push(service_check(config, &status));
         checks.push(service_limits(config, &status));
+        if let Ok(Status::Running(running)) = &status
+            && let Some(observed) = typescript_parser::allocator::observe(Some(running.pid))
+        {
+            checks.push(service_huge_pages(config, observed));
+        }
     }
     checks
 }
 
-/// The build stamp and what this build can do on its platform: the
-/// project service and applying a plan, which every build has, as the
-/// crate builds only on macOS and Linux (ENVELOPE.md); and memory
-/// monitoring, which every query's watchdog needs, asked of
-/// `process_limits` by sampling this process.
-fn build() -> Check {
-    build_with(process_limits::memory_footprint())
+/// What `/proc` shows of a running service's huge pages, on Linux with
+/// glibc (`allocator::observe`): whether THP is allowed for it, whether
+/// glibc advised its heap, and how much is on huge pages. A heap on small
+/// pages passes, since the caller may have chosen it; a state that cannot
+/// be read is a finding.
+fn service_huge_pages(config: &str, observed: io::Result<Observed>) -> Check {
+    Check {
+        name: "service huge pages",
+        outcome: match observed {
+            // Every process of this build clears the flag at start
+            // (`allocator::start`), so a service of this build that still
+            // has it set failed to: the error stayed in that process, and
+            // a run in the foreground prints it.
+            Ok(observed) if !observed.allowed => Err(Finding {
+                why: Some(SMALL_PAGES),
+                remedy: Some(format!(
+                    "stop the service and run {} in the foreground, as it would be started: it prints why it could not clear its THP-disable flag",
+                    command_line::render(&[
+                        "tsparse".to_string(),
+                        FlagId::ReferencesServe.to_string(),
+                        FlagId::Project.to_string(),
+                        config.to_string(),
+                    ])
+                )),
+                ..Finding::new(format!(
+                    "{observed}: the service could not clear its THP-disable flag at start"
+                ))
+            }),
+            Ok(observed) => Ok(observed.to_string()),
+            Err(error) => Err(Finding::new(format!(
+                "the service's huge pages cannot be observed: {error}"
+            ))),
+        },
+    }
 }
 
-/// The build check, given what sampling this process's memory gave.
-fn build_with(memory: io::Result<u64>) -> Check {
-    let detail = format!(
+/// What a service this process starts is given (`allocator::service_tunables`),
+/// for the `build:` line: the tunable, or why the environment passes on
+/// unchanged without it. Only Linux with glibc observes huge pages.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn service_given() -> String {
+    service_clause(typescript_parser::allocator::service_tunables())
+}
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn service_given() -> String {
+    String::new()
+}
+
+/// `service_given`, for one decision.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn service_clause(tunables: typescript_parser::allocator::ServiceTunables) -> String {
+    use typescript_parser::allocator::ServiceTunables;
+    match tunables {
+        ServiceTunables::Add(tunables) => format!("a service this starts is given {tunables}"),
+        ServiceTunables::CallerSet => {
+            "a service this starts keeps GLIBC_TUNABLES as this environment sets it".to_string()
+        }
+        ServiceTunables::EnvironmentKept => "a service this starts is not given glibc.malloc.hugetlb=1 and stays on small pages: this environment has a name twice or an entry without '=', which passes on unchanged only if nothing is added".to_string(),
+    }
+}
+
+/// Why a heap on small pages matters.
+const SMALL_PAGES: &str = "a large value-flow request runs about 10% slower with its heap on small pages; answers are unchanged";
+
+/// The build stamp and what this build can do on its platform: the
+/// project service and applying a plan, which every build has, as the
+/// crate builds only on macOS and Linux (ENVELOPE.md); memory
+/// monitoring, which every query's watchdog needs, asked of
+/// `process_limits` by sampling this process; and on Linux with glibc,
+/// what `/proc` shows of this process's huge pages (`allocator::observe`:
+/// the THP flag the allocator's owner cleared at start, whether glibc
+/// advised the heap, the memory on huge pages), with a failure to clear
+/// the flag (`allocator::huge_pages`) as a finding, and what a service
+/// this starts is given (`allocator::service_tunables`).
+fn build() -> Check {
+    build_with(
+        process_limits::memory_footprint(),
+        typescript_parser::allocator::huge_pages(),
+        typescript_parser::allocator::observe(None),
+    )
+}
+
+/// The build check, given what sampling this process's memory gave, what
+/// the allocator's owner did about huge pages, and what `/proc` shows.
+fn build_with(
+    memory: io::Result<u64>,
+    huge_pages: Option<&HugePages>,
+    observed: Option<io::Result<Observed>>,
+) -> Check {
+    let mut detail = format!(
         "{} on {} {}: project service yes, {} yes",
         super::version(),
         std::env::consts::OS,
         std::env::consts::ARCH,
         FlagId::Apply,
     );
+    let mut why = None;
+    match memory {
+        Ok(_) => detail.push_str(", memory monitoring yes"),
+        Err(error) => {
+            detail.push_str(&format!(", memory monitoring no: {error}"));
+            why = Some("every read-only query samples its memory and fails without it");
+        }
+    }
+    if let Some(HugePages::Failed { step, error }) = huge_pages {
+        detail.push_str(&format!(", huge pages no: cannot {step}: {error}"));
+        why = why.or(Some(SMALL_PAGES));
+    } else if let Some(observed) = observed {
+        match observed {
+            Ok(observed) => {
+                detail.push_str(&format!(", huge pages: {observed}; {}", service_given()));
+            }
+            Err(error) => {
+                detail.push_str(&format!(", huge pages cannot be observed: {error}"));
+                why = why.or(Some(SMALL_PAGES));
+            }
+        }
+    }
     Check {
         name: "build",
-        outcome: match memory {
-            Ok(_) => Ok(format!("{detail}, memory monitoring yes")),
-            Err(error) => Err(Finding {
-                why: Some("every read-only query samples its memory and fails without it"),
-                ..Finding::new(format!("{detail}, memory monitoring no: {error}"))
+        outcome: match why {
+            None => Ok(detail),
+            Some(why) => Err(Finding {
+                why: Some(why),
+                ..Finding::new(detail)
             }),
         },
     }
@@ -483,8 +589,9 @@ mod tests {
     /// Every query samples its memory, so a sampler that fails is a finding.
     #[test]
     fn memory_monitoring_that_fails_is_a_finding() {
-        assert!(build_with(Ok(1)).outcome.is_ok());
-        let Err(finding) = build_with(Err(io::Error::other("no sampler"))).outcome else {
+        assert!(build_with(Ok(1), None, None).outcome.is_ok());
+        let Err(finding) = build_with(Err(io::Error::other("no sampler")), None, None).outcome
+        else {
             panic!("a failed sampler passes");
         };
         assert!(
@@ -497,6 +604,129 @@ mod tests {
         assert_eq!(
             finding.why,
             Some("every read-only query samples its memory and fails without it")
+        );
+    }
+
+    /// The observed state passes, whatever it is, naming what a started
+    /// service is given; a flag that could not be cleared, or a state that
+    /// cannot be read, is a finding after the build's other capabilities.
+    #[test]
+    fn huge_pages_that_failed_are_a_finding() {
+        let observed = Observed {
+            allowed: true,
+            heap_advised: false,
+            huge_kb: 0,
+        };
+        let allowed = build_with(Ok(1), Some(&HugePages::Allowed), Some(Ok(observed)));
+        assert!(
+            allowed.outcome.as_ref().is_ok_and(|detail| detail.contains(
+                ", memory monitoring yes, huge pages: THP allowed, heap not advised, 0 kB on huge pages; a service this starts "
+            )),
+            "{:?}",
+            allowed.outcome.as_ref().map_err(|finding| &finding.detail)
+        );
+        let failed = HugePages::Failed {
+            step: "clear the inherited THP-disable flag (prctl PR_SET_THP_DISABLE)",
+            error: io::Error::other("denied"),
+        };
+        let Err(finding) = build_with(Ok(1), Some(&failed), Some(Ok(observed))).outcome else {
+            panic!("a failed step passes");
+        };
+        assert!(
+            finding.detail.ends_with(
+                ", huge pages no: cannot clear the inherited THP-disable flag (prctl PR_SET_THP_DISABLE): denied"
+            ),
+            "{}",
+            finding.detail
+        );
+        assert!(finding.why.is_some_and(|why| why.contains("slower")));
+        let Err(unread) = build_with(
+            Ok(1),
+            Some(&HugePages::Allowed),
+            Some(Err(io::Error::other("no proc"))),
+        )
+        .outcome
+        else {
+            panic!("an unread state passes");
+        };
+        assert!(
+            unread
+                .detail
+                .ends_with(", huge pages cannot be observed: no proc"),
+            "{}",
+            unread.detail
+        );
+        assert!(
+            service_huge_pages("tsconfig.json", Ok(observed))
+                .outcome
+                .is_ok()
+        );
+        assert!(
+            service_huge_pages("tsconfig.json", Err(io::Error::other("gone")))
+                .outcome
+                .is_err()
+        );
+        // A service of this build with THP still disabled failed to clear
+        // its flag; the finding names the run that prints why.
+        let Err(disabled) = service_huge_pages(
+            "tsconfig.json",
+            Ok(Observed {
+                allowed: false,
+                ..observed
+            }),
+        )
+        .outcome
+        else {
+            panic!("a service with THP disabled passes");
+        };
+        assert_eq!(
+            disabled.detail,
+            "THP disabled, heap not advised, 0 kB on huge pages: the service could not clear its THP-disable flag at start"
+        );
+        assert!(disabled.remedy.is_some_and(|remedy| {
+            remedy.contains("--references-serve --project tsconfig.json in the foreground")
+        }));
+        // A configuration path that needs quoting round-trips through a
+        // shell (`command_line::render`).
+        let Err(spaced) = service_huge_pages(
+            "my project/tsconfig.json",
+            Ok(Observed {
+                allowed: false,
+                ..observed
+            }),
+        )
+        .outcome
+        else {
+            panic!("a service with THP disabled passes");
+        };
+        assert!(
+            spaced.remedy.as_deref().is_some_and(|remedy| {
+                remedy.contains(
+                "tsparse --references-serve --project 'my project/tsconfig.json' in the foreground"
+            )
+            }),
+            "{:?}",
+            spaced.remedy
+        );
+    }
+
+    /// The `build:` line names each reason a started service gets no
+    /// tunable.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_build_line_names_why_a_service_gets_no_tunable() {
+        use typescript_parser::allocator::ServiceTunables;
+        assert_eq!(
+            service_clause(ServiceTunables::Add("glibc.malloc.hugetlb=1")),
+            "a service this starts is given glibc.malloc.hugetlb=1"
+        );
+        assert_eq!(
+            service_clause(ServiceTunables::CallerSet),
+            "a service this starts keeps GLIBC_TUNABLES as this environment sets it"
+        );
+        assert!(
+            service_clause(ServiceTunables::EnvironmentKept)
+                .contains("has a name twice or an entry without '='")
         );
     }
 }

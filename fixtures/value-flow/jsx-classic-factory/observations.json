@@ -1,0 +1,17 @@
+{
+  "basis": "TypeScript 7.0.2's JSX transform (jsxtransforms/jsx.go, visitJsxOpeningLikeElementCreateElement and visitJsxOpeningFragmentCreateElement) under jsx: react with jsxFactory h and jsxFragmentFactory Frag emits h(Panel, { data: rows }), h(\"div\", { id: rows }) and h(Frag, null, child). Argument i initializes parameter i; the rest parameter collects the children.",
+  "entry": "app.tsx",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "named", "file": "h.ts", "line": "  const named = typeof type === \"function\" ? void 0 : type;", "binding": "named",
+     "observe": [{"after": "  const named = typeof type === \"function\" ? void 0 : type;", "value": "named"}], "tags": ["frag"], "untagged": ["undefined", "string"]},
+    {"name": "passed", "file": "h.ts", "line": "  const passed = props === null ? void 0 : props.data;", "binding": "passed",
+     "observe": [{"after": "  const passed = props === null ? void 0 : props.data;", "value": "passed"}], "tags": ["rows"], "untagged": ["undefined"]},
+    {"name": "first", "file": "h.ts", "line": "  const first = children[0];", "binding": "first",
+     "observe": [{"after": "  const first = children[0];", "value": "first"}], "tags": ["child"], "untagged": ["undefined"]},
+    {"name": "element", "file": "app.tsx", "line": "export const element = <Panel data={rows} />;", "binding": "element",
+     "observe": [{"after": "export const element = <Panel data={rows} />;", "value": "element"}], "tags": ["made"]}
+  ]
+}

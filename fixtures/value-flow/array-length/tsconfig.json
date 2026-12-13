@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "lib": [
+      "esnext"
+    ],
+    "target": "ES2021",
+    "module": "ESNext",
+    "useDefineForClassFields": true,
+    "strict": false
+  },
+  "files": [
+    "main.ts"
+  ]
+}

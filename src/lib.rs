@@ -18,10 +18,13 @@
 //!   properties each does not certainly provide.
 //! - `analysis`: the failures every operation reports (`AnalysisError`).
 //! - `source`: positions in analyzed text (`SourcePosition`).
+//! - `allocator`: what the program asks of the C allocator, such as giving
+//!   its free memory back after a request (`release_free_memory`).
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("tsparse builds on macOS and Linux only; see ENVELOPE.md");
 
+pub mod allocator;
 pub mod analysis;
 pub mod ast;
 mod checking;
@@ -48,6 +51,11 @@ mod spelling;
 mod strings;
 mod syntax;
 mod syntax_kind;
+/// The integration tests' per-thread allocation counter, shared with the
+/// library's own tests.
+#[cfg(test)]
+#[path = "../tests/support/allocations.rs"]
+mod test_allocations;
 pub mod types;
 pub use ast::{Ast, Diagnostic, Fields, Node, NodeId, NodeView, Span, Value};
 pub use source_diagnostics::source_errors;
@@ -211,3 +219,5 @@ pub fn parse(source: &str) -> Result<Ast<'_>, Diagnostic> {
 pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Ast<'_>, Diagnostic> {
     parser::Parser::new(source, options).parse()
 }
+
+pub mod value_flow;

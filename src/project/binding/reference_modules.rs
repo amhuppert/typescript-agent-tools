@@ -63,6 +63,30 @@ impl<'a> BindingFiles<'a> {
         self.file(file).json().is_some()
     }
 
+    /// The request of a dynamic `import()` in `file` whose first argument's
+    /// token is `specifier`: `None` when the binder recorded none, as for
+    /// any specifier other than a string literal (`collect`'s import-call
+    /// rule); otherwise the program file the loader resolved it to
+    /// (`ModuleResolution::File`), if any.
+    pub(in crate::project) fn dynamic_import_file(
+        &self,
+        file: FileId,
+        specifier: Span,
+    ) -> Option<Option<FileId>> {
+        let file_facts = self.file(file);
+        file_facts
+            .requests()
+            .iter()
+            .zip(file_facts.modules())
+            .find(|(request, _)| {
+                matches!(request.kind, RequestKind::Dynamic) && request.span == specifier
+            })
+            .map(|(_, resolution)| match resolution {
+                super::ModuleResolution::File(target) => Some(*target),
+                _ => None,
+            })
+    }
+
     /// Candidate request inventory for `SourceFile.Imports` and the fallback
     /// of `forEachImport`. Source owns their distinct ancestor/name gates;
     /// neither may acquire a module before choosing its actual candidates.

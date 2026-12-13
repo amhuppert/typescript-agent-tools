@@ -1,0 +1,2 @@
+Authored delete reference fixture. Only the original payload is tagged. The oracle must credit all four effect observations to that origin, with no unknown excuses. Boolean and getter-count observations are separately asserted by the pinned-emitter harness test.
+The static fixture is partial because the reused V3w conversion model includes built-in alternatives. The observations still allow no unknown-based credit.

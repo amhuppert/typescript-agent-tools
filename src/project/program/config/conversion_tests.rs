@@ -1613,7 +1613,8 @@ fn a_base_url_project_reads_as_typescript_5_6_3_reads_it() {
     assert_eq!(options.resolution, Resolution::Bundler);
     assert_eq!(options.detection, Detection::Auto);
     // `jsx: react-jsx`, no `jsxImportSource`.
-    assert!(options.jsx && options.jsx_automatic && !options.jsx_dev && !options.jsx_preserve);
+    assert!(options.jsx && options.jsx_automatic && !options.jsx_preserve);
+    assert_eq!(options.jsx_emit, super::super::jsx::JsxEmit::ReactJsx);
     assert_eq!(options.jsx_import_source, None);
     assert_eq!(
         options.lib.as_deref(),

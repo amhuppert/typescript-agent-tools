@@ -24,8 +24,9 @@ evidence of its own before it writes (see Presence).
 [ENVELOPE.md](../ENVELOPE.md) holds: one author's agents, a per-worktree
 service that serializes queries, a fresh checker per request, very large
 projects (4,000–8,000 inputs), warm queries of 100–200 ms for navigation, about
-2 GB retained per service, a 60 s query deadline and 6 GiB memory threshold as
-abort ceilings, and failure cost measured in the author's time. Q5 adds no
+2 GB retained per service, a query deadline and memory threshold as abort
+ceilings (60 s and 6 GiB when Q5 was designed; 120 s and 8 GiB since
+2026-11-30), and failure cost measured in the author's time. Q5 adds no
 cache, durable state, concurrency or input kind. Semantic searches already
 exceed the navigation latency (member searches take 12–16 s on Command
 Center). Q5's latency was measured before its universe was fixed, and the
@@ -342,10 +343,12 @@ rest reclaimable). Call arguments dominate: in the one-checker
 exhaustive profile 52,299 argument literals took 39.3 s of the query, array
 elements 5.6 s, forwarded contexts 5.4 s, returns 3.3 s, initializers 2.8 s,
 nested property values 1.4 s. Memory grows 35–58 KB per examined literal in
-the checker's append-only arenas. Gaps, about 13–15% of examined literals,
-are mostly `flow_required` (the checker has no flow narrowing),
+the checker's append-only arenas. In this historical pre-F measurement, gaps,
+about 13–15% of examined literals, were mostly `flow_required` (narrowing
+was then excluded),
 `unsupported_semantic_form` and `jsx_typing_required`, so a real project's
-answer is `partial`.
+answer was `partial`. These are baseline observations, not fresh post-N9
+measurements; narrowing is now implemented and C-N1 owns the next corpus check.
 
 Decisions. Exhaustive examination did not fit the deadline. The user first
 accepted 10–20 s per query as Q5's budget and asked for memory work first.
@@ -392,10 +395,14 @@ reviewer's concurrent `ApiError` run took 43.5 s with identical counts).
 
 Gaps are located at the literal with `Ledger::gap`'s rules, extracted: only
 unsupported/invalid semantic failures become gaps; resource, I/O and internal
-failures abort. Expected gap sources: `flow_required` reads in a call's other
-arguments or a spread literal's initializers, JSX attribute contexts,
+failures abort. Call-argument and spread-initializer dependencies now use
+the same implemented use-site narrowing owners as type queries and member
+receivers. Expected gap sources remain JSX attribute contexts,
 assignments to property targets, invalid spreads (`unknown`, `never`, falsy),
-and cross-product limits. Process limits are the existing ones.
+and cross-product limits. Deliberate no-demand paths stay unchanged; narrowing
+adds no demand on paths that deliberately skip typing. Process limits are the
+existing ones.
+This does not implement Part V's interprocedural runtime value relationships.
 
 ## Proof
 

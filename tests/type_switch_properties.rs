@@ -1,5 +1,5 @@
 //! Switch properties use the actual clause-group operation and its cache.
-//! Native selected identity controls F admission; acquired errors remain ordered.
+//! Reads return the native selected type; acquired errors remain ordered.
 mod support;
 
 use support::{Fixture, position};
@@ -78,7 +78,6 @@ fn recovery_events(
     fixture: &Fixture,
     error: &SemanticError,
     name: &str,
-    changed: bool,
     label: &str,
 ) -> Vec<usize> {
     let expected: Vec<_> = dependencies(name)
@@ -103,36 +102,24 @@ fn recovery_events(
     assert_eq!(error.position, Some(expected[0]), "{label}: {error:?}");
     assert!(error.omitted_causes.is_none(), "{label}: {error:?}");
     let mut events = vec![0];
-    let mut flow = false;
     for cause in &error.causes {
         let at = cause
             .location
             .as_ref()
             .expect("each switch acquisition has an actual source site");
         assert_eq!(at.file, "cases.ts", "{label}: {error:?}");
-        if cause.reason == SemanticFailureReason::FlowRequired.into() {
-            assert!(changed && !flow, "{label}: {error:?}");
-            assert_eq!(at.start, selected(name), "{label}: {error:?}");
-            flow = true;
-        } else {
-            assert!(
-                !flow,
-                "final F admission must follow all acquisitions: {label}: {error:?}"
-            );
-            assert_eq!(
-                cause.reason,
-                SemanticFailureReason::UnresolvedSymbol.into(),
-                "{label}: {error:?}"
-            );
-            events.push(
-                expected
-                    .iter()
-                    .position(|expected| *expected == at.start)
-                    .unwrap_or_else(|| panic!("unexpected switch dependency: {label}: {error:?}")),
-            );
-        }
+        assert_eq!(
+            cause.reason,
+            SemanticFailureReason::UnresolvedSymbol.into(),
+            "{label}: {error:?}"
+        );
+        events.push(
+            expected
+                .iter()
+                .position(|expected| *expected == at.start)
+                .unwrap_or_else(|| panic!("unexpected switch dependency: {label}: {error:?}")),
+        );
     }
-    assert_eq!(flow, changed, "{label}: {error:?}");
     let mut first_occurrences = Vec::new();
     for &event in &events {
         if !first_occurrences.contains(&event) {
@@ -185,52 +172,31 @@ fn switch_name_threshold_and_group_gates_preserve_native_final_identity() {
                     }
                     let label = format!("{profile}/{name}/{expand}/{reverse}");
                     let answer = project.type_of(request(&fixture, name, expand));
-                    if row["sameDeclared"] == false {
-                        let error = semantic(answer, &label);
-                        assert_eq!(
-                            error.kind,
-                            SemanticErrorKind::UnsupportedSemantic,
-                            "{label}: {error:?}"
+                    let Ok(TypeAnswer::Selected(answer)) = answer else {
+                        panic!("{label}: {answer:?}");
+                    };
+                    assert_eq!(answer.outcome, TypeOutcome::Found, "{label}: {answer:?}");
+                    // The compiler's default display elides long unions; its
+                    // whole display is the control for the product's summary.
+                    let summary = row.get("untruncatedSummary").unwrap_or(&row["summary"]);
+                    assert_eq!(
+                        answer.description.summary,
+                        summary.as_str().unwrap(),
+                        "{label}"
+                    );
+                    assert!(answer.issues.is_empty(), "{label}: {answer:?}");
+                    if expand {
+                        assert!(
+                            answer
+                                .description
+                                .expansion
+                                .as_ref()
+                                .unwrap()
+                                .nodes
+                                .iter()
+                                .all(|node| !matches!(node.data, TypeNodeData::Unsupported { .. })),
+                            "{label}: {answer:?}"
                         );
-                        assert_eq!(
-                            error.reason,
-                            SemanticFailureReason::FlowRequired.into(),
-                            "{label}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.path.as_deref(),
-                            Some(fixture.path("cases.ts").as_path())
-                        );
-                        assert_eq!(error.position, Some(selected(name)), "{label}: {error:?}");
-                        assert!(error.causes.is_empty(), "{label}: {error:?}");
-                        assert!(error.omitted_causes.is_none(), "{label}: {error:?}");
-                    } else {
-                        let Ok(TypeAnswer::Selected(answer)) = answer else {
-                            panic!("{label}: {answer:?}");
-                        };
-                        assert_eq!(answer.outcome, TypeOutcome::Found, "{label}: {answer:?}");
-                        assert_eq!(
-                            answer.description.summary,
-                            row["summary"].as_str().unwrap(),
-                            "{label}"
-                        );
-                        assert!(answer.issues.is_empty(), "{label}: {answer:?}");
-                        if expand {
-                            assert!(
-                                answer
-                                    .description
-                                    .expansion
-                                    .as_ref()
-                                    .unwrap()
-                                    .nodes
-                                    .iter()
-                                    .all(|node| !matches!(
-                                        node.data,
-                                        TypeNodeData::Unsupported { .. }
-                                    )),
-                                "{label}: {answer:?}"
-                            );
-                        }
                     }
                 }
             }
@@ -239,7 +205,7 @@ fn switch_name_threshold_and_group_gates_preserve_native_final_identity() {
 }
 
 #[test]
-fn recovered_key_and_case_reads_continue_before_final_flow_admission() {
+fn recovered_key_and_case_reads_keep_every_acquisition_in_order() {
     let fixture = fixture();
     for (profile, baseline) in PROFILES {
         let native: Vec<serde_json::Value> = serde_json::from_str(baseline).unwrap();
@@ -272,7 +238,7 @@ fn recovered_key_and_case_reads_continue_before_final_flow_admission() {
             for expand in [false, true] {
                 let label = format!("{profile}/{name}/{expand}");
                 let error = semantic(project.type_of(request(&fixture, name, expand)), &label);
-                recovery_events(&fixture, &error, name, row["sameDeclared"] == false, &label);
+                recovery_events(&fixture, &error, name, &label);
             }
         }
     }
@@ -289,7 +255,7 @@ fn unknown_key_candidate_replays_the_completed_clause_vector_in_fallback() {
                 project.type_of(request(&fixture, "caseRecovery", expand)),
                 &label,
             );
-            let once = recovery_events(&fixture, &error, "caseRecovery", true, &label);
+            let once = recovery_events(&fixture, &error, "caseRecovery", &label);
             for name in [
                 "groupRecovery",
                 "defaultRecovery",
@@ -298,7 +264,7 @@ fn unknown_key_candidate_replays_the_completed_clause_vector_in_fallback() {
             ] {
                 let label = format!("{profile}/{name}/{expand}");
                 let error = semantic(project.type_of(request(&fixture, name, expand)), &label);
-                let events = recovery_events(&fixture, &error, name, false, &label);
+                let events = recovery_events(&fixture, &error, name, &label);
                 // Native flow1212 reads the complete vector before key lookup.
                 // Unknown candidate repeats that getter through flow1078; the
                 // small/empty-name paths enter only the fallback. Source proves

@@ -11,6 +11,7 @@ use crate::project::sources::FileId;
 use crate::references::Location;
 use crate::syntax;
 use crate::syntax_kind::SyntaxKind;
+use crate::types::TypePredicateSubject;
 
 pub(in crate::project::semantic) struct CallSyntax {
     pub(in crate::project::semantic) binary: bool,
@@ -177,8 +178,8 @@ impl Source<'_, '_> {
             .collect())
     }
 
-    /// Exact actual argument for `getTypePredicateArgument` and assertion
-    /// reachability. A missing argument is native absence; no expression type
+    /// Exact actual argument for `getTypePredicateArgument`, assertion
+    /// narrowing and assertion reachability. A missing argument is native absence; no expression type
     /// or printed origin is substituted for this syntax dependency.
     pub(in crate::project::semantic) fn call_argument(
         &mut self,
@@ -197,6 +198,44 @@ impl Source<'_, '_> {
         Ok(syntax::ids(ast.node(id), "arguments")
             .get(index)
             .map(|&id| Site::new(ast, id)))
+    }
+
+    /// `getTypePredicateArgument`: an identifier predicate's argument at its
+    /// parameter index; a `this` predicate's receiver of a parenthesized
+    /// access callee, itself without parentheses. Any other callee, or a
+    /// missing argument, has no predicate argument.
+    pub(in crate::project::semantic) fn type_predicate_argument(
+        &mut self,
+        file: FileId,
+        site: Site,
+        subject: TypePredicateSubject,
+    ) -> Result<Option<Site>, AnalysisError> {
+        if let TypePredicateSubject::ParameterIndex(index) = subject {
+            return self.call_argument(file, site, index);
+        }
+        let captured = self.syntax(file)?;
+        let id = captured.node_at(site)?;
+        let ast = &captured.ast;
+        if ast.node(id).syntax_kind != SyntaxKind::CallExpression {
+            return Err(super::super::internal(
+                "predicate argument has a different call syntax role",
+            ));
+        }
+        let callee = syntax::id(ast.node(id), "expression")
+            .ok_or_else(|| super::super::internal("predicate call has no expression"))?;
+        let invoked = syntax::skip_parentheses(ast, callee);
+        if !matches!(
+            ast.node(invoked).syntax_kind,
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            return Ok(None);
+        }
+        let receiver = syntax::id(ast.node(invoked), "expression")
+            .ok_or_else(|| super::super::internal("predicate callee access has no receiver"))?;
+        Ok(Some(Site::new(
+            ast,
+            syntax::skip_parentheses(ast, receiver),
+        )))
     }
 
     /// Reuse the whole checker `isFalseExpression` syntax owner. This query

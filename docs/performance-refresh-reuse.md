@@ -174,8 +174,10 @@ the pointer fast path without extra reference-count traffic.
 The focused test wrapper now accepts the exact resolution-reuse test file,
 with the same two build jobs and two test threads. Its 19 harness tests pass,
 including rejection of mixed/missing paths and zero executed tests. The new
-wrapper was exercised locally before integration because registered wrappers
-are resolved from the canonical checkout. Final integration checks still use
+wrapper was exercised locally before integration, on the belief then that
+registered wrappers are resolved from the canonical checkout (a registered run
+takes them from the worktree it runs in; `docs/validation.md`, corrected
+2026-12-03). Final integration checks still use
 registered validation. This is a targeted validation set; the full repository
 test and harness suites were not rerun.
 

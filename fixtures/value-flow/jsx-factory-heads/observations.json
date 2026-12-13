@@ -1,0 +1,215 @@
+{
+ "basis": "TypeScript 7.0.2 prints a factory entity's head as written (createReactNamespace): under jsxFactory this.h the element in View.render emits this.h(Panel, { data: rows }); derived.tsx's @jsx super.h emits super.h(Other, { data: superRows }) in Derived.render; proto.tsx's @jsx h emits h(\"div\", { __proto__: protoHolder }), whose props object inherits x; bare.tsx's '@ @jsx h' is the @jsx pragma (extractPragmas skips a bare @), so its element is h(\"span\", null). supercall.tsx's @jsx super emits return super(\"div\", { data: superCallRows }), a call of SuperBase's constructor; newtarget.tsx's @jsx new.target.h emits new.target.h(Other, { data: ntRows }); meta.tsx's @jsxFrag import.meta emits hk(import.meta, null, metaKid); dotted.tsx's @jsx\u0130mportSource projrt lowercases (Go's simple mapping) to @jsximportsource and emits _jsx(Other, { data: dottedRows }) from projrt/jsx-runtime.",
+ "entry": "app.tsx",
+ "complete": true,
+ "emitDiagnostics": [
+  "TS2318"
+ ],
+ "runtime": [
+  "node_modules/projrt/package.json",
+  "node_modules/projrt/jsx-runtime.js"
+ ],
+ "slots": [
+  {
+   "name": "got",
+   "file": "app.tsx",
+   "line": "    const got = props.data;",
+   "binding": "got",
+   "observe": [
+    {
+     "after": "    const got = props.data;",
+     "value": "got"
+    }
+   ],
+   "tags": [
+    "rows"
+   ]
+  },
+  {
+   "name": "viewed",
+   "file": "app.tsx",
+   "line": "export const viewed = new View().render();",
+   "binding": "viewed",
+   "observe": [
+    {
+     "after": "export const viewed = new View().render();",
+     "value": "viewed"
+    }
+   ],
+   "tags": [
+    "fromThis"
+   ]
+  },
+  {
+   "name": "gotSuper",
+   "file": "base.ts",
+   "line": "    const gotSuper = props.data;",
+   "binding": "gotSuper",
+   "observe": [
+    {
+     "after": "    const gotSuper = props.data;",
+     "value": "gotSuper"
+    }
+   ],
+   "tags": [
+    "superRows"
+   ]
+  },
+  {
+   "name": "fromSuper",
+   "file": "app.tsx",
+   "line": "export const fromSuper = derived;",
+   "binding": "fromSuper",
+   "observe": [
+    {
+     "after": "export const fromSuper = derived;",
+     "value": "fromSuper"
+    }
+   ],
+   "tags": [
+    "fromSuper"
+   ]
+  },
+  {
+   "name": "inherited",
+   "file": "h.ts",
+   "line": "  const inherited = props === null ? void 0 : props.x;",
+   "binding": "inherited",
+   "observe": [
+    {
+     "after": "  const inherited = props === null ? void 0 : props.x;",
+     "value": "inherited"
+    }
+   ],
+   "tags": [
+    "protoPayload"
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "fromProto",
+   "file": "app.tsx",
+   "line": "export const fromProto = viaProto;",
+   "binding": "fromProto",
+   "observe": [
+    {
+     "after": "export const fromProto = viaProto;",
+     "value": "fromProto"
+    }
+   ],
+   "tags": [
+    "protoPayload"
+   ]
+  },
+  {
+   "name": "fromBare",
+   "file": "app.tsx",
+   "line": "export const fromBare = viaBare;",
+   "binding": "fromBare",
+   "observe": [
+    {
+     "after": "export const fromBare = viaBare;",
+     "value": "fromBare"
+    }
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "gotBase",
+   "file": "base.ts",
+   "line": "    const gotBase = props.data;",
+   "binding": "gotBase",
+   "observe": [
+    {
+     "after": "    const gotBase = props.data;",
+     "value": "gotBase"
+    }
+   ],
+   "tags": [
+    "superCallRows"
+   ]
+  },
+  {
+   "name": "fromTarget",
+   "file": "app.tsx",
+   "line": "export const fromTarget = target.el;",
+   "binding": "fromTarget",
+   "observe": [
+    {
+     "after": "export const fromTarget = target.el;",
+     "value": "fromTarget"
+    }
+   ],
+   "tags": [
+    "ntRows"
+   ]
+  },
+  {
+   "name": "metaChild",
+   "file": "hk.ts",
+   "line": "  const metaChild = children[0];",
+   "binding": "metaChild",
+   "observe": [
+    {
+     "after": "  const metaChild = children[0];",
+     "value": "metaChild"
+    }
+   ],
+   "tags": [
+    "metaKid"
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "fromMeta",
+   "file": "app.tsx",
+   "line": "export const fromMeta = viaMeta;",
+   "binding": "fromMeta",
+   "observe": [
+    {
+     "after": "export const fromMeta = viaMeta;",
+     "value": "fromMeta"
+    }
+   ],
+   "tags": [
+    "metaKid"
+   ]
+  },
+  {
+   "name": "dottedData",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const dottedData = props.data;",
+   "binding": "dottedData",
+   "observe": [
+    {
+     "after": "  const dottedData = props.data;",
+     "value": "dottedData"
+    }
+   ],
+   "tags": [
+    "dottedRows"
+   ]
+  },
+  {
+   "name": "fromDotted",
+   "file": "app.tsx",
+   "line": "export const fromDotted = viaDotted;",
+   "binding": "fromDotted",
+   "observe": [
+    {
+     "after": "export const fromDotted = viaDotted;",
+     "value": "fromDotted"
+    }
+   ],
+   "tags": [
+    "dottedRows"
+   ]
+  }
+ ]
+}

@@ -82,6 +82,7 @@
   {
     "name": "tenAll",
     "summary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { ...; } | { ...; }",
+    "untruncatedSummary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { kind: \"k9\"; value: 9; }",
     "errorType": false,
     "sameDeclared": false,
     "sameInitial": false,
@@ -102,6 +103,7 @@
   {
     "name": "elevenAll",
     "summary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { ...; } | { ...; } | { ...; }",
+    "untruncatedSummary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { kind: \"k9\"; value: 9; } | { kind: \"k10\"; value: 10; }",
     "errorType": false,
     "sameDeclared": false,
     "sameInitial": false,
@@ -142,6 +144,7 @@
   {
     "name": "tenDefault",
     "summary": "{ kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { ...; }",
+    "untruncatedSummary": "{ kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { kind: \"k9\"; value: 9; }",
     "errorType": false,
     "sameDeclared": false,
     "sameInitial": false,
@@ -202,6 +205,7 @@
   {
     "name": "bracket",
     "summary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { ...; } | { ...; }",
+    "untruncatedSummary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { kind: \"k9\"; value: 9; }",
     "errorType": false,
     "sameDeclared": false,
     "sameInitial": false,
@@ -212,6 +216,7 @@
   {
     "name": "escapedName",
     "summary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { ...; } | { ...; }",
+    "untruncatedSummary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { kind: \"k9\"; value: 9; }",
     "errorType": false,
     "sameDeclared": false,
     "sameInitial": false,
@@ -222,6 +227,7 @@
   {
     "name": "constantName",
     "summary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { ...; } | { ...; }",
+    "untruncatedSummary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { kind: \"k9\"; value: 9; }",
     "errorType": false,
     "sameDeclared": false,
     "sameInitial": false,
@@ -232,6 +238,7 @@
   {
     "name": "optionalAll",
     "summary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { ...; } | { ...; }",
+    "untruncatedSummary": "{ kind: \"k0\"; value: 0; } | { kind: \"k1\"; value: 1; } | { kind: \"k2\"; value: 2; } | { kind: \"k3\"; value: 3; } | { kind: \"k4\"; value: 4; } | { kind: \"k5\"; value: 5; } | { kind: \"k6\"; value: 6; } | { kind: \"k7\"; value: 7; } | { kind: \"k8\"; value: 8; } | { kind: \"k9\"; value: 9; }",
     "errorType": false,
     "sameDeclared": false,
     "sameInitial": false,

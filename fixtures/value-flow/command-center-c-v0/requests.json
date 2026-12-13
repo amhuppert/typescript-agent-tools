@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "corpusRevision": "aa484f422f00dfb64967d2008fac3c4f9a92538e",
+  "configuration": "tsconfig.native-corpus.json",
+  "configurationSha256": "563bd5f1c045574432d556fd2c09f9bfa4f71325fff7fc6633ce8f889339d464",
+  "pathBase": "corpus root (set process cwd; binary path resolved separately)",
+  "selectionValidation": "Source/catalog and current selector inspection only; full value-flow selection pending first measured execution.",
+  "requests": [
+    {
+      "id": "observe-target",
+      "file": "src/lib/specs/workflow-cleanup-port.ts",
+      "sourceSha256": "e8c64277a0fc46dd5aa76d909c7228b6cd6753ad8aa81ef6638fe15157047491",
+      "anchor": {
+        "line": 24,
+        "column": 15,
+        "token": "target",
+        "syntax": "parameter",
+        "sourceLine": "    observe: (target) => locateGraphWorkflowExecution(target),"
+      },
+      "direction": "sources",
+      "returns": false,
+      "argv": [
+        "--value-flow",
+        "--project",
+        "tsconfig.native-corpus.json",
+        "--at",
+        "src/lib/specs/workflow-cleanup-port.ts:24:15",
+        "--sources",
+        "--direct",
+        "--json"
+      ]
+    },
+    {
+      "id": "gateway-returns",
+      "file": "src/lib/agent-gateway/route-handlers.ts",
+      "sourceSha256": "bc78d61ff67550459d52e50b52b98530582de3501391af4e7673c6582b0d1939",
+      "anchor": {
+        "line": 38,
+        "column": 17,
+        "token": "createAgentGatewayHandlers",
+        "syntax": "function",
+        "sourceLine": "export function createAgentGatewayHandlers(deps: AgentGatewayDeps = {}) {"
+      },
+      "direction": "sinks",
+      "returns": true,
+      "argv": [
+        "--value-flow",
+        "--project",
+        "tsconfig.native-corpus.json",
+        "--at",
+        "src/lib/agent-gateway/route-handlers.ts:38:17",
+        "--sinks",
+        "--returns",
+        "--direct",
+        "--json"
+      ]
+    },
+    {
+      "id": "predicate-mode",
+      "file": "src/lib/notepads/service.ts",
+      "sourceSha256": "47e6f966c40d306c78d58ac436d0d4343a875c6af47c91937f10d1755e3ef5d0",
+      "anchor": {
+        "line": 389,
+        "column": 24,
+        "token": "mode",
+        "syntax": "parameter",
+        "sourceLine": "  return modes.filter((mode) => AGENT_ALLOWED_OPERATIONS[mode].has(operation));"
+      },
+      "direction": "sources",
+      "returns": false,
+      "argv": [
+        "--value-flow",
+        "--project",
+        "tsconfig.native-corpus.json",
+        "--at",
+        "src/lib/notepads/service.ts:389:24",
+        "--sources",
+        "--direct",
+        "--json"
+      ]
+    },
+    {
+      "id": "factory-deps",
+      "file": "src/lib/agent-gateway/route-handlers.ts",
+      "sourceSha256": "bc78d61ff67550459d52e50b52b98530582de3501391af4e7673c6582b0d1939",
+      "anchor": {
+        "line": 38,
+        "column": 44,
+        "token": "deps",
+        "syntax": "parameter",
+        "sourceLine": "export function createAgentGatewayHandlers(deps: AgentGatewayDeps = {}) {"
+      },
+      "direction": "sources",
+      "returns": false,
+      "argv": [
+        "--value-flow",
+        "--project",
+        "tsconfig.native-corpus.json",
+        "--at",
+        "src/lib/agent-gateway/route-handlers.ts:38:44",
+        "--sources",
+        "--direct",
+        "--json"
+      ]
+    },
+    {
+      "id": "class-returns",
+      "file": "src/lib/git/client.ts",
+      "sourceSha256": "4f91af01cf6c92c51e5192ff65fa99be3f8b807bb62f817f51a946f5b8ca92e7",
+      "anchor": {
+        "line": 41,
+        "column": 7,
+        "token": "ExecFileGitClient",
+        "syntax": "class",
+        "sourceLine": "class ExecFileGitClient implements GitClient {"
+      },
+      "direction": "sinks",
+      "returns": true,
+      "argv": [
+        "--value-flow",
+        "--project",
+        "tsconfig.native-corpus.json",
+        "--at",
+        "src/lib/git/client.ts:41:7",
+        "--sinks",
+        "--returns",
+        "--direct",
+        "--json"
+      ]
+    },
+    {
+      "id": "module-const",
+      "file": "src/lib/git/client.ts",
+      "sourceSha256": "4f91af01cf6c92c51e5192ff65fa99be3f8b807bb62f817f51a946f5b8ca92e7",
+      "anchor": {
+        "line": 58,
+        "column": 14,
+        "token": "defaultGitClient",
+        "syntax": "variable",
+        "sourceLine": "export const defaultGitClient: GitClient = new ExecFileGitClient();"
+      },
+      "direction": "sinks",
+      "returns": false,
+      "argv": [
+        "--value-flow",
+        "--project",
+        "tsconfig.native-corpus.json",
+        "--at",
+        "src/lib/git/client.ts:58:14",
+        "--sinks",
+        "--direct",
+        "--json"
+      ]
+    }
+  ]
+}

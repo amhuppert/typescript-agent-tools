@@ -72,6 +72,7 @@ pub(crate) fn documents(operation: OperationId) -> Option<Documents> {
         | OperationId::Show
         | OperationId::Type
         | OperationId::References
+        | OperationId::ValueFlow
         | OperationId::Definition
         | OperationId::Constructs
         | OperationId::ReferencesStatus

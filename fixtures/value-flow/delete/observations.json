@@ -1,0 +1,71 @@
+{
+  "basis": "Delete base/key/conversion and inner getter transfer the original payload. Built-in conversion alternatives retain the existing V3w partial envelope; no unknown is permitted to excuse a payload observation.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "baseGot",
+      "file": "main.ts",
+      "line": "let baseGot; let keyGot; let converted; let nestedGot;",
+      "binding": "baseGot",
+      "observe": [
+        {
+          "after": "const result = delete base(payload)[keyValue(payload)];",
+          "value": "baseGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "keyGot",
+      "file": "main.ts",
+      "line": "let baseGot; let keyGot; let converted; let nestedGot;",
+      "binding": "keyGot",
+      "observe": [
+        {
+          "after": "const result = delete base(payload)[keyValue(payload)];",
+          "value": "keyGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "converted",
+      "file": "main.ts",
+      "line": "let baseGot; let keyGot; let converted; let nestedGot;",
+      "binding": "converted",
+      "observe": [
+        {
+          "after": "const result = delete base(payload)[keyValue(payload)];",
+          "value": "converted"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "nestedGot",
+      "file": "main.ts",
+      "line": "let baseGot; let keyGot; let converted; let nestedGot;",
+      "binding": "nestedGot",
+      "observe": [
+        {
+          "after": "const nestedResult = delete nested.item.deep;",
+          "value": "nestedGot"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

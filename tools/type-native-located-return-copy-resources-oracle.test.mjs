@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
-import {compilerHookOracle} from './type-oracle.mjs';
+import {frozenFixture} from './type-oracle.mjs';
 import {assertFixtureCapture} from './type-oracle-fixture.mjs';
 import {lineStarts,position} from './semantic-oracle.mjs';
 const root=path.resolve('fixtures/types/native-located-return-copy-resources');
+const {compilerHookOracle}=frozenFixture(root);
 test('native asserted calls replay a located union-return annotation',async()=>{
  const rows=[];
  for(const variant of JSON.parse(fs.readFileSync(path.join(root,'variants.json'),'utf8'))) {

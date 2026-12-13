@@ -1,0 +1,160 @@
+[
+  {
+    "name": "jsx-expression",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 74
+    },
+    "summary": "string | number",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "forward",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 76
+    },
+    "summary": "string | number",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "spread",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 99
+    },
+    "summary": "Props | { other: number; }",
+    "errorType": false,
+    "codes": [
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "yield",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 97
+    },
+    "summary": "T",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "decorator",
+    "at": {
+      "file": "cases.tsx",
+      "line": 6,
+      "column": 12
+    },
+    "summary": "((value: Function) => void) | ((value: Object) => void)",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "import",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 55
+    },
+    "summary": "any",
+    "errorType": true,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "attribute",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 17
+    },
+    "summary": "Element",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "attribute-string",
+    "at": {
+      "file": "cases.tsx",
+      "line": 6,
+      "column": 36
+    },
+    "summary": "any",
+    "errorType": true,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "opening",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 25
+    },
+    "summary": "(props: Props) => Element",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "self-closing",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 25
+    },
+    "summary": "(props: Props) => Element",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "no-demand",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 52
+    },
+    "summary": "number",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "annotation",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 75
+    },
+    "summary": "string | number",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "ordinary",
+    "at": {
+      "file": "cases.tsx",
+      "line": 5,
+      "column": 68
+    },
+    "summary": "T",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  }
+]

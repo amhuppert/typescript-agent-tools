@@ -1,0 +1,24 @@
+{
+  "basis": "ECMA-262 ArgumentListEvaluation (a spread iterates its operand; each value it yields is one argument), FunctionDeclarationInstantiation, EvaluateCall, [[Get]], [[Set]], assignment and return; TypeScript 7.0.2 erases the annotations, tuple types included, which never decide runtime flow. Design Part V and plan V3h: a spread of an array literal or rest array yields that allocation's one index-insensitive elements slot, never the array. Arguments before the first spread keep their exact position; a spread's elements and every later argument reach each fixed parameter at or after the count of ordinary arguments before them, plus the rest elements, because lengths are not tracked. So four(head, ...items, middle, last) passes head only to p0, items' first and middle to p1 onward, and last to p2 onward; pair(...none, after) passes after to both parameters, the empty array adding nothing; split's start receives ones and twos from the first call and leading from the second, and its rest elements (others[0], and element reads of the returned rest array) every spread from the first call and twos and trailing from the second. Aliases, returned arrays, forwarded rest arrays and an element stored before the call runs pass their elements; handler holds both onLeft and onRight (flow-insensitive), so both receive chosen; the callback loaded from callbacks receives called and returns it. Nothing is exported, external or deferred, so every answer is complete. Hand authored from these rules before any product or oracle run on this fixture.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"name": "atZero", "origins": [["main.ts", "object_literal", "{tag: \"head\"}"]]},
+    {"name": "atOne", "origins": [["main.ts", "object_literal", "{tag: \"first\"}"], ["main.ts", "object_literal", "{tag: \"middle\"}"]]},
+    {"name": "atTwo", "origins": [["main.ts", "object_literal", "{tag: \"first\"}"], ["main.ts", "object_literal", "{tag: \"middle\"}"], ["main.ts", "object_literal", "{tag: \"last\"}"]]},
+    {"name": "atThree", "origins": [["main.ts", "object_literal", "{tag: \"first\"}"], ["main.ts", "object_literal", "{tag: \"middle\"}"], ["main.ts", "object_literal", "{tag: \"last\"}"]]},
+    {"name": "leftValue", "origins": [["main.ts", "object_literal", "{tag: \"after\"}"]]},
+    {"name": "rightValue", "origins": [["main.ts", "object_literal", "{tag: \"after\"}"]]},
+    {"name": "fixed", "origins": [["main.ts", "object_literal", "{tag: \"leading\"}"], ["main.ts", "object_literal", "{tag: \"spreadOne\"}"], ["main.ts", "object_literal", "{tag: \"spreadTwo\"}"]]},
+    {"name": "extra", "origins": [["main.ts", "object_literal", "{tag: \"spreadOne\"}"], ["main.ts", "object_literal", "{tag: \"spreadTwo\"}"], ["main.ts", "object_literal", "{tag: \"trailing\"}"]]},
+    {"name": "fromSpreads", "origins": [["main.ts", "object_literal", "{tag: \"spreadOne\"}"], ["main.ts", "object_literal", "{tag: \"spreadTwo\"}"], ["main.ts", "object_literal", "{tag: \"trailing\"}"]]},
+    {"name": "fromLeading", "origins": [["main.ts", "object_literal", "{tag: \"spreadOne\"}"], ["main.ts", "object_literal", "{tag: \"spreadTwo\"}"], ["main.ts", "object_literal", "{tag: \"trailing\"}"]]},
+    {"name": "aliasValue", "origins": [["main.ts", "object_literal", "{tag: \"aliased\"}"]]},
+    {"name": "returnValue", "origins": [["main.ts", "object_literal", "{tag: \"returned\"}"]]},
+    {"name": "forwardValue", "origins": [["main.ts", "object_literal", "{tag: \"forwarded\"}"]]},
+    {"name": "lateValue", "origins": [["main.ts", "object_literal", "{tag: \"late\"}"]]},
+    {"name": "leftSeen", "origins": [["main.ts", "object_literal", "{tag: \"chosen\"}"]]},
+    {"name": "rightSeen", "origins": [["main.ts", "object_literal", "{tag: \"chosen\"}"]]},
+    {"name": "callbackSeen", "origins": [["main.ts", "object_literal", "{tag: \"called\"}"]]},
+    {"name": "echoed", "origins": [["main.ts", "object_literal", "{tag: \"called\"}"]]}
+  ]
+}

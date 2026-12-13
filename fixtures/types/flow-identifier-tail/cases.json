@@ -1,0 +1,11 @@
+{
+  "prefix": "export function tail(index: number): void {\nlet other: any;\nconst seed: number = 1;\n",
+  "guard": "if (other) throw 0;\n",
+  "assignment": "other = 1;\n",
+  "receiver": "const receiver = seed;\n",
+  "families": [
+    {"name": "simple", "suffix": "/*#query*/receiver[0] = 1;\n}\n"},
+    {"name": "dependent", "suffix": "/*#query*/receiver[index] = 1;\n}\n"},
+    {"name": "nonnull", "suffix": "/*#query*/receiver!;\n}\n"}
+  ]
+}

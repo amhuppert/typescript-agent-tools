@@ -70,7 +70,8 @@ fn invalid(output: &Output, option: &str) {
 }
 
 /// A query a limit stopped, as its document reports it: exit 1, the
-/// limit's reason, and its message, which the caller checks, and its
+/// limit's reason and failure kind, and its message, which the caller
+/// checks, and its
 /// remedy, which says what to change and never to stop or restart a
 /// service. The message is returned.
 fn limited(output: Output, reason: &str) -> String {
@@ -79,6 +80,12 @@ fn limited(output: Output, reason: &str) -> String {
     let answer: Value = serde_json::from_slice(&output.stdout).expect("structured query failure");
     assert_eq!(answer["outcome"], "error");
     assert_eq!(answer["error"]["reason"], reason, "{answer}");
+    // The failure kind the caller sees, serialized apart from the reason.
+    let kind = match reason {
+        "semantic_deadline" => "SemanticDeadline",
+        _ => "SemanticMemoryLimit",
+    };
+    assert_eq!(answer["error"]["kind"], kind, "{answer}");
     assert!(answer.get("type").is_none(), "{answer}");
     let variable = match reason {
         "semantic_deadline" => "TSPARSE_QUERY_TIMEOUT_MS",
@@ -395,4 +402,499 @@ fn memory_threshold_stops_growth_after_a_small_query_succeeds_under_the_same_lim
     );
     // The large, flat, valid project succeeds under the production defaults.
     healthy(query(&large, true, None));
+}
+
+/// A project whose value-flow fact collection parses many files again,
+/// ahead of the collecting thread on parse-ahead workers, and takes most
+/// of the request: each file passes the previous file's object on and
+/// declares `constants` more.
+fn value_flow_fixture(files: usize, constants: usize) -> Service {
+    let sources: Vec<(String, String)> = (0..files)
+        .map(|index| {
+            let mut text = if index == 0 {
+                "export const seed0 = { id: 0 };\n".to_owned()
+            } else {
+                let previous = index - 1;
+                format!(
+                    "import {{ seed{previous} }} from \"./f{previous:02}\";\n\
+                     export const seed{index} = {{ next: seed{previous} }};\n"
+                )
+            };
+            for constant in 0..constants {
+                text.push_str(&format!("const c{constant} = {{ k: {constant} }};\n"));
+            }
+            (format!("f{index:02}.ts"), text)
+        })
+        .collect();
+    let borrowed: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    Service::modules(&borrowed)
+}
+
+/// The names of `pid`'s threads, or `None` once it has gone.
+#[cfg(target_os = "macos")]
+fn thread_names(pid: u32) -> Option<Vec<String>> {
+    unsafe extern "C" {
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32;
+    }
+    const LIST_THREADS: i32 = 6;
+    const THREAD_INFO: i32 = 5;
+    // `struct proc_threadinfo`: ten fields in 48 bytes, then the name.
+    const INFO: usize = 48 + 64;
+    let mut ids = [0u64; 512];
+    let listed = unsafe {
+        proc_pidinfo(
+            pid as i32,
+            LIST_THREADS,
+            0,
+            ids.as_mut_ptr().cast(),
+            (ids.len() * 8) as i32,
+        )
+    };
+    if listed <= 0 {
+        return None;
+    }
+    let mut names = Vec::new();
+    for &id in &ids[..listed as usize / 8] {
+        let mut info = [0u8; INFO];
+        let read =
+            unsafe { proc_pidinfo(pid as i32, THREAD_INFO, id, info.as_mut_ptr(), INFO as i32) };
+        if read as usize == INFO {
+            let name = &info[48..];
+            let end = name
+                .iter()
+                .position(|&byte| byte == 0)
+                .unwrap_or(name.len());
+            names.push(String::from_utf8_lossy(&name[..end]).into_owned());
+        }
+    }
+    Some(names)
+}
+
+/// The names of `pid`'s threads, or `None` once it has gone.
+#[cfg(target_os = "linux")]
+fn thread_names(pid: u32) -> Option<Vec<String>> {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    Some(
+        tasks
+            .flatten()
+            .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
+            .map(|name| name.trim_end().to_owned())
+            .collect(),
+    )
+}
+
+/// One direct value-flow query from `name`'s sinks under `timeout`
+/// milliseconds, watched from outside: its output, when it ended, and each
+/// snapshot (time since the spawn, whether a parse-ahead worker thread is
+/// alive) that found the process's threads.
+struct Watched {
+    output: Output,
+    ended: std::time::Duration,
+    snapshots: Vec<(std::time::Duration, bool)>,
+}
+
+impl Watched {
+    fn workers_seen(&self) -> impl Iterator<Item = std::time::Duration> + '_ {
+        self.snapshots
+            .iter()
+            .filter(|&&(_, worker)| worker)
+            .map(|&(seen, _)| seen)
+    }
+}
+
+fn value_flow_watched(service: &Service, name: &str, timeout: u64) -> Watched {
+    let mut command = service.command();
+    command
+        .args(["--value-flow", "--project", "tsconfig.json", "--name", name])
+        .args(["--sinks", "--json", "--direct"])
+        .env_remove("TSPARSE_MAX_MEMORY_MB")
+        .env("TSPARSE_QUERY_TIMEOUT_MS", timeout.to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let started = std::time::Instant::now();
+    let mut child = command.spawn().unwrap();
+    let mut snapshots = Vec::new();
+    let ended = loop {
+        if child.try_wait().unwrap().is_some() {
+            break started.elapsed();
+        }
+        let seen = started.elapsed();
+        if let Some(names) = thread_names(child.id())
+            && !names.is_empty()
+        {
+            snapshots.push((seen, names.iter().any(|name| name == "tsparse-ahead")));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    Watched {
+        output: child.wait_with_output().unwrap(),
+        ended,
+        snapshots,
+    }
+}
+
+/// A deadline that expires while value flow collects facts, on a project
+/// whose files are being parsed ahead by then, fails the query exactly as a
+/// deadline fails any query, with or without workers: the
+/// `semantic_deadline` document with the deadline's message, its remedy,
+/// exit 1 and nothing on stderr, as
+/// `direct_timeout_fails_the_query_and_a_new_process_succeeds` pins for a
+/// request with no fact collection. The process exits within 1.5 s of the
+/// deadline.
+///
+/// Loading and selection, timed with a name nothing declares, and the whole
+/// request, timed without a deadline, place three deadlines inside fact
+/// collection, which takes most of this request. Whether a parse-ahead
+/// worker is alive when the watchdog exits the process is not asserted: the
+/// process's threads all end with it, liveness at that instant cannot be
+/// observed reliably from outside, and it does not change what the caller
+/// gets (owner ruling 3). The test prints the last snapshot of the
+/// process's threads as a note.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_deadline_while_files_are_parsed_ahead_fails_the_query_as_any_deadline_does() {
+    let service = value_flow_fixture(60, 1500);
+    let unselected = value_flow_watched(&service, "nothing_declares_this", 120_000);
+    let answer: Value = serde_json::from_slice(&unselected.output.stdout).unwrap();
+    assert_ne!(answer["outcome"], "error", "{answer}");
+    let whole = value_flow_watched(&service, "seed0", 120_000);
+    assert_eq!(whole.output.status.code(), Some(0), "{:?}", whole.output);
+    let (load, request) = (unselected.ended, whole.ended);
+    let collecting = request.saturating_sub(load);
+    assert!(
+        collecting > std::time::Duration::from_millis(300),
+        "fact collection leaves room for deadlines: {load:?} of {request:?}"
+    );
+    eprintln!(
+        "loading and selection {load:?}, the whole request {request:?}; workers seen from {:?} to {:?}",
+        whole.workers_seen().next(),
+        whole.workers_seen().last()
+    );
+    for share in [20, 40, 60] {
+        let deadline = (load + collecting * share / 100).as_millis() as u64;
+        let run = value_flow_watched(&service, "seed0", deadline);
+        eprintln!(
+            "{share}%: deadline {deadline} ms; ended at {:?}; note: last snapshot at {:?}, {}",
+            run.ended,
+            run.snapshots.last().map(|&(seen, _)| seen),
+            match run.snapshots.last() {
+                Some((_, true)) => "a parse-ahead worker alive",
+                Some((_, false)) => "no parse-ahead worker",
+                None => "no snapshot",
+            }
+        );
+        assert_eq!(
+            limited(run.output, "semantic_deadline"),
+            format!("query exceeded TSPARSE_QUERY_TIMEOUT_MS ({deadline} ms); {DIRECT}")
+        );
+        assert!(
+            run.ended < std::time::Duration::from_millis(deadline + 1500),
+            "{share}%: exited after {:?} for {deadline} ms",
+            run.ended
+        );
+    }
+}
+
+const MIB: u64 = 1 << 20;
+
+/// The footprint the watchdog samples (`process_limits::memory_bytes`), read
+/// from outside for process `pid`: resident plus swapped memory, or `None`
+/// once it has gone.
+#[cfg(target_os = "linux")]
+fn footprint(pid: u32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let read = |key: &str| -> Option<u64> {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    };
+    Some((read("VmRSS:")? + read("VmSwap:")?) * 1024)
+}
+
+/// The footprint the watchdog samples (`process_limits::memory_bytes`), read
+/// from outside for process `pid`: its physical footprint, or `None` once it
+/// has gone.
+#[cfg(target_os = "macos")]
+fn footprint(pid: u32) -> Option<u64> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Usage {
+        uuid: [u8; 16],
+        counters: [u64; 10],
+    }
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
+    }
+    let mut usage = Usage::default();
+    // SAFETY: as in `process_limits::memory_bytes`, for another process.
+    let status = unsafe { proc_pid_rusage(pid as i32, 0, (&mut usage as *mut Usage).cast()) };
+    (status == 0).then_some(usage.counters[7])
+}
+
+/// A value-flow query from `name`'s sinks, in `--json` unless `json` is
+/// false, with no deadline variable and `memory` MiB as the memory
+/// threshold, or its default when `None`.
+fn value_flow_command(
+    service: &Service,
+    name: &str,
+    direct: bool,
+    memory: Option<u64>,
+    json: bool,
+) -> std::process::Command {
+    let mut command = service.command();
+    command
+        .args(["--value-flow", "--project", "tsconfig.json", "--name", name])
+        .arg("--sinks")
+        .env_remove("TSPARSE_MAX_MEMORY_MB")
+        .env_remove("TSPARSE_QUERY_TIMEOUT_MS");
+    if json {
+        command.arg("--json");
+    }
+    if direct {
+        command.arg("--direct");
+    }
+    if let Some(memory) = memory {
+        command.env("TSPARSE_MAX_MEMORY_MB", memory.to_string());
+    }
+    command
+}
+
+/// One direct value-flow query from `name`'s sinks under the default
+/// limits, and the largest footprint seen while it ran.
+fn value_flow_peak(service: &Service, name: &str) -> (Output, u64) {
+    let mut child = value_flow_command(service, name, true, None, true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The pipes are read after the exit; the document is small enough for
+    // their buffers.
+    let mut peak = 0;
+    while child.try_wait().unwrap().is_none() {
+        if let Some(bytes) = footprint(child.id()) {
+            peak = peak.max(bytes);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    (child.wait_with_output().unwrap(), peak)
+}
+
+/// A memory failure's message: a footprint above `limit` MiB, then the cost
+/// in its context.
+fn memory_over(message: &str, limit: u64, cost: &str) {
+    let threshold = limit * MIB;
+    let (observed, rest) = message
+        .strip_prefix("query memory footprint ")
+        .and_then(|rest| rest.split_once(" bytes exceeded "))
+        .unwrap_or_else(|| panic!("{message}"));
+    assert!(observed.parse::<u64>().unwrap() > threshold, "{message}");
+    assert_eq!(
+        rest,
+        format!("TSPARSE_MAX_MEMORY_MB ({limit} MiB, {threshold} bytes){cost}"),
+        "{message}"
+    );
+}
+
+/// The answer of `value_flow_fixture`'s `seed0 --sinks` request: exit 0,
+/// `complete`, and one destination, the field `next` of the object literal
+/// in `f01.ts` that stores it.
+fn seed0_sinks(output: &Output) {
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let answer = answered(output);
+    assert_eq!(answer["outcome"], "complete", "{answer}");
+    let sinks: Vec<_> = answer["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| {
+            (
+                result["kind"].as_str().unwrap(),
+                result["key"].as_str(),
+                result["owner"]["kind"].as_str(),
+                result["location"]["file"].as_str().unwrap(),
+                result["location"]["start"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sinks,
+        [("field", Some("next"), Some("object_literal"), "f01.ts", 2)],
+        "{answer}"
+    );
+}
+
+/// A value-flow answer that is not a failure: the selection was examined.
+fn answered(output: &Output) -> Value {
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(answer["outcome"], "error", "{answer}");
+    answer
+}
+
+/// The memory twin of
+/// `a_deadline_while_files_are_parsed_ahead_fails_the_query_as_any_deadline_does`:
+/// a value-flow request whose growth crosses `TSPARSE_MAX_MEMORY_MB` after
+/// loading fails with the memory threshold's failure (its reason and kind,
+/// exit 1, its message and remedy, in a document and as text), directly
+/// and through the service, and the service's next request answers. The
+/// watchdog is value flow's only budget: no count stops it first.
+///
+/// The threshold is placed halfway between the footprint of loading and
+/// selection, measured with a name nothing declares, and the footprint of
+/// the whole request. That loading fits under it is shown each time: the
+/// unselected request answers under it, and through the service the same
+/// process then takes the request that fails.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_value_flow_request_over_the_memory_threshold_fails_as_any_query_does() {
+    let service = value_flow_fixture(60, 1500);
+    let (unselected, load) = value_flow_peak(&service, "nothing_declares_this");
+    answered(&unselected);
+    let (whole, request) = value_flow_peak(&service, "seed0");
+    seed0_sinks(&whole);
+    eprintln!(
+        "peak footprint: loading and selection {} MiB, the whole request {} MiB",
+        load / MIB,
+        request / MIB
+    );
+    assert!(
+        request > load + 64 * MIB,
+        "value flow grows the request well past loading: {load} then {request} bytes"
+    );
+    let limit = (load + request) / 2 / MIB;
+    // Directly.
+    answered(
+        &value_flow_command(&service, "nothing_declares_this", true, Some(limit), true)
+            .output()
+            .unwrap(),
+    );
+    let output = value_flow_command(&service, "seed0", true, Some(limit), true)
+        .output()
+        .unwrap();
+    memory_over(
+        &limited(output, "semantic_memory_limit"),
+        limit,
+        &format!("; {DIRECT}"),
+    );
+    let output = value_flow_command(&service, "seed0", true, Some(limit), false)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    let (message, _) = stderr.split_once('\n').unwrap();
+    memory_over(message, limit, &format!("; {DIRECT}"));
+    limited_text(output, message, "TSPARSE_MAX_MEMORY_MB");
+    // Through the service, which answers the unselected request under the
+    // threshold, then exits on the request.
+    for json in [true, false] {
+        answered(
+            &value_flow_command(&service, "nothing_declares_this", false, Some(limit), true)
+                .output()
+                .unwrap(),
+        );
+        let status = service.status();
+        assert_eq!(status["running"], true, "{status}");
+        assert_eq!(status["limits"]["max_memory_mb"], limit, "{status}");
+        let output = value_flow_command(&service, "seed0", false, Some(limit), json)
+            .output()
+            .unwrap();
+        if json {
+            memory_over(&limited(output, "semantic_memory_limit"), limit, SERVICE);
+        } else {
+            let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+            let (message, _) = stderr.split_once('\n').unwrap();
+            memory_over(message, limit, SERVICE);
+            limited_text(output, message, "TSPARSE_MAX_MEMORY_MB");
+        }
+        assert_eq!(service.status()["running"], false);
+    }
+    // The next request starts a replacement under the defaults, which
+    // answers as the direct request did.
+    let next = value_flow_command(&service, "seed0", false, None, true)
+        .output()
+        .unwrap();
+    seed0_sinks(&next);
+    assert_eq!(next.stdout, whole.stdout);
+    assert_eq!(service.status()["running"], true);
+}
+
+/// A direct value-flow query with neither limit variable set, so the
+/// defaults apply: the document, after checking that it answers
+/// `complete` with exit 0.
+fn complete_under_the_defaults(service: &Service, name: &str, direction: &str) -> Value {
+    let output = service
+        .command()
+        .args(["--value-flow", "--project", "tsconfig.json", "--name", name])
+        .args([direction, "--json", "--direct"])
+        // The whole answer: a path through every link, past the display cap.
+        .args(["--limit", "all"])
+        .env_remove("TSPARSE_MAX_MEMORY_MB")
+        .env_remove("TSPARSE_QUERY_TIMEOUT_MS")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let answer = answered(&output);
+    assert_eq!(answer["outcome"], "complete", "{answer}");
+    answer
+}
+
+/// Valid input whose tree is shallow stays under the default limits: a flat
+/// array literal of 40,000 elements, which the parser and fact collection
+/// meet as siblings, answers `complete` from both ends.
+#[test]
+fn a_flat_array_of_40000_elements_answers_complete_under_the_default_limits() {
+    let mut source = String::from("export const items = [");
+    for index in 0..40_000 {
+        source.push_str(&format!("{{ id: {index} }}, "));
+    }
+    source.push_str("];\nexport const alias = items;\n");
+    let service = Service::modules(&[("items.ts", &source)]);
+    let sources = complete_under_the_defaults(&service, "alias", "--sources");
+    let results = sources["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{sources}");
+    assert_eq!(results[0]["kind"], "array_literal", "{sources}");
+    let sinks = complete_under_the_defaults(&service, "items", "--sinks");
+    assert!(
+        sinks["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|result| result["kind"] == "variable"),
+        "{sinks}"
+    );
+}
+
+/// How many assignments the chain below makes: long enough that a cost per
+/// step above linear, or a depth charged per step, would show, and short
+/// enough for a debug build to answer in a few seconds.
+const CHAIN: usize = 50_000;
+
+/// Valid input whose tree is shallow stays under the default limits: a chain
+/// of `CHAIN` assignments, each a statement of its own, passes one object
+/// from the first binding to the last, and the answer's one result carries
+/// a path through every link.
+#[test]
+fn a_long_assignment_chain_answers_complete_under_the_default_limits() {
+    let mut source = String::new();
+    for index in 0..=CHAIN {
+        source.push_str(&format!("let v{index};\n"));
+    }
+    source.push_str("v0 = { id: 0 };\n");
+    for index in 1..=CHAIN {
+        source.push_str(&format!("v{index} = v{};\n", index - 1));
+    }
+    source.push_str(&format!("export const last = v{CHAIN};\n"));
+    let service = Service::modules(&[("chain.ts", &source)]);
+    let answer = complete_under_the_defaults(&service, "last", "--sources");
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{answer}");
+    assert_eq!(results[0]["kind"], "object_literal", "{answer}");
+    let path = results[0]["path"].as_array().unwrap();
+    assert!(path.len() > CHAIN, "{} steps", path.len());
 }

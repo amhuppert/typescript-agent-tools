@@ -655,8 +655,9 @@ fn files_entries_are_literal_and_must_exist() {
         assert_eq!(error.kind, InputErrorKind::Config, "{config}: {error}");
         assert!(error.message.contains("unsupported extension"), "{error}");
     }
-    // Case `upper-file-files` in `fixtures/json-probes/inputs.json`
-    // (case-insensitive): TypeScript includes it.
+    // Case `upper-file-files` in `fixtures/json-probes/inputs.json`, which
+    // records each policy's answer: TypeScript includes the file only on a
+    // case-insensitive file system; on a case-sensitive one it reports TS6054.
     match Case::detect() {
         Case::Insensitive => {
             let upper = project.load("uppercase.json");
@@ -4413,12 +4414,18 @@ fn probe_program(program: &Program) -> Vec<String> {
 /// `tool.error` names an error kind and the compiler diagnostic (or
 /// position) it reports, fail there. `tool.names` overrides the expected
 /// answer at a position where docs/references.md records a difference, which
-/// `tool.note` names.
+/// `tool.note` names. A case whose answer depends on the file system's case
+/// policy records `native` and `tool` for each in `byCase`, and the one for
+/// the policy `Case::detect` reports applies.
 #[test]
 fn compiler_probe_projects_load_and_answer_as_recorded() {
     use crate::analysis::{AnalysisError, QueryErrorKind};
     use crate::references::ReferenceQuery;
     use crate::source::SourcePosition;
+    let policy = match Case::detect() {
+        Case::Sensitive => "sensitive",
+        Case::Insensitive => "insensitive",
+    };
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/json-probes");
     let mut fixtures: Vec<PathBuf> = std::fs::read_dir(&directory)
         .unwrap()
@@ -4448,15 +4455,16 @@ fn compiler_probe_projects_load_and_answer_as_recorded() {
             if !files.iter().any(|(path, _)| *path == "tsconfig.json") {
                 files.push(("tsconfig.json", fixture["config"].as_str().unwrap()));
             }
+            let answer = case.get("byCase").map_or(case, |by_case| &by_case[policy]);
+            let native = &answer["native"];
+            let tool = &answer["tool"];
+            if !native.is_object() {
+                failures.push(format!(
+                    "{name}: no answer is recorded for a case-{policy} file system"
+                ));
+                continue;
+            }
             let project = Project::new(&files);
-            // A case's answers hold on a case-insensitive file system; its
-            // `caseSensitive` answers replace them where names keep their case.
-            let answers = match (Case::detect(), case.get("caseSensitive")) {
-                (Case::Sensitive, Some(sensitive)) => sensitive,
-                (Case::Sensitive, None) | (Case::Insensitive, _) => case,
-            };
-            let native = &answers["native"];
-            let tool = &answers["tool"];
             // Loading includes binding, which settles missing modules.
             let loaded = crate::project::Project::load(&project.root.join("tsconfig.json"));
             if let Some(error) = tool["error"].as_array() {

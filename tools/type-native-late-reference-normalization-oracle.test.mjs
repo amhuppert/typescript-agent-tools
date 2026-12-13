@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
-import {compilerHookOracle} from './type-oracle.mjs';
+import {frozenFixture} from './type-oracle.mjs';
 import {lineStarts,position} from './semantic-oracle.mjs';
 const root=path.resolve('fixtures/types/native-late-merge-resources');
+const {compilerHookOracle}=frozenFixture(root);
 test('normalized early and late seeds retain native candidate identities',async()=>{
  const rows=[];
  for(const profile of ['strict','nocheck','loose','loose-nocheck']) for(const width of [16,64]) {

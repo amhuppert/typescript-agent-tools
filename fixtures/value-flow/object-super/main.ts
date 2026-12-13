@@ -1,0 +1,11 @@
+export {};
+const payload = {tag: "payload"};
+const home = {item: payload, put(value) {super.item = value; return this.item;}, read() {return super.item;}};
+const receiver = {put: home.put, read: home.read};
+const moved = receiver.put(payload);
+const stored = receiver.item;
+const absent = receiver.read();
+const accessors = {input: payload, get value() {(() => {super.got = this.input;})(); return this.got;}, set value(value) {(() => {super.stored = value;})();}};
+const getter = accessors.value;
+accessors.value = payload;
+const setter = accessors.stored;

@@ -1,17 +1,17 @@
-//! Native body-predicate eligibility; changed flow answers retain the F gate.
+//! Native body-predicate eligibility and its synthetic true/false flow reads.
 
 use super::super::super::model::{
     DemandError, NativeResult, NativeSequence, Predicate, TypeDemand, TypeFlags,
 };
 use super::super::super::source::SignatureRoot;
 use super::super::Evaluator;
-use super::super::reads::{FlowNodeRef, FlowReferenceQuestion};
+use super::super::reads::{FlowAttachment, FlowNodeRef, FlowReferenceQuestion};
 use crate::references::Location;
 
 impl Evaluator<'_, '_> {
     /// `getTypePredicateFromBody` / `checkIfExpressionRefinesAnyParameter` use
-    /// exact body eligibility and ordered raw symbol reads. The shared flow
-    /// owner admits unchanged types; an inferred refinement remains F-required.
+    /// exact body eligibility and ordered raw symbol reads; each synthetic
+    /// condition read is the shared flow owner's completed result.
     pub(super) fn type_predicate_from_body_completion(
         &mut self,
         root: SignatureRoot,
@@ -86,15 +86,14 @@ impl Evaluator<'_, '_> {
                         reference: (root.file, name).into(),
                         declared: initial,
                         initial,
-                        admitted: initial,
                         container: Some(container),
-                        flow: Some(condition),
+                        flow: FlowAttachment::Resolved(Some(condition)),
                     },
                     consumer,
                 ))?;
-                // Ordinary changed flow still obeys the shared F admission. A
-                // completed recovery value can differ from the initial identity,
-                // and native then acquires the False path and reduction too.
+                // An unchanged true type infers nothing; any other result,
+                // including a completed recovery value, acquires the False path
+                // and its reduction, as the compiler does.
                 if true_type == initial {
                     continue;
                 }
@@ -105,9 +104,8 @@ impl Evaluator<'_, '_> {
                         reference: (root.file, name).into(),
                         declared: initial,
                         initial: true_type,
-                        admitted: initial,
                         container: Some(container),
-                        flow: Some(condition),
+                        flow: FlowAttachment::Resolved(Some(condition)),
                     },
                     consumer,
                 ))?;

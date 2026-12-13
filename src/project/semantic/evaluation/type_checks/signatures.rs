@@ -1,9 +1,10 @@
 //! Shared native signature source checks, independent of function bodies.
-use super::super::super::model::{NativeResult, NativeSequence, TypeId};
-use super::super::super::source::{ExpressionRoot, SignatureRoot};
+use super::super::super::model::{NativeResult, NativeSequence, SpecialName, TypeId};
+use super::super::super::source::{ExpressionRoot, SignatureReturnRecipe, SignatureRoot};
 use super::super::Evaluator;
+use super::super::globals::GlobalTypeLookup;
+use super::super::iteration::IterationTypeKind;
 use super::super::relations::RelationKind;
-use crate::analysis::SemanticFailureReason;
 
 impl Evaluator<'_, '_> {
     /// `checkTypePredicate` acquires the signature predicate before checking
@@ -97,19 +98,157 @@ impl Evaluator<'_, '_> {
                         .read(self.check_rest_parameter_type_completion(raw, &recipe.location))?;
                 }
             }
-            if let Some(root) = facts.annotation_node {
-                sequence.read(self.check_type_source_element_completion(root))?;
-                if (!facts.flags.is_invalid() && facts.flags.is_generator())
-                    || (!facts.flags.is_generator() && facts.flags.is_async())
-                {
-                    return Err(super::super::super::unsupported_demand_at_location(
-                        self.inputs,
+            if let Some(annotation) = facts.annotation_node {
+                sequence.read(self.check_type_source_element_completion(annotation))?;
+                if !facts.flags.is_invalid() && facts.flags.is_generator() {
+                    sequence.read(self.check_generator_return_annotation_completion(
+                        root,
+                        annotation,
+                        facts.flags.is_async(),
                         consumer,
-                        SemanticFailureReason::UnsupportedSemanticForm,
-                        "native async/generator signature annotation checks are pending",
-                    ));
+                    ))?;
+                } else if !facts.flags.is_generator() && facts.flags.is_async() {
+                    sequence
+                        .read(self.check_async_function_return_type_completion(root, consumer))?;
                 }
             }
+            Ok(())
+        })();
+        sequence.finish(result)
+    }
+
+    /// The generator half of `checkSignatureDeclaration`'s annotation branch:
+    /// `getTypeFromTypeNode`, then native voidType only reports "A generator
+    /// cannot have a 'void' type annotation"; any other type enters
+    /// `checkGeneratorInstantiationAssignabilityToReturnType`.
+    fn check_generator_return_annotation_completion(
+        &mut self,
+        root: SignatureRoot,
+        annotation_node: ExpressionRoot,
+        asynchronous: bool,
+        consumer: &crate::references::Location,
+    ) -> NativeResult<()> {
+        let mut sequence = NativeSequence::new();
+        let result = (|| {
+            let recipe = self.source.signature_from_root(root)?;
+            let SignatureReturnRecipe::Annotation(annotation) = &recipe.return_type else {
+                return Err(super::super::super::internal(
+                    "generator annotation check requires an explicit return type",
+                )
+                .into());
+            };
+            let returned = sequence.read(self.check_type_completion(annotation))?;
+            if returned == self.model.special(SpecialName::Void) {
+                // Native reports TS2505 at the annotation and stops. Its message
+                // has no argument, so the report acquires nothing. Queries
+                // record no compiler diagnostics (a diagnostic is policy, not a
+                // project-check command); what remains is that no generator
+                // type is created and no relation is checked. Owner ruling
+                // 9570c947 (2026-12-03) keeps this stop-only port.
+                return Ok(());
+            }
+            sequence.read(self.check_generator_instantiation_assignability_completion(
+                returned,
+                asynchronous,
+                annotation_node,
+                consumer,
+            ))?;
+            Ok(())
+        })();
+        sequence.finish(result)
+    }
+
+    /// `checkGeneratorInstantiationAssignabilityToReturnType`: each iteration
+    /// type through the singular `getIterationTypeOfGeneratorFunctionReturnType`
+    /// (yield defaults to Any, return to the yield type, next to Unknown),
+    /// `createGeneratorType`, then assignability to the annotation, reported
+    /// at the annotation. A false relation is a completed check.
+    fn check_generator_instantiation_assignability_completion(
+        &mut self,
+        returned: TypeId,
+        asynchronous: bool,
+        annotation_node: ExpressionRoot,
+        consumer: &crate::references::Location,
+    ) -> NativeResult<()> {
+        let mut sequence = NativeSequence::new();
+        let result = (|| {
+            let iteration_type = |checker: &mut Self, kind: IterationTypeKind| {
+                checker.generator_function_return_iteration_type_completion(
+                    kind,
+                    returned,
+                    asynchronous,
+                    consumer,
+                )
+            };
+            let yield_type = sequence
+                .read(iteration_type(self, IterationTypeKind::Yield))?
+                .unwrap_or(self.model.special(SpecialName::Any));
+            let return_type = sequence
+                .read(iteration_type(self, IterationTypeKind::Return))?
+                .unwrap_or(yield_type);
+            let next_type = sequence
+                .read(iteration_type(self, IterationTypeKind::Next))?
+                .unwrap_or(self.model.special(SpecialName::Unknown));
+            let instantiation = sequence.read(self.create_generator_type_completion(
+                yield_type,
+                return_type,
+                next_type,
+                asynchronous,
+                consumer,
+            ))?;
+            let error =
+                super::super::relations::RelationReporting::Report.assignment_at(annotation_node);
+            sequence.read(self.check_type_related_to_completion(
+                instantiation,
+                returned,
+                RelationKind::Assignable,
+                error,
+                consumer,
+            ))?;
+            Ok(())
+        })();
+        sequence.finish(result)
+    }
+
+    /// `checkAsyncFunctionReturnType`: after the annotation's source-child
+    /// check, acquire its actual type, then the checked global Promise. A
+    /// different reference target demands quiet awaiting and diagnostic
+    /// TypeToString; other completed global results demand checked awaiting.
+    /// Diagnostics alone create no recovery, and acquired recovery continues
+    /// through the remaining native sequence without being admitted here.
+    fn check_async_function_return_type_completion(
+        &mut self,
+        root: SignatureRoot,
+        consumer: &crate::references::Location,
+    ) -> NativeResult<()> {
+        let mut sequence = NativeSequence::new();
+        let result = (|| {
+            let recipe = self.source.signature_from_root(root)?;
+            let SignatureReturnRecipe::Annotation(annotation) = &recipe.return_type else {
+                return Err(super::super::super::internal(
+                    "async annotation check requires an explicit return type",
+                )
+                .into());
+            };
+            let returned = sequence.read(self.check_type_completion(annotation))?;
+            if self.model.is_error_type(returned) {
+                return Ok(());
+            }
+            let global = sequence.read(self.global_promise_type_checked_completion(consumer))?;
+            if let GlobalTypeLookup::Target { ty: target, .. } = global
+                && !self.model.is_reference_to_type(returned, target)?
+            {
+                let awaited =
+                    sequence.read(self.awaited_type_no_alias_completion(returned, consumer))?;
+                let displayed = match awaited {
+                    Some(ty) => ty,
+                    None => self.model.special(SpecialName::Void),
+                };
+                sequence
+                    .read(self.check_diagnostic_type_display_completion(displayed, consumer))?;
+                return Ok(());
+            }
+            sequence.read(self.check_awaited_type_completion(returned, false, consumer))?;
             Ok(())
         })();
         sequence.finish(result)

@@ -546,13 +546,14 @@ select_harness_tests() {
 
 # Run Node harness test files on WORKERS workers: run_harness_tests WORKERS FILE...
 # Compilers come from find_*; a test whose compiler is absent skips with its
-# reason. Success prints one line of counts and failure replays the complete
-# spec output. HARNESS_REQUIRE_COMPILERS=1 is strict mode: every compiler must
+# reason. Success prints one line of counts and the version of the Node that
+# ran them; failure replays the complete spec output.
+# HARNESS_REQUIRE_COMPILERS=1 is strict mode: every compiler must
 # be found (exit 2 before any test runs otherwise) and any skip fails the run.
 # A run in which no test executed fails in either mode.
 run_harness_tests() {
   local workers="$1" strict=0 output summary status=0 line
-  local tests executed passed skipped todo skips
+  local tests executed passed skipped todo version skips
   local reporter
   shift
   reporter="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../tools" && pwd)/test-summary-reporter.mjs"
@@ -584,7 +585,7 @@ run_harness_tests() {
     rm -f "$output" "$summary"
     return "$status"
   fi
-  if ! read -r tests executed passed skipped todo <"$summary"; then
+  if ! read -r tests executed passed skipped todo version <"$summary" || [[ -z "$version" ]]; then
     printf 'harness tests: the test runner exited 0 without a summary\n' >&2
     cat "$output" >&2
     rm -f "$output" "$summary"
@@ -595,6 +596,7 @@ run_harness_tests() {
 
   line="harness tests: $tests total, $executed executed, $passed passed, $skipped skipped"
   if (( todo > 0 )); then line+=", $todo todo"; fi
+  line+=" on Node $version"
   if (( executed == 0 )); then
     printf '%s; no test executed\n' "$line" >&2
     [[ -z "$skips" ]] || printf '%s\n' "$skips" >&2

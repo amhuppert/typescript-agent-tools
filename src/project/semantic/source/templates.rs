@@ -42,24 +42,24 @@ impl Source<'_, '_> {
         let captured = self.syntax(root.file)?;
         let ast = &captured.ast;
         let id = captured.node_at(root.site)?;
-        let node = ast.node(id);
-        let head = syntax::id(node, "head")
-            .ok_or_else(|| super::super::internal("template expression has no head"))?;
-        let mut texts = Vec::new();
-        texts.push(cooked_text(captured, head)?);
-        let mut expressions = Vec::new();
-        for &span in syntax::ids(node, "templateSpans") {
-            let span = ast.node(span);
-            let literal = syntax::id(span, "literal")
-                .ok_or_else(|| super::super::internal("template span has no literal"))?;
-            let operand = syntax::id(span, "expression")
-                .ok_or_else(|| super::super::internal("template span has no expression"))?;
-            texts.push(cooked_text(captured, literal)?);
-            expressions.push(expression(inputs, root.file, captured, operand));
+        if ast.node(id).syntax_kind != crate::syntax_kind::SyntaxKind::TemplateExpression {
+            return Err(
+                super::super::internal("template recipe requires a template expression").into(),
+            );
         }
+        let parts = syntax::template_parts(ast, id).map_err(super::super::internal)?;
+        let texts = parts
+            .pieces
+            .iter()
+            .map(|&piece| cooked_text(captured, piece))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(TemplateExpressionRecipe {
             texts: std::sync::Arc::from(texts),
-            expressions,
+            expressions: parts
+                .substitutions
+                .into_iter()
+                .map(|operand| expression(inputs, root.file, captured, operand))
+                .collect(),
             tagged: captured.parents[id.index()].is_some_and(|parent| {
                 ast.node(parent).syntax_kind
                     == crate::syntax_kind::SyntaxKind::TaggedTemplateExpression

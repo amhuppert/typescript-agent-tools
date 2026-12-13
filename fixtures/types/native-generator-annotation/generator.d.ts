@@ -1,0 +1,2 @@
+interface Generator<T = unknown, TReturn = any, TNext = any> extends IteratorObject<T, TReturn, TNext> { next(...args: [] | [TNext]): IteratorResult<T, TReturn>; return(value: TReturn): IteratorResult<T, TReturn>; iter(): Generator<T, TReturn, TNext> }
+interface AsyncGenerator<T = unknown, TReturn = any, TNext = any> extends AsyncIteratorObject<T, TReturn, TNext> { next(...args: [] | [TNext]): Promise<IteratorResult<T, TReturn>>; asyncIter(): AsyncGenerator<T, TReturn, TNext> }

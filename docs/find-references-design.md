@@ -591,9 +591,9 @@ For the TDD loop, the Rust `test` command's changed wrapper
 ([`scripts/validate/test-changed.sh`](../scripts/validate/test-changed.sh),
 `pathArgs: "paths"`) runs explicit top-level integration-test files,
 `tests/<target>.rs`, and rejects directories, source files, and other layouts
-rather than widening the run; without paths it runs the full suite. Command
-Center resolves registered wrappers from the canonical project root, so a
-wrapper change takes effect only after integration.
+rather than widening the run; without paths it runs the full suite. A
+registered run takes the wrapper from the worktree it runs in, so a wrapper
+change applies at once to runs from that worktree.
 
 ## Main implementation risks
 

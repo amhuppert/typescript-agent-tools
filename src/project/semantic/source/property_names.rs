@@ -50,6 +50,18 @@ pub(in crate::project::semantic) enum EffectivePropertyName {
     Dynamic(ExpressionRoot),
 }
 
+enum PropertyNameSyntax {
+    Fixed {
+        kind: SyntaxKind,
+        minus: bool,
+        /// The compiler's spelling.
+        text: String,
+        /// The literal's own text: an identifier's unescaped name.
+        key: String,
+    },
+    Dynamic(ExpressionRoot),
+}
+
 pub(in crate::project::semantic) struct ContextualObjectElement {
     pub(in crate::project::semantic) annotation: Option<TypeExpression>,
     pub(in crate::project::semantic) object: ExpressionRoot,
@@ -123,6 +135,51 @@ impl Source<'_, '_> {
         &mut self,
         root: ExpressionRoot,
     ) -> Result<EffectivePropertyName, AnalysisError> {
+        Ok(match self.property_name_syntax(root)? {
+            PropertyNameSyntax::Fixed { minus, text, .. } => {
+                EffectivePropertyName::Text(if minus { format!("-{text}") } else { text })
+            }
+            PropertyNameSyntax::Dynamic(root) => EffectivePropertyName::Dynamic(root),
+        })
+    }
+
+    /// The key ECMA-262 `PropertyDefinitionEvaluation` defines for the same
+    /// fixed names at run time: `ToPropertyKey` of the name's value. It
+    /// differs from the spelling above in three cases. An identifier is its
+    /// name (`Ast::identifier_name`), without the escape of a leading `__`. A
+    /// signed numeric name is `Number::toString` of the signed value, so
+    /// `[-0]` defines "0" (TypeScript 7.0.2's checker also names it "0"). A
+    /// BigInt literal name, which TS1539 rejects but emit keeps, defines its
+    /// decimal value without the `n`. Dynamic names stay dynamic.
+    pub(in crate::project::semantic) fn runtime_property_key_syntax(
+        &mut self,
+        root: ExpressionRoot,
+    ) -> Result<EffectivePropertyName, AnalysisError> {
+        Ok(match self.property_name_syntax(root)? {
+            PropertyNameSyntax::Fixed {
+                minus: true, key, ..
+            } => EffectivePropertyName::Text(crate::numbers::number_to_string(
+                -crate::numbers::number_from_string(&key),
+            )),
+            PropertyNameSyntax::Fixed {
+                kind: SyntaxKind::BigIntLiteral,
+                key,
+                ..
+            } => EffectivePropertyName::Text(
+                crate::numbers::bigint_literal_value(&key)
+                    .ok_or_else(|| super::super::internal("BigInt name has no native value"))?,
+            ),
+            PropertyNameSyntax::Fixed { key, .. } => EffectivePropertyName::Text(key),
+            PropertyNameSyntax::Dynamic(root) => EffectivePropertyName::Dynamic(root),
+        })
+    }
+
+    /// The one syntax decision behind both spellings: a dynamic computed
+    /// name, or a fixed name's literal kind, exact scalar text and sign.
+    fn property_name_syntax(
+        &mut self,
+        root: ExpressionRoot,
+    ) -> Result<PropertyNameSyntax, AnalysisError> {
         let inputs = self.inputs;
         let captured = self.syntax(root.file)?;
         let ast = &captured.ast;
@@ -132,7 +189,7 @@ impl Source<'_, '_> {
             let computed = syntax::id(ast.node(id), "expression")
                 .ok_or_else(|| super::super::internal("computed name has no expression"))?;
             if syntax::is_dynamic_name(ast, id) {
-                return Ok(EffectivePropertyName::Dynamic(ExpressionRoot {
+                return Ok(PropertyNameSyntax::Dynamic(ExpressionRoot {
                     file: root.file,
                     site: Site::new(ast, computed),
                 }));
@@ -153,11 +210,20 @@ impl Source<'_, '_> {
                 "effective property name has no exact scalar spelling",
             ));
         };
-        Ok(EffectivePropertyName::Text(if minus {
-            format!("-{text}")
+        // An identifier's runtime key is its name, without the compiler's
+        // leading-underscore escape that its symbol spelling keeps.
+        let key = if node.syntax_kind == SyntaxKind::Identifier {
+            ast.identifier_name(id)
+                .ok_or_else(|| super::super::internal("identifier name has no text"))?
         } else {
-            text.to_string()
-        }))
+            text
+        };
+        Ok(PropertyNameSyntax::Fixed {
+            kind: node.syntax_kind,
+            minus,
+            text: text.to_string(),
+            key: key.to_string(),
+        })
     }
 
     /// Syntax half of `isNumericName` and `isSymbolWithComputedName`.

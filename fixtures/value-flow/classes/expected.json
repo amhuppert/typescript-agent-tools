@@ -1,0 +1,101 @@
+{
+  "basis": "Independently authored inclusion solution. Instance and static storage stay separate. Replacement construction includes the conservative instance in addition to the returned second payload.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "viaField",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaMethod",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaGetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaSetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaStaticMethod",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaStaticGetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ]
+      ]
+    },
+    {
+      "name": "viaStaticSetter",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"first\"}"
+        ]
+      ]
+    },
+    {
+      "name": "replaced",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"second\"}"
+        ],
+        [
+          "main.ts",
+          "instance",
+          "new Replacement()"
+        ]
+      ]
+    },
+    {
+      "name": "instance",
+      "origins": [
+        [
+          "main.ts",
+          "instance",
+          "new Box(first)"
+        ]
+      ]
+    }
+  ]
+}

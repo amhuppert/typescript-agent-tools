@@ -1,0 +1,14 @@
+{
+  "basis": "Hand-derived before product/oracle execution from the runtime contract and Part V's context-insensitive inclusion solution: box.read is one function called with box and other, so both returns may hold left and right. Its alias keeps function identity. The separate twin.read has only twin's receiver and returns third. Returned nested arrows capture box's slot, never holder's. The tag's second argument is third while its receiver stays box. Ordinary function fields and a returned ordinary function use their actual call receivers. All admitted operations are examined, so these queries are complete. No observed runtime answers were used to generate these expectations.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"name":"first","origins":[["main.ts","object_literal","{tag: \"left\"}"],["main.ts","object_literal","{tag: \"right\"}"]]},
+    {"name":"rebound","origins":[["main.ts","object_literal","{tag: \"left\"}"],["main.ts","object_literal","{tag: \"right\"}"]]},
+    {"name":"captured","origins":[["main.ts","object_literal","{tag: \"left\"}"]]},
+    {"name":"distinct","origins":[["main.ts","object_literal","{tag: \"third\"}"]]},
+    {"name":"tagArgument","origins":[["main.ts","object_literal","{tag: \"third\"}"]]},
+    {"name":"tagged","origins":[["main.ts","object_literal","{tag: \"left\"}"]]},
+    {"name":"fromField","origins":[["main.ts","object_literal","{tag: \"right\"}"]]},
+    {"name":"fromInner","origins":[["main.ts","object_literal","{tag: \"third\"}"]]}
+  ]
+}

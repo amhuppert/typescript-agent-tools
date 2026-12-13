@@ -30,6 +30,19 @@ mod sources;
 
 pub use session::ProjectSession;
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static BEFORE_FLOW_DROP: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test seam for the service (a separate crate). Pause the next solved
+/// request's destructor on this thread, without exposing any request data.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn before_flow_drop(wait: impl FnOnce() + 'static) {
+    BEFORE_FLOW_DROP.set(Some(Box::new(wait)));
+}
+
 use crate::analysis::{AnalysisError, InputError, InputErrorKind, QueryError, QueryErrorKind};
 use crate::constructs::{ConstructsAnswer, ConstructsRequest};
 use crate::navigation::{Outline, Show, ShowQuery};
@@ -37,6 +50,7 @@ use crate::references::{
     DefinitionAnswer, ReferenceAnswer, ReferenceQuery, ReferenceRequest, ReferenceResult,
 };
 use crate::types::{TypeAnswer, TypeQuery, TypeRequest};
+use crate::value_flow::{ValueFlowAnswer, ValueFlowRequest};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -72,7 +86,8 @@ enum Release {
     Inline,
     /// On a thread of its own, while the caller goes on with the published
     /// project; a session validates its inputs meanwhile. A thread that
-    /// cannot start frees it inline.
+    /// cannot start frees it inline. Each such free is counted until it
+    /// ends (`LoadsFreeing`).
     Background,
 }
 
@@ -80,14 +95,112 @@ impl Release {
     fn free<T: Send + 'static>(self, state: T) {
         match self {
             Release::Inline => drop(state),
-            Release::Background => {
-                // `spawn` drops the closure, and so the state, when it fails.
-                let _ = std::thread::Builder::new()
-                    .name("tsparse-release".into())
-                    .spawn(move || drop(state));
-            }
+            Release::Background => free_in_background(state),
         }
     }
+}
+
+/// Free `state` on a thread of its own, as a load frees what only loading
+/// used (`Release::Background`), counted until it is dropped
+/// (`LoadsFreeing`). A thread that cannot start frees it inline.
+/// Public for the project service's tests, which free state as a load does.
+#[doc(hidden)]
+pub fn free_in_background<T: Send + 'static>(state: T) {
+    /// The state, then its place among the frees still running: fields
+    /// drop in order, so the free ends once the state is gone.
+    struct Freed<T> {
+        _state: T,
+        _running: Freeing,
+    }
+    let freed = Freed {
+        _state: state,
+        _running: Freeing::begin(),
+    };
+    // `spawn` drops the closure, and so the state, when it fails.
+    let _ = std::thread::Builder::new()
+        .name("tsparse-release".into())
+        .spawn(move || drop(freed));
+}
+
+/// The background frees of this process (`free_in_background`): how many
+/// have begun, each numbered in the order it began, and those still
+/// running, with the signal each gives when it ends.
+struct Frees {
+    begun: u64,
+    running: std::collections::BTreeSet<u64>,
+}
+
+static FREEING: (std::sync::Mutex<Frees>, std::sync::Condvar) = (
+    std::sync::Mutex::new(Frees {
+        begun: 0,
+        running: std::collections::BTreeSet::new(),
+    }),
+    std::sync::Condvar::new(),
+);
+
+/// One running background free, by its number, until dropped.
+struct Freeing(u64);
+
+impl Freeing {
+    fn begin() -> Self {
+        let mut frees = FREEING.0.lock().unwrap_or_else(|p| p.into_inner());
+        frees.begun += 1;
+        let number = frees.begun;
+        frees.running.insert(number);
+        Freeing(number)
+    }
+}
+
+impl Drop for Freeing {
+    fn drop(&mut self) {
+        let mut frees = FREEING.0.lock().unwrap_or_else(|p| p.into_inner());
+        frees.running.remove(&self.0);
+        FREEING.1.notify_all();
+    }
+}
+
+/// The background frees of what only loading used (`Release::Background`,
+/// which a `ProjectSession` uses) that had begun at one moment (`now`):
+/// what a caller that gives the allocator's free memory back after a load
+/// (`crate::allocator::release_free_memory`) waits for first (`wait`), so
+/// that it gives back that state's memory too. On the corpus such a free
+/// took 0.24 s and outlasts a short first request
+/// (`docs/flow-corpus-checkpoint-linux.md`, N-trim). A later mark covers
+/// every free an earlier one does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LoadsFreeing(u64);
+
+impl LoadsFreeing {
+    /// The frees begun so far.
+    pub fn now() -> Self {
+        LoadsFreeing(frees_begun())
+    }
+
+    /// Wait until every one of these frees has ended. A free that began
+    /// later, such as a refresh's, does not hold it up. Each free ends: it
+    /// only drops memory.
+    pub fn wait(self) {
+        wait_until_freed(self.0);
+    }
+}
+
+/// Wait until every background free numbered up to `through` has ended.
+fn wait_until_freed(through: u64) {
+    let mut frees = FREEING.0.lock().unwrap_or_else(|p| p.into_inner());
+    while frees
+        .running
+        .first()
+        .is_some_and(|&earliest| earliest <= through)
+    {
+        frees = FREEING.1.wait(frees).unwrap_or_else(|p| p.into_inner());
+    }
+}
+
+/// How many background frees have begun in this process. The lock is
+/// released before this returns.
+fn frees_begun() -> u64 {
+    let frees = FREEING.0.lock().unwrap_or_else(|p| p.into_inner());
+    frees.begun
 }
 
 impl Project {
@@ -181,16 +294,17 @@ impl Project {
     /// the operations, shared by `ProjectSession::execute`; each operation
     /// is also available directly.
     pub fn execute(&self, request: ProjectRequest) -> Result<ProjectResponse, AnalysisError> {
-        self.execute_unless(request, None)
+        self.execute_unless(request, None, &mut None)
     }
 
     /// `execute`, whose semantic operations stop at their next check once
     /// `superseded` is set: the answer is then no longer wanted, and the
     /// failure returned instead is for nobody.
-    pub(super) fn execute_unless(
+    fn execute_unless(
         &self,
         request: ProjectRequest,
         superseded: Option<&semantic::Superseded>,
+        state: &mut Option<Box<semantic::FlowState>>,
     ) -> Result<ProjectResponse, AnalysisError> {
         Ok(match request {
             ProjectRequest::References(query) => {
@@ -202,6 +316,9 @@ impl Project {
             ProjectRequest::Outline { file } => ProjectResponse::Outline(self.outline(&file)?),
             ProjectRequest::Show(query) => ProjectResponse::Show(Box::new(self.show(query)?)),
             ProjectRequest::Edit(request) => ProjectResponse::Edit(Box::new(self.edit(request)?)),
+            ProjectRequest::ValueFlow(request) => ProjectResponse::ValueFlow(Box::new(
+                semantic::value_flow(self, request, superseded, state)?,
+            )),
             ProjectRequest::Type(request) => {
                 ProjectResponse::Type(Box::new(self.type_of_unless(request, superseded)?))
             }
@@ -291,6 +408,11 @@ impl Project {
         semantic::constructs(self, request, superseded)
     }
 
+    /// Runtime identity relationships over the searched files of this snapshot.
+    pub fn value_flow(&self, request: ValueFlowRequest) -> Result<ValueFlowAnswer, AnalysisError> {
+        semantic::value_flow(self, request, None, &mut None)
+    }
+
     /// Effective inputs captured with this generation, resolved only by the
     /// configuration owner (`GetStrictOptionValue`). Semantic evaluation reads
     /// this snapshot rather than reopening or converting configuration.
@@ -338,6 +460,7 @@ pub enum ProjectRequest {
     References(ReferenceQuery),
     ReferenceSearch(ReferenceRequest),
     Type(TypeRequest),
+    ValueFlow(ValueFlowRequest),
     /// The declarations a selection denotes (`Project::definition`).
     Definition(ReferenceQuery),
     Constructs(ConstructsRequest),
@@ -404,7 +527,8 @@ impl ProjectRequest {
             .into_iter()
             .chain(request.filters.file.as_mut())
             .collect(),
-            Self::Type(request) => match &mut request.query {
+            Self::ValueFlow(ValueFlowRequest { query, .. })
+            | Self::Type(TypeRequest { query, .. }) => match query {
                 TypeQuery::At { file, .. }
                 | TypeQuery::Name {
                     file: Some(file), ..
@@ -463,6 +587,7 @@ pub enum ProjectResponse {
     References(ReferenceResult),
     ReferenceSearch(Box<ReferenceAnswer>),
     Type(Box<TypeAnswer>),
+    ValueFlow(Box<ValueFlowAnswer>),
     Definition(Box<DefinitionAnswer>),
     Constructs(Box<ConstructsAnswer>),
     Outline(Outline),
@@ -473,4 +598,55 @@ pub enum ProjectResponse {
     /// A file's test view, which no `ProjectRequest` produces: file
     /// navigation answers it, and file answers reach delivery as responses.
     TestOutline(crate::navigation::TestOutline),
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::{LoadsFreeing, Release};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// State whose drop takes `.0`, as a corpus load's does, then sets `.1`.
+    struct Slow(Duration, &'static AtomicBool);
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            std::thread::sleep(self.0);
+            self.1.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A wait for the loads' background frees returns only once the state
+    /// each frees has been dropped; with none running it returns at once.
+    #[test]
+    fn waiting_for_loads_freed_outlasts_a_background_free() {
+        static DROPPED: AtomicBool = AtomicBool::new(false);
+        Release::Background.free(Slow(Duration::from_millis(300), &DROPPED));
+        LoadsFreeing::now().wait();
+        assert!(
+            DROPPED.load(Ordering::SeqCst),
+            "the state was still being freed"
+        );
+        LoadsFreeing::now().wait();
+    }
+
+    /// A wait covers the frees that had begun when its mark was taken, and
+    /// a free that begins later, as a refresh's would, does not hold it up:
+    /// the wait ends when the first free does, while the later one is
+    /// still running.
+    #[test]
+    fn a_later_free_does_not_hold_up_a_wait_for_an_earlier_one() {
+        static FIRST: AtomicBool = AtomicBool::new(false);
+        static LATER: AtomicBool = AtomicBool::new(false);
+        Release::Background.free(Slow(Duration::from_millis(300), &FIRST));
+        let first = LoadsFreeing::now();
+        Release::Background.free(Slow(Duration::from_secs(5), &LATER));
+        assert!(LoadsFreeing::now() > first);
+        first.wait();
+        assert!(FIRST.load(Ordering::SeqCst), "the first free was running");
+        assert!(
+            !LATER.load(Ordering::SeqCst),
+            "the wait lasted until the later free ended"
+        );
+    }
 }

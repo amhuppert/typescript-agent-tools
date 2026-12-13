@@ -1,0 +1,7275 @@
+{
+  "profile": "implicit",
+  "compiler": "7.0.2",
+  "sourceCommit": "2bd066d87f5bafd315be9f40889d0a60b9e58e0b",
+  "compilerOptions": {
+    "module": 99,
+    "noImplicitAny": false,
+    "noLib": true,
+    "strict": true,
+    "target": 99,
+    "types": []
+  },
+  "inputs": [
+    {
+      "file": "cases/consumers.ts",
+      "sha256": "ea90835dc5e4acc681ddd0fec6e66809c1d65a83d69c950911c210dce397f431"
+    },
+    {
+      "file": "cases/definite.ts",
+      "sha256": "a5dd3754b53553100ddb444a82cbb2c5f3557cac51330be68be1c4dea1f50ece"
+    },
+    {
+      "file": "cases/evolving.ts",
+      "sha256": "457da86139afb33068745594c1e461312ce28939cec6e4b33f2cb6dd9129af17"
+    },
+    {
+      "file": "cases/in.ts",
+      "sha256": "d9b020ace6a54150ee98e5fc4858a3a7c71caf3b8542e8f2faf63fce12f40301"
+    },
+    {
+      "file": "cases/inferred.ts",
+      "sha256": "cd1b38aad95a52907c93942d9a27ff34ce090574a08e4beb29f3b73dc9c1fde3"
+    },
+    {
+      "file": "cases/instanceof.ts",
+      "sha256": "52bde95846e85398db30328c2c64b5322bf540910706ccffaeb805b17536f946"
+    },
+    {
+      "file": "cases/logical.ts",
+      "sha256": "6ef1396b9bbf9698d59a19c8964faffdc00b89db212dae8a4692533247eb9fa1"
+    },
+    {
+      "file": "cases/parity.ts",
+      "sha256": "9778120e429b1e4cd13d3449f1e264af71fbd3b9887f730422dad26251accd2a"
+    },
+    {
+      "file": "cases/predicates.ts",
+      "sha256": "8cc35f1bf2fcf738c34a62517f6348fe16bc7fc459e5be582c283a51b50fce27"
+    },
+    {
+      "file": "cases/properties.ts",
+      "sha256": "bc772914af750e93b953edfd779dd81174692d689d3d1cfdfcdf1c1a3bbd3eda"
+    },
+    {
+      "file": "cases/recovery.ts",
+      "sha256": "55b0b6394d92c1bb7492945848c7c1cc9a5abd42015648fd880745753031a0f5"
+    },
+    {
+      "file": "cases/unrelated.ts",
+      "sha256": "5dcb59e89dde66d47f8c56a555bb229833d2681ec5f30fdbf2dafe5c433aa62a"
+    },
+    {
+      "file": "globals.d.ts",
+      "sha256": "b1df8ba8a6b5e34776f93cabba8b8687068b77df3518ae3e8a9ddbba8fe6b4de"
+    },
+    {
+      "file": "implicit.json",
+      "sha256": "5e3b427925cadda720b80b4e70ac9bbc545b42e8f9f9c5ab8f6f0de373f16348"
+    },
+    {
+      "file": "tsconfig.json",
+      "sha256": "1156d5f3047a305eef511785a08e0cdbcc30d84f9e60f2a241c3aa7049181447"
+    }
+  ],
+  "reads": [
+    {
+      "name": "receiverViaInstanceof",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 15,
+        "column": 60
+      },
+      "kind": "expression",
+      "summary": "Circle",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "drawViaInstanceof",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 15,
+        "column": 88
+      },
+      "kind": "expression",
+      "summary": "() => void",
+      "errorType": false,
+      "flow": null,
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "receiverViaPredicate",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 19,
+        "column": 51
+      },
+      "kind": "expression",
+      "summary": "Circle",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "drawViaPredicate",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 19,
+        "column": 78
+      },
+      "kind": "expression",
+      "summary": "() => void",
+      "errorType": false,
+      "flow": null,
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "receiverViaDiscriminant",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 23,
+        "column": 68
+      },
+      "kind": "expression",
+      "summary": "Circle",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "drawViaDiscriminant",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 23,
+        "column": 98
+      },
+      "kind": "expression",
+      "summary": "() => void",
+      "errorType": false,
+      "flow": null,
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "calleeNarrowed",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 33,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "(options: ConsumerOptions) => void",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "receiverBuilder",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 37,
+        "column": 56
+      },
+      "kind": "expression",
+      "summary": "Builder",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "receiverBuilderPredicate",
+      "file": "cases/consumers.ts",
+      "at": {
+        "line": 41,
+        "column": 57
+      },
+      "kind": "expression",
+      "summary": "Builder",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "letUncaptured",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 8,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2454
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "letOneBranch",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 14,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2454
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "letAssigned",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 20,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "letCapturedAssignedLater",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 25,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "letCapturedNeverAssigned",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 32,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2454
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "letCapturedPast",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 39,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "letDefinite",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 45,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "letUnionUndefined",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 50,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "number | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "letAny",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 55,
+        "column": 23
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "catchTruthy",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 61,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "{}",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "catchTypeof",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 68,
+        "column": 59
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "catchAssigned",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 76,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "unknown",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "uncheckedElement",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 81,
+        "column": 74
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "uncheckedUnguarded",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 85,
+        "column": 45
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "uncheckedAssigned",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 90,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "uncheckedArray",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 94,
+        "column": 68
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "uncheckedProperty",
+      "file": "cases/definite.ts",
+      "at": {
+        "line": 98,
+        "column": 55
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedPush",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 10,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedUnshift",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 16,
+        "column": 31
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexNumber",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 22,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexString",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 28,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedEmpty",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 33,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedLengthTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 38,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedPushTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 43,
+        "column": 27
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2345
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedJoin",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 51,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedOneBranch",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 57,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedLoop",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 63,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedForOf",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 69,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedCondition",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 75,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedAfterCondition",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 83,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedReassigned",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 91,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedScalarAssignment",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 97,
+        "column": 40
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedClosure",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 103,
+        "column": 43
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedElementRead",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 110,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoBranches",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 117,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoOneBranch",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 123,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoNone",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 128,
+        "column": 25
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoAssigned",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 134,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoLoop",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 140,
+        "column": 25
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoLoopBody",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 146,
+        "column": 41
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoClosurePast",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 154,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoClosureBefore",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 160,
+        "column": 46
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoCompound",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 169,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoNonNull",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 174,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoUnreachable",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 180,
+        "column": 25
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoVar",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 186,
+        "column": 24
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoNull",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 192,
+        "column": 25
+      },
+      "kind": "expression",
+      "summary": "null",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoUndefined",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 198,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoNonNullBranch",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 220,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoLengthTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 225,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoNullInitial",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 235,
+        "column": 32
+      },
+      "kind": "expression",
+      "summary": "null",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoAssignedNull",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 241,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoAssignedRegularLiteral",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 247,
+        "column": 43
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "autoBindingElementDefault",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 253,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedDestructuringDefault",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 260,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedAssignedArray",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 269,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedPushArguments",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 279,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedUnrelatedReceiver",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 286,
+        "column": 41
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedReceiverWrappers",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 293,
+        "column": 40
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexAny",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 299,
+        "column": 32
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexUndefined",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 305,
+        "column": 38
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexNumericString",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 311,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexContextFree",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 317,
+        "column": 40
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexStringRecovery",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 323,
+        "column": 43
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedArgumentOrder",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 331,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedArgumentOrderSwapped",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 337,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedNestedLoop",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 348,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedLengthAfterPush",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 361,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedPushTargetAfterPush",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 367,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2345
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedUnshiftTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 374,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2345
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 381,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexStringTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 388,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexUndefinedTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 395,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedIndexContextFreeTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 402,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedUncalledPush",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 409,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedParenthesizedTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 416,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedCommaTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 422,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedAssignedRightNotTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 429,
+        "column": 48
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2345
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedDestructuringTarget",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 436,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedNeverJoin",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 450,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedMixedJoin",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 457,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedSubtypeFinal",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 464,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedAssertion",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 472,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedNarrowed",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 480,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedForIn",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 489,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedSwitch",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 499,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "evolvedConstClosure",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 505,
+        "column": 48
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "compoundEvolving",
+      "file": "cases/evolving.ts",
+      "at": {
+        "line": 513,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inTrue",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 11,
+        "column": 41
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"x\"; x: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inFalse",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 15,
+        "column": 45
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"y\"; y: string; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inConstantName",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 19,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"x\"; x: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inWideName",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 23,
+        "column": 49
+      },
+      "kind": "expression",
+      "summary": "Discriminated",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inUnknownProperty",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 27,
+        "column": 52
+      },
+      "kind": "expression",
+      "summary": "object & Record<\"q\", unknown>",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inUnknownPropertyFalse",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 31,
+        "column": 60
+      },
+      "kind": "expression",
+      "summary": "object",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inUnknownPropertyUnion",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 35,
+        "column": 57
+      },
+      "kind": "expression",
+      "summary": "({ a: 1; } | { b: 2; }) & Record<\"q\", unknown>",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inOptionalTrue",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 39,
+        "column": 49
+      },
+      "kind": "expression",
+      "summary": "{ a?: number | undefined; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inOptionalFalse",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 43,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "Optional",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inIndexTrue",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 47,
+        "column": 46
+      },
+      "kind": "expression",
+      "summary": "{ [key: string]: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inIndexFalse",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 51,
+        "column": 50
+      },
+      "kind": "expression",
+      "summary": "Indexed",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inMissingType",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 55,
+        "column": 54
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inMissingTypeFalse",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 59,
+        "column": 62
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "hasOwnMissingType",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 63,
+        "column": 71
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inProperty",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 67,
+        "column": 59
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"y\"; y: string; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "privateInTrue",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 74,
+        "column": 51
+      },
+      "kind": "expression",
+      "summary": "PrivateHolder",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "privateInFalse",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 77,
+        "column": 55
+      },
+      "kind": "expression",
+      "summary": "Discriminated",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "privateInStatic",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 80,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "typeof PrivateHolder",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "privateInObject",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 83,
+        "column": 65
+      },
+      "kind": "expression",
+      "summary": "unknown",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "privateInMissing",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 86,
+        "column": 60
+      },
+      "kind": "expression",
+      "summary": "PrivateHolder | Discriminated",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inSwitchTrue",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 94,
+        "column": 52
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"x\"; x: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inSwitchTrueDefault",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 95,
+        "column": 49
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"y\"; y: string; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inAlias",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 101,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"x\"; x: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "privateInSwitchTrue",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 108,
+        "column": 62
+      },
+      "kind": "expression",
+      "summary": "PrivateRoutes",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "privateInAlias",
+      "file": "cases/in.ts",
+      "at": {
+        "line": 113,
+        "column": 45
+      },
+      "kind": "expression",
+      "summary": "PrivateRoutes",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredFilter",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 9,
+        "column": 31
+      },
+      "kind": "expression",
+      "summary": "string[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredFilterDefined",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 14,
+        "column": 38
+      },
+      "kind": "expression",
+      "summary": "string[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredFind",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 19,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "number | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredCall",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 24,
+        "column": 48
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredCallFalse",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 29,
+        "column": 54
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredDeclaration",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 34,
+        "column": 57
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredBooleanAlias",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 42,
+        "column": 58
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredOneSided",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 47,
+        "column": 51
+      },
+      "kind": "expression",
+      "summary": "unknown",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredEmptyObject",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 52,
+        "column": 56
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredUnconstrained",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 57,
+        "column": 58
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "inferredConstrained",
+      "file": "cases/inferred.ts",
+      "at": {
+        "line": 62,
+        "column": 56
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofTrue",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 15,
+        "column": 52
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 19,
+        "column": 56
+      },
+      "kind": "expression",
+      "summary": "B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofUnknown",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 23,
+        "column": 61
+      },
+      "kind": "expression",
+      "summary": "Date",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofUnknownFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 27,
+        "column": 69
+      },
+      "kind": "expression",
+      "summary": "unknown",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofAnyObject",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 31,
+        "column": 65
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofAnyFunction",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 35,
+        "column": 69
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofUnknownObject",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 39,
+        "column": 69
+      },
+      "kind": "expression",
+      "summary": "Object",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofAnyDate",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 43,
+        "column": 61
+      },
+      "kind": "expression",
+      "summary": "Date",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofAnyFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 47,
+        "column": 65
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofHasInstance",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 51,
+        "column": 72
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofHasInstanceFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 55,
+        "column": 80
+      },
+      "kind": "expression",
+      "summary": "B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofHasInstanceBoolean",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 59,
+        "column": 86
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofPrototype",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 63,
+        "column": 72
+      },
+      "kind": "expression",
+      "summary": "Prototyped",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofErased",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 67,
+        "column": 62
+      },
+      "kind": "expression",
+      "summary": "{ item: any; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofEmpty",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 71,
+        "column": 59
+      },
+      "kind": "expression",
+      "summary": "string | { a: 1; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofEmptyFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 75,
+        "column": 67
+      },
+      "kind": "expression",
+      "summary": "string | { a: 1; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofNotFunction",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 79,
+        "column": 66
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofGeneric",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 83,
+        "column": 64
+      },
+      "kind": "expression",
+      "summary": "Generic<string>",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofGenericUnknown",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 87,
+        "column": 71
+      },
+      "kind": "expression",
+      "summary": "Generic<any>",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofTypeParameter",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 91,
+        "column": 64
+      },
+      "kind": "expression",
+      "summary": "T & A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofUnionRight",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 95,
+        "column": 74
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofOptionalChain",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 99,
+        "column": 72
+      },
+      "kind": "expression",
+      "summary": "{ inner: A | B; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofOptionalChainFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 103,
+        "column": 80
+      },
+      "kind": "expression",
+      "summary": "{ inner: A | B; } | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofProperty",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 107,
+        "column": 73
+      },
+      "kind": "expression",
+      "summary": "B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofKeyProperty",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 124,
+        "column": 63
+      },
+      "kind": "expression",
+      "summary": "K3",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofKeyPropertyFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 128,
+        "column": 71
+      },
+      "kind": "expression",
+      "summary": "K0 | K1 | K2 | K4 | K5 | K6 | K7 | K8 | K9",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofSwitchTrue",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 135,
+        "column": 63
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofSwitchTrueDefault",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 136,
+        "column": 57
+      },
+      "kind": "expression",
+      "summary": "B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofAlias",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 142,
+        "column": 41
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofCallable",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 155,
+        "column": 66
+      },
+      "kind": "expression",
+      "summary": "{ a: 1; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofCallableFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 159,
+        "column": 74
+      },
+      "kind": "expression",
+      "summary": "string | { a: 1; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofConstructPrimitive",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 163,
+        "column": 86
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofConstructPrimitiveFalse",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 167,
+        "column": 94
+      },
+      "kind": "expression",
+      "summary": "string | { a: 1; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "instanceofConstructPrimitiveSame",
+      "file": "cases/instanceof.ts",
+      "at": {
+        "line": 171,
+        "column": 93
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalIf",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 7,
+        "column": 48
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalIfParen",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 11,
+        "column": 55
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalIfNot",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 15,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalWhile",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 19,
+        "column": 54
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalWhileParen",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 23,
+        "column": 61
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalWhileNot",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 27,
+        "column": 59
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalDo",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 31,
+        "column": 57
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalDoParen",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 35,
+        "column": 64
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalDoNot",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 39,
+        "column": 62
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalFor",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 43,
+        "column": 52
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalForParen",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 47,
+        "column": 59
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalForNot",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 51,
+        "column": 57
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalConditional",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 55,
+        "column": 68
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalConditionalParen",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 59,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalConditionalNot",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 63,
+        "column": 73
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalLogicalParent",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 67,
+        "column": 71
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalLogicalParentParen",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 71,
+        "column": 77
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalLogicalParentNot",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 75,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalOptionalReceiver",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 79,
+        "column": 74
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalOptionalReceiverParen",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 83,
+        "column": 80
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalOptionalReceiverNot",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 87,
+        "column": 79
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalIfOr",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 93,
+        "column": 50
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalIfCoalesce",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 97,
+        "column": 40
+      },
+      "kind": "expression",
+      "summary": "undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalNestedRight",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 101,
+        "column": 67
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalTopLevel",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 105,
+        "column": 65
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "logicalArgument",
+      "file": "cases/logical.ts",
+      "at": {
+        "line": 109,
+        "column": 58
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "containsref",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 9,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "containsrefControl",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 16,
+        "column": 46
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "continueConst",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 26,
+        "column": 32
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2448
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "continueConstArrow",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 32,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2448
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "continueConstObject",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 38,
+        "column": 38
+      },
+      "kind": "expression",
+      "summary": "string | number | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "continueUsing",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 44,
+        "column": 32
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2448
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "continueAwaitUsing",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 50,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2448
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "continueVar",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 56,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "string | number | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "continueLet",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 62,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "string | number | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnull",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 67,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "string | null",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullUndefined",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 73,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullControl",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 79,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullParenthesized",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 85,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "null",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "forin",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 91,
+        "column": 26
+      },
+      "kind": "expression",
+      "summary": "{ a: 1; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "forinOptionalChain",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 97,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "{ inner: { a: 1; }; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "forinExisting",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 104,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "{ a: 1; } | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "forinAfter",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 111,
+        "column": 27
+      },
+      "kind": "expression",
+      "summary": "{ a: 1; } | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "switchOptionalChain",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 117,
+        "column": 44
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"a\" | \"b\"; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "widenedlet",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 123,
+        "column": 27
+      },
+      "kind": "expression",
+      "summary": "false",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "containsrefElement",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 135,
+        "column": 49
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "containsrefDeep",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 142,
+        "column": 49
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "containsrefUnreachable",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 152,
+        "column": 50
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 3,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "continueConstParenthesized",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 159,
+        "column": 45
+      },
+      "kind": "expression",
+      "summary": "string | number | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullProperty",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 166,
+        "column": 38
+      },
+      "kind": "expression",
+      "summary": "string | null",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullThis",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 172,
+        "column": 32
+      },
+      "kind": "expression",
+      "summary": "string | null",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullNever",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 178,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "hasOwnFalseGeneric",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 187,
+        "column": 73
+      },
+      "kind": "expression",
+      "summary": "T | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "hasOwnFalseVoid",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 191,
+        "column": 70
+      },
+      "kind": "expression",
+      "summary": "void | string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "switchOptionalBypass",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 202,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "{ kind: string; } | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "switchTypeofOptionalBypass",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 210,
+        "column": 43
+      },
+      "kind": "expression",
+      "summary": "{ kind: string; } | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullForin",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 219,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "never",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "nonnullBoth",
+      "file": "cases/parity.ts",
+      "at": {
+        "line": 226,
+        "column": 32
+      },
+      "kind": "expression",
+      "summary": "string | null | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateTrue",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 23,
+        "column": 46
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateFalse",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 27,
+        "column": 48
+      },
+      "kind": "expression",
+      "summary": "B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateUnknown",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 31,
+        "column": 54
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateUnionFalse",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 35,
+        "column": 58
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateNonMatching",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 39,
+        "column": 53
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateMethod",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 43,
+        "column": 56
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateThis",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 47,
+        "column": 52
+      },
+      "kind": "expression",
+      "summary": "Circle",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateThisFalse",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 51,
+        "column": 58
+      },
+      "kind": "expression",
+      "summary": "Shape",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateOptionalChain",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 55,
+        "column": 63
+      },
+      "kind": "expression",
+      "summary": "{ inner: A | B; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateOptionalChainFalse",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 59,
+        "column": 77
+      },
+      "kind": "expression",
+      "summary": "{ inner: A | undefined; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateDiscriminant",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 63,
+        "column": 63
+      },
+      "kind": "expression",
+      "summary": "Tagged",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateDiscriminantArgument",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 69,
+        "column": 80
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"a\"; a: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateAnyObject",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 73,
+        "column": 56
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateAnyFunction",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 77,
+        "column": 60
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateAnyClass",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 81,
+        "column": 50
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateUnknownObject",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 85,
+        "column": 60
+      },
+      "kind": "expression",
+      "summary": "Object",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateOptionalCallFalse",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 89,
+        "column": 64
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateGeneric",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 93,
+        "column": 49
+      },
+      "kind": "expression",
+      "summary": "T & A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsIs",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 98,
+        "column": 26
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsIsUnion",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 103,
+        "column": 31
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsMethod",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 108,
+        "column": 30
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsThis",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 113,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "Circle",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsNonMatching",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 118,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsOptionalChain",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 123,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "{ inner: A | B; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 4,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsDiscriminant",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 128,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"a\"; a: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsPlain",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 133,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsPlainAnd",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 138,
+        "column": 32
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "assertsAnyObject",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 143,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "neverReturn",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 148,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateKeyProperty",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 158,
+        "column": 54
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"k3\"; v3: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateKeyPropertyFalse",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 162,
+        "column": 60
+      },
+      "kind": "expression",
+      "summary": "{ kind: \"k0\"; v0: number; } | { kind: \"k1\"; v1: number; } | { kind: \"k2\"; v2: number; } | { kind: \"k4\"; v4: number; } | { kind: \"k5\"; v5: number; } | { kind: \"k6\"; v6: number; } | { kind: \"k7\"; v7: number; } | { kind: \"k8\"; v8: number; } | { ...; }",
+      "untruncatedSummary": "{ kind: \"k0\"; v0: number; } | { kind: \"k1\"; v1: number; } | { kind: \"k2\"; v2: number; } | { kind: \"k4\"; v4: number; } | { kind: \"k5\"; v5: number; } | { kind: \"k6\"; v6: number; } | { kind: \"k7\"; v7: number; } | { kind: \"k8\"; v8: number; } | { kind: \"k9\"; v9: number; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateKeyPropertyUnknownKey",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 166,
+        "column": 72
+      },
+      "kind": "expression",
+      "summary": "never",
+      "unreducedSummary": "Keyed & { kind: \"zz\"; extra: string; }",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateUnknownReferenceFalse",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 172,
+        "column": 69
+      },
+      "kind": "expression",
+      "summary": "unknown",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "predicateRepeated",
+      "file": "cases/predicates.ts",
+      "at": {
+        "line": 178,
+        "column": 64
+      },
+      "kind": "expression",
+      "summary": "A",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 3,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorBranches",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 12,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorNullOnly",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 18,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorUnassigned",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 24,
+        "column": 81
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorOptional",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 30,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorNullable",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 36,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorPrivate",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 41,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorEvolving",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 51,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorDeclare",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 57,
+        "column": 72
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "declareBase",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 61,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "noConstructor",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 64,
+        "column": 78
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticBlock",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 70,
+        "column": 68
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticBlocksSecond",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 77,
+        "column": 89
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticBlockNullOnly",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 83,
+        "column": 92
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticPrivate",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 88,
+        "column": 60
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticNoBlock",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 92,
+        "column": 74
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticDeclare",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 95,
+        "column": 74
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "beforeUse",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 100,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2565,
+        2565
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "afterAssignment",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 109,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "beforeUseOptional",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 116,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "string | undefined",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "beforeUseInitialized",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 124,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "beforeUseMethod",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 131,
+        "column": 48
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "beforeUseBranch",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 138,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2565,
+        2565
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "parameterPropertyBeforeUse",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 145,
+        "column": 49
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2729,
+        2729
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "staticInitializerBeforeUse",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 150,
+        "column": 78
+      },
+      "kind": "expression",
+      "summary": "number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2729,
+        2729
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "beforeUseNarrowed",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 159,
+        "column": 72
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2565,
+        2565
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "beforeUseCompound",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 169,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [
+        2565,
+        2565
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorExits",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 184,
+        "column": 66
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorAlwaysThrows",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 193,
+        "column": 87
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorEmptyArray",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 201,
+        "column": 81
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorCompound",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 209,
+        "column": 75
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorSelfReference",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 216,
+        "column": 90
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorComputed",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 225,
+        "column": 95
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "ctorPrivateText",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 232,
+        "column": 46
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticEnclosingFlow",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 246,
+        "column": 92
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticFirstStops",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 255,
+        "column": 83
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "staticRecoveredNullable",
+      "file": "cases/properties.ts",
+      "at": {
+        "line": 264,
+        "column": 104
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryInstanceof",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 13,
+        "column": 89
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [
+        "recoveryInstanceofCtor"
+      ],
+      "errorAcquisitions": 3,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryHasInstance",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 17,
+        "column": 77
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 1,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryInKey",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 21,
+        "column": 70
+      },
+      "kind": "expression",
+      "summary": "Discriminated",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [
+        "recoveryInKeyName"
+      ],
+      "errorAcquisitions": 3,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryPredicateCallee",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 25,
+        "column": 85
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [
+        "recoveryPredicateCheck"
+      ],
+      "errorAcquisitions": 3,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryPredicateType",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 29,
+        "column": 64
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 1,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryAssertCallee",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 34,
+        "column": 37
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 2,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryAssertType",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 39,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 1,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryEvolving",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 45,
+        "column": 33
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryAuto",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 51,
+        "column": 29
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryConstructor",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 58,
+        "column": 96
+      },
+      "kind": "expression",
+      "summary": "any",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryInferred",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 62,
+        "column": 55
+      },
+      "kind": "expression",
+      "summary": "unknown",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [
+        "recoveryInferredCheck"
+      ],
+      "errorAcquisitions": 4,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryPredicateTypeRepeated",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 68,
+        "column": 96
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 1,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryPredicateTypeCacheHit",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 74,
+        "column": 96
+      },
+      "kind": "expression",
+      "summary": "A | B",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 1,
+      "codes": [
+        2304
+      ],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryPushOrder",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 83,
+        "column": 34
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "recoveryPushOrderSwapped",
+      "file": "cases/recovery.ts",
+      "at": {
+        "line": 89,
+        "column": 41
+      },
+      "kind": "expression",
+      "summary": "never[]",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "unrelatedInstanceof",
+      "file": "cases/unrelated.ts",
+      "at": {
+        "line": 9,
+        "column": 36
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "unrelatedInstanceofInside",
+      "file": "cases/unrelated.ts",
+      "at": {
+        "line": 14,
+        "column": 46
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "unrelatedIn",
+      "file": "cases/unrelated.ts",
+      "at": {
+        "line": 20,
+        "column": 28
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "unrelatedPrivateIn",
+      "file": "cases/unrelated.ts",
+      "at": {
+        "line": 28,
+        "column": 43
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "unrelatedPredicate",
+      "file": "cases/unrelated.ts",
+      "at": {
+        "line": 36,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "unrelatedAssertion",
+      "file": "cases/unrelated.ts",
+      "at": {
+        "line": 41,
+        "column": 35
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "unrelatedPlainAssertion",
+      "file": "cases/unrelated.ts",
+      "at": {
+        "line": 46,
+        "column": 40
+      },
+      "kind": "expression",
+      "summary": "string | number",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": true,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    }
+  ],
+  "members": [
+    {
+      "name": "drawCircle",
+      "at": {
+        "line": 6,
+        "column": 20
+      },
+      "groups": [
+        {
+          "origins": [
+            {
+              "kind": "MethodDeclaration",
+              "location": {
+                "file": "cases/consumers.ts",
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 30
+                }
+              }
+            }
+          ],
+          "occurrences": [
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 6,
+                "column": 20
+              },
+              "end": {
+                "line": 6,
+                "column": 30
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 15,
+                "column": 88
+              },
+              "end": {
+                "line": 15,
+                "column": 98
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 19,
+                "column": 78
+              },
+              "end": {
+                "line": 19,
+                "column": 88
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 23,
+                "column": 98
+              },
+              "end": {
+                "line": 23,
+                "column": 108
+              }
+            }
+          ]
+        }
+      ],
+      "nativeRangeGroups": [
+        {
+          "origins": [
+            {
+              "kind": "MethodDeclaration",
+              "location": {
+                "file": "cases/consumers.ts",
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 30
+                }
+              }
+            }
+          ],
+          "occurrences": [
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 6,
+                "column": 20
+              },
+              "end": {
+                "line": 6,
+                "column": 30
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 15,
+                "column": 88
+              },
+              "end": {
+                "line": 15,
+                "column": 98
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 19,
+                "column": 78
+              },
+              "end": {
+                "line": 19,
+                "column": 88
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 23,
+                "column": 98
+              },
+              "end": {
+                "line": 23,
+                "column": 108
+              }
+            }
+          ]
+        }
+      ],
+      "candidates": [
+        {
+          "location": {
+            "file": "cases/consumers.ts",
+            "start": {
+              "line": 6,
+              "column": 20
+            },
+            "end": {
+              "line": 6,
+              "column": 30
+            }
+          },
+          "validRaw": true,
+          "relatedOrigins": [
+            {
+              "kind": "MethodDeclaration",
+              "location": {
+                "file": "cases/consumers.ts",
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 30
+                }
+              }
+            }
+          ]
+        },
+        {
+          "location": {
+            "file": "cases/consumers.ts",
+            "start": {
+              "line": 15,
+              "column": 88
+            },
+            "end": {
+              "line": 15,
+              "column": 98
+            }
+          },
+          "validRaw": true,
+          "relatedOrigins": [
+            {
+              "kind": "MethodDeclaration",
+              "location": {
+                "file": "cases/consumers.ts",
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 30
+                }
+              }
+            }
+          ]
+        },
+        {
+          "location": {
+            "file": "cases/consumers.ts",
+            "start": {
+              "line": 19,
+              "column": 78
+            },
+            "end": {
+              "line": 19,
+              "column": 88
+            }
+          },
+          "validRaw": true,
+          "relatedOrigins": [
+            {
+              "kind": "MethodDeclaration",
+              "location": {
+                "file": "cases/consumers.ts",
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 30
+                }
+              }
+            }
+          ]
+        },
+        {
+          "location": {
+            "file": "cases/consumers.ts",
+            "start": {
+              "line": 23,
+              "column": 98
+            },
+            "end": {
+              "line": 23,
+              "column": 108
+            }
+          },
+          "validRaw": true,
+          "relatedOrigins": [
+            {
+              "kind": "MethodDeclaration",
+              "location": {
+                "file": "cases/consumers.ts",
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 30
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "apiGroups": [
+        {
+          "origins": [
+            {
+              "kind": "MethodDeclaration",
+              "location": {
+                "file": "cases/consumers.ts",
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 30
+                }
+              }
+            }
+          ],
+          "occurrences": [
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 6,
+                "column": 20
+              },
+              "end": {
+                "line": 6,
+                "column": 30
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 15,
+                "column": 88
+              },
+              "end": {
+                "line": 15,
+                "column": 98
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 19,
+                "column": 78
+              },
+              "end": {
+                "line": 19,
+                "column": 88
+              }
+            },
+            {
+              "file": "cases/consumers.ts",
+              "start": {
+                "line": 23,
+                "column": 98
+              },
+              "end": {
+                "line": 23,
+                "column": 108
+              }
+            }
+          ]
+        }
+      ],
+      "demandFailures": [],
+      "codes": []
+    }
+  ],
+  "constructs": [
+    {
+      "name": "ConsumerOptions",
+      "at": {
+        "line": 26,
+        "column": 38
+      },
+      "alternatives": [
+        "ConsumerOptions"
+      ],
+      "generic": false,
+      "target": "ConsumerOptions",
+      "universe": "target_keys",
+      "literals": [
+        {
+          "at": "cases/consumers.ts:33:57-33:75",
+          "constructed": [
+            {
+              "alternative": 0,
+              "lacks": [
+                {
+                  "key": "retries",
+                  "optional": true,
+                  "presence": "absent"
+                }
+              ],
+              "summary": "ConsumerOptions"
+            }
+          ],
+          "context": "ConsumerOptions",
+          "contextError": false,
+          "contextIsTarget": true,
+          "discriminatedAway": 0,
+          "examinedByDefault": true,
+          "literalError": false
+        },
+        {
+          "at": "cases/consumers.ts:37:67-37:87",
+          "constructed": [
+            {
+              "alternative": 0,
+              "lacks": [
+                {
+                  "key": "retries",
+                  "optional": true,
+                  "presence": "absent"
+                }
+              ],
+              "summary": "ConsumerOptions"
+            }
+          ],
+          "context": "ConsumerOptions",
+          "contextError": false,
+          "contextIsTarget": true,
+          "discriminatedAway": 0,
+          "examinedByDefault": true,
+          "literalError": false
+        },
+        {
+          "at": "cases/consumers.ts:41:68-41:101",
+          "constructed": [
+            {
+              "alternative": 0,
+              "lacks": [],
+              "summary": "ConsumerOptions"
+            }
+          ],
+          "context": "ConsumerOptions",
+          "contextError": false,
+          "contextIsTarget": true,
+          "discriminatedAway": 0,
+          "examinedByDefault": true,
+          "literalError": false
+        },
+        {
+          "at": "cases/evolving.ts:330:14-330:22",
+          "context": "never",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/evolving.ts:330:24-330:32",
+          "context": "never",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/evolving.ts:336:14-336:22",
+          "context": "never",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/evolving.ts:336:24-336:32",
+          "context": "never",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/parity.ts:8:18-8:34",
+          "context": "{ y: string | undefined; }",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/parity.ts:15:17-15:33",
+          "context": "{ y: string | undefined; }",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/parity.ts:134:18-134:34",
+          "context": "{ y: string | undefined; }",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/parity.ts:141:24-141:40",
+          "context": "{ y: string | undefined; }",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/parity.ts:150:22-150:38",
+          "context": "{ y: string | undefined; }",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": false
+        },
+        {
+          "at": "cases/unrelated.ts:31:24-31:26",
+          "context": "object",
+          "contextError": false,
+          "contextIsTarget": false,
+          "examinedByDefault": true
+        }
+      ],
+      "demandFailures": [],
+      "codes": [
+        2345,
+        2345
+      ]
+    }
+  ]
+}

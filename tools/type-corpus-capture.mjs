@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { REPOSITORY, sources } from './vendor-typescript-libs.mjs';
 
 export function completeCapture(file) {
   const document = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -70,7 +71,7 @@ export function completeCapture(file) {
           throw Error('Captured program source bytes differ from baseline: ' + row.file);
     }
   }
-  verifyCapturedInputs(inputs);
+  verifyExactInputs(inputs);
   document.inputHashes = [...inputs].map(([file, sha256]) => ({ file, sha256 }))
     .sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
   document.captureComplete = true;
@@ -78,13 +79,70 @@ export function completeCapture(file) {
   return document;
 }
 
-/** Recheck the exact bytes a native capture consumed. Both capture publication
- * and product replay use this operation, including metadata and library files.
- * Bracketing a run is change detection, not a transactional filesystem snapshot.
- */
-export function verifyCapturedInputs(inputs) {
+/** Publication: recheck the exact bytes at the exact paths the capture read,
+ * including metadata and library files. Bracketing a run is change detection,
+ * not a transactional filesystem snapshot. */
+function verifyExactInputs(inputs) {
   for (const [input, expected] of inputs) {
     const actual = createHash('sha256').update(fs.readFileSync(input)).digest('hex');
     if (actual !== expected) throw Error('Consumed input changed: ' + input);
+  }
+}
+
+/** The corpus copy every replay loads and verifies. */
+export const REPLAY_CORPUS = path.join(REPOSITORY, '.cc/temp/command-center-aa484f4-corpus');
+
+/** The recorded roots of the completed single-threaded capture and where this
+ * checkout finds them. The capture recorded the absolute paths of the machine
+ * that took it: the corpus snapshot's `physicalRoot` and the package directory
+ * of `compiler.binary` (`<package>/lib/tsc`), both in its `input-manifest.json`.
+ * Here they are the corpus copy the replay runners load and the native package
+ * `sources().packageDir` locates (the canonical checkout's `.cache`, which a
+ * linked worktree lacks, or `TYPE_SCRIPT_NATIVE`). */
+export function replayInputRoots() {
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPOSITORY,
+    'fixtures/types/command-center/aa484f4-2026-10-12/single-threaded-native/input-manifest.json'), 'utf8'));
+  const binary = manifest.compiler?.binary;
+  if (typeof manifest.physicalRoot !== 'string' || typeof binary !== 'string' || !binary.endsWith('/lib/tsc'))
+    throw Error('Capture manifest lacks its corpus root or compiler package');
+  return [
+    { recorded: manifest.physicalRoot, local: REPLAY_CORPUS },
+    { recorded: binary.slice(0, -'/lib/tsc'.length), local: sources().packageDir },
+  ];
+}
+
+/** Replay: recheck every input a completed native capture consumed, at the
+ * local path its recorded root maps to. Each recorded path must lie under
+ * exactly one recorded root at a `/` boundary, and the rest must name a file
+ * inside that root: no empty, `.` or `..` segment, which the filesystem would
+ * resolve elsewhere. The rest is kept byte for byte (no normalization or case
+ * folding). A name that is not well-formed UTF-16 is unsupported: the
+ * filesystem call would encode a lone surrogate as U+FFFD and read a different
+ * name. The local file must exist and hash to the recorded sha256. An
+ * unmapped or escaping path, an unsupported name, a read failure or a
+ * different hash fails, naming the recorded and the local path. Capture
+ * publication keeps the exact paths (`verifyExactInputs`). */
+export function verifyCapturedInputs(inputs, roots = replayInputRoots()) {
+  for (const { recorded, local } of roots)
+    if (!recorded.isWellFormed() || !local.isWellFormed())
+      throw Error(`Unsupported replay root name (ill-formed UTF-16): ${JSON.stringify(recorded)} -> ${JSON.stringify(local)}`);
+  for (const [input, expected] of inputs) {
+    if (!input.isWellFormed())
+      throw Error(`Unsupported consumed input name (ill-formed UTF-16): ${JSON.stringify(input)}`);
+    const matches = roots.filter(({ recorded }) => input.startsWith(recorded + '/'));
+    if (matches.length !== 1)
+      throw Error(`Consumed input is under ${matches.length ? 'more than one' : 'no'} recorded root: ${input}`);
+    const rest = input.slice(matches[0].recorded.length + 1);
+    if (rest.split('/').some(segment => segment === '' || segment === '.' || segment === '..'))
+      throw Error(`Consumed input does not name a file inside its recorded root: ${input}`);
+    const local = matches[0].local + '/' + rest;
+    let bytes;
+    try {
+      bytes = fs.readFileSync(local);
+    } catch (error) {
+      throw Error(`Consumed input unreadable (${error.code ?? error.message}): ${input} at ${local}`, { cause: error });
+    }
+    if (createHash('sha256').update(bytes).digest('hex') !== expected)
+      throw Error(`Consumed input changed: ${input} at ${local}`);
   }
 }

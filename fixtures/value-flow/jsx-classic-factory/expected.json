@@ -1,0 +1,10 @@
+{
+  "basis": "Row 1 of the uncertainty design: each element is the call jsx.go emits, its factory h an ordinary callee read as an import. The props object is one object literal per element at its attributes; a fragment passes null; an intrinsic tag is a computed string; `void 0` computes undefined. Hand authored from the emit before the product ran on this fixture.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"name": "named", "origins": [["app.tsx", "function", "function Panel(props: { data?: unknown }) { return null; }"], ["app.tsx", "computed", "div"], ["h.ts", "computed", "void 0"], ["h.ts", "object_literal", "{tag: \"frag\"}"]]},
+    {"name": "passed", "origins": [["app.tsx", "object_literal", "{tag: \"rows\"}"], ["h.ts", "computed", "void 0"]]},
+    {"name": "first", "origins": [["app.tsx", "object_literal", "{tag: \"child\"}"]]},
+    {"name": "element", "origins": [["h.ts", "object_literal", "{tag: \"made\"}"]]}
+  ]
+}

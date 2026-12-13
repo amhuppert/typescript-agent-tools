@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","files":["base.d.ts","globals.d.ts","constructs-globals.d.ts","constructs.ts"]}

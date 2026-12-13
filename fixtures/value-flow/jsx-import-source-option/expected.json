@@ -1,0 +1,30 @@
+{
+ "basis": "Row 1: a jsxImportSource option under jsx: react makes each element a call of the runtime's jsx. Hand authored from the emit.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "runtimeData",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"rows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "element",
+   "origins": [
+    [
+     "rt-jsx-runtime.ts",
+     "object_literal",
+     "{tag: \"fromJsx\"}"
+    ]
+   ]
+  }
+ ]
+}

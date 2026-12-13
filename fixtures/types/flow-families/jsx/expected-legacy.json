@@ -1,0 +1,139 @@
+{
+  "profile": "legacy",
+  "compiler": "7.0.2",
+  "sourceCommit": "2bd066d87f5bafd315be9f40889d0a60b9e58e0b",
+  "compilerOptions": {
+    "jsx": 1,
+    "module": 99,
+    "noLib": true,
+    "strict": true,
+    "target": 8,
+    "types": [],
+    "useDefineForClassFields": false
+  },
+  "inputs": [
+    {
+      "file": "cases.tsx",
+      "sha256": "340c656b5ee07a045909e687f0c376d270573fc14be4b180ff3b15d1134c33b1"
+    },
+    {
+      "file": "globals.d.ts",
+      "sha256": "9205e8965afaaafb52128d8d33055fe66158fd74d9db45844139e355c610e4ed"
+    },
+    {
+      "file": "legacy.json",
+      "sha256": "6e3e34f792c8109e9038797a38c885e6cbef146ae3513c2c73a6f1a218dea285"
+    },
+    {
+      "file": "tsconfig.json",
+      "sha256": "fd5b17fe0fbc59626385bae86f9f51147de17088179b87a4f916881c3662810d"
+    }
+  ],
+  "reads": [
+    {
+      "name": "jsxNarrowed",
+      "file": "cases.tsx",
+      "at": {
+        "line": 8,
+        "column": 39
+      },
+      "kind": "expression",
+      "summary": "Element",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "jsxIndependent",
+      "file": "cases.tsx",
+      "at": {
+        "line": 12,
+        "column": 42
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": false,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 1,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "exhaustiveFirst",
+      "file": "cases.tsx",
+      "at": {
+        "line": 29,
+        "column": 25
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "exhaustiveSecond",
+      "file": "cases.tsx",
+      "at": {
+        "line": 30,
+        "column": 26
+      },
+      "kind": "expression",
+      "summary": "string",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 2,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    },
+    {
+      "name": "exhaustiveHost",
+      "file": "cases.tsx",
+      "at": {
+        "line": 31,
+        "column": 31
+      },
+      "kind": "expression",
+      "summary": "Host",
+      "errorType": false,
+      "flow": {
+        "sameDeclared": true,
+        "sameInitial": false,
+        "errorType": false
+      },
+      "flowDepth": 0,
+      "acquired": [],
+      "errorAcquisitions": 0,
+      "codes": [],
+      "demandFailures": []
+    }
+  ]
+}

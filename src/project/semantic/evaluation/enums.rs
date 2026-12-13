@@ -210,11 +210,13 @@ impl Evaluator<'_, '_> {
     pub(in crate::project::semantic) fn is_enum_like(&self, ty: TypeId) -> bool {
         self.model.has_type_flags(ty, TypeFlags::ENUM_LIKE)
     }
-    pub(in crate::project::semantic) fn enum_display_summary(
+    /// `typeToTypeNode`'s EnumLike spelling through the complete diagnostic
+    /// serializer. Public summary owns admission of the returned recovery.
+    pub(in crate::project::semantic) fn enum_display_summary_completion(
         &mut self,
         ty: TypeId,
         consumer: &Location,
-    ) -> Result<Vec<u8>, DemandError> {
+    ) -> NativeResult<Vec<u8>> {
         Ok(self
             .diagnostic_type_display_completion(
                 ty,
@@ -222,8 +224,7 @@ impl Evaluator<'_, '_> {
                 super::native_display::DiagnosticTypeFormat::DEFAULT,
                 consumer,
             )?
-            .admit()?
-            .into_bytes())
+            .map(|name| name.into_bytes()))
     }
     /// `getDeclaredTypeOfEnum`: each member's declared slot is published before
     /// the final enum union, using actual member and enum symbol identities.

@@ -614,9 +614,12 @@ ending before the line break after the last:
 keeps the request's `-o`, so following it writes every item to the file the
 request named, and it names no transport: the service and a direct load
 answer alike, so it leaves out `--direct`, and the service's answer and a
-direct one stay byte-identical. Followed from the same working directory, it
-answers through the project's service, as every project request without
-`--direct` does.
+direct one stay byte-identical. Followed from the same working directory, a
+project request's command (one with `--project`) answers through the
+project's service, as every project request without `--direct` does; to
+continue a `--direct` request (for example when the service directory is
+unusable), add `--direct` to the printed command. A file request's command
+reads its file in the process again.
 
 ## Parsing
 

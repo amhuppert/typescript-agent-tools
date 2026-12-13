@@ -345,11 +345,15 @@ impl Evaluator<'_, '_> {
                             &consumer,
                         ));
                     }
-                    ContextRecipe::Pending { location, message } => {
+                    ContextRecipe::Pending {
+                        location,
+                        reason,
+                        message,
+                    } => {
                         return Err(super::super::unsupported_demand_at_location(
                             self.inputs,
                             &location,
-                            SemanticFailureReason::UnsupportedSemanticForm,
+                            reason,
                             message,
                         ));
                     }

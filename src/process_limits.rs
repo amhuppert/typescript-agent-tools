@@ -23,12 +23,12 @@ const MIB: u64 = 1 << 20;
 /// builds, take it from.
 macro_rules! default_memory_mb {
     () => {
-        6144
+        8192
     };
 }
 macro_rules! default_timeout_ms {
     () => {
-        60000
+        120000
     };
 }
 macro_rules! default_idle_secs {
@@ -67,6 +67,16 @@ impl Environment {
         read().map_err(|invalid: InvalidVariable| {
             cli::Failure::new(Code::Environment, invalid.to_string())
         })
+    }
+
+    /// An environment with `limits` and the default idle time, for a test
+    /// that cannot set the process's variables while other tests run.
+    #[cfg(test)]
+    pub(crate) fn with_limits(limits: Limits) -> Self {
+        Self {
+            limits,
+            idle: Duration::from_secs(default_idle_secs!()),
+        }
     }
 
     /// The limits a query runs under.
@@ -141,7 +151,11 @@ pub(crate) enum Setting {
 }
 
 /// The variable that names the service's runtime directory, which a client
-/// also sets for the service it starts, so that both use one directory.
+/// sets for the service it starts, so that both use one directory. On
+/// Linux with glibc it sets it only when its endpoint names another
+/// directory: the service inherits the client's environment and working
+/// directory and finds the same one, and the environment then passes on
+/// unchanged.
 pub(crate) const SERVICE_DIR: &str = "TSPARSE_SERVICE_DIR";
 
 /// The variable that names the directory for temporary files, in which the
@@ -255,7 +269,8 @@ impl Limits {
         self.max_memory_mb * MIB
     }
 
-    fn duration(&self) -> Duration {
+    /// How long a query may run before the watchdog stops it.
+    pub(crate) fn deadline(&self) -> Duration {
         Duration::from_millis(self.query_timeout_ms)
     }
 
@@ -269,10 +284,22 @@ impl Limits {
     }
 
     fn failure(&self, started: Instant) -> Option<Failure> {
-        if started.elapsed() >= self.duration() {
+        self.exceeded(started.elapsed(), memory_bytes)
+    }
+
+    /// The watchdog's decision: a query that has run for `elapsed` fails
+    /// once `elapsed` reaches the deadline, and otherwise once the footprint
+    /// `memory` samples is above the threshold, or when it cannot be
+    /// sampled. Memory is sampled only when the deadline has not passed.
+    fn exceeded(
+        &self,
+        elapsed: Duration,
+        memory: impl FnOnce() -> io::Result<u64>,
+    ) -> Option<Failure> {
+        if elapsed >= self.deadline() {
             return Some(Failure::Deadline);
         }
-        match memory_bytes() {
+        match memory() {
             Ok(bytes) if bytes > self.memory() => Some(Failure::Memory { bytes }),
             Ok(_) => None,
             Err(error) => Some(Failure::Monitor(error)),
@@ -366,7 +393,9 @@ pub(crate) fn memory_footprint() -> io::Result<u64> {
 }
 
 /// Execute one read-only query under `environment`'s limits. Normal
-/// completion cancels and joins the watchdog. A denied query reports through
+/// completion must call the supplied finish function before delivery. It
+/// cancels and joins the watchdog so it cannot write a second answer during
+/// delivery or subsequent cleanup. A denied query reports through
 /// its caller's existing delivery boundary and exits the process; it never
 /// resumes partially completed work.
 /// The monitor samples memory, so this is a threshold with possible overshoot,
@@ -374,7 +403,7 @@ pub(crate) fn memory_footprint() -> io::Result<u64> {
 pub(crate) fn run<T>(
     environment: &Environment,
     abort: impl Fn(Failure) -> i32 + Sync,
-    work: impl FnOnce() -> T,
+    work: impl FnOnce(Box<dyn FnOnce() -> io::Result<()> + '_>) -> io::Result<T>,
 ) -> io::Result<T> {
     let limits = &environment.limits;
     let started = Instant::now();
@@ -401,7 +430,7 @@ pub(crate) fn run<T>(
                     if let Some(failure) = limits.failure(started) {
                         std::process::exit(abort(failure));
                     }
-                    let wait = POLL.min(limits.duration().saturating_sub(started.elapsed()));
+                    let wait = POLL.min(limits.deadline().saturating_sub(started.elapsed()));
                     finished = state
                         .1
                         .wait_timeout(finished, wait)
@@ -410,12 +439,12 @@ pub(crate) fn run<T>(
                 }
             })?;
         let finish = Finish(&state);
-        let value = work();
-        drop(finish);
-        watchdog
-            .join()
-            .map_err(|_| io::Error::other("query process watchdog panicked"))?;
-        Ok(value)
+        work(Box::new(move || {
+            drop(finish);
+            watchdog
+                .join()
+                .map_err(|_| io::Error::other("query process watchdog panicked"))
+        }))
     })
 }
 
@@ -471,4 +500,64 @@ fn memory_bytes() -> io::Result<u64> {
     read("VmRSS:")?
         .checked_add(read("VmSwap:")?)
         .ok_or_else(|| io::Error::other("process memory size overflow"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Failure, Limits, MIB, io};
+
+    /// What `exceeded` decides, as a word a table can compare.
+    fn decided(limits: &Limits, elapsed: Duration, bytes: u64) -> &'static str {
+        match limits.exceeded(elapsed, || Ok(bytes)) {
+            None => "runs",
+            Some(Failure::Deadline) => "deadline",
+            Some(Failure::Memory { bytes: seen }) => {
+                assert_eq!(seen, bytes);
+                "memory"
+            }
+            Some(Failure::Monitor(_)) => "monitor",
+        }
+    }
+
+    /// Each limit just under, at and over its value, the other well inside
+    /// its own: the footprint fails only above the threshold, and elapsed
+    /// time fails from the deadline on. The deadline is decided before
+    /// memory is sampled, and a footprint that cannot be sampled fails.
+    #[test]
+    fn each_limit_is_decided_at_its_boundary() {
+        let limits = Limits {
+            max_memory_mb: 8192,
+            query_timeout_ms: 120_000,
+        };
+        let threshold = 8192 * MIB;
+        let deadline = Duration::from_millis(120_000);
+        let inside = Duration::from_millis(1);
+        for (bytes, expected) in [
+            (threshold - 1, "runs"),
+            (threshold, "runs"),
+            (threshold + 1, "memory"),
+        ] {
+            assert_eq!(decided(&limits, inside, bytes), expected, "{bytes} bytes");
+        }
+        let tick = Duration::from_nanos(1);
+        for (elapsed, expected) in [
+            (deadline - tick, "runs"),
+            (deadline, "deadline"),
+            (deadline + tick, "deadline"),
+        ] {
+            assert_eq!(decided(&limits, elapsed, 1), expected, "{elapsed:?}");
+        }
+        assert_eq!(decided(&limits, deadline, threshold + 1), "deadline");
+        assert!(
+            limits
+                .exceeded(deadline, || -> io::Result<u64> {
+                    panic!("memory sampled after the deadline")
+                })
+                .is_some()
+        );
+        assert!(matches!(
+            limits.exceeded(inside, || Err(io::Error::other("unreadable"))),
+            Some(Failure::Monitor(_))
+        ));
+    }
 }

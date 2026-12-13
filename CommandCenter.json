@@ -55,6 +55,16 @@
         "pathArgs": "paths",
         "timeoutMs": 3600000
       },
+      "harness-test-strict": {
+        "command": {
+          "full": "scripts/validate/harness-test-strict-full.sh",
+          "changed": "scripts/validate/harness-test-strict-changed.sh"
+        },
+        "cost": 2,
+        "description": "Require all compilers and fail on skips. Supply explicit tools/*.test.mjs files or use --scope full for the entire harness. Uses up to two workers.",
+        "pathArgs": "paths",
+        "timeoutMs": 3600000
+      },
       "semantic": {
         "command": {
           "full": "scripts/validate/semantic-full.sh"

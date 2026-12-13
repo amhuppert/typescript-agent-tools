@@ -6,9 +6,12 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
+const root = fileURLToPath(new URL('../', import.meta.url));
+const { commands } = JSON.parse(fs.readFileSync(path.join(root, 'CommandCenter.json'), 'utf8')).validation;
 const wrappers = {
-  full: fileURLToPath(new URL('../scripts/validate/harness-test-full.sh', import.meta.url)),
-  changed: fileURLToPath(new URL('../scripts/validate/harness-test-changed.sh', import.meta.url)),
+  ...commands['harness-test'].command,
+  strictFull: commands['harness-test-strict'].command.full,
+  strictChanged: commands['harness-test-strict'].command.changed,
 };
 const platform = `${process.platform}-${process.arch}`;
 
@@ -75,7 +78,7 @@ test('needs the syntax API', { skip: !api && 'TYPE_SCRIPT_API is not set' }, () 
     for (const name of ['TYPE_SCRIPT_API', 'TYPE_SCRIPT_SEMANTIC_API', 'TYPE_SCRIPT_NATIVE', 'TYPE_SCRIPT_56_API', 'HARNESS_REQUIRE_COMPILERS', 'NODE_TEST_CONTEXT'])
       delete env[name];
     Object.assign(env, environment);
-    const result = spawnSync(wrappers[wrapper], args, { cwd: worktree, env, encoding: 'utf8', timeout: 60_000 });
+    const result = spawnSync(path.resolve(root, wrappers[wrapper]), args, { cwd: worktree, env, encoding: 'utf8', timeout: 60_000 });
     assert.equal(result.error, undefined);
     assert.equal(result.signal, null, result.stderr);
     const testRuns = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -132,13 +135,13 @@ test('paths other than existing tools/*.test.mjs files fail with exit 2 before a
   }
 });
 
-test('success prints one line of counts, including skips, and nothing else', t => {
+test('success prints one line of counts, including skips, and the Node that ran them, and nothing else', t => {
   for (const wrapper of ['full', 'changed']) {
     const { run } = fixture(t);
     const result = run(wrapper);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout,
-      'harness tests: 2 total, 1 executed, 1 passed, 1 skipped (HARNESS_REQUIRE_COMPILERS=1 fails on skips)\n');
+      `harness tests: 2 total, 1 executed, 1 passed, 1 skipped on Node ${process.version} (HARNESS_REQUIRE_COMPILERS=1 fails on skips)\n`);
     assert.equal(result.stderr, '');
   }
 });
@@ -148,7 +151,7 @@ test('compilers in the canonical checkout cache reach the tests; explicit variab
   const cached = installAll();
   const result = run('full');
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'harness tests: 2 total, 2 executed, 2 passed, 0 skipped\n');
+  assert.equal(result.stdout, `harness tests: 2 total, 2 executed, 2 passed, 0 skipped on Node ${process.version}\n`);
   assert.deepEqual(result.compilers, cached);
   const explicit = run('full', [], { TYPE_SCRIPT_API: '/explicit/typescript.js', TYPE_SCRIPT_NATIVE: '/explicit/tsc' });
   assert.equal(explicit.status, 0, explicit.stderr);
@@ -184,36 +187,77 @@ test('strict mode needs every compiler and fails with exit 2 before running test
   assert.deepEqual(typo.testRuns, []);
 });
 
-test('strict mode fails on any skipped test, naming it, and passes when nothing skips', t => {
-  const { installAll, write, remove, run } = fixture(t);
+for (const [wrapper, args] of [['strictFull', []], ['strictChanged', ['tools/pass.test.mjs']]]) {
+  test(`${wrapper} requires the native compiler even for tests that do not use it`, t => {
+    const { install, run } = fixture(t);
+    install('typescript-6.0.3/package/lib/typescript.js');
+    install('typescript-7.0.2/package/package.json');
+    const result = run(wrapper, args);
+    assert.equal(result.status, 2, result.stdout);
+    assert.match(result.stderr, /native compiler/);
+    assert.deepEqual(result.testRuns, []);
+  });
+}
+
+test('strict selection rejects empty or invalid paths before testing and full refuses paths', t => {
+  const { installAll, run } = fixture(t);
+  installAll();
+  for (const [wrapper, args, hint] of [
+    ['strictChanged', [], /--scope full/],
+    ['strictChanged', ['tools/pass.test.mjs', 'tools/helper.mjs'], /tools\/helper\.mjs/],
+    ['strictFull', ['tools/pass.test.mjs'], /--scope full/],
+  ]) {
+    const result = run(wrapper, args);
+    assert.equal(result.status, 2, result.stdout);
+    assert.match(result.stderr, hint);
+    assert.deepEqual(result.testRuns, []);
+  }
+});
+
+test('strict mode fails on any skipped test, even after an ordinary pass, and passes when nothing skips', t => {
+  const { installAll, write, remove, run, files } = fixture(t);
   installAll();
   write('tools/platform.test.mjs', `import { test } from 'node:test';\ntest('platform only', { skip: 'not on this platform' }, () => {});\n`);
   const skipped = run('full', [], { HARNESS_REQUIRE_COMPILERS: '1' });
   assert.equal(skipped.status, 1);
   assert.equal(skipped.stdout, '');
-  assert.match(skipped.stderr, /^harness tests: 3 total, 2 executed, 2 passed, 1 skipped; strict mode/);
+  assert.match(skipped.stderr, new RegExp(`^harness tests: 3 total, 2 executed, 2 passed, 1 skipped on Node ${process.version.replaceAll('.', '\\.')}; strict mode`));
   assert.match(skipped.stderr, /skipped: tools\/platform\.test\.mjs: platform only \(not on this platform\)/);
   const lenient = run('full');
   assert.equal(lenient.status, 0, lenient.stderr);
-  assert.match(lenient.stdout, /1 skipped \(HARNESS_REQUIRE_COMPILERS=1 fails on skips\)/);
+  assert.match(lenient.stdout, /1 skipped on Node v\d+\.\d+\.\d+ \(HARNESS_REQUIRE_COMPILERS=1 fails on skips\)/);
+  const selected = ['tools/pass.test.mjs', 'tools/platform.test.mjs'];
+  for (const [wrapper, args] of [['strictFull', []], ['strictChanged', selected]]) {
+    const result = run(wrapper, args, { HARNESS_REQUIRE_COMPILERS: '0' });
+    assert.equal(result.status, 1, `${wrapper}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /platform only .*not on this platform/);
+    assert.deepEqual(result.testRuns.map(files), [args.length ? args : ['tools/compiler.test.mjs', ...selected]]);
+  }
   remove('tools/platform.test.mjs');
-  const complete = run('full', [], { HARNESS_REQUIRE_COMPILERS: '1' });
+  const complete = run('strictFull');
   assert.equal(complete.status, 0, complete.stderr);
-  assert.equal(complete.stdout, 'harness tests: 2 total, 2 executed, 2 passed, 0 skipped\n');
+  assert.deepEqual(complete.testRuns.map(files), [['tools/compiler.test.mjs', 'tools/pass.test.mjs']]);
+  assert.equal(complete.stdout, `harness tests: 2 total, 2 executed, 2 passed, 0 skipped on Node ${process.version}\n`);
 });
 
-test('a failing test keeps the runner exit code and replays the complete output', t => {
-  const { write, run } = fixture(t);
+test('a failing test keeps the runner exit code and output only when selected', t => {
+  const { write, run, files, option, installAll } = fixture(t);
   write('tools/fail.test.mjs', `import assert from 'node:assert/strict';
 import { test } from 'node:test';
 test('fails', () => { console.log('diagnostic output'); assert.equal(1, 2, 'deliberate failure marker'); });
 `);
-  const result = run('full');
-  assert.equal(result.status, 1);
-  assert.equal(result.stdout, '');
-  assert.match(result.stderr, /diagnostic output/);
-  assert.match(result.stderr, /deliberate failure marker/);
-  assert.match(result.stderr, /ℹ fail 1/);
+  installAll();
+  const one = run('strictChanged', ['tools/pass.test.mjs']);
+  assert.equal(one.status, 0, one.stderr);
+  assert.deepEqual(one.testRuns.map(files), [['tools/pass.test.mjs']]);
+  assert.equal(option(one.testRuns[0], 'test-concurrency'), '1');
+  for (const result of [run('full'), run('strictChanged', ['tools/fail.test.mjs'])]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /diagnostic output/);
+    assert.match(result.stderr, /deliberate failure marker/);
+    assert.match(result.stderr, /ℹ fail 1/);
+  }
 });
 
 test('a run in which every selected test skips fails instead of passing', t => {

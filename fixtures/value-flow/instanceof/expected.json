@@ -1,0 +1,50 @@
+{
+  "basis": "ECMA-262 InstanceofOperator/GetMethod/Call: inherited getter and returned hook receive Derived; argument zero is payload. Pinned TypeScript 7.0.2 emit; actual payload origins must explain observations. A static initializer calls the inherited hook before a distinct own hook field is defined.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "getterReceiver",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"receiver\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "argument",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "receiver",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"receiver\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "inheritedBeforeOwn",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    }
+  ]
+}

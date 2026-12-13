@@ -1,0 +1,76 @@
+{
+  "basis": "Computed delete results never contain target payloads; actual evaluated effects do.",
+  "assumptions": [
+    "closed_project",
+    "unmodified_builtins",
+    "source_semantics"
+  ],
+  "sources": [
+    {
+      "name": "baseGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "keyGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "converted",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "nestedGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "result",
+      "origins": [
+        [
+          "main.ts",
+          "computed",
+          "delete base(payload)[keyValue(payload)]"
+        ]
+      ],
+      "outcome": "complete"
+    },
+    {
+      "name": "nestedResult",
+      "origins": [
+        [
+          "main.ts",
+          "computed",
+          "delete nested.item.deep"
+        ]
+      ],
+      "outcome": "complete"
+    }
+  ]
+}

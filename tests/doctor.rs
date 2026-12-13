@@ -45,6 +45,7 @@ fn doctor(service: &Service, args: &[&str], env: &[(&str, &str)]) -> Output {
     command
         .env_remove("TSPARSE_MAX_MEMORY_MB")
         .env_remove("TSPARSE_QUERY_TIMEOUT_MS")
+        .env_remove("GLIBC_TUNABLES")
         .envs(env.iter().copied())
         .arg("--doctor")
         .args(args);
@@ -93,11 +94,49 @@ fn report(output: &Output, code: i32) -> String {
 
 fn build_line() -> String {
     format!(
-        "build: tsparse {} (build {BUILD}) on {} {}: project service yes, --apply yes, memory monitoring yes",
+        "build: tsparse {} (build {BUILD}) on {} {}: project service yes, --apply yes, memory monitoring yes{}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
-        std::env::consts::ARCH
+        std::env::consts::ARCH,
+        huge_pages()
     )
+}
+
+/// `lines` of a report of a running service without its `service huge
+/// pages` check, which on Linux with glibc follows the other checks and
+/// shows what `/proc` reads of the service (`tests/huge_pages.rs` checks
+/// its values); asserts that it is there and passes.
+fn without_service_huge_pages<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let linux = cfg!(all(target_os = "linux", target_env = "gnu"));
+    let found: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].starts_with("service huge pages: "))
+        .collect();
+    assert_eq!(found.len(), usize::from(linux), "{lines:#?}");
+    if let Some(&i) = found.first() {
+        assert!(
+            lines[i].starts_with("service huge pages: THP allowed, heap "),
+            "{lines:#?}"
+        );
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !found.contains(i))
+        .map(|(_, line)| *line)
+        .collect()
+}
+
+/// The build line's huge-page clause on Linux with glibc, for a doctor
+/// run without `GLIBC_TUNABLES` (`doctor`): what `/proc` shows of the
+/// doctor itself, a small process whose heap glibc does not advise, and
+/// the tunable a service it starts is given (`tests/huge_pages.rs` covers
+/// the other states). Nothing elsewhere.
+fn huge_pages() -> String {
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        ", huge pages: THP allowed, heap not advised, 0 kB on huge pages; a service this starts is given glibc.malloc.hugetlb=1".into()
+    } else {
+        String::new()
+    }
 }
 
 /// The environment line when every variable is valid: the limits as
@@ -109,8 +148,8 @@ fn environment_line(service: &Service, memory: Option<&str>, timeout: Option<&st
     };
     format!(
         "environment: TSPARSE_MAX_MEMORY_MB={}, TSPARSE_QUERY_TIMEOUT_MS={}, TSPARSE_SERVICE_IDLE_SECS={IDLE_SECS}, TSPARSE_SERVICE_DIR={}",
-        limit(memory, "6144"),
-        limit(timeout, "60000"),
+        limit(memory, "8192"),
+        limit(timeout, "120000"),
         service.runtime.display()
     )
 }
@@ -304,11 +343,11 @@ fn without_a_project_the_doctor_checks_the_build_environment_and_runtime_directo
 const VARIABLES: [(&str, &str); 3] = [
     (
         "TSPARSE_MAX_MEMORY_MB",
-        "a positive integer number of MiB up to 17592186044415 (default 6144)",
+        "a positive integer number of MiB up to 17592186044415 (default 8192)",
     ),
     (
         "TSPARSE_QUERY_TIMEOUT_MS",
-        "a positive integer number of milliseconds (default 60000)",
+        "a positive integer number of milliseconds (default 120000)",
     ),
     (
         "TSPARSE_SERVICE_IDLE_SECS",
@@ -322,8 +361,8 @@ fn each_invalid_variable_is_an_environment_finding() {
     let valid = |skip: &[&str]| {
         let mut valid = Vec::new();
         for (name, value) in [
-            ("TSPARSE_MAX_MEMORY_MB", "6144 (default)".to_string()),
-            ("TSPARSE_QUERY_TIMEOUT_MS", "60000 (default)".to_string()),
+            ("TSPARSE_MAX_MEMORY_MB", "8192 (default)".to_string()),
+            ("TSPARSE_QUERY_TIMEOUT_MS", "120000 (default)".to_string()),
             ("TSPARSE_SERVICE_IDLE_SECS", IDLE_SECS.to_string()),
             ("TSPARSE_SERVICE_DIR", service.runtime.display().to_string()),
         ] {
@@ -573,21 +612,21 @@ fn a_service_started_with_other_limits_is_a_finding_until_it_is_stopped() {
             environment_line(&service, None, None),
             private_line(&service.runtime),
             configuration_line(&service),
-            no_service_limits("6144", "60000"),
+            no_service_limits("8192", "120000"),
         )
     );
-    let raised = [("TSPARSE_QUERY_TIMEOUT_MS", "120000")];
+    let raised = [("TSPARSE_QUERY_TIMEOUT_MS", "180000")];
     assert_eq!(
         report(&project_doctor(&service, &[], &raised), 0)
             .lines()
             .nth(6),
-        Some(no_service_limits("6144", "120000").as_str())
+        Some(no_service_limits("8192", "180000").as_str())
     );
     for (inherited, current, limits) in [
         (
-            &[("TSPARSE_QUERY_TIMEOUT_MS", "60000")][..],
+            &[("TSPARSE_QUERY_TIMEOUT_MS", "120000")][..],
             &raised[..],
-            "TSPARSE_QUERY_TIMEOUT_MS 60000 inherited at start, 120000 in this environment",
+            "TSPARSE_QUERY_TIMEOUT_MS 120000 inherited at start, 180000 in this environment",
         ),
         (
             &[("TSPARSE_MAX_MEMORY_MB", "4096")][..],
@@ -597,15 +636,15 @@ fn a_service_started_with_other_limits_is_a_finding_until_it_is_stopped() {
         (
             &[][..],
             &[
-                ("TSPARSE_MAX_MEMORY_MB", "8192"),
-                ("TSPARSE_QUERY_TIMEOUT_MS", "120000"),
+                ("TSPARSE_MAX_MEMORY_MB", "12288"),
+                ("TSPARSE_QUERY_TIMEOUT_MS", "180000"),
             ][..],
-            "TSPARSE_MAX_MEMORY_MB 6144 inherited at start, 8192 in this environment; TSPARSE_QUERY_TIMEOUT_MS 60000 inherited at start, 120000 in this environment",
+            "TSPARSE_MAX_MEMORY_MB 8192 inherited at start, 12288 in this environment; TSPARSE_QUERY_TIMEOUT_MS 120000 inherited at start, 180000 in this environment",
         ),
     ] {
         start(&service, inherited);
         let found = report(&project_doctor(&service, &[], current), 1);
-        let lines: Vec<&str> = found.lines().collect();
+        let lines = without_service_huge_pages(&found.lines().collect::<Vec<_>>());
         assert!(lines[5].starts_with("service: running: pid "), "{found}");
         assert_eq!(
             &lines[6..],
@@ -650,7 +689,7 @@ fn a_service_with_this_environments_limits_passes() {
     let output = project_doctor(&service, &[], &[]);
     let status = status(&service);
     let passed = report(&output, 0);
-    let lines: Vec<&str> = passed.lines().collect();
+    let lines = without_service_huge_pages(&passed.lines().collect::<Vec<_>>());
     assert_eq!(lines.len(), 8, "{passed}");
     assert_eq!(lines[3], configuration_line(&service));
     assert_eq!(lines[4], COMPATIBILITY);
@@ -670,11 +709,29 @@ fn a_service_with_this_environments_limits_passes() {
     assert!(ago <= now() - before, "{passed}");
     let started_unix = status["started_unix"].as_i64().unwrap();
     assert!(before <= started_unix && started_unix <= after, "{status}");
+    // A service started with neither limit set runs under the defaults, and
+    // status reports them as it holds them, in the document and in text.
+    assert_eq!(
+        status["limits"],
+        json!({"max_memory_mb": 8192, "query_timeout_ms": 120000}),
+        "{status}"
+    );
+    let printed = report(&service.run(&["--references-status"]), 0);
+    assert_eq!(
+        printed.lines().nth(1),
+        Some("limits: 8192 MiB, 120000 ms"),
+        "{printed}"
+    );
     assert_eq!(
         lines[6],
-        "service limits: TSPARSE_MAX_MEMORY_MB 6144 and TSPARSE_QUERY_TIMEOUT_MS 60000, as in this environment"
+        "service limits: TSPARSE_MAX_MEMORY_MB 8192 and TSPARSE_QUERY_TIMEOUT_MS 120000, as in this environment"
     );
-    assert_eq!(lines[7], "ok: 7 checks pass");
+    let checks = if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        8
+    } else {
+        7
+    };
+    assert_eq!(lines[7], format!("ok: {checks} checks pass"));
     // The document's entries say the same.
     let output = project_doctor(&service, &["--json"], &[]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -698,7 +755,7 @@ fn a_service_with_this_environments_limits_passes() {
         json!({
             "name": "service limits",
             "status": "pass",
-            "detail": "TSPARSE_MAX_MEMORY_MB 6144 and TSPARSE_QUERY_TIMEOUT_MS 60000, as in this environment",
+            "detail": "TSPARSE_MAX_MEMORY_MB 8192 and TSPARSE_QUERY_TIMEOUT_MS 120000, as in this environment",
         })
     );
 }
@@ -761,7 +818,7 @@ fn status_reports_a_running_service_in_text_and_json() {
             "pid": pid,
             "generation": 1,
             "build": BUILD,
-            "limits": {"max_memory_mb": 6144, "query_timeout_ms": 90000},
+            "limits": {"max_memory_mb": 8192, "query_timeout_ms": 90000},
             "idle_secs": 3600,
             "idle_remaining_secs": null,
             "started_unix": started,
@@ -780,7 +837,7 @@ fn status_reports_a_running_service_in_text_and_json() {
         seconds(left.strip_suffix(" remaining").unwrap()) <= remaining,
         "{printed}"
     );
-    assert_eq!(lines[1], "limits: 6144 MiB, 90000 ms");
+    assert_eq!(lines[1], "limits: 8192 MiB, 90000 ms");
     // Status is administrative: it does not extend the service's idle time.
     std::thread::sleep(std::time::Duration::from_millis(2100));
     let later = status(&service);
@@ -818,7 +875,7 @@ fn status_reports_a_running_service_in_text_and_json() {
                 "{written}"
             );
             assert!(
-                written.ends_with("\nlimits: 6144 MiB, 90000 ms\n"),
+                written.ends_with("\nlimits: 8192 MiB, 90000 ms\n"),
                 "{written}"
             );
         }
@@ -1138,7 +1195,7 @@ fn a_runtime_directory_that_cannot_be_created_is_a_finding() {
                 assert_eq!(lines[6], NO_SERVICE, "{context}: {found}");
                 assert_eq!(
                     lines[7],
-                    no_service_limits("6144", "60000"),
+                    no_service_limits("8192", "120000"),
                     "{context}: {found}"
                 );
             }

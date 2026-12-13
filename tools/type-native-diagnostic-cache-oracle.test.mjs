@@ -107,3 +107,37 @@ function assertCacheTrace(events, name) {
   }
   assert.equal(active.length, 0, name);
 }
+
+// One natural repeated-call control for the newly completed reduction path.
+// Native cache transitions and the consumed global are observed in one checker.
+test('recovered reduction finishes and installs before same-checker replay', async () => {
+  const file = 'reduction.ts';
+  const text = fs.readFileSync(path.join(root, file), 'utf8');
+  const marker = '/*#reductionWarm*/';
+  const at = {file, ...position(lineStarts(text), text.indexOf(marker) + marker.length)};
+  const config = path.join(root, 'reduction.json');
+  const native = await compilerHookOracle(config, {at, inspectDiagnosticCache: true,
+    inspectPresentationReduction: true, inspectDiagnosticContinuation: true});
+  const api = await typeOracle(config, {at, properties: false, diagnostics: true});
+  fs.mkdirSync('.cc/temp', {recursive: true});
+  fs.writeFileSync('.cc/temp/native-diagnostic-cache-reduction.json', JSON.stringify({native, api}, null, 2)+'\n');
+  assert.equal(native.compiler, '7.0.2');
+  assert.deepEqual(native.demandFailures, []);
+  assert.deepEqual([native.summary, native.errorType], [api.summary, api.errorType]);
+  assert.deepEqual([native.summary, native.errorType], ['"observed"', false]);
+  const before = native.beforeSummary;
+  assertCacheTrace(before.displayEvents, 'reductionWarm');
+  const first = before.displayEvents[0];
+  assert.notEqual(first.scope, 0);
+  const events = before.displayEvents.filter(event => event.type === first.type
+    && event.scope === first.scope && event.flags === first.flags
+    && event.internalFlags === first.internalFlags);
+  assert.deepEqual(events.map(event => event.event), [
+    'visit', 'miss', 'transformed', 'installed', 'cleaned',
+    ...Array.from({length: 3}, () => ['visit', 'hit', 'replayed']).flat(),
+  ]);
+  const reads = Object.entries(before.observations).filter(([key, row]) => key.startsWith('presentation:')
+    && row.operation === 'getApparentType' && row.event === 'exit' && row.inputFlags === 32);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0][1].emptyObject, true);
+});

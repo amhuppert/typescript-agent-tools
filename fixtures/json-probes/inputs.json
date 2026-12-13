@@ -528,28 +528,32 @@
         "main.ts": "export {};\n",
         "Data.JSON": "{\"a\":1}"
       },
-      "native": {
-        "program": [
-          "main.ts",
-          "Data.JSON"
-        ],
-        "diagnostics": []
-      },
-      "caseSensitive": {
-        "native": {
-          "program": [
-            "main.ts"
-          ],
-          "diagnostics": [
-            "TS6054 -"
-          ]
+      "byCase": {
+        "insensitive": {
+          "native": {
+            "program": [
+              "main.ts",
+              "Data.JSON"
+            ],
+            "diagnostics": []
+          }
         },
-        "tool": {
-          "error": [
-            "Config",
-            "tsconfig.json:1:112"
-          ],
-          "note": "TypeScript reports this diagnostic without a position; this tool reports it at the value"
+        "sensitive": {
+          "native": {
+            "program": [
+              "main.ts"
+            ],
+            "diagnostics": [
+              "TS6054 -"
+            ]
+          },
+          "tool": {
+            "error": [
+              "Config",
+              "tsconfig.json:1:112"
+            ],
+            "note": "TypeScript reports this diagnostic without a position; this tool reports it at the value"
+          }
         }
       }
     },

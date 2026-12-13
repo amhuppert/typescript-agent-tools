@@ -1,0 +1,20 @@
+{
+  "basis": "ECMA-262 EvaluateCall, ArgumentListEvaluation, GetTemplateObject, FunctionDeclarationInstantiation, [[Get]], assignment and return, executed in order: pair`a${first}b${second}c` binds left to first and right to second and returns second; collect`${extraOne}${extraTwo}` makes values [extraOne, extraTwo], so values[1] is extraTwo and the returned array's element 0 is extraOne; alias`${shared}` calls onLeft, and handler`x${shared}` calls onRight, to which handler was reassigned, which returns shared; pieces runs twice through render at the site whose \\u is an invalid escape, where strings[0] is undefined and strings.raw[0] the raw text, and once at the valid site, where both are strings; receive gets each raw piece of spreadRaw's site, a string. Only the registered {tag} payloads and primitives are observed, never a template array.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "leftValue", "file": "main.ts", "line": "  const leftValue = left;", "binding": "leftValue", "observe": [{"after": "  const leftValue = left;", "value": "leftValue"}], "tags": ["first"]},
+    {"name": "rightValue", "file": "main.ts", "line": "  const rightValue = right;", "binding": "rightValue", "observe": [{"after": "  const rightValue = right;", "value": "rightValue"}], "tags": ["second"]},
+    {"name": "returned", "file": "main.ts", "line": "const returned = pair`a${first}b${second}c`;", "binding": "returned", "observe": [{"after": "const returned = pair`a${first}b${second}c`;", "value": "returned"}], "tags": ["second"]},
+    {"name": "collected", "file": "main.ts", "line": "  const collected = values[1];", "binding": "collected", "observe": [{"after": "  const collected = values[1];", "value": "collected"}], "tags": ["extraTwo"]},
+    {"name": "gathered", "file": "main.ts", "line": "const gathered = collect`${extraOne}${extraTwo}`[0];", "binding": "gathered", "observe": [{"after": "const gathered = collect`${extraOne}${extraTwo}`[0];", "value": "gathered"}], "tags": ["extraOne"]},
+    {"name": "leftSeen", "file": "main.ts", "line": "  const leftSeen = value;", "binding": "leftSeen", "observe": [{"after": "  const leftSeen = value;", "value": "leftSeen"}], "tags": ["shared"]},
+    {"name": "rightSeen", "file": "main.ts", "line": "  const rightSeen = value;", "binding": "rightSeen", "observe": [{"after": "  const rightSeen = value;", "value": "rightSeen"}], "tags": ["shared"]},
+    {"name": "handled", "file": "main.ts", "line": "const handled = handler`x${shared}`;", "binding": "handled", "observe": [{"after": "const handled = handler`x${shared}`;", "value": "handled"}], "tags": ["shared"]},
+    {"name": "cooked", "file": "main.ts", "line": "  const cooked = strings[0];", "binding": "cooked", "observe": [{"after": "  const cooked = strings[0];", "value": "cooked"}], "untagged": ["undefined", "string"]},
+    {"name": "rawPiece", "file": "main.ts", "line": "  const rawPiece = strings.raw[0];", "binding": "rawPiece", "observe": [{"after": "  const rawPiece = strings.raw[0];", "value": "rawPiece"}], "untagged": ["string"]},
+    {"name": "spreadPiece", "file": "main.ts", "line": "  const spreadPiece = piece;", "binding": "spreadPiece", "observe": [{"after": "  const spreadPiece = piece;", "value": "spreadPiece"}], "untagged": ["string"]}
+  ]
+}

@@ -23,7 +23,8 @@ function fixture(t) {
   fs.mkdirSync(root);
   for (const name of ['freeze.mjs', 'member-probe.mjs'])
     fs.copyFileSync(original('../fixtures/types/command-center/' + name), path.join(scriptDir, name));
-  for (const name of ['type-corpus-capture.mjs', 'type-oracle-filesystem.mjs'])
+  // type-corpus-capture.mjs imports the native package locator for replay.
+  for (const name of ['type-corpus-capture.mjs', 'vendor-typescript-libs.mjs', 'type-oracle-filesystem.mjs'])
     fs.copyFileSync(original('./'+name), path.join(worktree, 'tools', name));
   const texts = new Map([
     ['src/lib/specs/execution-service.ts', '\uFEFFinterface SpecWorkflowCleanupPort {\n  observe(): void;\n}\n'],

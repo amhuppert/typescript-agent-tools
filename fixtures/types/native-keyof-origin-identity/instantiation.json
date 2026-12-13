@@ -1,0 +1,58 @@
+{
+  "config": {
+    "compilerOptions": {
+      "strict": true,
+      "types": [],
+      "target": "ESNext",
+      "module": "ESNext",
+      "noEmit": true,
+      "noLib": true
+    },
+    "files": [
+      "globals.d.ts",
+      "case.ts"
+    ]
+  },
+  "cases": {
+    "avalid": {
+      "source": "interface Opt<T extends string> { id: T; [k: `data-${string}`]: T }\ninterface Box<T extends string> { key: keyof Opt<T> }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "keyof Opt<T>"
+    },
+    "aplain": {
+      "source": "type Opt<T extends string> = { id: T; [k: `data-${string}`]: T }\ninterface Box<T extends string> { key: keyof Opt<T> }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "keyof Opt<T>"
+    },
+    "apure": {
+      "source": "interface Opt { id: number; [k: `data-${string}`]: number }\ninterface Box<T extends string> { key: keyof Opt }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "keyof Opt"
+    },
+    "araw": {
+      "source": "interface Opt<T extends string> { id: T; [k: `data-${string}`]: T }\ndeclare const query: keyof Opt<\"x\">;\n",
+      "summary": "keyof Opt<\"x\">"
+    },
+    "aanon": {
+      "source": "interface Box<T extends string> { key: keyof { id: T; [k: `data-${string}`]: T } }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "\"id\" | `data-${string}`"
+    },
+    "afixed": {
+      "source": "interface Opt<T extends string> { id: T; [k: symbol]: T }\ninterface Box<T extends string> { key: keyof Opt<T> }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "keyof Opt<T>"
+    },
+    "adirect": {
+      "source": "interface Opt<T extends string> { id: T; [k: `data-${string}`]: T }\ninterface Box<T extends string> { key: T }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "\"x\""
+    },
+    "acomp": {
+      "source": "type Named = \"a\" | \"b\";\ninterface Box<T> { key: Named | T }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "\"x\" | Named"
+    },
+    "ainter": {
+      "source": "interface Box<T> { key: ({a: 1} | {b: 2}) & {c: T} }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "({ a: 1; } | { b: 2; }) & { c: \"x\"; }"
+    },
+    "ainvalid": {
+      "source": "interface Opt<T extends string> { id: T; [k: `data-${T}`]: T }\ninterface Box<T extends string> { key: keyof Opt<T> }\ndeclare const box: Box<\"x\">;\nconst query = box.key;\n",
+      "summary": "\"id\""
+    }
+  }
+}

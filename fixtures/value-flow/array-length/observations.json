@@ -1,0 +1,132 @@
+{
+  "basis": "ArraySetLength / ToUint32 / ToNumber payload observations, including emitted DefineField before incompatible descriptor rejection. No unknown allowance earns payload credit.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "gotNumeric",
+      "file": "main.ts",
+      "line": "const gotNumeric = holder.numeric;",
+      "binding": "gotNumeric",
+      "observe": [
+        {
+          "after": "const gotNumeric = holder.numeric;",
+          "value": "gotNumeric"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "gotString",
+      "file": "main.ts",
+      "line": "const gotString = holder.string;",
+      "binding": "gotString",
+      "observe": [
+        {
+          "after": "const gotString = holder.string;",
+          "value": "gotString"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "gotSymbol",
+      "file": "main.ts",
+      "line": "const gotSymbol = holder.symbol;",
+      "binding": "gotSymbol",
+      "observe": [
+        {
+          "after": "const gotSymbol = holder.symbol;",
+          "value": "gotSymbol"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "gotIdle",
+      "file": "main.ts",
+      "line": "const gotIdle = holder.idle;",
+      "binding": "gotIdle",
+      "observe": [
+        {
+          "after": "const gotIdle = holder.idle;",
+          "value": "gotIdle"
+        }
+      ],
+      "tags": [],
+      "untagged": [
+        "undefined"
+      ]
+    },
+    {
+      "name": "gotHint",
+      "file": "main.ts",
+      "line": "const gotHint = holder.hint;",
+      "binding": "gotHint",
+      "observe": [
+        {
+          "after": "const gotHint = holder.hint;",
+          "value": "gotHint"
+        }
+      ],
+      "tags": [],
+      "untagged": [
+        "string"
+      ]
+    },
+    {
+      "name": "lengthRead",
+      "file": "main.ts",
+      "line": "const lengthRead = arr.length;",
+      "binding": "lengthRead",
+      "observe": [
+        {
+          "after": "const lengthRead = arr.length;",
+          "value": "lengthRead"
+        }
+      ],
+      "tags": [],
+      "untagged": [
+        "number"
+      ]
+    },
+    {
+      "name": "movedPayload",
+      "file": "main.ts",
+      "line": "const movedPayload = holder.moved;",
+      "binding": "movedPayload",
+      "observe": [
+        {
+          "after": "const movedPayload = holder.moved;",
+          "value": "movedPayload"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "definedPayload",
+      "file": "main.ts",
+      "line": "const definedPayload = holder.defined;",
+      "binding": "definedPayload",
+      "observe": [
+        {
+          "after": "const definedPayload = holder.defined;",
+          "value": "definedPayload"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

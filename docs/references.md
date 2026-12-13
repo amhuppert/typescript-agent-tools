@@ -120,7 +120,7 @@ Command Center (4,154 searched files) the check takes about 0.1 s of a
 ([measurements](performance-command-center.md#current-state-2026-10-17-after-the-performance-work)).
 `--references-status --project CONFIG` reports a running service in two
 lines, `running: pid 59643, generation 1, build STAMP, idle 10m, 7m12s remaining`
-and `limits: 6144 MiB, 60000 ms`, or `no service: CONFIG`; `--json` (or
+and `limits: 8192 MiB, 120000 ms`, or `no service: CONFIG`; `--json` (or
 `--pretty`, alone or with it) prints the document instead: `running`, `pid`,
 `generation` (the number of successfully published snapshots), `build`,
 `limits` (`max_memory_mb`, `query_timeout_ms`), `idle_secs`,
@@ -147,7 +147,7 @@ A service reads `TSPARSE_MAX_MEMORY_MB`, `TSPARSE_QUERY_TIMEOUT_MS`, and
 starts it, and keeps them until it exits: changing them in a later client's
 environment does not change a running service. A query that exceeds a limit
 ends the process that ran it, and its failure says which: for example
-`query exceeded TSPARSE_QUERY_TIMEOUT_MS (60000 ms) in the project service;
+`query exceeded TSPARSE_QUERY_TIMEOUT_MS (120000 ms) in the project service;
 that service and its cache exited, and the next request starts a replacement`,
 or in a direct query `…; this query process exited`, and for memory the
 footprint observed beside the threshold. Its remedy, `set a higher
@@ -172,7 +172,7 @@ or its pid, generation, build, idle time, and start), and
 A difference is a finding:
 
 ```text
-service limits: TSPARSE_QUERY_TIMEOUT_MS 60000 inherited at start, 120000 in this environment
+service limits: TSPARSE_QUERY_TIMEOUT_MS 120000 inherited at start, 180000 in this environment
   why: a service keeps the environment it started with
   next: tsparse --references-stop --project tsconfig.json
 ```
@@ -292,8 +292,9 @@ recur: then that command starts a healthy service, which serves until it is
 idle (`TSPARSE_SERVICE_IDLE_SECS`) or `--references-stop` stops it.
 
 Requests are limited to 1 MiB including their terminating newline. Socket reads
-and writes at the server allow five seconds without progress; clients wait up to
-five minutes for a result. A transport failure is exit 2, `CODE: message` and
+and writes at the server allow five seconds without progress. A client waits
+for a result 300 seconds or, when longer, its own `TSPARSE_QUERY_TIMEOUT_MS`
+plus 15 seconds ([design](flow-design.md#the-clients-wait)). A transport failure is exit 2, `CODE: message` and
 its `why` and `next` lines on stderr or, with `--json`, a document with the same
 parts, and never a silent direct load. Its message ends with the command that
 diagnoses it, `run: tsparse --doctor --project CONFIG`. Its code names the cause:
@@ -2356,7 +2357,12 @@ records the current validation status; this section is not a delivery-complete c
   implementation and final-query proof remain separate completion obligations.
 
 The design also defines product call/test filters, bounded presentation,
-unsupported-flow/JSX gaps and typed failures. These limitations are not a claim
+JSX/dependency gaps and typed failures. Member receivers use the same implemented
+control-flow narrowing as `--type --at` at a use site; declaration selection
+asks the declaration's type. Unsupported and invalid/recovery dependencies
+remain explicit, and resource/internal errors remain whole failures. This
+does not add interprocedural runtime value relationships (`--value-flow`,
+Part V, remains unimplemented). These limitations are not a claim
 that TypeScript itself cannot analyze those sites.
 
 ## Compiler identity evidence

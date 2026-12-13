@@ -1,0 +1,12 @@
+interface Object {}
+interface Function {}
+interface CallableFunction {}
+interface NewableFunction {}
+interface Number {}
+interface Boolean {}
+interface BigInt {}
+interface Symbol {}
+interface Array<T> { readonly length: number; [n: number]: T; }
+interface ReadonlyArray<T> { readonly length: number; readonly [n: number]: T; }
+interface IArguments {}
+interface RegExp {}

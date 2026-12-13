@@ -1,0 +1,161 @@
+{
+ "basis": "JSON modules (V4d, row 25): one json_module origin per file, whose reads yield it and its unknown-key field, which receives every store into it, through a default import, a namespace import's default and a dynamic import's default; outside.js pushes a held object into the escaped e.json value, which a later read yields (P39), credited to the unknown at the call where it escaped. A __proto__ store on f.json's value links the stored object as its prototype, whose field a later read reaches. On child, whose prototype is g.json's value, the inherited __proto__ setter replaces child's prototype. An export import alias of a JSON value in a namespace is no ModuleMember (getSymbol: its target is a property), so another declaration of the namespace reads the outer shadow, as the emit does (viaShadow). Review round five: import jc = JC.cfg reads JC's field cfg, which a store replaced (viaJsonChain).",
+ "entry": "main.ts",
+ "complete": false,
+ "emitDiagnostics": [],
+ "runtime": [
+  "outside.js"
+ ],
+ "data": [
+  "d.json",
+  "e.json",
+  "f.json",
+  "g.json"
+ ],
+ "slots": [
+  {
+   "name": "back",
+   "file": "main.ts",
+   "line": "const back = (data as any).extra;",
+   "binding": "back",
+   "observe": [
+    {
+     "after": "const back = (data as any).extra;",
+     "value": "back"
+    }
+   ],
+   "tags": [
+    "stored"
+   ]
+  },
+  {
+   "name": "viaNamespace",
+   "file": "main.ts",
+   "line": "const viaNamespace = (whole as any).default.extra;",
+   "binding": "viaNamespace",
+   "observe": [
+    {
+     "after": "const viaNamespace = (whole as any).default.extra;",
+     "value": "viaNamespace"
+    }
+   ],
+   "tags": [
+    "stored"
+   ]
+  },
+  {
+   "name": "viaDynamic",
+   "file": "main.ts",
+   "line": "  const viaDynamic = (loaded as any).default.extra;",
+   "binding": "viaDynamic",
+   "observe": [
+    {
+     "after": "  const viaDynamic = (loaded as any).default.extra;",
+     "value": "viaDynamic"
+    }
+   ],
+   "tags": [
+    "stored"
+   ]
+  },
+  {
+   "name": "fromOutside",
+   "file": "main.ts",
+   "line": "const fromOutside = (escaped as any).items[1];",
+   "binding": "fromOutside",
+   "observe": [
+    {
+     "after": "const fromOutside = (escaped as any).items[1];",
+     "value": "fromOutside"
+    }
+   ],
+   "tags": [
+    "pushed"
+   ],
+   "unknown": {
+    "reason": "external_code",
+    "site": [
+     "main.ts",
+     "poke(escaped)"
+    ],
+    "path": [
+     [
+      "escape",
+      "main.ts",
+      "poke(escaped)"
+     ],
+     [
+      "unknown_key_load",
+      "main.ts",
+      "(escaped as any).items[1]"
+     ],
+     [
+      "initialize",
+      "main.ts",
+      "fromOutside = (escaped as any).items[1]"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "outProto",
+   "file": "main.ts",
+   "line": "const outProto = (bare as any).answer;",
+   "binding": "outProto",
+   "observe": [
+    {
+     "after": "const outProto = (bare as any).answer;",
+     "value": "outProto"
+    }
+   ],
+   "tags": [
+    "protoPayload"
+   ]
+  },
+  {
+   "name": "outChain",
+   "file": "main.ts",
+   "line": "const outChain = child.answer;",
+   "binding": "outChain",
+   "observe": [
+    {
+     "after": "const outChain = child.answer;",
+     "value": "outChain"
+    }
+   ],
+   "tags": [
+    "chainPayload"
+   ]
+  },
+  {
+   "name": "viaShadow",
+   "file": "main.ts",
+   "line": "const viaShadow = JN.seenShadow;",
+   "binding": "viaShadow",
+   "observe": [
+    {
+     "after": "const viaShadow = JN.seenShadow;",
+     "value": "viaShadow"
+    }
+   ],
+   "tags": [
+    "shadowOuter"
+   ]
+  },
+  {
+   "name": "viaJsonChain",
+   "file": "main.ts",
+   "line": "const viaJsonChain = jc;",
+   "binding": "viaJsonChain",
+   "observe": [
+    {
+     "after": "const viaJsonChain = jc;",
+     "value": "viaJsonChain"
+    }
+   ],
+   "tags": [
+    "jsonReplaced"
+   ]
+  }
+ ]
+}

@@ -1,7 +1,7 @@
 //! Exact context/position recipes for the native reference narrowing question.
 
 use super::{CapturedSyntax, Source, TypeExpression, type_expression};
-use crate::analysis::AnalysisError;
+use crate::analysis::{AnalysisError, SemanticFailureReason};
 use crate::project::binding::flow::Site;
 use crate::project::sources::FileId;
 use crate::references::Location;
@@ -88,6 +88,7 @@ pub(in crate::project::semantic) enum ContextRecipe {
     },
     Pending {
         location: Location,
+        reason: SemanticFailureReason,
         message: &'static str,
     },
 }
@@ -198,6 +199,8 @@ impl Source<'_, '_> {
     /// `getContextualTypeForVariableLikeDeclaration`: absent context is proved
     /// by the native parent decision; unimplemented semantic dependencies are
     /// retained as located recipes, never silently treated as absent.
+    /// Location, reason and message belong to this decision together. JSX is
+    /// a documented product deferral; native `getContextualType` types it.
     pub(in crate::project::semantic) fn reference_context(
         &mut self,
         file: FileId,
@@ -215,8 +218,9 @@ impl Source<'_, '_> {
             });
         };
         let parent = ast.node(parent_id);
-        let pending = |message| ContextRecipe::Pending {
+        let pending = |reason, message| ContextRecipe::Pending {
             location: super::super::location(inputs, file, ast.token_span(parent_id)),
+            reason,
             message,
         };
         let annotation = |annotation| {
@@ -276,14 +280,18 @@ impl Source<'_, '_> {
                 ContextRecipe::Return(function)
             }
             SyntaxKind::AwaitExpression => ContextRecipe::AwaitOperand(Site::new(ast, parent_id)),
-            SyntaxKind::YieldExpression => {
-                pending("native contextual yield operand acquisition is pending")
-            }
+            SyntaxKind::YieldExpression => pending(
+                SemanticFailureReason::UnsupportedSemanticForm,
+                "native contextual yield operand acquisition is pending",
+            ),
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => ContextRecipe::CallArgument {
                 parent: super::CallRoot::new(file, ast.token_span(parent_id), parent.syntax_kind),
                 argument: id.map(|id| Site::new(ast, id)),
             },
-            SyntaxKind::Decorator => pending("native contextual decorator acquisition is pending"),
+            SyntaxKind::Decorator => pending(
+                SemanticFailureReason::UnsupportedSemanticForm,
+                "native contextual decorator acquisition is pending",
+            ),
             SyntaxKind::BinaryExpression => {
                 // `getContextualTypeForBinaryOperand` observes the binary's
                 // annotation before deciding which operand/operator has context.
@@ -363,12 +371,14 @@ impl Source<'_, '_> {
             | SyntaxKind::JsxAttribute
             | SyntaxKind::JsxSpreadAttribute
             | SyntaxKind::JsxOpeningElement
-            | SyntaxKind::JsxSelfClosingElement => {
-                pending("native contextual JSX acquisition requires excluded JSX typing")
-            }
-            SyntaxKind::ImportAttribute => {
-                pending("native contextual import-attribute acquisition is pending")
-            }
+            | SyntaxKind::JsxSelfClosingElement => pending(
+                SemanticFailureReason::JsxTypingRequired,
+                "native contextual JSX acquisition requires excluded JSX typing",
+            ),
+            SyntaxKind::ImportAttribute => pending(
+                SemanticFailureReason::UnsupportedSemanticForm,
+                "native contextual import-attribute acquisition is pending",
+            ),
             _ => ContextRecipe::Absent,
         };
         Ok(ReferenceContext { in_with, recipe })

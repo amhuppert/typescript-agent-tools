@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noLib": true
+  },
+  "files": [
+    "index-failed.ts",
+    "globals.d.ts",
+    "string.d.ts"
+  ]
+}

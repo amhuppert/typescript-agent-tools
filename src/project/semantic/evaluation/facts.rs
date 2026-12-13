@@ -151,6 +151,25 @@ impl Evaluator<'_, '_> {
             } else {
                 ty
             };
+            // `getTypeFactsWorker` answers the object question from flags and
+            // the requested mask before acquiring any structural view. In
+            // particular, `isFunctionObjectType` can classify evolving arrays
+            // without resolving members. The empty-object facts subsume the
+            // function/object possibilities in both null-check modes.
+            if self.model.has_type_flags(ty, TypeFlags::OBJECT) {
+                if !TypeFacts::empty_object(strict).contains(mask) {
+                    return Ok(TypeFacts::NONE);
+                }
+                let facts = if sequence.read(self.is_empty_anonymous_completion(ty, consumer))? {
+                    TypeFacts::empty_object(strict)
+                } else {
+                    TypeFacts::object(
+                        strict,
+                        sequence.read(self.is_function_object_type_completion(ty, consumer))?,
+                    )
+                };
+                return Ok(facts.masked(mask));
+            }
             let facts = match self.model.get(ty)? {
                 TypeView::Enum => TypeFacts::primitive(2, strict, None),
                 TypeView::UniqueSymbol(_) => TypeFacts::primitive(16, strict, Some(true)),
@@ -234,39 +253,9 @@ impl Evaluator<'_, '_> {
                     let or_mask = (1 << 6) | (1 << 13);
                     TypeFacts((ored & or_mask) | (anded & (TypeFacts::ALL & !or_mask)))
                 }
-                TypeView::Object(_) => {
-                    if !TypeFacts::empty_object(strict).contains(mask) {
-                        return Ok(TypeFacts::NONE);
-                    }
-                    if sequence.read(self.is_empty_anonymous_completion(ty, consumer))? {
-                        TypeFacts::empty_object(strict)
-                    } else {
-                        TypeFacts::object(
-                            strict,
-                            sequence.read(self.is_function_object_type_completion(ty, consumer))?,
-                        )
-                    }
-                }
-                TypeView::Reference(_) => {
-                    if !TypeFacts::empty_object(strict).contains(mask) {
-                        return Ok(TypeFacts::NONE);
-                    }
-                    TypeFacts::object(
-                        strict,
-                        sequence.read(self.is_function_object_type_completion(ty, consumer))?,
-                    )
-                }
-                TypeView::LazyObject(_) => {
-                    if !TypeFacts::empty_object(strict).contains(mask) {
-                        TypeFacts::NONE
-                    } else if sequence.read(self.is_empty_anonymous_completion(ty, consumer))? {
-                        TypeFacts::empty_object(strict)
-                    } else {
-                        TypeFacts::object(
-                            strict,
-                            sequence.read(self.is_function_object_type_completion(ty, consumer))?,
-                        )
-                    }
+                TypeView::Object(_) | TypeView::Reference(_) | TypeView::LazyObject(_) => {
+                    // `Model::flags` assigns OBJECT to every type producing these views.
+                    unreachable!("object facts dispatch precedes structural inspection")
                 }
             };
             Ok(facts.masked(mask))
@@ -334,6 +323,39 @@ impl Evaluator<'_, '_> {
                 ));
             }
             Ok(false)
+        })();
+        sequence.finish(result)
+    }
+
+    /// `IsNullableType`: the type's facts include `undefined` or `null`.
+    pub(super) fn is_nullable_type_completion(
+        &mut self,
+        ty: TypeId,
+        consumer: &Location,
+    ) -> NativeResult<bool> {
+        Ok(self
+            .type_facts_completion(ty, TypeFacts::IS_UNDEFINED_OR_NULL, consumer)?
+            .map(|facts| facts.contains(TypeFacts::IS_UNDEFINED_OR_NULL)))
+    }
+
+    /// `everyType(t, IsNullableType)`: each union constituent in order,
+    /// stopping at the first that is not nullable; any other type alone.
+    pub(super) fn every_type_nullable_completion(
+        &mut self,
+        ty: TypeId,
+        consumer: &Location,
+    ) -> NativeResult<bool> {
+        let Some(types) = self.model.union_constituents(ty) else {
+            return self.is_nullable_type_completion(ty, consumer);
+        };
+        let mut sequence = NativeSequence::new();
+        let result = (|| {
+            for &ty in types.iter() {
+                if !sequence.read(self.is_nullable_type_completion(ty, consumer))? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         })();
         sequence.finish(result)
     }

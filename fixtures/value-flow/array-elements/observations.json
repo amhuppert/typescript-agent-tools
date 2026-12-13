@@ -1,0 +1,26 @@
+{
+  "basis": "ECMA-262 ArrayAccumulation, [[Get]], [[Set]], assignment and calls, executed in order: list and alias are one array, so readFirst reads its element 0 (first) and readSecond the element 1 that alias[1] = second wrote; leftList and rightList are two arrays; holes[1] is holed, the elisions define nothing; empty[0] is written before fromEmpty reads it; outer[0] is inner, whose element 0 is deep, and outer[1] is the object whose item is boxed; put writes param into target before fromPut reads it; handlers[0] is handle, called with argument, which it returns; mixed.extra and mixed[\"01\"] are named fields holding named, and mixed[\"0\"] is the element indexed; pair[0] is zeroth and pair[1] oneth; counted.length is a number. Only the registered {tag} payloads are observed, never an array.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "readFirst", "file": "main.ts", "line": "const readFirst = list[0];", "binding": "readFirst", "observe": [{"after": "const readFirst = list[0];", "value": "readFirst"}], "tags": ["first"]},
+    {"name": "readSecond", "file": "main.ts", "line": "const readSecond = alias[1];", "binding": "readSecond", "observe": [{"after": "const readSecond = alias[1];", "value": "readSecond"}], "tags": ["second"]},
+    {"name": "fromLeft", "file": "main.ts", "line": "const fromLeft = leftList[0];", "binding": "fromLeft", "observe": [{"after": "const fromLeft = leftList[0];", "value": "fromLeft"}], "tags": ["left"]},
+    {"name": "fromRight", "file": "main.ts", "line": "const fromRight = rightList[0];", "binding": "fromRight", "observe": [{"after": "const fromRight = rightList[0];", "value": "fromRight"}], "tags": ["right"]},
+    {"name": "fromHole", "file": "main.ts", "line": "const fromHole = holes[1];", "binding": "fromHole", "observe": [{"after": "const fromHole = holes[1];", "value": "fromHole"}], "tags": ["holed"]},
+    {"name": "fromEmpty", "file": "main.ts", "line": "const fromEmpty = empty[0];", "binding": "fromEmpty", "observe": [{"after": "const fromEmpty = empty[0];", "value": "fromEmpty"}], "tags": ["stored"]},
+    {"name": "nestedRead", "file": "main.ts", "line": "const nestedRead = outer[0][0];", "binding": "nestedRead", "observe": [{"after": "const nestedRead = outer[0][0];", "value": "nestedRead"}], "tags": ["deep"]},
+    {"name": "boxedRead", "file": "main.ts", "line": "const boxedRead = outer[1].item;", "binding": "boxedRead", "observe": [{"after": "const boxedRead = outer[1].item;", "value": "boxedRead"}], "tags": ["boxed"]},
+    {"name": "fromPut", "file": "main.ts", "line": "const fromPut = target[0];", "binding": "fromPut", "observe": [{"after": "const fromPut = target[0];", "value": "fromPut"}], "tags": ["param"]},
+    {"name": "handled", "file": "main.ts", "line": "  const handled = input;", "binding": "handled", "observe": [{"after": "  const handled = input;", "value": "handled"}], "tags": ["argument"]},
+    {"name": "handledResult", "file": "main.ts", "line": "const handledResult = handlers[0](argument);", "binding": "handledResult", "observe": [{"after": "const handledResult = handlers[0](argument);", "value": "handledResult"}], "tags": ["argument"]},
+    {"name": "fromNamed", "file": "main.ts", "line": "const fromNamed = mixed.extra;", "binding": "fromNamed", "observe": [{"after": "const fromNamed = mixed.extra;", "value": "fromNamed"}], "tags": ["named"]},
+    {"name": "fromLeading", "file": "main.ts", "line": "const fromLeading = mixed[\"01\"];", "binding": "fromLeading", "observe": [{"after": "const fromLeading = mixed[\"01\"];", "value": "fromLeading"}], "tags": ["named"]},
+    {"name": "fromIndex", "file": "main.ts", "line": "const fromIndex = mixed[\"0\"];", "binding": "fromIndex", "observe": [{"after": "const fromIndex = mixed[\"0\"];", "value": "fromIndex"}], "tags": ["indexed"]},
+    {"name": "atZero", "file": "main.ts", "line": "const atZero = pair[0];", "binding": "atZero", "observe": [{"after": "const atZero = pair[0];", "value": "atZero"}], "tags": ["zeroth"]},
+    {"name": "atOne", "file": "main.ts", "line": "const atOne = pair[1];", "binding": "atOne", "observe": [{"after": "const atOne = pair[1];", "value": "atOne"}], "tags": ["oneth"]},
+    {"name": "size", "file": "main.ts", "line": "const size = counted.length;", "binding": "size", "observe": [{"after": "const size = counted.length;", "value": "size"}], "untagged": ["number"]}
+  ]
+}

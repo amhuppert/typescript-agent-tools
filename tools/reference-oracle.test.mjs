@@ -54,6 +54,14 @@ function executable(directory, name, body) {
   return file;
 }
 
+// A stand-in for the Rust CLI, which reads all of the source a runner writes
+// to its stdin before it answers. A stub that exited without reading could
+// close the pipe while the runner is still writing, and the runner would see
+// EPIPE, a process failure, instead of the stub's answer.
+function parserStub(directory, body) {
+  return executable(directory, 'parser', 'cat >/dev/null\n' + body);
+}
+
 function runner(directory, name, args = [], environment = {}) {
   return spawnSync(process.execPath, [fileURLToPath(new URL(`./${name}.mjs`, import.meta.url)), ...args], {
     cwd: directory, env: { ...process.env, ...environment }, encoding: 'utf8', timeout: 30_000,
@@ -271,7 +279,7 @@ test('runner arguments accept only the options and positional arguments a runner
 test('synthetic harnesses reject wrong layouts, empty selections, and invalid limits', t => {
   const directory = temporary(t);
   const api = syntheticApi(directory);
-  const parser = executable(directory, 'parser', 'exit 1');
+  const parser = parserStub(directory, 'exit 1');
   const native = executable(directory, 'native', 'echo "Version 7.0.2"');
   const environment = { TYPE_SCRIPT_API: api, TYPE_SCRIPT_NATIVE: native, TSPARSE: parser };
   const empty = path.join(directory, 'empty'); fs.mkdirSync(empty);
@@ -300,7 +308,7 @@ test('synthetic harnesses reject wrong layouts, empty selections, and invalid li
 
 test('synthetic source/upstream checks count eligible syntax rejections and skip removed syntax', t => {
   const directory = temporary(t);
-  const environment = { TYPE_SCRIPT_API: syntheticApi(directory), TSPARSE: executable(directory, 'parser', 'exit 1') };
+  const environment = { TYPE_SCRIPT_API: syntheticApi(directory), TSPARSE: parserStub(directory, 'exit 1') };
   const sourceDirectory = path.join(directory, 'sources'); fs.mkdirSync(sourceDirectory);
   for (const [name, source] of [['throw.ts', 'throw\nnew Error();'], ['removed.ts', '/*assert-attributes*/']]) {
     fs.writeFileSync(path.join(sourceDirectory, name), source);
@@ -317,13 +325,13 @@ test('synthetic source/upstream checks count eligible syntax rejections and skip
     assert.equal(report.removed, 1);
     assert.equal(report.passed, 1);
     assert.deepEqual(report.failures, []);
-    executable(directory, 'parser', 'exit 2');
+    parserStub(directory, 'exit 2');
     const failed = runner(directory, name, args, environment);
     assert.equal(failed.status, 1, failed.stdout + failed.stderr);
     const failedReport = JSON.parse(fs.readFileSync(path.join(directory, '.cache', reportFile), 'utf8'));
     assert.equal(failedReport.passed, 0);
     assert.equal(failedReport.failures[0].status, 2);
-    executable(directory, 'parser', 'exit 1');
+    parserStub(directory, 'exit 1');
   }
 });
 
@@ -380,7 +388,7 @@ test('syntax runners reject options they do not read before loading a compiler',
   const sources = path.join(directory, 'sources'); fs.mkdirSync(sources);
   fs.writeFileSync(path.join(sources, 'ok.ts'), 'const x = 1;');
   // A missing API proves that option errors come first.
-  const environment = { TYPE_SCRIPT_API: path.join(directory, 'missing-api.cjs'), TSPARSE: executable(directory, 'parser', 'exit 0') };
+  const environment = { TYPE_SCRIPT_API: path.join(directory, 'missing-api.cjs'), TSPARSE: parserStub(directory, 'exit 0') };
   const misspelled = ['--positons', '--flgs', '--scanner-hint', '--position', '-positions', '--positions=1'];
   for (const [name, args, foreign] of [
     ['conformance', [], ['--check-only', '--limit=1', 'path']],
@@ -402,7 +410,7 @@ test('syntax runners apply each comparison option they accept and report the act
   const directory = temporary(t);
   const environment = { TYPE_SCRIPT_API: syntheticApi(directory),
     // The synthetic API's tree has no positions, flags, or scanner hints.
-    TSPARSE: executable(directory, 'parser', `printf '%s' '${JSON.stringify({ kind: 308, children: [], pos: 0, end: 1, flags: 16, rawText: 'r' })}'`) };
+    TSPARSE: parserStub(directory, `printf '%s' '${JSON.stringify({ kind: 308, children: [], pos: 0, end: 1, flags: 16, rawText: 'r' })}'`) };
   fs.mkdirSync(path.join(directory, 'fixtures'));
   fs.writeFileSync(path.join(directory, 'fixtures/conformance.json'), JSON.stringify([{ name: 'case', source: 'const x = 1;' }]));
   const sources = path.join(directory, 'sources'); fs.mkdirSync(sources);
@@ -460,7 +468,7 @@ test('synthetic authored fixtures fail rather than skip TS7-removed syntax', t =
 test('synthetic upstream native setup failures cannot produce passing reports', t => {
   const directory = temporary(t);
   const checkout = fixture(directory, 'ok.ts', 'const x = 1;');
-  const environment = { TYPE_SCRIPT_API: syntheticApi(directory), TSPARSE: executable(directory, 'parser', 'exit 0') };
+  const environment = { TYPE_SCRIPT_API: syntheticApi(directory), TSPARSE: parserStub(directory, 'exit 0') };
   for (const body of [
     'if [ "$1" = "--version" ]; then exit 2; fi; exit 0',
     'if [ "$1" = "--version" ]; then echo "Version 7.0.2"; exit 0; fi; echo "error TS5023: Unknown option"; exit 2',
@@ -475,7 +483,7 @@ test('synthetic upstream native setup failures cannot produce passing reports', 
 
 test('synthetic grammar invalid cases still fail on Rust infrastructure errors', t => {
   const directory = temporary(t);
-  const environment = { TYPE_SCRIPT_API: syntheticApi(directory, { allInvalid: true }), TSPARSE: executable(directory, 'parser', 'exit 2') };
+  const environment = { TYPE_SCRIPT_API: syntheticApi(directory, { allInvalid: true }), TSPARSE: parserStub(directory, 'exit 2') };
   const result = runner(directory, 'grammar-corpus', [], environment);
   assert.equal(result.status, 1, result.stderr);
   const report = JSON.parse(fs.readFileSync(path.join(directory, '.cache/grammar-corpus.json'), 'utf8'));

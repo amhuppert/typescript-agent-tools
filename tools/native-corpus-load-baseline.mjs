@@ -6,10 +6,10 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {measuredRun, sampleResidentBytes} from './native-corpus-resources.mjs';
-import {verifyCapturedInputs} from './type-corpus-capture.mjs';
+import {REPLAY_CORPUS, verifyCapturedInputs} from './type-corpus-capture.mjs';
 
 const root = process.cwd();
-const corpus = path.join(root, '.cc/temp/command-center-aa484f4-corpus');
+const corpus = REPLAY_CORPUS;
 const binary = path.resolve(process.env.TSPARSE ?? 'target/release/tsparse');
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const prior = JSON.parse(fs.readFileSync('.cc/temp/native-corpus-current.json', 'utf8'));

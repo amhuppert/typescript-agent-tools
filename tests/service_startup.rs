@@ -33,11 +33,11 @@ fn service() -> Service {
 const VARIABLES: [(&str, &str); 3] = [
     (
         "TSPARSE_MAX_MEMORY_MB",
-        "a positive integer number of MiB up to 17592186044415 (default 6144)",
+        "a positive integer number of MiB up to 17592186044415 (default 8192)",
     ),
     (
         "TSPARSE_QUERY_TIMEOUT_MS",
-        "a positive integer number of milliseconds (default 60000)",
+        "a positive integer number of milliseconds (default 120000)",
     ),
     (
         "TSPARSE_SERVICE_IDLE_SECS",
@@ -319,8 +319,8 @@ fn every_variable_accepts_its_largest_value_and_a_signed_integer() {
     for values in [
         &largest[..],
         &[
-            ("TSPARSE_MAX_MEMORY_MB", "+6144"),
-            ("TSPARSE_QUERY_TIMEOUT_MS", "+60000"),
+            ("TSPARSE_MAX_MEMORY_MB", "+8192"),
+            ("TSPARSE_QUERY_TIMEOUT_MS", "+120000"),
             ("TSPARSE_SERVICE_IDLE_SECS", "+60"),
         ],
     ] {
@@ -1085,6 +1085,78 @@ fn interrupted_foreground_starts_leave_one_partial_diagnostic_that_a_start_recla
     assert_eq!(diagnostics(&service), Vec::<String>::new());
 }
 
+unsafe extern "C" {
+    fn kill(pid: std::ffi::c_int, signal: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// Send `signal` to process `pid`, or report why it cannot be sent.
+fn signal(pid: u32, number: std::ffi::c_int) -> std::io::Result<()> {
+    let pid = std::ffi::c_int::try_from(pid).unwrap();
+    // SAFETY: kill takes no pointers.
+    if unsafe { kill(pid, number) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// `SIGSTOP`, which differs between macOS and Linux.
+#[cfg(target_os = "macos")]
+const STOP: std::ffi::c_int = 17;
+#[cfg(not(target_os = "macos"))]
+const STOP: std::ffi::c_int = 19;
+
+/// The processes whose parent is `parent`, by `pgrep`, which macOS and Linux
+/// share. Only a clean no-match, status 1 with nothing on standard error,
+/// is an empty answer; any other outcome is an error.
+fn children(parent: u32) -> Result<Vec<u32>, String> {
+    let output = Command::new("pgrep")
+        .args(["-P", &parent.to_string()])
+        .output()
+        .map_err(|error| format!("pgrep cannot run: {error}"))?;
+    let failed = || format!("pgrep failed: {output:?}");
+    match output.status.code() {
+        Some(0) if output.stderr.is_empty() => std::str::from_utf8(&output.stdout)
+            .map_err(|_| failed())?
+            .lines()
+            .map(|line| line.parse().map_err(|_| failed()))
+            .collect(),
+        Some(1) if output.stdout.is_empty() && output.stderr.is_empty() => Ok(Vec::new()),
+        _ => Err(failed()),
+    }
+}
+
+/// Whether process `pid` has exited: it no longer exists, which only
+/// `kill` with no signal failing with `ESRCH` shows, or `ps` lists it as a
+/// zombie, which has closed its files and released their locks. A process
+/// `ps` does not list is never taken for an exited one, since `ps` also
+/// fails that way when it cannot read the process list; any other failure
+/// to observe it fails the test.
+fn exited(pid: u32) -> bool {
+    /// `ESRCH`, the same on macOS and Linux.
+    const NO_SUCH_PROCESS: i32 = 3;
+    if let Err(error) = signal(pid, 0) {
+        assert_eq!(
+            error.raw_os_error(),
+            Some(NO_SUCH_PROCESS),
+            "process {pid} cannot be observed: {error}"
+        );
+        return true;
+    }
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    match output.status.code() {
+        Some(0) if output.stderr.is_empty() => String::from_utf8_lossy(&output.stdout)
+            .trim_start()
+            .starts_with('Z'),
+        // Reaped since `kill` found it: the next observation says so.
+        Some(1) if output.stdout.is_empty() && output.stderr.is_empty() => false,
+        _ => panic!("ps failed: {output:?}"),
+    }
+}
+
 #[test]
 fn an_interrupted_automatic_start_reports_no_cause_and_leaves_nothing() {
     let (service, lock, _) = unlockable();
@@ -1116,8 +1188,36 @@ fn an_interrupted_automatic_start_reports_no_cause_and_leaves_nothing() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    // Suspended at once, the client cannot reap its service or reclaim the
+    // copy itself, so only the next start can. Until it is waited for, its
+    // pid names it, even once it has exited.
+    let stopped = match client.try_wait().unwrap() {
+        None => signal(client.id(), STOP)
+            .map_err(|error| format!("the client cannot be stopped: {error}")),
+        Some(_) => Ok(()),
+    };
+    let services = stopped.and_then(|()| children(client.id()));
+    // Killed and reaped before either failure is reported, so no client is
+    // left suspended.
     client.kill().unwrap();
     client.wait().unwrap();
+    let services = services.unwrap_or_else(|error| panic!("{error}"));
+    // The copy is reclaimed by the first start after its writer died; one
+    // whose writer holds its lock is left to it (docs/references.md). The
+    // service, killed by `SIGXFSZ`, can outlive its client: where the
+    // system hands a dying process to a core dump helper, such as apport on
+    // Linux, the process keeps its descriptors, and so the copy's lock,
+    // until the helper has read the dump, which takes about a second.
+    for pid in services {
+        let waiting = Instant::now();
+        while !exited(pid) {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(60),
+                "the service {pid} never exited"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     assert!(
         diagnostics(&service).len() <= 1,
         "{:?}",

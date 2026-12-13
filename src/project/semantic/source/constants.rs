@@ -19,7 +19,82 @@ pub(in crate::project::semantic) enum ConstantExpression {
     None,
 }
 
+/// What syntax alone decides about a constant expression's value, for a
+/// consumer that does not evaluate entities (value flow's enum reverse
+/// mappings): a number, a string, or neither decided.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::project::semantic) enum SyntacticConstant {
+    Number,
+    String,
+    Other,
+}
+
+impl ConstantExpression {
+    /// `evaluator.go` `NewEvaluator`'s `IsSyntacticallyString` of this form,
+    /// given its operands' flags (`left`, `right`): a string literal, a
+    /// no-substitution template and a template expression are, a `+` is if
+    /// either operand is, a unary operation is not. An entity's flag is its
+    /// evaluation's (`evaluateEntity`), so it is `false` here. The one owner of
+    /// the rule: the checker's evaluator and `syntactic_constant` ask it.
+    pub(in crate::project::semantic) fn syntactically_string(
+        &self,
+        left: bool,
+        right: bool,
+    ) -> bool {
+        match self {
+            ConstantExpression::Literal(value) => matches!(value, ConstantValue::String(_)),
+            ConstantExpression::Binary(operator, _, _) => {
+                *operator == K::PlusToken && (left || right)
+            }
+            ConstantExpression::Template => true,
+            ConstantExpression::Unary(..)
+            | ConstantExpression::Entity { .. }
+            | ConstantExpression::EnumElement { .. }
+            | ConstantExpression::None => false,
+        }
+    }
+    /// `NewEvaluator`'s unary operators: `+`, `-` and `~` of a number give a
+    /// number; any other operand or operator gives no value.
+    pub(in crate::project::semantic) fn numeric_unary(operator: K) -> bool {
+        matches!(operator, K::PlusToken | K::MinusToken | K::TildeToken)
+    }
+}
+
 impl Source<'_, '_> {
+    /// What syntax decides about `root`'s constant value without resolving
+    /// entities: a numeric literal, and a numeric unary operation of a
+    /// number, are numbers (`NewEvaluator`); an expression that
+    /// `IsSyntacticallyString` is a string (`ConstantExpression::syntactically_string`);
+    /// anything else, an entity included, is undecided.
+    pub(in crate::project::semantic) fn syntactic_constant(
+        &mut self,
+        root: ExpressionRoot,
+    ) -> Result<SyntacticConstant, DemandError> {
+        let (_, form) = self.constant_expression(root)?;
+        let (left, right) = match &form {
+            ConstantExpression::Literal(ConstantValue::Number(_)) => {
+                return Ok(SyntacticConstant::Number);
+            }
+            ConstantExpression::Unary(operator, operand) => {
+                if ConstantExpression::numeric_unary(*operator)
+                    && self.syntactic_constant(*operand)? == SyntacticConstant::Number
+                {
+                    return Ok(SyntacticConstant::Number);
+                }
+                (false, false)
+            }
+            ConstantExpression::Binary(_, left, right) => (
+                self.syntactic_constant(*left)? == SyntacticConstant::String,
+                self.syntactic_constant(*right)? == SyntacticConstant::String,
+            ),
+            _ => (false, false),
+        };
+        Ok(if form.syntactically_string(left, right) {
+            SyntacticConstant::String
+        } else {
+            SyntacticConstant::Other
+        })
+    }
     /// `NewEvaluator` skips parentheses only. Assertions deliberately break
     /// constant evaluation even when their checked type is a literal.
     pub(in crate::project::semantic) fn constant_expression(

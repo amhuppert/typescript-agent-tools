@@ -2,7 +2,7 @@
 use super::super::super::model::{NativeResult, NativeSequence, PropertySymbolId};
 use super::super::super::source::{DeclarationReference, ExpressionRoot};
 use super::super::Evaluator;
-use super::reference::{FlowReferenceQuestion, ReferenceNode};
+use super::reference::{FlowAttachment, FlowReferenceQuestion, ReferenceNode};
 use crate::references::Location;
 
 impl Evaluator<'_, '_> {
@@ -44,9 +44,8 @@ impl Evaluator<'_, '_> {
                             reference,
                             declared: prop_type,
                             initial,
-                            admitted: initial,
                             container: None,
-                            flow: None,
+                            flow: FlowAttachment::Lookup,
                         },
                         consumer,
                     ))?;

@@ -3,10 +3,10 @@
 
 use super::evaluation::{Evaluator, ReferenceDisplay};
 use super::model::{
-    AccessorDisplay, DemandError, DemandId, Index, MembersOfType, MembersView, Parameter,
-    ParameterValue, Property, PropertyDisplay, PropertyDisplayDemand, PropertySerializationId,
-    PropertyValueQuestion, ReferenceView, Signature, SignatureId, SpecialName, TupleElementFlags,
-    TypeDemand, TypeId, TypeView,
+    AccessorDisplay, DemandError, DemandId, Index, MembersOfType, MembersView, NativeSequence,
+    Parameter, ParameterValue, Property, PropertyDisplay, PropertyDisplayDemand,
+    PropertySerializationId, PropertyValueQuestion, ReferenceView, Signature, SignatureId,
+    SpecialName, TupleElementFlags, TypeDemand, TypeId, TypeView,
 };
 use crate::analysis::{AnalysisError, SemanticError, SemanticErrorKind, SemanticResourceReason};
 use crate::printer::{TypePosition as SummaryPosition, TypePrecedence as SummaryPrecedence};
@@ -47,10 +47,11 @@ pub(super) fn present(
 ) -> Result<Presented, AnalysisError> {
     evaluator.describe(root).map_err(AnalysisError::from)?;
     let mut graph = Graph::new(evaluator, request.depth, consumer.clone());
-    let summary = summary(
+    let summary = complete_summary(
         graph.evaluator,
         root,
-        &mut SummaryContext::new(consumer.clone(), graph.literals.clone()),
+        consumer,
+        graph.literals.clone(),
         &mut graph.issues,
     )?;
     let expansion = if request.expand {
@@ -84,10 +85,11 @@ pub(super) fn bounded_summary(
 ) -> Result<crate::constructs::Summary, DemandError> {
     evaluator.describe(id)?;
     let mut issues = Issues::default();
-    let summary = summary(
+    let summary = complete_summary(
         evaluator,
         id,
-        &mut SummaryContext::new(consumer.clone(), LiteralPresentation::default()),
+        consumer,
+        LiteralPresentation::default(),
         &mut issues,
     )?;
     if let Some(issue) = issues.ordered.into_iter().next() {
@@ -114,6 +116,7 @@ struct SummaryContext {
     infer_parameters: Vec<TypeId>,
     in_extends: bool,
     reverse_mapped_stack: Vec<super::model::PropertySymbolId>,
+    sequence: NativeSequence,
 }
 
 impl SummaryContext {
@@ -125,8 +128,27 @@ impl SummaryContext {
             infer_parameters: Vec::new(),
             in_extends: false,
             reverse_mapped_stack: Vec::new(),
+            sequence: NativeSequence::new(),
         }
     }
+}
+
+/// Finish one Q4/Q5 root spelling after all dynamic scopes have unwound.
+/// Recovered native values continue formatting; admission happens only here.
+fn complete_summary(
+    evaluator: &mut Evaluator<'_, '_>,
+    id: TypeId,
+    consumer: &Location,
+    literals: LiteralPresentation,
+    issues: &mut Issues,
+) -> Result<Summary, DemandError> {
+    let mut active = SummaryContext::new(consumer.clone(), literals);
+    let checkpoint = active.literals.checkpoint();
+    let result = summary_at(evaluator, id, SummaryPosition::Outside, &mut active, issues);
+    if result.is_err() {
+        active.literals.rollback(checkpoint);
+    }
+    active.sequence.finish(result)?.admit()
 }
 
 struct Summary {
@@ -170,7 +192,7 @@ impl Issues {
         &mut self,
         fallback: IssueIdentity,
         failure: DemandError,
-    ) -> Result<TypeIssue, AnalysisError> {
+    ) -> Result<TypeIssue, DemandError> {
         let failure = unsupported_failure(fallback, failure)?;
         self.record_identity(failure.identity, failure.issue.clone());
         Ok(failure.issue)
@@ -205,19 +227,19 @@ impl Issues {
     }
 }
 
-fn unsupported_issue(mut failure: DemandError) -> Result<TypeIssue, AnalysisError> {
+fn unsupported_issue(mut failure: DemandError) -> Result<TypeIssue, DemandError> {
     if matches!(failure.error(), AnalysisError::Semantic(error) if error.permits_unsupported_leaf())
         && let Some(issue) = failure.take_issue()
     {
         return Ok(issue);
     }
-    Err(failure.into())
+    Err(failure)
 }
 
 fn unsupported_failure(
     fallback: IssueIdentity,
     failure: DemandError,
-) -> Result<UnsupportedFailure, AnalysisError> {
+) -> Result<UnsupportedFailure, DemandError> {
     let identity = failure
         .failed_property
         .map_or(fallback, IssueIdentity::PropertyValue);
@@ -227,13 +249,27 @@ fn unsupported_failure(
     })
 }
 
+/// A child may already be established by property preparation. Its native
+/// failed-property identity still permits a leaf; a bare known root does not.
+fn unsupported_child(
+    demand: TypeDemand,
+    failure: DemandError,
+) -> Result<UnsupportedFailure, DemandError> {
+    let identity = match (demand, failure.failed_property) {
+        (TypeDemand::Deferred(id), _) => IssueIdentity::Child(id),
+        (_, Some(property)) => IssueIdentity::PropertyValue(property),
+        _ => return Err(failure),
+    };
+    unsupported_failure(identity, failure)
+}
+
 fn summary_demand(
     evaluator: &mut Evaluator<'_, '_>,
     demand: TypeDemand,
     position: SummaryPosition,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Summary, AnalysisError> {
+) -> Result<Summary, DemandError> {
     let result = evaluator.demand(demand);
     summary_demand_result(evaluator, demand, result, position, active, issues)
 }
@@ -245,14 +281,14 @@ fn summary_demand_result(
     position: SummaryPosition,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Summary, AnalysisError> {
-    match result {
-        Ok(id) => summary_at(evaluator, id, position, active, issues),
+) -> Result<Summary, DemandError> {
+    let checkpoint = active.literals.checkpoint();
+    match result.and_then(|id| summary_at(evaluator, id, position, active, issues)) {
+        Ok(summary) => Ok(summary),
         Err(failure) => {
-            let TypeDemand::Deferred(id) = demand else {
-                return Err(failure.into());
-            };
-            issues.record_failure(IssueIdentity::Child(id), failure)?;
+            active.literals.rollback(checkpoint);
+            let failure = unsupported_child(demand, failure)?;
+            issues.record_identity(failure.identity, failure.issue);
             Ok(Summary {
                 infer_constraint: None,
                 emitted_precedence: None,
@@ -265,22 +301,23 @@ fn summary_demand_result(
 
 /// Complete clauses are the unit of summary admission. Closing syntax and an
 /// elision marker are reserved before adding a property; names stay whole.
-fn summary(
+fn summary_body(
     evaluator: &mut Evaluator<'_, '_>,
-    id: TypeId,
+    prepared: &super::evaluation::TypeDisplayView,
+    position: SummaryPosition,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Summary, AnalysisError> {
+) -> Result<Summary, DemandError> {
+    let id = prepared.node();
     if evaluator.is_enum_like(id) {
-        let name = evaluator
-            .enum_display_summary(id, &active.consumer)
-            .map_err(AnalysisError::from)?;
+        let completed = evaluator.enum_display_summary_completion(id, &active.consumer)?;
+        let name = active.sequence.read(Ok(completed))?;
         let text = String::from_utf8(name)
             .map_err(|_| super::internal("enum display has no exact scalar text"))?;
         return Ok(bounded_token(text));
     }
-    let metadata = evaluator.metadata(id).map_err(AnalysisError::from)?;
-    if let Some(alias) = metadata.alias {
+    let metadata = prepared.metadata();
+    if let Some(alias) = &metadata.alias {
         let Some(arguments) = alias
             .arguments
             .as_ref()
@@ -313,9 +350,7 @@ fn summary(
             truncated: true,
         }));
     }
-    if let Some(origin) = metadata.summary_origin {
-        return summary(evaluator, origin, active, issues);
-    }
+    let id = prepared.body();
     if let Some((name, type_query)) =
         evaluator.anonymous_symbol_display(id, active.types.contains(&id), &active.consumer)?
     {
@@ -329,7 +364,7 @@ fn summary(
         });
         return Ok(result);
     }
-    if let Some(name) = metadata.nominal_name {
+    if let Some(name) = &metadata.nominal_name {
         return Ok(bounded_token(name.to_string()));
     }
     if active.types.contains(&id) {
@@ -359,34 +394,126 @@ fn summary(
         });
     }
     active.types.insert(id);
-    let result = match evaluator.describe(id) {
-        Ok(TypeView::Special(name)) => Ok(Summary {
-            infer_constraint: None,
-            emitted_precedence: None,
-            text: name.text().into(),
-            truncated: false,
-        }),
-        Ok(TypeView::Enum) => Err(super::internal(
-            "enum summary must pass its native named-type owner",
-        )),
-        Ok(TypeView::UniqueSymbol(_)) => Ok(Summary {
-            text: "unique symbol".into(),
-            truncated: false,
-            emitted_precedence: None,
-            infer_constraint: None,
-        }),
-        Ok(TypeView::Primitive(name)) => Ok(Summary {
-            infer_constraint: None,
-            emitted_precedence: None,
-            text: primitive_name(name).into(),
-            truncated: false,
-        }),
-        Ok(TypeView::TypeParameter(parameter)) => {
-            if active.infer_parameters.contains(&id) {
+    let result = (|| {
+        let view = evaluator.describe(id)?;
+        // Precedence is attached to this spelling, without a second semantic pass.
+        let precedence = match &view {
+            TypeView::Union(_) => SummaryPrecedence::Union,
+            TypeView::Intersection(_) => SummaryPrecedence::Intersection,
+            TypeView::Conditional(_) => SummaryPrecedence::Conditional,
+            TypeView::Index(_) => SummaryPrecedence::TypeOperator,
+            TypeView::IndexedAccess(_) => SummaryPrecedence::Postfix,
+            _ => SummaryPrecedence::NonArray,
+        };
+        if position.state(active.in_extends).minimum > precedence {
+            active.in_extends = false;
+        }
+        let mut result = match view {
+            TypeView::Special(name) => Ok(Summary {
+                infer_constraint: None,
+                emitted_precedence: None,
+                text: name.text().into(),
+                truncated: false,
+            }),
+            TypeView::Enum => {
+                Err(super::internal("enum summary must pass its native named-type owner").into())
+            }
+            TypeView::UniqueSymbol(_) => Ok(Summary {
+                text: "unique symbol".into(),
+                truncated: false,
+                emitted_precedence: None,
+                infer_constraint: None,
+            }),
+            TypeView::Primitive(name) => Ok(Summary {
+                infer_constraint: None,
+                emitted_precedence: None,
+                text: primitive_name(name).into(),
+                truncated: false,
+            }),
+            TypeView::TypeParameter(parameter) => {
+                if active.infer_parameters.contains(&id) {
+                    let parts = vec![
+                        SummaryPart::Text("infer ".into()),
+                        SummaryPart::Text(parameter.copy_display_name()),
+                        SummaryPart::InferConstraint(id),
+                    ];
+                    Ok(
+                        summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?
+                            .unwrap_or(Summary {
+                                infer_constraint: None,
+                                emitted_precedence: None,
+                                text: "…".into(),
+                                truncated: true,
+                            }),
+                    )
+                } else {
+                    Ok(bounded_token(parameter.copy_display_name()))
+                }
+            }
+            TypeView::Substitution(view) => {
+                let checkpoint = active.literals.checkpoint();
+                let no_infer = evaluator.display_no_infer_alias(id)?;
+                let mut base = summary_at(
+                    evaluator,
+                    view.base,
+                    if no_infer {
+                        SummaryPosition::Outside
+                    } else {
+                        position
+                    },
+                    active,
+                    issues,
+                )?;
+                if no_infer {
+                    base.emitted_precedence = Some(SummaryPrecedence::NonArray);
+                    base.text = format!("NoInfer<{}>", base.text);
+                    base.infer_constraint = None;
+                    if base.text.len() > MAX_SUMMARY_BYTES {
+                        active.literals.rollback(checkpoint);
+                        base = Summary {
+                            infer_constraint: None,
+                            emitted_precedence: None,
+                            text: "…".into(),
+                            truncated: true,
+                        };
+                    }
+                }
+                Ok(base)
+            }
+            TypeView::Conditional(view) => {
+                let true_type = evaluator.conditional_branch_demand(id, true)?;
+                let false_type = evaluator.conditional_branch_demand(id, false)?;
+                let mut parts = vec![SummaryPart::TypeOperand {
+                    demand: TypeDemand::Known(view.check_type),
+                    position: SummaryPosition::Operand(SummaryPrecedence::Union),
+                }];
+                parts.push(SummaryPart::Text(" extends ".into()));
+                parts.push(SummaryPart::InferExtends {
+                    ty: view.extends_type,
+                    parameters: evaluator.conditional_parameters(id)?,
+                });
+                parts.extend([
+                    SummaryPart::Text(" ? ".into()),
+                    SummaryPart::Child(true_type),
+                    SummaryPart::Text(" : ".into()),
+                    SummaryPart::Child(false_type),
+                ]);
+                Ok(
+                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                        Summary {
+                            infer_constraint: None,
+                            emitted_precedence: None,
+                            text: "…".into(),
+                            truncated: true,
+                        },
+                    ),
+                )
+            }
+            TypeView::StringMapping(mapping) => {
                 let parts = vec![
-                    SummaryPart::Text("infer ".into()),
-                    SummaryPart::Text(parameter.copy_display_name()),
-                    SummaryPart::InferConstraint(id),
+                    SummaryPart::Text(format!("{}<", mapping.kind.name())),
+                    SummaryPart::Child(TypeDemand::Known(mapping.target)),
+                    SummaryPart::Text(">".into()),
                 ];
                 Ok(
                     summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
@@ -398,247 +525,163 @@ fn summary(
                         },
                     ),
                 )
-            } else {
-                Ok(bounded_token(parameter.copy_display_name()))
             }
-        }
-        Ok(TypeView::Substitution(view)) => {
-            let checkpoint = active.literals.checkpoint();
-            let mut base = summary(evaluator, view.base, active, issues)?;
-            if evaluator.display_no_infer_alias(id)? {
-                base.text = format!("NoInfer<{}>", base.text);
-                base.infer_constraint = None;
-                if base.text.len() > MAX_SUMMARY_BYTES {
-                    active.literals.rollback(checkpoint);
-                    base = Summary {
-                        infer_constraint: None,
-                        emitted_precedence: None,
-                        text: "…".into(),
-                        truncated: true,
-                    };
+            TypeView::TemplateLiteral(template) => {
+                let mut parts = vec![SummaryPart::Text("`".into())];
+                for (index, text) in template.texts.iter().enumerate() {
+                    let escaped = evaluator.quoted_literal_value(text, '`', &active.consumer)?;
+                    parts.push(SummaryPart::Text(escaped[1..escaped.len() - 1].into()));
+                    if let Some(&ty) = template.types.get(index) {
+                        parts.push(SummaryPart::Text("${".into()));
+                        parts.push(SummaryPart::Child(TypeDemand::Known(ty)));
+                        parts.push(SummaryPart::Text("}".into()));
+                    }
                 }
-            }
-            Ok(base)
-        }
-        Ok(TypeView::Conditional(view)) => {
-            let true_type = evaluator
-                .conditional_branch_demand(id, true)
-                .map_err(AnalysisError::from)?;
-            let false_type = evaluator
-                .conditional_branch_demand(id, false)
-                .map_err(AnalysisError::from)?;
-            let mut parts = vec![SummaryPart::TypeOperand {
-                demand: TypeDemand::Known(view.check_type),
-                position: SummaryPosition::Operand(SummaryPrecedence::Union),
-            }];
-            parts.push(SummaryPart::Text(" extends ".into()));
-            parts.push(SummaryPart::InferExtends {
-                ty: view.extends_type,
-                parameters: evaluator.conditional_parameters(id)?,
-            });
-            parts.extend([
-                SummaryPart::Text(" ? ".into()),
-                SummaryPart::Child(true_type),
-                SummaryPart::Text(" : ".into()),
-                SummaryPart::Child(false_type),
-            ]);
-            Ok(
-                summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
-                    Summary {
-                        infer_constraint: None,
-                        emitted_precedence: None,
-                        text: "…".into(),
-                        truncated: true,
-                    },
-                ),
-            )
-        }
-        Ok(TypeView::StringMapping(mapping)) => {
-            let parts = vec![
-                SummaryPart::Text(format!("{}<", mapping.kind.name())),
-                SummaryPart::Child(TypeDemand::Known(mapping.target)),
-                SummaryPart::Text(">".into()),
-            ];
-            Ok(
-                summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
-                    Summary {
-                        infer_constraint: None,
-                        emitted_precedence: None,
-                        text: "…".into(),
-                        truncated: true,
-                    },
-                ),
-            )
-        }
-        Ok(TypeView::TemplateLiteral(template)) => {
-            let mut parts = vec![SummaryPart::Text("`".into())];
-            for (index, text) in template.texts.iter().enumerate() {
-                let escaped = evaluator
-                    .quoted_literal_value(text, '`', &active.consumer)
-                    .map_err(AnalysisError::from)?;
-                parts.push(SummaryPart::Text(escaped[1..escaped.len() - 1].into()));
-                if let Some(&ty) = template.types.get(index) {
-                    parts.push(SummaryPart::Text("${".into()));
-                    parts.push(SummaryPart::Child(TypeDemand::Known(ty)));
-                    parts.push(SummaryPart::Text("}".into()));
-                }
-            }
-            parts.push(SummaryPart::Text("`".into()));
-            Ok(
-                summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
-                    Summary {
-                        infer_constraint: None,
-                        emitted_precedence: None,
-                        text: "…".into(),
-                        truncated: true,
-                    },
-                ),
-            )
-        }
-        Ok(TypeView::Index(index)) => {
-            let parts = vec![
-                SummaryPart::Text("keyof ".into()),
-                SummaryPart::TypeOperand {
-                    demand: TypeDemand::Known(index.target),
-                    position: SummaryPosition::Operand(SummaryPrecedence::TypeOperator),
-                },
-            ];
-            Ok(
-                summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
-                    Summary {
-                        infer_constraint: None,
-                        emitted_precedence: None,
-                        text: "…".into(),
-                        truncated: true,
-                    },
-                ),
-            )
-        }
-        Ok(TypeView::IndexedAccess(access)) => {
-            let mut parts = vec![SummaryPart::TypeOperand {
-                demand: TypeDemand::Known(access.object_type),
-                position: SummaryPosition::Operand(SummaryPrecedence::Postfix),
-            }];
-            parts.push(SummaryPart::Text("[".into()));
-            parts.push(SummaryPart::Child(TypeDemand::Known(access.index_type)));
-            parts.push(SummaryPart::Text("]".into()));
-            Ok(
-                summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
-                    Summary {
-                        infer_constraint: None,
-                        emitted_precedence: None,
-                        text: "…".into(),
-                        truncated: true,
-                    },
-                ),
-            )
-        }
-        Ok(TypeView::Literal { base, value }) => {
-            let checkpoint = active.literals.checkpoint();
-            let text = if base == PrimitiveName::String {
-                active.literals.summary(&value)?
-            } else if base == PrimitiveName::Bigint {
-                format!(
-                    "{}n",
-                    evaluator
-                        .literal_scalar_text(&value, &active.consumer)
-                        .map_err(AnalysisError::from)?
+                parts.push(SummaryPart::Text("`".into()));
+                Ok(
+                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                        Summary {
+                            infer_constraint: None,
+                            emitted_precedence: None,
+                            text: "…".into(),
+                            truncated: true,
+                        },
+                    ),
                 )
-            } else {
-                evaluator
-                    .literal_scalar_text(&value, &active.consumer)
-                    .map_err(AnalysisError::from)?
-                    .to_owned()
-            };
-            let result = bounded_token(text);
-            if result.truncated {
-                active.literals.rollback(checkpoint);
             }
-            Ok(result)
-        }
-        Ok(TypeView::Object(members)) => {
-            summary_members(evaluator, &members, false, active, issues)
-        }
-        Ok(TypeView::LazyObject(anonymous)) => {
-            if evaluator
-                .mapped_uses_syntax(id, &active.consumer)
-                .map_err(AnalysisError::from)?
-            {
-                summary_mapped(evaluator, id, active, issues)
-            } else {
-                let members = evaluator
-                    .object_display_members(anonymous.members, &active.consumer)
-                    .map_err(AnalysisError::from)?;
-                let reverse = evaluator
-                    .is_reverse_mapped_type(id)
-                    .map_err(AnalysisError::from)?;
-                summary_members(evaluator, &members, reverse, active, issues)
+            TypeView::Index(index) => {
+                let parts = vec![
+                    SummaryPart::Text("keyof ".into()),
+                    SummaryPart::TypeOperand {
+                        demand: TypeDemand::Known(index.target),
+                        position: SummaryPosition::Operand(SummaryPrecedence::TypeOperator),
+                    },
+                ];
+                Ok(
+                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                        Summary {
+                            infer_constraint: None,
+                            emitted_precedence: None,
+                            text: "…".into(),
+                            truncated: true,
+                        },
+                    ),
+                )
             }
-        }
-        Ok(TypeView::Reference(reference)) => {
-            summary_reference(evaluator, &reference, active, issues)
-        }
-        Ok(TypeView::Union(alternatives) | TypeView::Intersection(alternatives)) => {
-            let intersection = matches!(
-                evaluator.describe(id).map_err(AnalysisError::from)?,
-                TypeView::Intersection(_)
-            );
-            let operator = if intersection { " & " } else { " | " };
-            let parts = if intersection {
-                alternatives.to_vec()
-            } else {
-                evaluator
-                    .formatted_union_types_completion(&alternatives, false, &active.consumer)
-                    .and_then(|completed| completed.admit())
-                    .map_err(AnalysisError::from)?
-            };
-            let mut text = String::new();
-            let mut truncated = false;
-            for (index, part) in parts.iter().enumerate() {
-                let separator = if index == 0 { "" } else { operator };
-                let remaining = parts.len() - index;
-                let marker = format!("… {remaining} more …");
-                let suffix = if remaining == 1 {
-                    String::new()
-                } else {
-                    format!("{operator}… {} more …", remaining - 1)
-                };
-                if text.len() + separator.len() + 1 + suffix.len() > MAX_SUMMARY_BYTES {
-                    text.push_str(separator);
-                    text.push_str(&marker);
-                    truncated = true;
-                    break;
-                }
+            TypeView::IndexedAccess(access) => {
+                let mut parts = vec![SummaryPart::TypeOperand {
+                    demand: TypeDemand::Known(access.object_type),
+                    position: SummaryPosition::Operand(SummaryPrecedence::Postfix),
+                }];
+                parts.push(SummaryPart::Text("[".into()));
+                parts.push(SummaryPart::Child(TypeDemand::Known(access.index_type)));
+                parts.push(SummaryPart::Text("]".into()));
+                Ok(
+                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                        Summary {
+                            infer_constraint: None,
+                            emitted_precedence: None,
+                            text: "…".into(),
+                            truncated: true,
+                        },
+                    ),
+                )
+            }
+            TypeView::Literal { base, value } => {
                 let checkpoint = active.literals.checkpoint();
-                let child = summary_at(
-                    evaluator,
-                    *part,
-                    SummaryPosition::Operand(SummaryPrecedence::TypeOperator),
-                    active,
-                    issues,
-                )?;
-                if text.len() + separator.len() + child.text.len() + suffix.len()
-                    > MAX_SUMMARY_BYTES
-                {
+                let text = if base == PrimitiveName::String {
+                    active.literals.summary(&value)?
+                } else if base == PrimitiveName::Bigint {
+                    format!(
+                        "{}n",
+                        evaluator.literal_scalar_text(&value, &active.consumer)?
+                    )
+                } else {
+                    evaluator
+                        .literal_scalar_text(&value, &active.consumer)?
+                        .to_owned()
+                };
+                let result = bounded_token(text);
+                if result.truncated {
                     active.literals.rollback(checkpoint);
-                    text.push_str(separator);
-                    text.push_str(&marker);
-                    truncated = true;
-                    break;
                 }
-                text.push_str(separator);
-                text.push_str(&child.text);
-                truncated |= child.truncated;
+                Ok(result)
             }
-            Ok(Summary {
-                infer_constraint: None,
-                emitted_precedence: None,
-                text,
-                truncated,
-            })
-        }
-        Err(failure) => Err(failure.into()),
-    };
+            TypeView::Object(members) => {
+                summary_members(evaluator, &members, false, position, active, issues)
+            }
+            TypeView::LazyObject(anonymous) => {
+                if evaluator.mapped_uses_syntax(id, &active.consumer)? {
+                    summary_mapped(evaluator, id, active, issues)
+                } else {
+                    let members =
+                        evaluator.object_display_members(anonymous.members, &active.consumer)?;
+                    let reverse = evaluator.is_reverse_mapped_type(id)?;
+                    summary_members(evaluator, &members, reverse, position, active, issues)
+                }
+            }
+            TypeView::Reference(reference) => {
+                summary_reference(evaluator, &reference, active, issues)
+            }
+            TypeView::Union(alternatives) | TypeView::Intersection(alternatives) => {
+                let intersection = matches!(evaluator.describe(id)?, TypeView::Intersection(_));
+                let operator = if intersection { " & " } else { " | " };
+                let parts = if intersection {
+                    alternatives.to_vec()
+                } else {
+                    evaluator
+                        .formatted_union_types_completion(&alternatives, false, &active.consumer)
+                        .and_then(|completed| active.sequence.read(Ok(completed)))?
+                };
+                let mut text = String::new();
+                let mut truncated = false;
+                for (index, part) in parts.iter().enumerate() {
+                    let separator = if index == 0 { "" } else { operator };
+                    let remaining = parts.len() - index;
+                    let marker = format!("… {remaining} more …");
+                    let suffix = if remaining == 1 {
+                        String::new()
+                    } else {
+                        format!("{operator}… {} more …", remaining - 1)
+                    };
+                    if text.len() + separator.len() + 1 + suffix.len() > MAX_SUMMARY_BYTES {
+                        text.push_str(separator);
+                        text.push_str(&marker);
+                        truncated = true;
+                        break;
+                    }
+                    let checkpoint = active.literals.checkpoint();
+                    let child = summary_at(
+                        evaluator,
+                        *part,
+                        SummaryPosition::Operand(SummaryPrecedence::TypeOperator),
+                        active,
+                        issues,
+                    )?;
+                    if text.len() + separator.len() + child.text.len() + suffix.len()
+                        > MAX_SUMMARY_BYTES
+                    {
+                        active.literals.rollback(checkpoint);
+                        text.push_str(separator);
+                        text.push_str(&marker);
+                        truncated = true;
+                        break;
+                    }
+                    text.push_str(separator);
+                    text.push_str(&child.text);
+                    truncated |= child.truncated;
+                }
+                Ok(Summary {
+                    infer_constraint: None,
+                    emitted_precedence: None,
+                    text,
+                    truncated,
+                })
+            }
+        }?;
+        result.emitted_precedence.get_or_insert(precedence);
+        Ok(result)
+    })();
     active.types.remove(&id);
     result
 }
@@ -654,33 +697,35 @@ fn graph_summary(
     issues: &mut Issues,
     consumer: &Location,
     literals: &LiteralPresentation,
-) -> Result<Summary, AnalysisError> {
+) -> Result<Summary, DemandError> {
+    let mut active = SummaryContext::new(consumer.clone(), literals.clone());
     let checkpoint = literals.checkpoint();
-    let mut value = summary(
-        evaluator,
-        id,
-        &mut SummaryContext::new(consumer.clone(), literals.clone()),
-        issues,
-    )?;
-    let Some(origin) = evaluator.graph_label_origin(id, consumer)? else {
-        return Ok(value);
-    };
-    let suffix = format!(
-        " ({}:{}:{})",
-        origin.file, origin.start.line, origin.start.column
-    );
-    if value.text.len() + suffix.len() <= MAX_SUMMARY_BYTES {
-        value.text.push_str(&suffix);
-    } else {
-        literals.rollback(checkpoint);
-        value.text = if "…".len() + suffix.len() <= MAX_SUMMARY_BYTES {
-            format!("…{suffix}")
-        } else {
-            "…".into()
+    let result = (|| {
+        let mut value = summary_at(evaluator, id, SummaryPosition::Outside, &mut active, issues)?;
+        let Some(origin) = evaluator.graph_label_origin(id, consumer)? else {
+            return Ok(value);
         };
-        value.truncated = true;
+        let suffix = format!(
+            " ({}:{}:{})",
+            origin.file, origin.start.line, origin.start.column
+        );
+        if value.text.len() + suffix.len() <= MAX_SUMMARY_BYTES {
+            value.text.push_str(&suffix);
+        } else {
+            literals.rollback(checkpoint);
+            value.text = if "…".len() + suffix.len() <= MAX_SUMMARY_BYTES {
+                format!("…{suffix}")
+            } else {
+                "…".into()
+            };
+            value.truncated = true;
+        }
+        Ok(value)
+    })();
+    if result.is_err() {
+        literals.rollback(checkpoint);
     }
-    Ok(value)
+    active.sequence.finish(result)?.admit()
 }
 
 fn summary_mapped(
@@ -688,11 +733,9 @@ fn summary_mapped(
     id: TypeId,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Summary, AnalysisError> {
+) -> Result<Summary, DemandError> {
     use super::evaluation::mapped::MappedOperand;
-    let header = evaluator
-        .mapped_header(id, &active.consumer)
-        .map_err(AnalysisError::from)?;
+    let header = evaluator.mapped_header(id, &active.consumer)?;
     let prefix = format!(
         "{{ {}[{} in {}",
         header.readonly,
@@ -711,14 +754,12 @@ fn summary_mapped(
     }
     // Once this complete clause is admitted, native loads its template before
     // rendering its constraint/name; the later display demand removes missing.
-    let raw = evaluator
-        .mapped_operand_demand(id, MappedOperand::Template, &active.consumer)
-        .map_err(AnalysisError::from)?;
+    let raw = evaluator.mapped_operand_demand(id, MappedOperand::Template, &active.consumer)?;
     let template_failed = match evaluator.demand(raw) {
         Ok(_) => false,
         Err(failure) => {
             let TypeDemand::Deferred(demand) = raw else {
-                return Err(failure.into());
+                return Err(failure);
             };
             issues.record_failure(IssueIdentity::Child(demand), failure)?;
             true
@@ -729,30 +770,24 @@ fn summary_mapped(
             issues.record_failure(IssueIdentity::MappedDisplayModifiers(id), failure)?;
         }
     }
-    let constraint = evaluator
-        .mapped_operand_demand(
-            id,
-            if header.keyof {
-                MappedOperand::Modifiers
-            } else {
-                MappedOperand::Constraint
-            },
-            &active.consumer,
-        )
-        .map_err(AnalysisError::from)?;
+    let constraint = evaluator.mapped_operand_demand(
+        id,
+        if header.keyof {
+            MappedOperand::Modifiers
+        } else {
+            MappedOperand::Constraint
+        },
+        &active.consumer,
+    )?;
     let mut parts = vec![SummaryPart::Text(prefix), SummaryPart::Child(constraint)];
     if header.has_name {
-        let name = evaluator
-            .mapped_operand_demand(id, MappedOperand::Name, &active.consumer)
-            .map_err(AnalysisError::from)?;
+        let name = evaluator.mapped_operand_demand(id, MappedOperand::Name, &active.consumer)?;
         parts.extend([SummaryPart::Text(" as ".into()), SummaryPart::Child(name)]);
     }
     let template = if template_failed {
         raw
     } else {
-        evaluator
-            .mapped_operand_demand(id, MappedOperand::DisplayTemplate, &active.consumer)
-            .map_err(AnalysisError::from)?
+        evaluator.mapped_operand_demand(id, MappedOperand::DisplayTemplate, &active.consumer)?
     };
     parts.extend([
         SummaryPart::Text(middle),
@@ -796,29 +831,22 @@ fn summary_at(
     position: SummaryPosition,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Summary, AnalysisError> {
+) -> Result<Summary, DemandError> {
+    let completed = evaluator.type_display_view_completion(id, true, &active.consumer)?;
+    let prepared = active.sequence.read(Ok(completed))?;
     let state = position.state(active.in_extends);
-    let minimum = state.minimum;
-    let in_extends = state.in_extends;
-    let inferred = active.infer_parameters.contains(&id);
-    let precedence = if inferred {
-        None
-    } else {
-        Some(emitted_type_precedence(evaluator, id, active)?)
-    };
-    let parentheses = precedence.is_some_and(|precedence| precedence < minimum);
     let saved = active.in_extends;
-    active.in_extends = in_extends && !parentheses;
-    let result = summary(evaluator, id, active, issues);
+    active.in_extends = state.in_extends;
+    let result = summary_body(evaluator, &prepared, position, active, issues);
     active.in_extends = saved;
     let mut result = result?;
     let precedence = match result.infer_constraint {
         Some(present) => crate::printer::infer_type_precedence(present),
         None => result
             .emitted_precedence
-            .or(precedence)
             .unwrap_or(SummaryPrecedence::NonArray),
     };
+    result.emitted_precedence = Some(precedence);
     if state.parenthesizes(precedence, result.infer_constraint == Some(true)) {
         result.text = format!("({})", result.text);
         result.infer_constraint = None;
@@ -866,16 +894,15 @@ fn summary_parts(
     maximum: usize,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Option<Summary>, AnalysisError> {
+) -> Result<Option<Summary>, DemandError> {
     let checkpoint = active.literals.checkpoint();
     let result = (|| {
         let mut minimums = Vec::with_capacity(parts.len());
         let mut remaining = parts.iter().try_fold(0usize, |length, part| {
             let minimum = match part {
                 SummaryPart::Parameter(parameter) => {
-                    let name = evaluator
-                        .summary_parameter_name(parameter, true, &active.consumer)
-                        .map_err(AnalysisError::from)?;
+                    let name =
+                        evaluator.summary_parameter_name(parameter, true, &active.consumer)?;
                     name.map_or(0, |name| name.len())
                         + usize::from(parameter.rest) * 3
                         + usize::from(parameter.optional)
@@ -940,11 +967,15 @@ fn summary_parts(
                     display_return,
                 } => {
                     remaining -= minimum;
-                    let parts = match evaluator
-                        .expanded_parameters_completion(&signature, true, &active.consumer)
-                        .and_then(|value| value.admit())
-                    {
-                        Ok(parameters) => {
+                    let parts = match evaluator.expanded_parameters_completion(
+                        &signature,
+                        true,
+                        &active.consumer,
+                    ) {
+                        Ok(completed) => {
+                            // Only actual expanded lists enter this invocation.
+                            // Outer errors keep the SignatureParameters boundary.
+                            let parameters = active.sequence.read(Ok(completed))?;
                             let expanded = parameters.first().ok_or_else(|| {
                                 super::internal("native signature expansion has no list")
                             })?;
@@ -983,9 +1014,16 @@ fn summary_parts(
                     // Native symbolToParameterDeclaration serializes the type
                     // before cloning the name. Pattern spelling is never the
                     // parameter symbol's internal generated name.
-                    let mut value = summary_demand(
+                    // Preserve the original demand for unsupported-child
+                    // identity. Classify outer errors without interrupting a
+                    // sequence that may continue after a permitted leaf.
+                    let result = evaluator
+                        .demand_completion(parameter.display_type)
+                        .and_then(|completed| active.sequence.read(Ok(completed)));
+                    let mut value = summary_demand_result(
                         evaluator,
                         parameter.display_type,
+                        result,
                         SummaryPosition::Outside,
                         active,
                         issues,
@@ -995,7 +1033,9 @@ fn summary_parts(
                         {
                             Ok(Some(name)) => name,
                             Ok(None) => {
-                                return Err(super::internal("admitted parameter name is absent"));
+                                return Err(
+                                    super::internal("admitted parameter name is absent").into()
+                                );
                             }
                             Err(failure) => {
                                 issues.record_failure(
@@ -1023,8 +1063,12 @@ fn summary_parts(
                     position,
                 } => {
                     remaining -= 1;
-                    let result =
-                        evaluator.get_return_type_of_signature(&signature, &active.consumer);
+                    // serializeReturnTypeForSignature observes a returned copy;
+                    // the raw cache and the separate predicate gate stay owned
+                    // by their native operations. Retain recovery for later parts.
+                    let result = evaluator
+                        .get_return_type_of_signature_completion(&signature, &active.consumer)
+                        .and_then(|completed| active.sequence.read(Ok(completed)));
                     summary_demand_result(
                         evaluator,
                         signature.return_type,
@@ -1138,20 +1182,15 @@ fn summary_reference(
     reference: &ReferenceView,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Summary, AnalysisError> {
+) -> Result<Summary, DemandError> {
     let mut parts = Vec::new();
-    let arguments = evaluator
-        .get_type_arguments(reference.ty)
-        .map_err(AnalysisError::from)?;
-    let display = evaluator
-        .reference_display(reference.ty)
-        .map_err(AnalysisError::from)?;
+    let arguments = evaluator.get_type_arguments(reference.ty)?;
+    let display = evaluator.reference_display(reference.ty)?;
     let arguments = if display == ReferenceDisplay::Tuple {
         evaluator.tuple_arguments_for_display(reference.ty)
     } else {
         Ok(arguments)
-    }
-    .map_err(AnalysisError::from)?;
+    }?;
     match display {
         ReferenceDisplay::Array { readonly, .. } => {
             let element = array_element(evaluator, reference)?;
@@ -1165,9 +1204,7 @@ fn summary_reference(
             parts.push(SummaryPart::Text("[]".into()));
         }
         ReferenceDisplay::Ordinary => {
-            let count = evaluator
-                .reference_display_argument_count(reference.ty, &arguments)
-                .map_err(AnalysisError::from)?;
+            let count = evaluator.reference_display_argument_count(reference.ty, &arguments)?;
             parts.push(SummaryPart::Text(reference.name.to_string()));
             if count != 0 {
                 parts.push(SummaryPart::Text("<".into()));
@@ -1199,10 +1236,7 @@ fn summary_reference(
                     parts.push(SummaryPart::Text("...".into()));
                 }
                 if let Some(label) = &info.label {
-                    let label = label
-                        .name
-                        .as_ref()
-                        .map_err(|failure| AnalysisError::from(failure.clone()))?;
+                    let label = label.name.as_ref().map_err(Clone::clone)?;
                     parts.push(SummaryPart::Text(format!(
                         "{label}{}: ",
                         if optional { "?" } else { "" }
@@ -1227,27 +1261,35 @@ fn summary_reference(
             parts.push(SummaryPart::Text("]".into()));
         }
     }
-    Ok(
+    let mut result =
         summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
             truncated: true,
-        }),
-    )
+        });
+    result.emitted_precedence = Some(match display {
+        ReferenceDisplay::Array { readonly: true, .. } => SummaryPrecedence::TypeOperator,
+        ReferenceDisplay::Array {
+            readonly: false, ..
+        } => SummaryPrecedence::Postfix,
+        ReferenceDisplay::Tuple if reference.tuple.as_ref().is_some_and(|tuple| tuple.readonly) => {
+            SummaryPrecedence::TypeOperator
+        }
+        _ => SummaryPrecedence::NonArray,
+    });
+    Ok(result)
 }
 
 fn array_element(
     evaluator: &mut Evaluator<'_, '_>,
     reference: &ReferenceView,
-) -> Result<TypeId, AnalysisError> {
-    let arguments = evaluator
-        .get_type_arguments(reference.ty)
-        .map_err(AnalysisError::from)?;
+) -> Result<TypeId, DemandError> {
+    let arguments = evaluator.get_type_arguments(reference.ty)?;
     let [element, ..] = arguments.as_ref() else {
-        return Err(super::internal(
-            "established Array reference has a different argument arity",
-        ));
+        return Err(
+            super::internal("established Array reference has a different argument arity").into(),
+        );
     };
     Ok(*element)
 }
@@ -1276,7 +1318,7 @@ fn signature_parts(
     signature: &Signature,
     construct: bool,
     arrow: bool,
-) -> Result<Vec<SummaryPart>, AnalysisError> {
+) -> Result<Vec<SummaryPart>, DemandError> {
     signature_parts_with_return(signature, construct, arrow, true)
 }
 
@@ -1285,7 +1327,7 @@ fn signature_parts_with_return(
     construct: bool,
     arrow: bool,
     display_return: bool,
-) -> Result<Vec<SummaryPart>, AnalysisError> {
+) -> Result<Vec<SummaryPart>, DemandError> {
     if signature.flags.has_rest() {
         return Ok(vec![SummaryPart::ExpandedSignature {
             signature: signature.clone(),
@@ -1309,7 +1351,7 @@ fn signature_parts_for_parameters(
     construct: bool,
     arrow: bool,
     display_return: bool,
-) -> Result<Vec<SummaryPart>, AnalysisError> {
+) -> Result<Vec<SummaryPart>, DemandError> {
     let mut parts = Vec::new();
     let text = |value: &str| SummaryPart::Text(value.into());
     if construct {
@@ -1373,7 +1415,7 @@ fn signature_parts_for_parameters(
     Ok(parts)
 }
 
-fn signature_return_minimum(signature: &Signature) -> Result<usize, AnalysisError> {
+fn signature_return_minimum(signature: &Signature) -> Result<usize, DemandError> {
     let Some(predicate) = &signature.predicate else {
         return Ok(1);
     };
@@ -1394,14 +1436,14 @@ fn signature_return_minimum(signature: &Signature) -> Result<usize, AnalysisErro
                         unreachable!("predicate parts contain no nested contextual clause")
                     }
                 })
-                .ok_or_else(|| output_limit("signature return metadata length overflowed"))
+                .ok_or_else(|| output_limit("signature return metadata length overflowed").into())
         })
 }
 
 fn predicate_parts(
     signature: &Signature,
     predicate: &super::model::Predicate,
-) -> Result<Vec<SummaryPart>, AnalysisError> {
+) -> Result<Vec<SummaryPart>, DemandError> {
     let mut parts = Vec::new();
     let subject = match predicate.subject {
         TypePredicateSubject::This(_) => "this",
@@ -1433,23 +1475,24 @@ fn summary_members(
     evaluator: &mut Evaluator<'_, '_>,
     members: &MembersView,
     reverse: bool,
+    position: SummaryPosition,
     active: &mut SummaryContext,
     issues: &mut Issues,
-) -> Result<Summary, AnalysisError> {
+) -> Result<Summary, DemandError> {
     if let Some((signature, construct)) = arrow_signature(members) {
-        return Ok(summary_parts(
-            evaluator,
-            signature_parts(signature, construct, true)?,
-            MAX_SUMMARY_BYTES,
-            active,
-            issues,
-        )?
-        .unwrap_or_else(|| Summary {
+        let parts = signature_parts(signature, construct, true)?;
+        let saved = active.in_extends;
+        active.in_extends &= position.state(saved).minimum <= SummaryPrecedence::Function;
+        let result = summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues);
+        active.in_extends = saved;
+        let mut result = result?.unwrap_or_else(|| Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
             truncated: true,
-        }));
+        });
+        result.emitted_precedence = Some(SummaryPrecedence::Function);
+        return Ok(result);
     }
     enum Clause<'a> {
         Parts(Vec<SummaryPart>),
@@ -1526,9 +1569,7 @@ fn summary_members(
                 // property types or computed/unique name dependencies. A deferred
                 // name uses only the syntax minimum until the row is admitted.
                 if !method {
-                    let preview = evaluator
-                        .preview_property_name(property)
-                        .map_err(AnalysisError::from)?;
+                    let preview = evaluator.preview_property_name(property)?;
                     if preview.is_some_and(|name| name.len() + 4 > maximum) {
                         text.push_str(&marker);
                         truncated = true;
@@ -1543,15 +1584,18 @@ fn summary_members(
                             &active.reverse_mapped_stack,
                         )
                     })
-                    .transpose()
-                    .map_err(AnalysisError::from)?
+                    .transpose()?
                     .unwrap_or(false);
-                let parts = property_parts(evaluator, property, placeholder, issues)?;
+                let parts = property_parts(
+                    evaluator,
+                    property,
+                    placeholder,
+                    &mut active.sequence,
+                    issues,
+                )?;
                 if !placeholder
                     && let Some(symbol) = property.symbol
-                    && evaluator
-                        .is_reverse_mapped_property(symbol)
-                        .map_err(AnalysisError::from)?
+                    && evaluator.is_reverse_mapped_property(symbol)?
                 {
                     reverse_property = Some(symbol);
                 }
@@ -1592,14 +1636,17 @@ fn summary_members(
     })
 }
 
-/// Native mode choice is an evaluator operation, distinct from raw graph
-/// read/write questions. This formatter receives only established clauses.
+/// `addPropertyToElementList`'s native mode choice remains an evaluator
+/// operation, distinct from raw graph read/write questions. Its actual clauses
+/// and recovery continue through this summary's children and later siblings;
+/// `complete_summary` or `graph_summary` admits its invocation's sequence.
 fn property_parts(
     evaluator: &mut Evaluator<'_, '_>,
     property: &Property,
     placeholder: bool,
+    sequence: &mut NativeSequence,
     issues: &mut Issues,
-) -> Result<Vec<Vec<SummaryPart>>, AnalysisError> {
+) -> Result<Vec<Vec<SummaryPart>>, DemandError> {
     let (name, display) = match property.display {
         PropertyDisplayDemand::Value(value_type) => (
             super::evaluation::property_key_name(&property.key),
@@ -1631,7 +1678,6 @@ fn property_parts(
             }
             let display = match prepared
                 .and_then(|prepared| evaluator.finish_summary_property_completion(prepared))
-                .and_then(|display| display.admit())
             {
                 Ok(display) => display,
                 Err(failure) => {
@@ -1641,6 +1687,9 @@ fn property_parts(
                     ))]]);
                 }
             };
+            // Classify outer errors before reading the sequence: a permitted
+            // unsupported leaf has no native value and must not poison it.
+            let display = sequence.read(Ok(display))?;
             (name, display)
         }
     };
@@ -1673,7 +1722,7 @@ fn property_parts(
                 parts.extend(signature_parts(signature, false, false)?);
                 Ok(parts)
             })
-            .collect::<Result<Vec<_>, AnalysisError>>()?,
+            .collect::<Result<Vec<_>, DemandError>>()?,
         PropertyDisplay::Accessors(accessors) => {
             let AccessorDisplay { getter, setter } = *accessors;
             let mut clauses = Vec::new();
@@ -1691,105 +1740,6 @@ fn property_parts(
         }
     };
     Ok(clauses)
-}
-
-/// Native `GetTypeNodePrecedence` for the type-node forms emitted by the
-/// established model families. Alias and nominal references have reference
-/// precedence; callability alone does not make them emitted arrow types.
-fn emitted_type_precedence(
-    evaluator: &mut Evaluator<'_, '_>,
-    id: TypeId,
-    active: &SummaryContext,
-) -> Result<SummaryPrecedence, AnalysisError> {
-    let metadata = evaluator.metadata(id).map_err(AnalysisError::from)?;
-    if metadata.alias.is_some() || metadata.nominal_name.is_some() {
-        return Ok(SummaryPrecedence::NonArray);
-    }
-    if let Some(origin) = metadata.summary_origin {
-        return emitted_type_precedence(evaluator, origin, active);
-    }
-    // The emitted symbol node supplies its actual precedence after native
-    // serialization (TypeQuery differs from ImportType). Do not resolve the
-    // member inventory merely to preview these nominal candidates.
-    if matches!(
-        evaluator.describe(id)?,
-        TypeView::Object(_) | TypeView::LazyObject(_)
-    ) && evaluator
-        .type_symbol_flags(id)?
-        .is_some_and(|flags| flags.class || flags.enum_ || flags.value_module)
-    {
-        return Ok(SummaryPrecedence::NonArray);
-    }
-    if active.types.contains(&id) {
-        return Ok(SummaryPrecedence::NonArray);
-    }
-    if active.types.len() == MAX_SUMMARY_NESTING {
-        // The bounded summary emits its placeholder before asking this type's
-        // children. Precedence cannot cause an unshown inventory demand.
-        return Ok(SummaryPrecedence::NonArray);
-    }
-    Ok(match evaluator.describe(id).map_err(AnalysisError::from)? {
-        TypeView::Union(_) => SummaryPrecedence::Union,
-        TypeView::Conditional(_) => SummaryPrecedence::Conditional,
-        TypeView::Substitution(view) => {
-            if evaluator.display_no_infer_alias(id)? {
-                SummaryPrecedence::NonArray
-            } else {
-                emitted_type_precedence(evaluator, view.base, active)?
-            }
-        }
-        TypeView::Intersection(_) => SummaryPrecedence::Intersection,
-        TypeView::IndexedAccess(_) => SummaryPrecedence::Postfix,
-        TypeView::Index(_) => SummaryPrecedence::TypeOperator,
-        TypeView::Object(members) => {
-            if arrow_signature(&members).is_some() {
-                SummaryPrecedence::Function
-            } else {
-                SummaryPrecedence::NonArray
-            }
-        }
-        TypeView::LazyObject(anonymous) => {
-            if evaluator
-                .mapped_uses_syntax(id, &active.consumer)
-                .map_err(AnalysisError::from)?
-            {
-                return Ok(SummaryPrecedence::NonArray);
-            }
-            let members = evaluator
-                .object_display_members(anonymous.members, &active.consumer)
-                .map_err(AnalysisError::from)?;
-            if arrow_signature(&members).is_some() {
-                SummaryPrecedence::Function
-            } else {
-                SummaryPrecedence::NonArray
-            }
-        }
-        TypeView::Reference(reference) => match evaluator
-            .reference_display(reference.ty)
-            .map_err(AnalysisError::from)?
-        {
-            ReferenceDisplay::Array { readonly: true, .. } => SummaryPrecedence::TypeOperator,
-            ReferenceDisplay::Array {
-                readonly: false, ..
-            } => SummaryPrecedence::Postfix,
-            ReferenceDisplay::Ordinary => SummaryPrecedence::NonArray,
-            ReferenceDisplay::Tuple => {
-                if reference.tuple.as_ref().is_some_and(|tuple| tuple.readonly) {
-                    SummaryPrecedence::TypeOperator
-                } else {
-                    SummaryPrecedence::NonArray
-                }
-            }
-        },
-        TypeView::Special(_)
-        | TypeView::Primitive(_)
-        | TypeView::Enum
-        | TypeView::UniqueSymbol(_)
-        | TypeView::Literal { .. }
-        | TypeView::TypeParameter(_)
-        | TypeView::TemplateLiteral(_)
-        | TypeView::StringMapping(_) => SummaryPrecedence::NonArray,
-    })
 }
 
 /// `createTypeNodeFromObjectType`'s lone-signature branch emits a function or
@@ -2194,7 +2144,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         })
     }
 
-    fn reserve(&mut self, id: TypeId, distance: usize) -> Result<(), AnalysisError> {
+    fn reserve(&mut self, id: TypeId, distance: usize) -> Result<(), DemandError> {
         let index = self.nodes.len();
         let node = self.skeleton(id, distance, index)?;
         if node.summary_truncated || distance == self.depth && node.omitted.is_some() {
@@ -2215,7 +2165,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         id: TypeId,
         distance: usize,
         index: usize,
-    ) -> Result<TypeNode, AnalysisError> {
+    ) -> Result<TypeNode, DemandError> {
         let summary = graph_summary(
             self.evaluator,
             id,
@@ -2224,12 +2174,11 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
             &self.literals,
         )?;
         let mut fields = Vec::new();
-        let metadata = self.evaluator.metadata(id).map_err(AnalysisError::from)?;
+        let metadata = self.evaluator.metadata(id)?;
         let mut omitted_type_arguments = None;
         let type_arguments = self
             .evaluator
-            .graph_type_arguments(id)
-            .map_err(AnalysisError::from)?
+            .graph_type_arguments(id)?
             .and_then(|arguments| {
                 if arguments.len() == 0 {
                     Some(Vec::new())
@@ -2239,7 +2188,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                     None
                 }
             });
-        let data = match self.evaluator.describe(id).map_err(AnalysisError::from)? {
+        let data = match self.evaluator.describe(id)? {
             TypeView::Special(name) => match name {
                 SpecialName::Any => TypeNodeData::Any,
                 SpecialName::Unknown => TypeNodeData::Unknown,
@@ -2249,16 +2198,10 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                 SpecialName::Null => TypeNodeData::Null,
             },
             TypeView::Enum => TypeNodeData::Enum {
-                origins: self
-                    .evaluator
-                    .type_symbol_origins(id, &self.consumer)
-                    .map_err(AnalysisError::from)?,
+                origins: self.evaluator.type_symbol_origins(id, &self.consumer)?,
             },
             TypeView::UniqueSymbol(_) => TypeNodeData::UniqueSymbol {
-                origins: self
-                    .evaluator
-                    .unique_symbol_origins(id, &self.consumer)
-                    .map_err(AnalysisError::from)?,
+                origins: self.evaluator.unique_symbol_origins(id, &self.consumer)?,
             },
             TypeView::Primitive(name) => TypeNodeData::Primitive { name },
             TypeView::Literal { base, value } => TypeNodeData::Literal {
@@ -2272,15 +2215,8 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                 skeletal_members(&members, distance == self.depth, &mut fields),
             ),
             TypeView::LazyObject(anonymous) => {
-                if self
-                    .evaluator
-                    .is_generic_mapped_type(id, &self.consumer)
-                    .map_err(AnalysisError::from)?
-                {
-                    let header = self
-                        .evaluator
-                        .mapped_header(id, &self.consumer)
-                        .map_err(AnalysisError::from)?;
+                if self.evaluator.is_generic_mapped_type(id, &self.consumer)? {
+                    let header = self.evaluator.mapped_header(id, &self.consumer)?;
                     operator_skeleton(
                         TypeOperator::Mapped,
                         1 + usize::from(header.has_name),
@@ -2290,8 +2226,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                 } else {
                     let members = self
                         .evaluator
-                        .object_display_members(anonymous.members, &self.consumer)
-                        .map_err(AnalysisError::from)?;
+                        .object_display_members(anonymous.members, &self.consumer)?;
                     structured_data(
                         &members,
                         skeletal_members(&members, distance == self.depth, &mut fields),
@@ -2313,11 +2248,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                 }
             }
             TypeView::TypeParameter(parameter) => {
-                if self
-                    .evaluator
-                    .parameter_may_have_constraint(id)
-                    .map_err(AnalysisError::from)?
-                {
+                if self.evaluator.parameter_may_have_constraint(id)? {
                     fields.push("constraint".into());
                 }
                 if parameter.default.is_some() {
@@ -2351,51 +2282,48 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                 &mut fields,
             ),
             TypeView::Index(_) => operator_skeleton(TypeOperator::Keyof, 1, 0, &mut fields),
-            TypeView::Reference(reference) => match self
-                .evaluator
-                .reference_display(reference.ty)
-                .map_err(AnalysisError::from)?
-            {
-                ReferenceDisplay::Array { readonly, .. } => {
-                    fields.push("element".into());
-                    let element_type = array_element(self.evaluator, &reference)?;
-                    let element = self.omitted_type(
-                        element_type,
-                        if distance == self.depth {
-                            TypeOmissionReason::Depth
-                        } else {
-                            TypeOmissionReason::Bytes
-                        },
-                    )?;
-                    TypeNodeData::Array {
-                        element,
-                        readonly,
-                        members: deferred_members(&mut fields),
+            TypeView::Reference(reference) => {
+                match self.evaluator.reference_display(reference.ty)? {
+                    ReferenceDisplay::Array { readonly, .. } => {
+                        fields.push("element".into());
+                        let element_type = array_element(self.evaluator, &reference)?;
+                        let element = self.omitted_type(
+                            element_type,
+                            if distance == self.depth {
+                                TypeOmissionReason::Depth
+                            } else {
+                                TypeOmissionReason::Bytes
+                            },
+                        )?;
+                        TypeNodeData::Array {
+                            element,
+                            readonly,
+                            members: deferred_members(&mut fields),
+                        }
+                    }
+                    ReferenceDisplay::Ordinary => {
+                        let members = self
+                            .evaluator
+                            .members_at(reference.members, &self.consumer)?;
+                        structured_data(
+                            &members,
+                            skeletal_members(&members, distance == self.depth, &mut fields),
+                        )
+                    }
+                    ReferenceDisplay::Tuple => {
+                        let tuple = reference.tuple.as_ref().expect("tuple target metadata");
+                        if !tuple.elements.is_empty() {
+                            fields.push("elements".into());
+                        }
+                        TypeNodeData::Tuple {
+                            elements: Vec::new(),
+                            omitted_elements: remaining(tuple.elements.len(), 0),
+                            readonly: tuple.readonly,
+                            members: deferred_members(&mut fields),
+                        }
                     }
                 }
-                ReferenceDisplay::Ordinary => {
-                    let members = self
-                        .evaluator
-                        .members_at(reference.members, &self.consumer)
-                        .map_err(AnalysisError::from)?;
-                    structured_data(
-                        &members,
-                        skeletal_members(&members, distance == self.depth, &mut fields),
-                    )
-                }
-                ReferenceDisplay::Tuple => {
-                    let tuple = reference.tuple.as_ref().expect("tuple target metadata");
-                    if !tuple.elements.is_empty() {
-                        fields.push("elements".into());
-                    }
-                    TypeNodeData::Tuple {
-                        elements: Vec::new(),
-                        omitted_elements: remaining(tuple.elements.len(), 0),
-                        readonly: tuple.readonly,
-                        members: deferred_members(&mut fields),
-                    }
-                }
-            },
+            }
         };
         Ok(TypeNode {
             id: format!("t{index}"),
@@ -2510,22 +2438,27 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         result: Result<TypeId, DemandError>,
         distance: usize,
     ) -> Result<TypeRef, AnalysisError> {
-        let id = match result {
-            Ok(id) => {
-                if let TypeDemand::Deferred(question) = demand {
-                    self.resolved.insert(question, id);
-                }
-                id
+        let result = result.and_then(|id| {
+            if let TypeDemand::Deferred(question) = demand {
+                self.resolved.insert(question, id);
             }
+            self.edge_type(id, distance)
+        });
+        match result {
+            Ok(edge) => Ok(edge),
             Err(failure) => {
-                let TypeDemand::Deferred(id) = demand else {
-                    return Err(failure.into());
-                };
-                let failure = unsupported_failure(IssueIdentity::Child(id), failure)?;
-                self.failed.insert(id, failure.identity);
-                return self.failed_edge(failure, distance);
+                let failure = unsupported_child(demand, failure)?;
+                if let TypeDemand::Deferred(id) = demand {
+                    self.failed.insert(id, failure.identity);
+                }
+                self.failed_edge(failure, distance)
             }
-        };
+        }
+    }
+
+    /// Required kind and bounded label belong to the admitted child, just as
+    /// its demand does. Keep errors typed until the caller classifies the leaf.
+    fn edge_type(&mut self, id: TypeId, distance: usize) -> Result<TypeRef, DemandError> {
         if let Some(&index) = self.ids.get(&Identity::Type(id)) {
             return Ok(TypeRef::Ref {
                 r#ref: format!("t{index}"),
@@ -2534,12 +2467,9 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         // Required real-kind metadata belongs to this admitted child demand.
         // Its native inventory can fail after the semantic type was established;
         // keep the exact inventory question separate from successful TypeId.
-        let inventory = match self.evaluator.describe(id).map_err(AnalysisError::from)? {
+        let inventory = match self.evaluator.describe(id)? {
             TypeView::Reference(reference)
-                if self
-                    .evaluator
-                    .reference_display(reference.ty)
-                    .map_err(AnalysisError::from)?
+                if self.evaluator.reference_display(reference.ty)?
                     == ReferenceDisplay::Ordinary =>
             {
                 Some(reference.members)
@@ -2551,7 +2481,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                     Err(error) => {
                         let failure =
                             unsupported_failure(IssueIdentity::Members(anonymous.members), error)?;
-                        return self.failed_edge(failure, distance);
+                        return Ok(self.failed_edge(failure, distance)?);
                     }
                 }
             }
@@ -2563,7 +2493,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                 .object_display_members(inventory, &self.consumer)
             {
                 let failure = unsupported_failure(IssueIdentity::Members(inventory), failure)?;
-                return self.failed_edge(failure, distance);
+                return Ok(self.failed_edge(failure, distance)?);
             }
         }
         if distance > self.depth || self.nodes.len() == MAX_NODES {
@@ -2585,8 +2515,8 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         &mut self,
         id: TypeId,
         reason: TypeOmissionReason,
-    ) -> Result<TypeRef, AnalysisError> {
-        let kind = match self.evaluator.describe(id).map_err(AnalysisError::from)? {
+    ) -> Result<TypeRef, DemandError> {
+        let kind = match self.evaluator.describe(id)? {
             TypeView::Special(name) => match name {
                 SpecialName::Any => TypeKind::Any,
                 SpecialName::Unknown => TypeKind::Unknown,

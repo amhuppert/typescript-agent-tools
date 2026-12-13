@@ -25,6 +25,8 @@ otherwise, counts every one, and ends a cut with the command that lists the
 rest, as show does ([display limits](navigation.md#display-limits)).
 Positions inside JSON modules are not selectable.
 
+`--type --at` at a use site follows the compiler's control-flow narrowing; declaration selection (`--name` or a declaration anchor) asks the declaration's type. Member receivers and construction dependencies use the same narrowing behavior. Unsupported or invalid/recovery dependencies remain explicit; resource and internal failures remain whole-query failures. Interprocedural runtime value relationships are not implemented.
+
 For references, a bare name keeps lexical selection across matching declarations
 and aliases. Its `unsearchedMembers` suggestions identify matching catalog members
 outside that question. Use a dotted member selector or a member declaration/use
@@ -67,11 +69,11 @@ normalizations are detailed in the [technical design](types-design.md) and
 
 ## Process protection
 
-Read-only CLI queries use a 6144 MiB process-memory threshold and a 60-second
+Read-only CLI queries use an 8192 MiB process-memory threshold and a 120-second
 elapsed-time limit. Override them with positive integer environment variables:
 
 ```sh
-TSPARSE_MAX_MEMORY_MB=8192 TSPARSE_QUERY_TIMEOUT_MS=60000 tsparse --type --direct --project tsconfig.json --name createRunHost
+TSPARSE_MAX_MEMORY_MB=12288 TSPARSE_QUERY_TIMEOUT_MS=180000 tsparse --type --direct --project tsconfig.json --name createRunHost
 ```
 
 A service inherits limits when it starts. Stop it with `--references-stop
@@ -80,7 +82,7 @@ tsconfig.json` reports a running service whose limits differ from the current
 environment's, with that command. A memory or time failure terminates
 that query process and discards its cache, and its message names the variable,
 its value (and for memory the footprint observed), and that cost:
-`query exceeded TSPARSE_QUERY_TIMEOUT_MS (60000 ms) in the project service;
+`query exceeded TSPARSE_QUERY_TIMEOUT_MS (120000 ms) in the project service;
 that service and its cache exited, and the next request starts a replacement`,
 or `…; this query process exited` with `--direct`. Its remedy, `set a higher
 TSPARSE_QUERY_TIMEOUT_MS before retrying` (or `TSPARSE_MAX_MEMORY_MB`), is the

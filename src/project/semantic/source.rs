@@ -32,6 +32,8 @@ pub(super) mod object_literals;
 pub(super) use node_types::NodeTypeForm;
 pub(super) mod operators;
 mod overloads;
+#[cfg(test)]
+mod parse_ahead_tests;
 mod predicates;
 mod property_names;
 pub(super) mod pseudo_types;
@@ -80,7 +82,7 @@ pub(super) use members::{
 pub(super) use narrowing::{ConstraintPosition, ContextRecipe, ReferencePosition};
 pub(super) use overloads::SignatureParent;
 pub(super) use property_names::{EffectivePropertyName, PropertyNameForm};
-pub(super) use reads::{FlowSyntax, VariableReadFacts};
+pub(super) use reads::{ArrayOperationSyntax, FlowSyntax, VariableReadFacts};
 pub(super) use returns::{ReturnBodyKind, ReturnBodyRecipe, ReturnExpressionRecipe};
 pub(super) use tuples::{
     AliasResolutionRecipe, ArrayOrTupleRecipe, DeferredReferenceRecipe, TupleElementRecipe,
@@ -92,6 +94,7 @@ use super::inputs::CheckerInputs;
 use super::model::{LiteralValue, SignatureFlags, SpecialName};
 use crate::analysis::{AnalysisError, InputError, Parser, SemanticFailureReason};
 use crate::references::Location;
+use crate::source::SourcePosition;
 use crate::syntax;
 use crate::syntax_kind::SyntaxKind;
 use crate::types::{PrimitiveName, TypePredicateKind};
@@ -112,6 +115,20 @@ pub(super) enum SelectedSyntax {
     },
     Member {
         anchor: Span,
+        declaration: DeclarationIdentity,
+    },
+    /// A shorthand property's name: its own property's declaration name and,
+    /// at the same token, the IdentifierReference whose value it stores
+    /// (`getShorthandAssignmentValueSymbol`). Q4 has no type anchor for it.
+    ShorthandProperty {
+        anchor: Span,
+        declaration: DeclarationIdentity,
+    },
+    /// Either bracket of a ComputedPropertyName: the whole name and the
+    /// member declaration that owns it. Positions inside the brackets keep
+    /// their expression question. Q4 has no type anchor for it.
+    ComputedName {
+        name: Span,
         declaration: DeclarationIdentity,
     },
     Type(TypeExpression),
@@ -518,6 +535,9 @@ pub(super) struct Source<'p, 'w> {
     bindings: super::super::binding::NativeInputs<'p>,
     /// Looked up at every syntax question, never iterated.
     syntax: crate::hash::FastMap<FileId, CapturedSyntax<'p>>,
+    /// Files parsed on worker threads ahead of a pass over them in a known
+    /// order (`Source::parse_ahead`), while that pass runs.
+    ahead: Option<std::sync::Arc<Ahead<'p>>>,
     array_spreads: HashMap<ExpressionRoot, arrays::SpreadIndices>,
     jsdoc_tags: HashMap<
         DeclarationIdentity,
@@ -531,6 +551,205 @@ struct CapturedSyntax<'s> {
     parents: Vec<Option<NodeId>>,
     /// Only looked up.
     attachments: crate::hash::FastMap<AttachmentKey, Attachment>,
+    /// The final nodes' token positions, when the tree was built with them
+    /// (`Source::parse_ahead`).
+    positions: Option<TokenPositions>,
+}
+
+/// The positions of each final node's token span (`Ast::token_span`,
+/// `span_positions`), computed with the tree where a pass parses its files
+/// ahead (V7i): the thread that collects value-flow facts reads them rather
+/// than lexing each node's first token and searching the line table. Each
+/// entry is what `TokenPositions::of` computes without the table; a node
+/// outside the final tree, or with a coordinate past 32 bits, which no
+/// program input has, has none and is computed when read. Indexed by node.
+pub(super) struct TokenPositions(Vec<Option<[u32; 4]>>);
+
+impl TokenPositions {
+    fn new(nodes: usize) -> Self {
+        Self(vec![None; nodes])
+    }
+    /// Record `id`'s positions, each coordinate stored less one.
+    fn record(&mut self, id: NodeId, (start, end): (SourcePosition, SourcePosition)) {
+        let stored = |value: usize| value.checked_sub(1).and_then(|v| u32::try_from(v).ok());
+        self.0[id.index()] = (|| {
+            Some([
+                stored(start.line)?,
+                stored(start.column)?,
+                stored(end.line)?,
+                stored(end.column)?,
+            ])
+        })();
+    }
+    /// Whether `id`'s positions are recorded.
+    #[cfg(test)]
+    fn has(&self, id: NodeId) -> bool {
+        self.0[id.index()].is_some()
+    }
+}
+
+/// A captured file's token positions, read from its table when its tree
+/// was built with one, and otherwise computed as the table computes them.
+#[derive(Clone, Copy)]
+pub(super) struct Positions<'a, 's> {
+    ast: &'a Ast<'s>,
+    text: &'a crate::source::SourceText,
+    table: Option<&'a TokenPositions>,
+}
+
+impl Positions<'_, '_> {
+    /// Whether the positions are read from a table built with the tree.
+    #[cfg(test)]
+    pub(super) fn has_table(&self) -> bool {
+        self.table.is_some()
+    }
+    /// The positions of the start and end of `id`'s token span.
+    pub(super) fn of(&self, id: NodeId) -> (SourcePosition, SourcePosition) {
+        if let Some(Some([line, column, end_line, end_column])) =
+            self.table.map(|table| table.0[id.index()])
+        {
+            let position = |line: u32, column: u32| SourcePosition {
+                line: line as usize + 1,
+                column: column as usize + 1,
+            };
+            return (position(line, column), position(end_line, end_column));
+        }
+        super::span_positions(self.text, self.ast.token_span(id))
+    }
+}
+
+/// A capture without the request's control, which cannot leave the
+/// request's thread: what a parsing thread builds ahead of the request
+/// (`Source::parse_ahead`), and what `Source::syntax` builds itself.
+struct Tree<'s> {
+    ast: Ast<'s>,
+    parents: Vec<Option<NodeId>>,
+    attachments: crate::hash::FastMap<AttachmentKey, Attachment>,
+    positions: Option<TokenPositions>,
+}
+
+/// Why a file's tree was not built: a failure of its input, which building
+/// it again gives again, or a stop that building it met.
+enum Unbuilt {
+    Failed(AnalysisError),
+    Stopped(crate::resources::Stop),
+}
+
+impl Unbuilt {
+    fn into_error(self) -> AnalysisError {
+        match self {
+            Self::Failed(error) => error,
+            Self::Stopped(stop) => super::resource_failure(stop),
+        }
+    }
+}
+
+/// The outcome of building a file's tree, kept whole until the request
+/// decides what it means (`Built::adopt`), with the request depth it was
+/// built at (`None` without a control).
+struct Built<'s> {
+    depth: Option<usize>,
+    tree: Result<Tree<'s>, Unbuilt>,
+}
+
+/// Files' trees, or their failures, built ahead of a pass over them.
+type Ahead<'p> = crate::analysis::Ahead<FileId, Built<'p>>;
+
+impl<'s> Tree<'s> {
+    /// Parse `input`'s captured text and capture its final tree, under
+    /// `control` when the request has one: the one way a request builds a
+    /// file's syntax, on its own thread or ahead of it. With `positioned`,
+    /// the capture also records its final nodes' token positions.
+    fn build(
+        parser: &Parser,
+        input: &'s crate::project::sources::SourceFile,
+        control: Option<&crate::resources::Control>,
+        positioned: bool,
+    ) -> Result<Self, Unbuilt> {
+        #[cfg(test)]
+        parse_ahead_tests::injected_failure(input).map_err(Unbuilt::Failed)?;
+        #[cfg(test)]
+        parse_ahead_tests::injected_worker_panic(input);
+        // Loading already accepted this exact path as an identity.
+        let name = input
+            .path
+            .to_str()
+            .expect("captured input path is exact Unicode");
+        let ast = parser
+            .parse_captured(input.text.as_str(), name, control.cloned())
+            .map_err(|error| match error {
+                crate::parser::Failure::Syntax(error) => {
+                    Unbuilt::Failed(InputError::unparsable(error, &input.text, &input.path).into())
+                }
+                crate::parser::Failure::Interrupted(stop) => Unbuilt::Stopped(stop),
+            })?;
+        let (parents, attachments, positions) =
+            CapturedSyntax::capture(&ast, positioned.then_some(&*input.text), control)
+                .map_err(Unbuilt::Stopped)?;
+        Ok(Self {
+            ast,
+            parents,
+            attachments,
+            positions,
+        })
+    }
+
+    fn with_control(self, control: Option<crate::resources::Control>) -> CapturedSyntax<'s> {
+        CapturedSyntax {
+            ast: self.ast,
+            control,
+            parents: self.parents,
+            attachments: self.attachments,
+            positions: self.positions,
+        }
+    }
+}
+
+impl<'s> Built<'s> {
+    /// A tree built ahead of a pass, with its token positions.
+    fn build(
+        parser: &Parser,
+        input: &'s crate::project::sources::SourceFile,
+        control: Option<&crate::resources::Control>,
+    ) -> Self {
+        Self {
+            depth: control.map(crate::resources::Control::depth),
+            tree: Tree::build(parser, input, control, true),
+        }
+    }
+
+    /// What building the file now, under `control`, gives, if this is it;
+    /// `None` when the request must build the file itself. It is this
+    /// outcome when it was built at the request's current depth under the
+    /// request's limits, and the request has not stopped (building it now
+    /// would fail at once with that stop):
+    /// - a tree, or a failure of the input, is the same again;
+    /// - a depth stop is met at the same point again, and the request meets
+    ///   it as its own (`Control::meet`).
+    ///
+    /// A worker's other stops are the request's supersession or the pass's
+    /// end, which the request meets itself.
+    fn adopt(
+        self,
+        control: Option<&crate::resources::Control>,
+    ) -> Option<Result<Tree<'s>, Unbuilt>> {
+        let current = match control {
+            Some(control) if control.check().is_err() => return None,
+            control => control.map(crate::resources::Control::depth),
+        };
+        if self.depth != current {
+            return None;
+        }
+        match self.tree {
+            Err(Unbuilt::Stopped(crate::resources::Stop::Depth)) => {
+                let control = control?;
+                control.meet(crate::resources::Stop::Depth);
+                Some(Err(Unbuilt::Stopped(crate::resources::Stop::Depth)))
+            }
+            Err(Unbuilt::Stopped(crate::resources::Stop::Superseded)) => None,
+            outcome => Some(outcome),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -592,16 +811,52 @@ impl<'s> CapturedSyntax<'s> {
     /// never another token/binding inventory or semantic identities. Parents,
     /// exact node sites, named declarations and reserved-signature anchors
     /// all describe the same accepted final nodes.
-    fn new(
-        ast: Ast<'s>,
+    #[cfg(test)]
+    #[allow(clippy::type_complexity, reason = "the two tables of a capture")]
+    fn attach(
+        ast: &Ast<'s>,
         control: Option<&crate::resources::Control>,
-    ) -> Result<Self, crate::resources::Stop> {
-        let mut parents = Vec::with_capacity(ast.nodes().len());
-        for _ in ast.nodes() {
-            parents.push(None);
-        }
+    ) -> Result<
+        (
+            Vec<Option<NodeId>>,
+            crate::hash::FastMap<AttachmentKey, Attachment>,
+        ),
+        crate::resources::Stop,
+    > {
+        let (parents, attachments, _) = Self::capture(ast, None, control)?;
+        Ok((parents, attachments))
+    }
+
+    /// `attach`, also recording each final node's token positions in
+    /// `text` when it is given (`TokenPositions`), in the same walk.
+    #[allow(clippy::type_complexity, reason = "the three tables of a capture")]
+    fn capture(
+        ast: &Ast<'s>,
+        text: Option<&crate::source::SourceText>,
+        control: Option<&crate::resources::Control>,
+    ) -> Result<
+        (
+            Vec<Option<NodeId>>,
+            crate::hash::FastMap<AttachmentKey, Attachment>,
+            Option<TokenPositions>,
+        ),
+        crate::resources::Stop,
+    > {
+        // A stopped request leaves before any pass over the whole tree, and
+        // within `CHECK` nodes of the walk below; the loop after it checks at
+        // every node. The result is the stop the loop would have met.
+        const CHECK: usize = 4096;
+        let check = || control.map_or(Ok(()), crate::resources::Control::check);
+        check()?;
+        let mut parents = vec![None; ast.nodes().len()];
         // The final tree: the arena also holds nodes a reparse replaced.
-        let order: Vec<NodeId> = ast.walk().collect();
+        let mut order: Vec<NodeId> = Vec::new();
+        for (index, id) in ast.walk().enumerate() {
+            if index % CHECK == 0 {
+                check()?;
+            }
+            order.push(id);
+        }
         // Three attachments per node, and a name or anchor for some.
         let mut attachments =
             crate::hash::FastMap::with_capacity_and_hasher(order.len() / 2 * 7, Default::default());
@@ -630,18 +885,23 @@ impl<'s> CapturedSyntax<'s> {
             Some(control) => ast.first_token_span_controlled(id, control),
             None => Ok(ast.first_token_span(id)),
         };
+        let mut positions = text.map(|_| TokenPositions::new(ast.nodes().len()));
         for id in order {
             let node = ast.node(id);
             insert(AttachmentRole::NativeNode, node.syntax_kind, node.span, id)?;
-            insert(AttachmentRole::Node, node.syntax_kind, token_span(id)?, id)?;
+            let span = token_span(id)?;
+            insert(AttachmentRole::Node, node.syntax_kind, span, id)?;
+            if let (Some(text), Some(positions)) = (text, positions.as_mut()) {
+                positions.record(id, super::span_positions(text, span));
+            }
             insert(
                 AttachmentRole::NativeDeclaration,
                 node.syntax_kind,
                 match control {
                     Some(control) => {
-                        crate::project::binding::declaration_anchor_controlled(&ast, id, control)?
+                        crate::project::binding::declaration_anchor_controlled(ast, id, control)?
                     }
-                    None => crate::project::binding::declaration_anchor(&ast, id),
+                    None => crate::project::binding::declaration_anchor(ast, id),
                 },
                 id,
             )?;
@@ -695,12 +955,7 @@ impl<'s> CapturedSyntax<'s> {
                 parents[child.index()] = Some(id);
             }
         }
-        Ok(CapturedSyntax {
-            ast,
-            control: control.cloned(),
-            parents,
-            attachments,
-        })
+        Ok((parents, attachments, positions))
     }
 
     fn attachment(
@@ -799,34 +1054,90 @@ impl<'p, 'w> Source<'p, 'w> {
                 inputs.raw_bindings,
             ),
             syntax: crate::hash::FastMap::default(),
+            ahead: None,
             jsdoc_tags: HashMap::new(),
             array_spreads: HashMap::new(),
         }
     }
 
     fn syntax(&mut self, file: FileId) -> Result<&CapturedSyntax<'p>, AnalysisError> {
+        // A pass parsing ahead moves past `file` when it is the pass's next
+        // file, also when its syntax is still captured.
+        let taken = self.ahead.as_ref().map(|ahead| ahead.take(&file));
+        let panicked = matches!(taken, Some(crate::analysis::Taken::Panicked));
+        let ahead = taken.and_then(crate::analysis::Taken::worker);
         let entry = match self.syntax.entry(file) {
             std::collections::hash_map::Entry::Occupied(entry) => return Ok(entry.into_mut()),
             std::collections::hash_map::Entry::Vacant(entry) => entry,
         };
-        let input = self.inputs.sources.get(file);
-        // Loading already accepted this exact path as an identity.
-        let name = input
-            .path
-            .to_str()
-            .expect("captured input path is exact Unicode");
-        let ast = self
-            .parser
-            .parse_captured(input.text.as_str(), name, self.control.clone())
-            .map_err(|error| match error {
-                crate::parser::Failure::Syntax(error) => {
-                    InputError::unparsable(error, &input.text, &input.path).into()
+        let control = self.control.as_ref();
+        let outcome = match ahead.and_then(|built| built.adopt(control)) {
+            Some(outcome) => outcome,
+            None => {
+                let input = self.inputs.sources.get(file);
+                #[cfg(test)]
+                if self.ahead.is_some() {
+                    parse_ahead_tests::built_by_request(input);
                 }
-                crate::parser::Failure::Interrupted(reason) => super::resource_failure(reason),
-            })?;
-        let captured =
-            CapturedSyntax::new(ast, self.control.as_ref()).map_err(super::resource_failure)?;
-        Ok(entry.insert(captured))
+                let built = Tree::build(self.parser, input, control, false);
+                // Parsing is deterministic, so a worker's panic on this file
+                // is the request's own: a build that succeeds here means a
+                // fault in code only workers run. The answer is the
+                // request's either way; tests record the case.
+                #[cfg(test)]
+                if panicked && built.is_ok() {
+                    parse_ahead_tests::recovered_from_worker_panic(input);
+                }
+                #[cfg(not(test))]
+                let _ = panicked;
+                built
+            }
+        };
+        let tree = outcome.map_err(Unbuilt::into_error)?;
+        Ok(entry.insert(tree.with_control(self.control.clone())))
+    }
+
+    /// Run `pass`, which captures the syntax of `files` in this order, with
+    /// those files parsed ahead of it on parsing threads (`Ahead`). Every
+    /// capture is the one `pass` would have built itself: the same text,
+    /// parsed with the same grammar budget under the request's limits from
+    /// its depth, so the same nodes in the same order, or the same failure,
+    /// which the request reports where it reaches the file. A worker stops
+    /// at its next poll once the request is superseded, as the request's
+    /// own parse would. A file built at another depth, or reached after the
+    /// request has stopped, the request builds itself (`Built::adopt`).
+    /// The worker threads have ended when this returns.
+    pub(super) fn parse_ahead<R>(
+        &mut self,
+        files: Vec<FileId>,
+        pass: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let sources = self.inputs.sources;
+        let detached = self
+            .control
+            .as_ref()
+            .map(crate::resources::Control::detached);
+        #[cfg(test)]
+        let observer = parse_ahead_tests::observer(sources, &files);
+        let ahead = Ahead::new(files);
+        #[cfg(test)]
+        let ahead = ahead.observed(observer);
+        ahead.run(
+            move |parser, &file, done| {
+                let control = detached
+                    .as_ref()
+                    .map(|detached| detached.control(std::sync::Arc::clone(done)));
+                // The outcome, failure included, is the request's to judge
+                // when it reaches the file (`Built::adopt`).
+                Built::build(parser, sources.get(file), control.as_ref())
+            },
+            |ahead| {
+                self.ahead = Some(std::sync::Arc::clone(ahead));
+                let result = pass(self);
+                self.ahead = None;
+                result
+            },
+        )
     }
 
     /// The request's `getResolvedSignature` prelude visits the selected site's
@@ -873,6 +1184,34 @@ impl<'p, 'w> Source<'p, 'w> {
         }
         calls.reverse();
         Ok(calls)
+    }
+
+    /// Read-only access to the captured final tree and its shared parent table.
+    /// Runtime facts own copied identities/constraints before releasing a file;
+    /// neither caller can mutate syntax or retain arena links in a response.
+    pub(super) fn captured_syntax(
+        &mut self,
+        file: FileId,
+    ) -> Result<(&Ast<'p>, &[Option<NodeId>]), AnalysisError> {
+        let captured = self.syntax(file)?;
+        Ok((&captured.ast, &captured.parents))
+    }
+
+    /// `captured_syntax`, with the final nodes' token positions: read from
+    /// the table the tree was built with, when a pass parsing ahead built
+    /// it, and otherwise computed on demand.
+    pub(super) fn positioned_syntax(
+        &mut self,
+        file: FileId,
+    ) -> Result<(&Ast<'p>, &[Option<NodeId>], Positions<'_, 'p>), AnalysisError> {
+        let text = &*self.inputs.sources.get(file).text;
+        let captured = self.syntax(file)?;
+        let positions = Positions {
+            ast: &captured.ast,
+            text,
+            table: captured.positions.as_ref(),
+        };
+        Ok((&captured.ast, &captured.parents, positions))
     }
 
     /// Whether `file`'s syntax is captured for this request.
@@ -993,6 +1332,13 @@ impl<'p, 'w> Source<'p, 'w> {
                         declaration: DeclarationIdentity::new(file, parent),
                     }));
                 }
+                // A computed name's own `[` and `]`, never its interior.
+                if kind == SyntaxKind::ComputedPropertyName && (offset == token.start || terminal) {
+                    return Ok(Some(SelectedSyntax::ComputedName {
+                        name: token,
+                        declaration: DeclarationIdentity::new(file, parent),
+                    }));
+                }
                 if matches!(
                     kind,
                     SyntaxKind::Identifier
@@ -1023,6 +1369,22 @@ impl<'p, 'w> Source<'p, 'w> {
                     return Ok(Some(SelectedSyntax::Member {
                         anchor: token,
                         declaration: DeclarationIdentity::new(file, parent),
+                    }));
+                }
+            }
+            // Constructors have no name node. Use the same reserved-role
+            // declaration anchor as catalog/binder selection, not a nearby
+            // identifier or an enclosing class's spelling.
+            if kind == SyntaxKind::Constructor {
+                let anchor = captured.declaration_anchor(id);
+                let name = syntax::constructor_name_span(ast, id, captured.control.as_ref())
+                    .map_err(super::resource_failure)?;
+                if anchor.start <= offset && offset < anchor.end
+                    || name.start <= offset && offset < name.end
+                {
+                    return Ok(Some(SelectedSyntax::Member {
+                        anchor,
+                        declaration: DeclarationIdentity::new(file, id),
                     }));
                 }
             }
@@ -1741,7 +2103,8 @@ fn index_signature_recipe<'src>(
 /// its actual declaration value symbol. Exact
 /// identifier and literal payloads come from the parser's existing name and
 /// `parseLiteralLikeNode` owners; the raw own token remains its source root.
-/// Computed-name expressions retain their expression question instead.
+/// A shorthand name is its own role. Computed-name expressions retain their
+/// expression question instead.
 fn property_value_selection(
     file: FileId,
     ast: &Ast<'_>,
@@ -1752,6 +2115,14 @@ fn property_value_selection(
         return Ok(None);
     };
     let property = ast.node(parent);
+    if property.syntax_kind == SyntaxKind::ShorthandPropertyAssignment
+        && syntax::id(property, "name") == Some(id)
+    {
+        return Ok(Some(SelectedSyntax::ShorthandProperty {
+            anchor: ast.token_span(id),
+            declaration: DeclarationIdentity::new(file, parent),
+        }));
+    }
     if property.syntax_kind != SyntaxKind::PropertyAssignment
         || syntax::id(property, "name") != Some(id)
     {
@@ -2133,7 +2504,190 @@ fn pending(
 
 #[cfg(test)]
 mod captured_syntax_tests {
-    use super::CapturedSyntax;
+    use super::{CapturedSyntax, Positions};
+
+    /// V7i: the token positions a tree is built with on a worker are the
+    /// ones the collecting thread computes without them, for every final
+    /// node: after each kind of line break (LF, CRLF, CR, U+2028, U+2029,
+    /// and breaks inside a template), after a leading BOM, after non-ASCII
+    /// and two-unit characters, and at a file's last position, with and
+    /// without a final break. Each is read from the table, not computed.
+    /// Texts are decoded as loading decodes a file (`source::decode`).
+    #[test]
+    fn token_positions_built_with_a_tree_equal_those_computed_on_read() {
+        let texts = [
+            "const a = 1;\nconst b = a;",
+            "const a = 1;\r\nconst b = a;\r\n",
+            "const a = 1;\rconst b = a;\r",
+            "const a = 1;\u{2028}const b = a;",
+            "const a = 1;\u{2029}const b = a;\u{2029}",
+            "\u{feff}const a = 1;\nlet b = '\u{e9}\u{1d4b3}' + a;\nb",
+            "let t = `x\r\ny\rz\nw` + 1;\n\n",
+            "",
+        ];
+        for contents in texts {
+            let text = crate::source::decode(contents.as_bytes()).unwrap();
+            let source = crate::source::SourceText::new(text.into());
+            let ast = crate::parse(text).unwrap();
+            let (parents, attachments, table) =
+                CapturedSyntax::capture(&ast, Some(&source), None).unwrap();
+            assert_eq!((parents, attachments.len()), {
+                let (parents, attachments) = CapturedSyntax::attach(&ast, None).unwrap();
+                (parents, attachments.len())
+            });
+            let table = table.expect("a positioned capture has a table");
+            // Built under a request's control, as a worker builds it: its
+            // lexer scans trivia on its own controlled path.
+            let control = crate::resources::Control::new(crate::resources::Limits::default(), None);
+            let (controlled_parents, _, controlled) =
+                CapturedSyntax::capture(&ast, Some(&source), Some(&control)).unwrap();
+            assert_eq!(
+                controlled_parents,
+                CapturedSyntax::attach(&ast, None).unwrap().0
+            );
+            let controlled = controlled.expect("a positioned capture has a table");
+            assert_eq!(
+                controlled.0, table.0,
+                "{text:?}: controlled and uncontrolled tables"
+            );
+            let read = Positions {
+                ast: &ast,
+                text: &source,
+                table: Some(&table),
+            };
+            let computed = Positions {
+                ast: &ast,
+                text: &source,
+                table: None,
+            };
+            let mut ends = Vec::new();
+            for id in ast.walk() {
+                assert!(table.has(id), "{text:?}: node {} is recorded", id.index());
+                assert_eq!(
+                    read.of(id),
+                    computed.of(id),
+                    "{text:?}: node {}",
+                    id.index()
+                );
+                assert_eq!(
+                    read.of(id),
+                    (
+                        source.position(ast.token_span(id).start),
+                        source.position(ast.token_span(id).end)
+                    )
+                );
+                ends.push(read.of(id).1);
+            }
+            assert!(
+                ends.contains(&source.position(text.len())),
+                "{text:?}: the last position is some node's end"
+            );
+        }
+        // A BOM is not text: the first token after it is at column 1.
+        let bommed = crate::source::decode("\u{feff}let a = 1;".as_bytes()).unwrap();
+        let source = crate::source::SourceText::new(bommed.into());
+        let ast = crate::parse(bommed).unwrap();
+        let (_, _, table) = CapturedSyntax::capture(&ast, Some(&source), None).unwrap();
+        let read = Positions {
+            ast: &ast,
+            text: &source,
+            table: table.as_ref(),
+        };
+        let statement = ast.walk().nth(1).unwrap();
+        assert_eq!(
+            (read.of(statement).0.line, read.of(statement).0.column),
+            (1, 1)
+        );
+    }
+
+    /// Every coordinate a program input can have, 1 to `u32::MAX + 1`, is
+    /// kept, stored less one; one past it is not recorded, so its
+    /// positions are computed on read rather than wrapped.
+    #[test]
+    fn a_coordinate_past_32_bits_is_left_to_be_computed() {
+        use crate::source::SourcePosition;
+        let ast = crate::parse("a;").unwrap();
+        let id = ast.walk().next().unwrap();
+        let position = |line, column| SourcePosition { line, column };
+        let last = u32::MAX as usize + 1;
+        for (start, end, kept) in [
+            (position(1, 1), position(1, 2), true),
+            (position(last, last), position(last, last), true),
+            (position(last + 1, 1), position(1, 1), false),
+            (position(1, last + 1), position(1, 1), false),
+            (position(1, 1), position(last + 1, 1), false),
+            (position(1, 1), position(1, last + 1), false),
+        ] {
+            let mut table = super::TokenPositions::new(ast.nodes().len());
+            table.record(id, (start, end));
+            assert_eq!(table.has(id), kept, "{start:?} {end:?}");
+            let text = crate::source::SourceText::new("a;".into());
+            let read = Positions {
+                ast: &ast,
+                text: &text,
+                table: Some(&table),
+            };
+            if kept {
+                assert_eq!(read.of(id), (start, end));
+            } else {
+                assert_eq!(read.of(id), (text.position(0), text.position(2)));
+            }
+        }
+    }
+
+    /// A capture built without positions has no table, and its positions
+    /// are computed on read.
+    #[test]
+    fn a_capture_without_positions_has_no_table() {
+        let text = "const a = 1;\nconst b = a;\n";
+        let source = crate::source::SourceText::new(text.into());
+        let ast = crate::parse(text).unwrap();
+        let (_, _, table) = CapturedSyntax::capture(&ast, None, None).unwrap();
+        assert!(table.is_none());
+        let computed = Positions {
+            ast: &ast,
+            text: &source,
+            table: None,
+        };
+        for id in ast.walk() {
+            let span = ast.token_span(id);
+            assert_eq!(
+                computed.of(id),
+                (source.position(span.start), source.position(span.end))
+            );
+        }
+    }
+
+    /// A request that has stopped leaves a large tree's tables almost at
+    /// once: no pass over the whole tree runs before its first check. A
+    /// parse-ahead worker whose pass has ended stops so, rather than
+    /// working on for a file the request never reaches.
+    #[test]
+    fn a_stopped_request_leaves_the_tables_of_a_large_tree_at_once() {
+        let source = "const value = { key: [1, 2] };\n".repeat(200_000);
+        let ast = crate::parse(&source).unwrap();
+        let best = |control: Option<&crate::resources::Control>| {
+            (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let stopped = CapturedSyntax::attach(&ast, control).is_err();
+                    (started.elapsed(), stopped)
+                })
+                .min()
+                .unwrap()
+        };
+        let (whole, stopped) = best(None);
+        assert!(!stopped);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let control =
+            crate::resources::Control::new(crate::resources::Limits::default(), Some(done));
+        let (left, stopped) = best(Some(&control));
+        assert!(stopped, "the stopped request's tables fail");
+        assert!(
+            left * 50 < whole,
+            "a stopped request took {left:?} of the {whole:?} the tables take"
+        );
+    }
 
     /// The attachment map is sized for the final tree, not for the parser's
     /// arena, which also holds the statements a top-level await reparse
@@ -2148,8 +2702,8 @@ mod captured_syntax_tests {
             );
             let ast = crate::parse(&source).unwrap();
             let (reachable, arena) = (ast.walk().count(), ast.nodes().len());
-            let captured = CapturedSyntax::new(ast, None).unwrap();
-            (reachable, arena, captured.attachments.capacity())
+            let (_, attachments) = CapturedSyntax::attach(&ast, None).unwrap();
+            (reachable, arena, attachments.capacity())
         };
         let (reparsed, reparsed_arena, reparsed_capacity) = capture("await(0);\n");
         let (control, control_arena, control_capacity) = capture("void(0);\n");

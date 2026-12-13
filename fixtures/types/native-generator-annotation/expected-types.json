@@ -1,0 +1,732 @@
+[
+  {
+    "name": "sync-generator",
+    "profile": "lib",
+    "file": "sync-generator.ts",
+    "at": {
+      "file": "sync-generator.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-generator",
+    "profile": "lib",
+    "file": "async-generator.ts",
+    "at": {
+      "file": "async-generator.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-iterable",
+    "profile": "lib",
+    "file": "sync-iterable.ts",
+    "at": {
+      "file": "sync-iterable.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-iterable-iterator",
+    "profile": "lib",
+    "file": "sync-iterable-iterator.ts",
+    "at": {
+      "file": "sync-iterable-iterator.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-iterator",
+    "profile": "lib",
+    "file": "sync-iterator.ts",
+    "at": {
+      "file": "sync-iterator.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-iterable",
+    "profile": "lib",
+    "file": "async-iterable.ts",
+    "at": {
+      "file": "async-iterable.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-iterable-iterator",
+    "profile": "lib",
+    "file": "async-iterable-iterator.ts",
+    "at": {
+      "file": "async-iterable-iterator.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-iterator",
+    "profile": "lib",
+    "file": "async-iterator.ts",
+    "at": {
+      "file": "async-iterator.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-any",
+    "profile": "lib",
+    "file": "sync-any.ts",
+    "at": {
+      "file": "sync-any.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-any",
+    "profile": "lib",
+    "file": "async-any.ts",
+    "at": {
+      "file": "async-any.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-void",
+    "profile": "lib",
+    "file": "sync-void.ts",
+    "at": {
+      "file": "sync-void.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2505
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-void",
+    "profile": "nolib",
+    "file": "sync-void.ts",
+    "at": {
+      "file": "sync-void.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2505
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-void",
+    "profile": "lib",
+    "file": "async-void.ts",
+    "at": {
+      "file": "async-void.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2505
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-void",
+    "profile": "nolib",
+    "file": "async-void.ts",
+    "at": {
+      "file": "async-void.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2505
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-unrelated",
+    "profile": "lib",
+    "file": "sync-unrelated.ts",
+    "at": {
+      "file": "sync-unrelated.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-unrelated",
+    "profile": "lib",
+    "file": "async-unrelated.ts",
+    "at": {
+      "file": "async-unrelated.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "bad-generator",
+    "profile": "lib",
+    "file": "bad-generator.ts",
+    "at": {
+      "file": "bad-generator.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "yield-only",
+    "profile": "lib",
+    "file": "yield-only.ts",
+    "at": {
+      "file": "yield-only.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-sync-iterable",
+    "profile": "lib",
+    "file": "async-sync-iterable.ts",
+    "at": {
+      "file": "async-sync-iterable.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-async-iterable",
+    "profile": "lib",
+    "file": "sync-async-iterable.ts",
+    "at": {
+      "file": "sync-async-iterable.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "awaited-failure",
+    "profile": "protocol",
+    "file": "awaited-failure.ts",
+    "at": {
+      "file": "awaited-failure.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "awaited-failure",
+    "profile": "lib",
+    "file": "awaited-failure.ts",
+    "at": {
+      "file": "awaited-failure.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-sync-thenable",
+    "profile": "protocol",
+    "file": "async-sync-thenable.ts",
+    "at": {
+      "file": "async-sync-thenable.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "cache",
+    "profile": "lib",
+    "file": "cache.ts",
+    "at": {
+      "file": "cache.ts",
+      "line": 4,
+      "column": 30
+    },
+    "summary": "number",
+    "errorType": false,
+    "codes": [
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "cache-quiet",
+    "profile": "no-iterable",
+    "file": "cache-quiet.ts",
+    "at": {
+      "file": "cache-quiet.ts",
+      "line": 5,
+      "column": 30
+    },
+    "summary": "number",
+    "errorType": false,
+    "codes": [
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "method",
+    "profile": "lib",
+    "file": "method.ts",
+    "at": {
+      "file": "method.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-generator",
+    "profile": "nocheck",
+    "file": "sync-generator.ts",
+    "at": {
+      "file": "sync-generator.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-unrelated",
+    "profile": "nocheck",
+    "file": "sync-unrelated.ts",
+    "at": {
+      "file": "sync-unrelated.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "fallback-sync",
+    "profile": "no-generator",
+    "file": "fallback-sync.ts",
+    "at": {
+      "file": "fallback-sync.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "fallback-async",
+    "profile": "no-generator",
+    "file": "fallback-async.ts",
+    "at": {
+      "file": "fallback-async.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "fallback-sync",
+    "profile": "none",
+    "file": "fallback-sync.ts",
+    "at": {
+      "file": "fallback-sync.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2318,
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "fallback-async",
+    "profile": "none",
+    "file": "fallback-async.ts",
+    "at": {
+      "file": "fallback-async.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2318,
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "nolib-local",
+    "profile": "nolib",
+    "file": "nolib-local.ts",
+    "at": {
+      "file": "nolib-local.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2318,
+      2695,
+      2741
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "sync-merged-global",
+    "profile": "lib",
+    "file": "sync-merged-global.ts",
+    "at": {
+      "file": "sync-merged-global.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2740
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-promise-yield",
+    "profile": "lib",
+    "file": "async-promise-yield.ts",
+    "at": {
+      "file": "async-promise-yield.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-promise-return",
+    "profile": "lib",
+    "file": "async-promise-return.ts",
+    "at": {
+      "file": "async-promise-return.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-promise-method",
+    "profile": "lib",
+    "file": "async-promise-method.ts",
+    "at": {
+      "file": "async-promise-method.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-promise-annotation",
+    "profile": "lib",
+    "file": "async-promise-annotation.ts",
+    "at": {
+      "file": "async-promise-annotation.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2739
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-function-variance",
+    "profile": "lib",
+    "file": "async-function-variance.ts",
+    "at": {
+      "file": "async-function-variance.ts",
+      "line": 5,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-function-variance",
+    "profile": "loose-functions",
+    "file": "async-function-variance.ts",
+    "at": {
+      "file": "async-function-variance.ts",
+      "line": 5,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-bad-generator",
+    "profile": "lib",
+    "file": "async-bad-generator.ts",
+    "at": {
+      "file": "async-bad-generator.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "async-yield-only",
+    "profile": "lib",
+    "file": "async-yield-only.ts",
+    "at": {
+      "file": "async-yield-only.ts",
+      "line": 3,
+      "column": 17
+    },
+    "summary": "1",
+    "errorType": false,
+    "codes": [
+      2695,
+      2322
+    ],
+    "demandFailures": []
+  },
+  {
+    "name": "value-sync",
+    "profile": "lib",
+    "file": "value-sync.ts",
+    "at": {
+      "file": "value-sync.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "() => Generator<number, string, boolean>",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  },
+  {
+    "name": "value-async",
+    "profile": "lib",
+    "file": "value-async.ts",
+    "at": {
+      "file": "value-async.ts",
+      "line": 2,
+      "column": 17
+    },
+    "summary": "() => AsyncGenerator<number, string, boolean>",
+    "errorType": false,
+    "codes": [],
+    "demandFailures": []
+  }
+]

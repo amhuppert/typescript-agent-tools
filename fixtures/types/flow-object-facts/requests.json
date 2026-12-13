@@ -1,0 +1,821 @@
+[
+  {
+    "profile": "tsconfig",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "selfEmpty",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 2,
+      "column": 91
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "selfDefault",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 3,
+      "column": 110
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "selfAny",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 5,
+      "column": 105
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "selfNever",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 6,
+      "column": 108
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "typeofEmpty",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 7,
+      "column": 102
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "typeofDefault",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 8,
+      "column": 121
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "typeofNonliteral",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 9,
+      "column": 140
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "typeofUnknown",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 11,
+      "column": 125
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "typeofEmptyString",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 12,
+      "column": 129
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "declaration",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 14,
+      "column": 25
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "discriminant",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "typeofDeclaration",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 19,
+      "column": 31
+    }
+  },
+  {
+    "profile": "tsconfig",
+    "name": "typeofDiscriminant",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 20,
+      "column": 43
+    }
+  },
+  {
+    "profile": "loose",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "loose",
+    "name": "switchTypeof",
+    "at": {
+      "file": "seeds.ts",
+      "line": 14,
+      "column": 29
+    }
+  },
+  {
+    "profile": "loose",
+    "name": "switchSelf",
+    "at": {
+      "file": "seeds.ts",
+      "line": 21,
+      "column": 27
+    }
+  },
+  {
+    "profile": "loose",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "loose",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "loose",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "loose",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "exact",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "exact",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "exact",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "exact",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "exact",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "unchecked",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "unchecked",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "unchecked",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "unchecked",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "unchecked",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "nocheck",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "nocheck",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "nocheck",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "nocheck",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "nocheck",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "legacy",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "legacy",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "legacy",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "legacy",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "legacy",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "implicit",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "implicit",
+    "name": "switchTypeof",
+    "at": {
+      "file": "seeds.ts",
+      "line": 14,
+      "column": 29
+    }
+  },
+  {
+    "profile": "implicit",
+    "name": "switchSelf",
+    "at": {
+      "file": "seeds.ts",
+      "line": 21,
+      "column": 27
+    }
+  },
+  {
+    "profile": "implicit",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "implicit",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "implicit",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "implicit",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "switchTypeof",
+    "at": {
+      "file": "seeds.ts",
+      "line": 14,
+      "column": 29
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "switchSelf",
+    "at": {
+      "file": "seeds.ts",
+      "line": 21,
+      "column": 27
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "selfEmpty",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 2,
+      "column": 91
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "selfDefault",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 3,
+      "column": 110
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "selfAny",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 5,
+      "column": 105
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "selfNever",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 6,
+      "column": 108
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofEmpty",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 7,
+      "column": 102
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofDefault",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 8,
+      "column": 121
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofNonliteral",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 9,
+      "column": 140
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofUnknown",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 11,
+      "column": 125
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofEmptyString",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 12,
+      "column": 129
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "declaration",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 14,
+      "column": 25
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "discriminant",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "branch",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 15,
+      "column": 64
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "post",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 16,
+      "column": 21
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofDeclaration",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 19,
+      "column": 31
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofDiscriminant",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 20,
+      "column": 43
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofBranch",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 20,
+      "column": 82
+    }
+  },
+  {
+    "profile": "nullable",
+    "name": "typeofPost",
+    "at": {
+      "file": "boundaries.ts",
+      "line": 21,
+      "column": 27
+    }
+  },
+  {
+    "profile": "uninitialized",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "uninitialized",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "uninitialized",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "uninitialized",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "uninitialized",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "catchany",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "catchany",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "catchany",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "catchany",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "catchany",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  },
+  {
+    "profile": "unset",
+    "name": "switchTrue",
+    "at": {
+      "file": "seeds.ts",
+      "line": 7,
+      "column": 27
+    }
+  },
+  {
+    "profile": "unset",
+    "name": "annotatedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 5,
+      "column": 30
+    }
+  },
+  {
+    "profile": "unset",
+    "name": "annotatedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 10,
+      "column": 32
+    }
+  },
+  {
+    "profile": "unset",
+    "name": "finalizedSelf",
+    "at": {
+      "file": "controls.ts",
+      "line": 15,
+      "column": 30
+    }
+  },
+  {
+    "profile": "unset",
+    "name": "finalizedTypeof",
+    "at": {
+      "file": "controls.ts",
+      "line": 20,
+      "column": 32
+    }
+  }
+]

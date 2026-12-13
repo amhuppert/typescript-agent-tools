@@ -1,5 +1,5 @@
 //! Native identifier value recovery must not hide later operands or defaults.
-//! Correlated-flow results retain the documented final admission distinction.
+//! Correlated destructured reads narrow to the pinned native answers.
 mod support;
 use support::{Fixture, position};
 use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
@@ -41,7 +41,7 @@ fn unchanged_correlated_reads_and_alias_suggestions_remain_healthy() {
 }
 
 #[test]
-fn actual_correlated_changes_require_flow_admission() {
+fn actual_correlated_changes_return_the_narrowed_type() {
     check(&["bindingNarrowed", "parameterNarrowed", "contextualNarrowed"]);
 }
 
@@ -142,17 +142,6 @@ fn check(names: &[&str]) {
                         expand,
                         depth: 2,
                     });
-                    if name.ends_with("Narrowed") {
-                        assert_eq!(row["errorType"], false);
-                        assert!(row["codes"].as_array().unwrap().is_empty());
-                        assert!(
-                            matches!(&answer, Err(AnalysisError::Semantic(error))
-                            if error.kind == SemanticErrorKind::UnsupportedSemantic
-                                && error.reason == SemanticFailureReason::FlowRequired.into()),
-                            "{profile}/{name}/{expand}: {answer:?}"
-                        );
-                        continue;
-                    }
                     if failures.is_empty() {
                         assert_eq!(row["errorType"], false);
                         let Ok(TypeAnswer::Selected(result)) = answer else {

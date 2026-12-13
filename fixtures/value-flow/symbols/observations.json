@@ -1,0 +1,129 @@
+{
+  "basis": "Authored ECMA-262 symbol-key payload transfers; pinned TypeScript 7.0.2 emission and runtime observation. Every payload must be credited to its origin. Executed symbols are match, iterator and toStringTag; the remaining inventory has source/library proof only.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "data",
+      "file": "main.ts",
+      "line": "const data = box[Symbol.match];",
+      "binding": "data",
+      "observe": [
+        {
+          "after": "const data = box[Symbol.match];",
+          "value": "data"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "text",
+      "file": "main.ts",
+      "line": "const text = box[\"Symbol.match\"];",
+      "binding": "text",
+      "observe": [
+        {
+          "after": "const text = box[\"Symbol.match\"];",
+          "value": "text"
+        }
+      ],
+      "tags": [
+        "other"
+      ]
+    },
+    {
+      "name": "method",
+      "file": "main.ts",
+      "line": "const method = methods[key]();",
+      "binding": "method",
+      "observe": [
+        {
+          "after": "const method = methods[key]();",
+          "value": "method"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "getter",
+      "file": "main.ts",
+      "line": "const getter = descriptors[key];",
+      "binding": "getter",
+      "observe": [
+        {
+          "after": "const getter = descriptors[key];",
+          "value": "getter"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "inherited",
+      "file": "main.ts",
+      "line": "const inherited = instance[key]();",
+      "binding": "inherited",
+      "observe": [
+        {
+          "after": "const inherited = instance[key]();",
+          "value": "inherited"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "staticField",
+      "file": "main.ts",
+      "line": "const staticField = Box[key];",
+      "binding": "staticField",
+      "observe": [
+        {
+          "after": "const staticField = Box[key];",
+          "value": "staticField"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "automatic",
+      "file": "main.ts",
+      "line": "const automatic = instance[Symbol.toStringTag];",
+      "binding": "automatic",
+      "observe": [
+        {
+          "after": "const automatic = instance[Symbol.toStringTag];",
+          "value": "automatic"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "unknownStore",
+      "file": "main.ts",
+      "line": "const unknownStore = unknownBox[Symbol.iterator];",
+      "binding": "unknownStore",
+      "observe": [
+        {
+          "after": "const unknownStore = unknownBox[Symbol.iterator];",
+          "value": "unknownStore"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "basis": "Flow-insensitive private fields retain initial and written payloads; public string is separate.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "first",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"initial\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"written\"}"
+        ]
+      ]
+    },
+    {
+      "name": "later",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"initial\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"written\"}"
+        ]
+      ]
+    },
+    {
+      "name": "automatic",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"initial\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"written\"}"
+        ]
+      ]
+    },
+    {
+      "name": "stat",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"written\"}"
+        ]
+      ]
+    },
+    {
+      "name": "pub",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"public\"}"
+        ]
+      ]
+    },
+    {
+      "name": "lexical",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"initial\"}"
+        ],
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"written\"}"
+        ]
+      ]
+    },
+    {
+      "name": "stampResult",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"initial\"}"
+        ]
+      ]
+    }
+  ]
+}

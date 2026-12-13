@@ -1,0 +1,145 @@
+{
+ "basis": "ECMA-262 KeyedDestructuringAssignmentEvaluation and KeyedBindingInitialization with PatternDefault, executed: a member target of an object destructuring assignment is a reference that PutValue writes, so holder.p holds pv, holder[\"q\"] holds ev, and watched's setter receives gv; a key whose value is undefined evaluates its default, so only, given, assigned, short and inner hold od, pd, ad, sd and nd; pick's m holds md on the first call and mv on the second.",
+ "entry": "main.ts",
+ "complete": true,
+ "emitDiagnostics": [],
+ "runtime": [],
+ "slots": [
+  {
+   "name": "fromP",
+   "file": "main.ts",
+   "line": "const fromP = holder.p;",
+   "binding": "fromP",
+   "observe": [
+    {
+     "after": "const fromP = holder.p;",
+     "value": "fromP"
+    }
+   ],
+   "tags": [
+    "pv"
+   ]
+  },
+  {
+   "name": "fromQ",
+   "file": "main.ts",
+   "line": "const fromQ = holder.q;",
+   "binding": "fromQ",
+   "observe": [
+    {
+     "after": "const fromQ = holder.q;",
+     "value": "fromQ"
+    }
+   ],
+   "tags": [
+    "ev"
+   ]
+  },
+  {
+   "name": "setTo",
+   "file": "main.ts",
+   "line": "    const setTo = value;",
+   "binding": "setTo",
+   "observe": [
+    {
+     "after": "    const setTo = value;",
+     "value": "setTo"
+    }
+   ],
+   "tags": [
+    "gv"
+   ]
+  },
+  {
+   "name": "fromOnly",
+   "file": "main.ts",
+   "line": "const fromOnly = only;",
+   "binding": "fromOnly",
+   "observe": [
+    {
+     "after": "const fromOnly = only;",
+     "value": "fromOnly"
+    }
+   ],
+   "tags": [
+    "od"
+   ]
+  },
+  {
+   "name": "fromGiven",
+   "file": "main.ts",
+   "line": "  const fromGiven = given;",
+   "binding": "fromGiven",
+   "observe": [
+    {
+     "after": "  const fromGiven = given;",
+     "value": "fromGiven"
+    }
+   ],
+   "tags": [
+    "pd"
+   ]
+  },
+  {
+   "name": "fromAssigned",
+   "file": "main.ts",
+   "line": "const fromAssigned = assigned;",
+   "binding": "fromAssigned",
+   "observe": [
+    {
+     "after": "const fromAssigned = assigned;",
+     "value": "fromAssigned"
+    }
+   ],
+   "tags": [
+    "ad"
+   ]
+  },
+  {
+   "name": "fromShort",
+   "file": "main.ts",
+   "line": "const fromShort = short;",
+   "binding": "fromShort",
+   "observe": [
+    {
+     "after": "const fromShort = short;",
+     "value": "fromShort"
+    }
+   ],
+   "tags": [
+    "sd"
+   ]
+  },
+  {
+   "name": "fromInner",
+   "file": "main.ts",
+   "line": "const fromInner = inner;",
+   "binding": "fromInner",
+   "observe": [
+    {
+     "after": "const fromInner = inner;",
+     "value": "fromInner"
+    }
+   ],
+   "tags": [
+    "nd"
+   ]
+  },
+  {
+   "name": "fromM",
+   "file": "main.ts",
+   "line": "  const fromM = m;",
+   "binding": "fromM",
+   "observe": [
+    {
+     "after": "  const fromM = m;",
+     "value": "fromM"
+    }
+   ],
+   "tags": [
+    "md",
+    "mv"
+   ]
+  }
+ ]
+}

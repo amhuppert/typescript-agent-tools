@@ -277,6 +277,17 @@ impl Evaluator<'_, '_> {
         self.global_type_alias_resolver_completion(name, arity, true, consumer)
     }
 
+    /// `getGlobalRecordSymbol`, the checker's memoized
+    /// `getGlobalTypeAliasResolver("Record", 2, reportErrors=true)`: a
+    /// missing, wrong-kind or wrong-arity global is actual nil, reported
+    /// (TS2318, TS2317) but not a failure.
+    pub(super) fn global_record_symbol_completion(
+        &mut self,
+        consumer: &Location,
+    ) -> NativeResult<Option<ReferenceSymbol>> {
+        self.global_type_alias_checked_completion("Record", 2, consumer)
+    }
+
     fn global_type_alias_resolver_completion(
         &mut self,
         name: &str,
@@ -554,22 +565,14 @@ impl Evaluator<'_, '_> {
     /// call getGlobalType directly; ordinary per-name resolver cells are distinct.
     pub(super) fn global_builtin_iteration_types_completion(
         &mut self,
-        asynchronous: bool,
+        resolver: super::iteration::IterationResolver,
         consumer: &Location,
     ) -> NativeResult<Vec<TypeId>> {
+        let asynchronous = resolver.is_async();
         if let Some(completed) = self.globals.iteration_builtins.get(&asynchronous) {
             return Ok(completed.clone());
         }
-        let names: &[&str] = if asynchronous {
-            &["ReadableStreamAsyncIterator"]
-        } else {
-            &[
-                "ArrayIterator",
-                "MapIterator",
-                "SetIterator",
-                "StringIterator",
-            ]
-        };
+        let names = resolver.builtin_iterators();
         let mut sequence = NativeSequence::new();
         let result = (|| {
             let mut types = Vec::new();
@@ -645,19 +648,33 @@ impl Evaluator<'_, '_> {
         )
     }
 
-    /// `getGlobalIterableTypeChecked` and its async counterpart each have
-    /// their own native resolver closure, distinct from quiet identity reads.
+    /// `getGlobalIterableTypeChecked` and `getGlobalAsyncIterableTypeChecked`
+    /// each have their own native resolver closure, distinct from quiet
+    /// identity reads. The iteration resolver supplies the global's name.
     pub(super) fn global_iterable_type_checked_completion(
         &mut self,
-        asynchronous: bool,
+        resolver: super::iteration::IterationResolver,
         consumer: &Location,
     ) -> NativeResult<GlobalTypeLookup> {
         self.global_type_for_factory_completion(
-            if asynchronous {
-                "AsyncIterable"
-            } else {
-                "Iterable"
-            },
+            resolver.iterable(),
+            3,
+            GlobalTypeGetter::CheckedIteration,
+            consumer,
+        )
+    }
+
+    /// `getGlobalIterableIteratorTypeChecked` and
+    /// `getGlobalAsyncIterableIteratorTypeChecked`: `createGeneratorType` asks
+    /// them only after both quiet globals of its resolver are absent, and its
+    /// emptyObjectType consumes their recovery.
+    pub(super) fn global_iterable_iterator_type_checked_completion(
+        &mut self,
+        resolver: super::iteration::IterationResolver,
+        consumer: &Location,
+    ) -> NativeResult<GlobalTypeLookup> {
+        self.global_type_for_factory_completion(
+            resolver.iterable_iterator(),
             3,
             GlobalTypeGetter::CheckedIteration,
             consumer,

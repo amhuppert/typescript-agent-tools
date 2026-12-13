@@ -14,6 +14,17 @@ test('native later relations remain ordinary after a consumed narrowed initializ
     {at:{file:'cases.ts',...position(lineStarts(source),offset)}, properties:true});
   assert.equal(answer.compiler, '7.0.2');
   assert.equal(answer.errorType, false);
+  assert.equal(answer.kind, 'value');
+  assert.equal(answer.summary, '{ failed: "chosen"; healthy: "chosen"; repeated: "chosen"; }');
   assert.deepEqual(answer.properties.map(property => [property.name,property.summary,property.errorType]),
     [['failed','"chosen"',false],['healthy','"chosen"',false],['repeated','"chosen"',false]]);
+});
+// The narrowed initializer read behind `typeof narrowed`, in its own session:
+// the answer capability F's migration of tests/type_inference_lifecycle.rs cites.
+test('native narrowed initializer read', async () => {
+  const offset = source.indexOf('narrowed = value') + 'narrowed = '.length;
+  const answer = await typeOracle(path.join(root, 'tsconfig.json'),
+    {at:{file:'cases.ts',...position(lineStarts(source),offset)}, properties:false});
+  assert.equal(answer.compiler, '7.0.2');
+  assert.deepEqual([answer.kind, answer.summary, answer.errorType], ['expression', 'string', false]);
 });

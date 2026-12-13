@@ -1,0 +1,308 @@
+{
+ "basis": "Map values, keys and Set elements are separate. A yielded entry is an index-insensitive pair.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "retrieved",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromCopy",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromSet",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapLoop",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapSpread",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapArgument",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapPattern",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "setLoop",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "setSpread",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "setArgument",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "setPattern",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapValuesLoop",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapValuesSpread",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapValuesArgument",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapValuesPattern",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapKeysLoop",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapKeysSpread",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapKeysArgument",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapKeysPattern",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapEntriesLoop",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapEntriesSpread",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapEntriesArgument",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  },
+  {
+   "name": "mapEntriesPattern",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"key\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"value\"}"
+    ]
+   ]
+  }
+ ]
+}

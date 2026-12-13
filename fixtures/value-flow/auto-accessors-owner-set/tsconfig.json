@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "noLib": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "useDefineForClassFields": false
+  },
+  "files": [
+    "main.ts"
+  ]
+}

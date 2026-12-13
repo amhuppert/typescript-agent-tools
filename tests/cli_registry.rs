@@ -5,7 +5,11 @@
 //! dispatched operation has an entry, and every message names registered
 //! flags) are unit tests in `src/cli/request.rs` and `src/cli/registry.rs`.
 //!
-//! Regenerate the reference with
+//! The display-cap table of `COMMANDS.md` is generated from the same
+//! document, between its markers, and checked the same way; the rest of
+//! that file is written by hand and states no cap default.
+//!
+//! Regenerate both with
 //! `cargo test --test cli_registry -- --ignored write_reference`.
 mod support;
 
@@ -18,6 +22,9 @@ use support::Fixture;
 use support::service::Service;
 
 const REFERENCE: &str = "docs/cli-reference.md";
+const COMMANDS: &str = "COMMANDS.md";
+const CAPS_BEGIN: &str = "<!-- BEGIN generated display caps: cargo test --test cli_registry -- --ignored write_reference -->\n";
+const CAPS_END: &str = "<!-- END generated display caps -->\n";
 
 /// Run the binary in `fixture` with a runtime directory inside it that
 /// nothing creates unless a service is started or contacted.
@@ -284,10 +291,98 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The display-cap table of `COMMANDS.md`: each list an operation bounds,
+/// with its default, in registry order.
+fn display_caps(registry: &Value) -> String {
+    let mut out = String::from(
+        "| Operation | List | Default | What it bounds |\n| --- | --- | --- | --- |\n",
+    );
+    for operation in operations(registry) {
+        let name = operation["flag"]
+            .as_str()
+            .unwrap_or_else(|| operation["name"].as_str().unwrap());
+        for limit in operation["limits"].as_array().unwrap() {
+            writeln!(
+                out,
+                "| `{name}` | `{}` | `{}` | {} |",
+                limit["list"].as_str().unwrap(),
+                limit["default"],
+                cell(limit["summary"].as_str().unwrap())
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+/// `commands`, the text of `COMMANDS.md`, with its generated block
+/// rendered from `registry`.
+fn commands(commands: &str, registry: &Value) -> String {
+    let (before, rest) = commands
+        .split_once(CAPS_BEGIN)
+        .unwrap_or_else(|| panic!("{COMMANDS} has no line {CAPS_BEGIN:?}"));
+    let (_, after) = rest
+        .split_once(CAPS_END)
+        .unwrap_or_else(|| panic!("{COMMANDS} has no line {CAPS_END:?}"));
+    format!(
+        "{before}{CAPS_BEGIN}{}{CAPS_END}{after}",
+        display_caps(registry)
+    )
+}
+
 #[test]
-#[ignore = "writes docs/cli-reference.md"]
+#[ignore = "writes docs/cli-reference.md and the generated block of COMMANDS.md"]
 fn write_reference() {
-    std::fs::write(root().join(REFERENCE), reference(&registry())).unwrap();
+    let registry = registry();
+    std::fs::write(root().join(REFERENCE), reference(&registry)).unwrap();
+    let path = root().join(COMMANDS);
+    let checked_in = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, commands(&checked_in, &registry)).unwrap();
+}
+
+/// An operation that bounds lists never calls its caps deferred or absent
+/// in its own help, which prints them beside its `Display limits` rule.
+#[test]
+fn an_operation_with_display_caps_does_not_deny_them() {
+    for operation in operations(&registry()) {
+        if operation["limits"].as_array().unwrap().is_empty() {
+            continue;
+        }
+        let folded = operation["details"].as_str().unwrap().to_lowercase();
+        for denial in [
+            "display caps remain deferred",
+            "has no `--limit`",
+            "has no --limit",
+        ] {
+            assert!(!folded.contains(denial), "{}: {denial}", operation["name"]);
+        }
+    }
+}
+
+/// `COMMANDS.md`'s cap table is the registry's, and no hand-written line
+/// outside it states a cap default that could drift from the registry.
+#[test]
+fn the_commands_caps_are_generated_from_the_registry() {
+    let checked_in = std::fs::read_to_string(root().join(COMMANDS)).unwrap();
+    assert!(
+        checked_in == commands(&checked_in, &registry()),
+        "{COMMANDS}'s display caps differ from the registry; regenerate them with \
+         `cargo test --test cli_registry -- --ignored write_reference`"
+    );
+    let (before, rest) = checked_in.split_once(CAPS_BEGIN).unwrap();
+    let (_, after) = rest.split_once(CAPS_END).unwrap();
+    for line in before.lines().chain(after.lines()) {
+        let mentions_caps = line.contains("--limit") || line.contains("display cap");
+        let states_a_number = line
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .any(|code| !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()));
+        assert!(
+            !(mentions_caps && states_a_number),
+            "{COMMANDS} states a cap default outside its generated table: {line}"
+        );
+    }
 }
 
 #[test]
@@ -725,5 +820,83 @@ fn help_alone_wins_over_an_argument_that_is_not_unicode() {
             "usage.not_unicode: Arguments must be Unicode: \u{FFFD}.ts\n",
             "{before:?} {after:?}"
         );
+    }
+}
+
+#[test]
+fn value_flow_help_supports_object_super_without_obsolete_deferrals() {
+    let fixture = Fixture::new(&[]);
+    let published = help(&fixture, &["--value-flow", "--help"]);
+    assert!(published.contains("Object-literal methods and accessors support super properties"));
+    let folded = published.to_lowercase();
+    assert!(folded.contains("returns to the call it entered by"));
+    assert!(folded.contains("dispatch through a parameter or field can combine callers"));
+    assert!(folded.contains("witnesses show possible flows and do not prove execution"));
+    for sentence in folded.split('.') {
+        assert!(
+            !(sentence.contains("object-literal super") && sentence.contains("remain deferred")),
+            "obsolete object-super deferral in published help: {sentence}"
+        );
+    }
+    // V4b-2 (rows 3 and 16): async functions and generators are modeled.
+    assert!(!folded.contains("async/generators remain deferred"));
+    assert!(folded.contains("async functions and generators are modeled functions"));
+    assert!(folded.contains("thrown values reach catch bindings across calls and through await"));
+    assert!(folded.contains("a catch binding always includes an external_code unknown"));
+    // V4c (rows 2 and 3): `await` and async calls are no longer deferred
+    // forms; an async call's value is its `async_result`, `await` is
+    // PromiseResolve and an async return thenable resolution.
+    assert!(!folded.contains("await, async calls"));
+    assert!(!folded.contains("an async call's value is one deferral"));
+    assert!(folded.contains("an async call's value is the function's async_result"));
+    assert!(folded.contains("await is promiseresolve"));
+    assert!(folded.contains("an async return is thenable resolution"));
+    // V4b-4 (row 17): a decorated class is modeled with its body, and its
+    // decorators are one located deferral; non-well-known symbol keys stay
+    // deferred.
+    assert!(folded.contains("non-well-known symbol keys remain deferred"));
+    assert!(!folded.contains("decorators and non-well-known symbol keys remain deferred"));
+    assert!(folded.contains("a decorated class is modeled with its body"));
+    // V4b-5: the effect envelope is deleted, and runtime syntax without a
+    // row fails the request (owner ruling 4); no generic deferral exists.
+    assert!(!folded.contains("effect envelope"));
+    assert!(!folded.contains("is a deferral at its own node"));
+    assert!(folded.contains("syntax without one fails the request as internal"));
+    // V4e-2 (rows 4, 6 and 8): array patterns, array-literal spreads and
+    // for…of iterate arrays; other operands keep the iteration's deferral.
+    assert!(!folded.contains("array patterns, array spreads, for…of"));
+    assert!(!folded.contains("array-literal spreads, other iteration and array destructuring"));
+    assert!(
+        folded.contains(
+            "an array pattern, an array-literal spread and a for…of iterate their operand"
+        )
+    );
+    assert!(folded.contains("iterating an unmodeled iterable is the located deferral"));
+    // V4h-1: the summarized array methods on project arrays carry values;
+    // every other built-in call stays external.
+    assert!(!folded.contains("calling arr.push or arr.map is an external call"));
+    assert!(folded.contains(
+        "called on an array the project created (an array literal, a rest array, an entry_pair, or an array one of these returns) carry values as their ecma-262 definitions do"
+    ));
+    // V4h-3: the remaining corpus methods and Array.from of a project
+    // iterable.
+    for term in [
+        "sort, reverse, at, shift, pop, findlast, findindex, findlastindex, unshift, splice, reduce and entries",
+        "sort and reverse the array",
+        "entries an array_iterator of entry_pair index-element pairs",
+        "removal is not modeled",
+        "array.from of a project array, map, set or iterator returns a new array_method_result",
+    ] {
+        assert!(folded.contains(term), "missing V4h-3 guidance: {term}");
+    }
+    for term in [
+        "map_keys",
+        "map_values",
+        "set_elements",
+        "map_iterator",
+        "entry_pair",
+        "other built-in calls keep their external boundary",
+    ] {
+        assert!(folded.contains(term), "missing collection guidance: {term}");
     }
 }

@@ -1,0 +1,23 @@
+{
+  "basis": "ECMA-262 ArrayAccumulation (each non-elided element initializes the new array), [[Get]] and [[Set]] (an array's own \"length\" is a computed number), assignment, EvaluateCall and return; TypeScript 7.0.2 erases annotations and keeps every access as written. Design Part V and plan V3e: each array literal is one array_literal origin owning one index-insensitive elements slot, which every numeric name (isNumericLiteralName) addresses on an array, while other keys are its named fields; aliases share the slot and two literals never do. The slot is flow-insensitive and merges indices, so readFirst, readSecond, atZero and atOne each report both values stored in their array, more than one execution observes. A named key on an array (item, extra, \"01\") is a field, and \"0\" is numeric; outer[0] and outer[1] may each be the inner array or the object, and a key absent from one of them adds nothing. No key read here is a built-in key, nothing is exported or external, and the program has no deferred form, so every answer is complete. Hand authored from these rules before any product or oracle run on this fixture.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {"name": "readFirst", "origins": [["main.ts", "object_literal", "{tag: \"first\"}"], ["main.ts", "object_literal", "{tag: \"second\"}"]]},
+    {"name": "readSecond", "origins": [["main.ts", "object_literal", "{tag: \"first\"}"], ["main.ts", "object_literal", "{tag: \"second\"}"]]},
+    {"name": "fromLeft", "origins": [["main.ts", "object_literal", "{tag: \"left\"}"]]},
+    {"name": "fromRight", "origins": [["main.ts", "object_literal", "{tag: \"right\"}"]]},
+    {"name": "fromHole", "origins": [["main.ts", "object_literal", "{tag: \"holed\"}"]]},
+    {"name": "fromEmpty", "origins": [["main.ts", "object_literal", "{tag: \"stored\"}"]]},
+    {"name": "nestedRead", "origins": [["main.ts", "object_literal", "{tag: \"deep\"}"]]},
+    {"name": "boxedRead", "origins": [["main.ts", "object_literal", "{tag: \"boxed\"}"]]},
+    {"name": "fromPut", "origins": [["main.ts", "object_literal", "{tag: \"param\"}"]]},
+    {"name": "handled", "origins": [["main.ts", "object_literal", "{tag: \"argument\"}"]]},
+    {"name": "handledResult", "origins": [["main.ts", "object_literal", "{tag: \"argument\"}"]]},
+    {"name": "fromNamed", "origins": [["main.ts", "object_literal", "{tag: \"named\"}"]]},
+    {"name": "fromLeading", "origins": [["main.ts", "object_literal", "{tag: \"named\"}"]]},
+    {"name": "fromIndex", "origins": [["main.ts", "object_literal", "{tag: \"indexed\"}"]]},
+    {"name": "atZero", "origins": [["main.ts", "object_literal", "{tag: \"zeroth\"}"], ["main.ts", "object_literal", "{tag: \"oneth\"}"]]},
+    {"name": "atOne", "origins": [["main.ts", "object_literal", "{tag: \"zeroth\"}"], ["main.ts", "object_literal", "{tag: \"oneth\"}"]]},
+    {"name": "size", "origins": [["main.ts", "computed", "counted.length"]]}
+  ]
+}

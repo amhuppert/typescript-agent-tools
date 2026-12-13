@@ -1,0 +1,30 @@
+{
+ "basis": "Row 1: jsxDEV receives the tag, the props object, void 0 for the absent key, a static-children boolean, a new source-location object and the element's this. Hand authored from the emit.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "devData",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"rows\"}"
+    ]
+   ]
+  },
+  {
+   "name": "element",
+   "origins": [
+    [
+     "rt-jsx-dev-runtime.ts",
+     "object_literal",
+     "{tag: \"fromDev\"}"
+    ]
+   ]
+  }
+ ]
+}

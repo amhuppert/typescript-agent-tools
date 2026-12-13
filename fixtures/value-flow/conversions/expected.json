@@ -1,0 +1,72 @@
+{
+  "basis": "ECMA-262 ToPrimitive/OrdinaryToPrimitive/ToNumeric/ToPropertyKey/IsLooselyEqual. Authored pinned 7.0.2 emitted observations exercise actual early stopping; static conversion conservatively calls all hooks. Payloads must be credited to their allocation, not effect unknowns.",
+  "assumptions": ["closed_project", "unmodified_builtins", "source_semantics"],
+  "sources": [
+    {
+      "name": "primitiveGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "numericGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "getterGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "stringGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "read",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    },
+    {
+      "name": "taggedGot",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"payload\"}"
+        ]
+      ],
+      "outcome": "partial"
+    }
+  ]
+}

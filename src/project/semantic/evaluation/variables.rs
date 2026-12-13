@@ -275,8 +275,8 @@ impl Evaluator<'_, '_> {
         )))
     }
 
-    /// `getFlowTypeOfDestructuring` applies the ordinary flow interpreter and
-    /// its final identity admission to the actual synthetic element reference.
+    /// `getFlowTypeOfDestructuring` applies the ordinary flow interpreter to the
+    /// actual synthetic element reference.
     fn flow_type_of_destructuring(
         &mut self,
         declaration: DeclarationIdentity,
@@ -292,9 +292,8 @@ impl Evaluator<'_, '_> {
                 reference,
                 declared,
                 initial: declared,
-                admitted: declared,
                 container: None,
-                flow: None,
+                flow: super::reads::FlowAttachment::Lookup,
             },
             &consumer,
         )
@@ -925,15 +924,18 @@ impl Evaluator<'_, '_> {
         if !self.inputs.semantic_options().target_supports_iterables() {
             return self.array_type_completion(element, consumer);
         }
-        self.global_iterable_type_checked_completion(false, consumer)?
-            .and_then_value(|lookup| match lookup {
-                super::globals::GlobalTypeLookup::Target { ty: target, .. } => {
-                    let void = self.model.special(SpecialName::Void);
-                    let undefined = self.model.special(SpecialName::Undefined);
-                    self.model.reference(target, vec![element, void, undefined])
-                }
-                super::globals::GlobalTypeLookup::Recovery(_) => Ok(self.model.empty_object_type()),
-            })
+        self.global_iterable_type_checked_completion(
+            super::iteration::IterationResolver::Sync,
+            consumer,
+        )?
+        .and_then_value(|lookup| match lookup {
+            super::globals::GlobalTypeLookup::Target { ty: target, .. } => {
+                let void = self.model.special(SpecialName::Void);
+                let undefined = self.model.special(SpecialName::Undefined);
+                self.model.reference(target, vec![element, void, undefined])
+            }
+            super::globals::GlobalTypeLookup::Recovery(_) => Ok(self.model.empty_object_type()),
+        })
     }
 
     /// `getTypeForBindingElement` asks the optional parent before the
@@ -1314,29 +1316,41 @@ impl Evaluator<'_, '_> {
                     }
                     if self.inputs.semantic_options().no_implicit_any
                         && facts.kind == K::PropertyDeclaration
+                        && let Some(inference) = self.source.property_inference(declaration)?
                     {
-                        match self.source.property_inference(declaration)? {
-                            PropertyInference::None => {}
-                            PropertyInference::AutomaticFlow => {
-                                return Err(self.flow_required(
+                        // Native passes declaration.Symbol directly; this is
+                        // not a late/merged declaration lookup.
+                        let symbol = self
+                            .reference_raw_symbol_of_declaration(declaration)?
+                            .ok_or_else(|| {
+                                super::super::internal("property inference lacks its raw symbol")
+                            })?;
+                        let symbol = self.register_reference_symbol(symbol, &facts.location)?;
+                        let inferred = match inference {
+                            PropertyInference::Constructor(constructor) => self
+                                .flow_type_in_constructor_completion(
+                                    symbol,
+                                    constructor,
                                     &facts.location,
-                                    "automatic constructor/static-block property inference requires excluded flow analysis",
-                                ));
-                            }
-                            PropertyInference::BaseClass => {
-                                // Native passes declaration.Symbol directly;
-                                // this is not a late/merged declaration lookup.
-                                let symbol = self.reference_raw_symbol_of_declaration(declaration)?
-                                    .ok_or_else(|| super::super::internal("property inference lacks its raw symbol"))?;
-                                let symbol = self.register_reference_symbol(symbol, &facts.location)?;
-                                return self.type_of_property_in_base_class_completion(symbol, &facts.location)?
-                                    .and_then(|ty| match ty {
-                                        Some(ty) => self.add_optionality_completion(ty, true, optional, &facts.location)
-                                            .map(|value| value.map(Some)),
-                                        None => Ok(NativeCompletion::clean(None)),
-                                    });
-                            }
-                        }
+                                )?,
+                            PropertyInference::StaticBlocks(blocks) => self
+                                .flow_type_in_static_blocks_completion(
+                                    symbol,
+                                    &blocks,
+                                    &facts.location,
+                                )?,
+                            PropertyInference::BaseClass => self
+                                .type_of_property_in_base_class_completion(
+                                    symbol,
+                                    &facts.location,
+                                )?,
+                        };
+                        return inferred.and_then(|ty| match ty {
+                            Some(ty) => self
+                                .add_optionality_completion(ty, true, optional, &facts.location)
+                                .map(|value| value.map(Some)),
+                            None => Ok(NativeCompletion::clean(None)),
+                        });
                     }
                     if facts.kind == K::JsxAttribute {
                         return Ok(NativeCompletion::clean(Some(

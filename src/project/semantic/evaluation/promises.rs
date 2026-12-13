@@ -2,7 +2,7 @@
 
 use super::super::model::{
     NativeCompletion, NativeResult, NativeSequence, Signature, SpecialName, TypeFlags, TypeId,
-    TypeView, UnionReduction,
+    UnionReduction,
 };
 use super::globals::GlobalTypeLookup;
 use super::native_display::DiagnosticTypeFormat;
@@ -259,9 +259,8 @@ impl Evaluator<'_, '_> {
                     // No admitted reference has the emptyGenericType recovery target.
                     GlobalTypeLookup::Recovery(_) => None,
                 };
-            if let TypeView::Reference(reference) = self.model.get(ty)?
-                && reference.is_reference
-                && Some(reference.target) == global
+            if let Some(global) = global
+                && self.model.is_reference_to_type(ty, global)?
             {
                 let arguments = sequence.read(self.get_type_arguments_completion(ty))?;
                 return Ok(PromisedType::value(Some(arguments[0])));

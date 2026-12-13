@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "strictNullChecks": false,
+    "noLib": true,
+    "noEmit": true
+  },
+  "files": [
+    "globals.d.ts",
+    "trailing-initialized.ts"
+  ]
+}

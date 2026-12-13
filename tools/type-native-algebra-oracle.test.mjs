@@ -103,6 +103,23 @@ test('intersection nullable modes and common-null union extraction remain distin
   }
 });
 
+// typeToTypeNode displays each type node's getReducedType: an intersection
+// with a required discriminant of conflicting unit types is never, also as a
+// union constituent, element or property; optional discriminants do not reduce.
+test('object intersections display as their reduced types at every type node', async () => {
+  for (const config of configs) {
+    const strict = config === 'tsconfig.json';
+    for (const [marker, summary] of [
+      ['intersectionConflict', 'never'], ['intersectionProductConflict', 'never'],
+      ['intersectionProductPartial', '{ kind: "c"; d: string; } & { kind: "c"; c: boolean; }'],
+      ['intersectionConflictElement', 'never[]'], ['intersectionConflictMember', 'string'],
+      ['intersectionConflictProperty', '{ value: never; }'],
+      ['intersectionOptionalConflict', strict ? '{ kind?: "a" | undefined; } & { kind?: "b" | undefined; }'
+        : '{ kind?: "a"; } & { kind?: "b"; }'],
+    ]) await observe(config, marker, summary);
+  }
+});
+
 test('intersection order, exact dedup, alias identity and denormalized union origin are native facts', async () => {
   for (const config of configs) {
     for (const marker of ['intersectionOrder', 'intersectionFlatten']) await observe(config, marker, 'B & A');

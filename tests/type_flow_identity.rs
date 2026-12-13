@@ -3,7 +3,6 @@
 mod support;
 
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
 use typescript_parser::types::{TypeAnswer, TypeNodeData, TypeOutcome, TypeQuery, TypeRequest};
 
 const SOURCE: &str = include_str!("../fixtures/types/native-flow-identity/cases.ts");
@@ -93,22 +92,26 @@ fn ordinary_named_dot_concatenation_keeps_its_native_cache_behavior() {
 }
 
 #[test]
-fn literal_binary_bytes_cannot_hide_a_dynamic_read_requiring_flow() {
+fn literal_binary_bytes_cannot_hide_a_changed_dynamic_read() {
     let fixture = fixture();
-    let file = fixture.path("cases.ts").canonicalize().unwrap();
-    let tag = "/*#binaryRead*/";
-    let expected = position(SOURCE, SOURCE.find(tag).unwrap() + tag.len());
     for config in ["tsconfig.json", "loose.json"] {
         let project = fixture.load_config(config);
         for _ in 0..2 {
             let answer = project.type_of(request(&fixture, "binaryIdentity"));
-            assert!(
-                matches!(&answer, Err(AnalysisError::Semantic(error))
-                if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()
-                    && error.path.as_deref() == Some(file.as_path())
-                    && error.position == Some(expected)),
-                "{config}: {answer:?}"
+            let Ok(TypeAnswer::Selected(result)) = &answer else {
+                panic!("{config}: {answer:?}");
+            };
+            assert_eq!(result.outcome, TypeOutcome::Found, "{config}: {result:?}");
+            assert!(result.issues.is_empty(), "{config}: {result:?}");
+            // The control is the compiler hook with a non-colliding
+            // `symbolIDPrefix: 1` (tools/type-flow-identity-oracle.test.mjs).
+            // With prefix 0 the pinned checker's flow-cache key for `obj[key]`
+            // equals the literal's bytes and answers `result: string | number`;
+            // keying opaque identities apart is the documented difference in
+            // docs/references.md#compiler-identity-evidence.
+            assert_eq!(
+                result.description.summary, "{ warm: string | number; result: string; }",
+                "{config}"
             );
         }
     }

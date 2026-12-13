@@ -13,7 +13,7 @@ Measured 2026-10-06, following the [original baseline](performance-command-cente
 - `src/references/binding/index.rs` captures UTF-16 positions, sorts declarations and occurrences by their public location, and combines duplicate locations’ role bits when the index is frozen. It retains compact file IDs and interned names alongside positions. Stable sorting preserves the first spelling at a shared location.
 - `src/references/query.rs` constructs the public result vectors directly from that prepared index. It no longer rebuilds a `BTreeMap<Location, Occurrence>` or allocates filename copies inside the group-sort comparator. Both position and name queries share this path.
 - `src/parser/mod.rs::literal_mode` classifies radix prefixes and scientific notation directly from the token, preserving the existing scanner-rule owner and final flags while removing the temporary lowercase string. BigInt cooking retains its existing operation.
-- `benchmark-build` is an optional two-job release build registration; merge-gate selections are unchanged. Its new wrapper was verified directly because CC resolves unmerged registrations and wrappers from the canonical checkout.
+- `benchmark-build` is an optional two-job release build registration; merge-gate selections are unchanged. Its new wrapper was verified directly, on the belief then that CC resolves unmerged registrations and wrappers from the canonical checkout; a registered run takes both from the worktree it runs in (`docs/validation.md`, corrected 2026-12-03).
 
 ## Matched reference queries
 

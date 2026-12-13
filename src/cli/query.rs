@@ -1,6 +1,6 @@
 //! Answering a query: file navigation in this process, or a project request
 //! through the project's service or a project loaded here. Both project
-//! entries answer through `ProjectSession::execute`, the one boundary that
+//! entries answer through `ProjectSession::execute_then`, the one boundary that
 //! refreshes a generation before any operation; the service keeps that
 //! session between requests. Every answer, and a failure that leaves none,
 //! goes to the one delivery policy.
@@ -29,7 +29,7 @@ pub(crate) fn run(query: Query) -> Result<(), Delivered> {
     // The service protects its own process. Direct/file reads protect this one;
     // edit application has a separate entry and must never be killed mid-write.
     if matches!(&query.target, Target::Project { direct: false, .. }) {
-        return deliver_answer(&query, answer(&query.target));
+        return answer(&query.target, |answer| deliver_answer(&query, answer));
     }
     let answer = crate::process_limits::run(
         &environment,
@@ -43,10 +43,28 @@ pub(crate) fn run(query: Query) -> Result<(), Delivered> {
                 Err(delivered) => delivered.code().into(),
             }
         },
-        || answer(&query.target),
+        |finish| {
+            answer(&query.target, |answer| {
+                finish()?;
+                let delivered = deliver_answer(&query, answer);
+                if matches!(
+                    query.target,
+                    Target::Project {
+                        request: ProjectRequest::ValueFlow(_),
+                        ..
+                    }
+                ) {
+                    // The only request in this process. Delivery has flushed or
+                    // reported its failure. As for the one-shot session below,
+                    // the OS can reclaim this heap without running destructors.
+                    std::process::exit(delivered.map_or_else(|d| d.code().into(), |()| 0));
+                }
+                Ok(delivered)
+            })
+        },
     );
     match answer {
-        Ok(answer) => deliver_answer(&query, answer),
+        Ok(delivered) => delivered,
         Err(error) => Err(delivery::fail(
             query.route(),
             Failure::new(Code::Watchdog, error.to_string()),
@@ -75,20 +93,20 @@ impl Query {
     }
 }
 
-fn answer(target: &Target) -> Answer {
+fn answer<T>(target: &Target, deliver: impl FnOnce(Answer) -> T) -> T {
     match target {
-        Target::File { file, operation } => Ok(match operation {
+        Target::File { file, operation } => deliver(Ok(match operation {
             FileOperation::Outline => outline_file(file).map(ProjectResponse::Outline),
             FileOperation::Show(selector) => {
                 show_file(file, selector).map(|show| ProjectResponse::Show(Box::new(show)))
             }
             FileOperation::TestOutline => test_outline_file(file).map(ProjectResponse::TestOutline),
-        }),
+        })),
         Target::Project {
             config,
             request,
             direct,
-        } => project(config, request.clone(), *direct),
+        } => project_then(config, request.clone(), *direct, deliver),
     }
 }
 
@@ -96,40 +114,41 @@ fn answer(target: &Target) -> Answer {
 /// the request's file operand is made absolute here, and diagnostics that
 /// name it get the caller's spelling back (`ProjectRequest::make_absolute`),
 /// so the two entries answer alike from any working directory.
-pub(crate) fn project(config: &str, mut request: ProjectRequest, direct: bool) -> Answer {
+pub(crate) fn project(config: &str, request: ProjectRequest, direct: bool) -> Answer {
+    project_then(config, request, direct, std::convert::identity)
+}
+
+fn project_then<T>(
+    config: &str,
+    mut request: ProjectRequest,
+    direct: bool,
+    deliver: impl FnOnce(Answer) -> T,
+) -> T {
     let spelled = match request.make_absolute() {
         Ok(spelled) => spelled,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return deliver(Ok(Err(error))),
     };
-    let answer = if direct {
-        here(config, request)
-    } else {
-        service(config, request)
+    let done = |mut answer: Answer| {
+        if let Ok(Err(error)) = &mut answer {
+            spelled.restore(error);
+        }
+        deliver(answer)
     };
-    answer.map(|result| {
-        result.map_err(|mut error| {
-            spelled.restore(&mut error);
-            error
-        })
-    })
-}
-
-/// A project request answered in this process. It reads the environment the
-/// service would have read (`Endpoint::start`), so a value the service path
-/// refuses fails here too. A fresh session's first request loads the
-/// project, as the service's does, through the same refresh and validation.
-fn here(config: &str, request: ProjectRequest) -> Answer {
-    Environment::read()?;
-    Ok(one_shot(Path::new(config), request))
-}
-
-/// Answer this process's only request. The process exits after delivering
-/// it, and the session holds no external resource, so its memory returns
-/// with the process instead of being freed piece by piece, which takes
-/// seconds for a large project.
-fn one_shot(config: &Path, request: ProjectRequest) -> Result<ProjectResponse, AnalysisError> {
-    let session = ProjectSession::for_one_request(config).map_err(AnalysisError::from)?;
-    std::mem::ManuallyDrop::new(session).execute(request)
+    if !direct {
+        return done(service(config, request));
+    }
+    // Edits also enter here without going through run's preflight.
+    if let Err(failure) = Environment::read() {
+        return done(Err(failure));
+    }
+    // This process exits after its only request. The session holds no
+    // external resources and the OS reclaims its memory at exit.
+    match ProjectSession::for_one_request(Path::new(config)) {
+        Ok(session) => {
+            std::mem::ManuallyDrop::new(session).execute_then(request, |result| done(Ok(result)))
+        }
+        Err(error) => done(Ok(Err(error.into()))),
+    }
 }
 
 fn service(config: &str, request: ProjectRequest) -> Answer {
@@ -161,6 +180,7 @@ fn delivery<'a>(
         Ok(ProjectResponse::TestOutline(outline)) => {
             navigation::test_outline(outline, &query.display)
         }
+        Ok(ProjectResponse::ValueFlow(answer)) => super::value_flow::answer(answer, &query.display),
         Ok(ProjectResponse::Type(answer)) => super::types::answer(answer, &query.display),
         Ok(ProjectResponse::Definition(answer)) => super::references::definition(
             answer,
@@ -226,7 +246,7 @@ mod tests {
         let outline = query(FileOperation::Outline, Format::Text, None);
         {
             // The diagnostic text mode writes to stderr.
-            let Ok(answer) = answer(&outline.target) else {
+            let Ok(answer) = answer(&outline.target, std::convert::identity) else {
                 panic!("file navigation always answers");
             };
             let failure = delivery(&outline, &answer);

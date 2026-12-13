@@ -30,39 +30,16 @@ fn inherited_property_types_and_automatic_flow_keep_distinct_outcomes() {
                     expand,
                     depth: 1,
                 });
-                if config != "implicit-any.json"
-                    && matches!(
-                        marker,
-                        "emptyConstructor"
-                            | "assignedConstructor"
-                            | "emptyStatic"
-                            | "assignedStatic"
-                            | "declareWithConstructor"
-                            | "staticDeclareWithBlock"
-                    )
-                {
-                    let Err(AnalysisError::Semantic(error)) = answer else {
-                        panic!(
-                            "{label}: automatic inference must retain the F exclusion: {answer:?}"
-                        );
-                    };
-                    assert_eq!(
-                        error.kind,
-                        SemanticErrorKind::UnsupportedSemantic,
-                        "{label}"
-                    );
-                    assert_eq!(
-                        error.reason,
-                        SemanticFailureReason::FlowRequired.into(),
-                        "{label}: {error:?}"
-                    );
-                    continue;
-                }
                 let Ok(TypeAnswer::Selected(result)) = answer else {
-                    panic!("{label}: actual native base-property type required: {answer:?}");
+                    panic!("{label}: the compiler's property type required: {answer:?}");
                 };
                 assert_eq!(result.outcome, TypeOutcome::Found, "{label}: {result:?}");
                 assert!(result.issues.is_empty(), "{label}: {result:?}");
+                // The compiler's answers, as
+                // `tools/type-native-property-inference-oracle.test.mjs`
+                // checks them: without `noImplicitAny` nothing is inferred;
+                // otherwise a constructor or static block decides before the
+                // own `declare` base fallback, and an empty one infers nothing.
                 let expected = if config == "implicit-any.json" {
                     "any"
                 } else {
@@ -70,7 +47,11 @@ fn inherited_property_types_and_automatic_flow_keep_distinct_outcomes() {
                         "inherited"
                         | "staticSameName"
                         | "instanceWithStaticBlock"
-                        | "staticWithConstructor" => "number",
+                        | "staticWithConstructor"
+                        | "assignedConstructor"
+                        | "assignedStatic"
+                        | "declareWithConstructor"
+                        | "staticDeclareWithBlock" => "number",
                         "optional" if config == "loose.json" => "number",
                         "optional" => "number | undefined",
                         _ => "any",

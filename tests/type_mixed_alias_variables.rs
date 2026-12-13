@@ -10,7 +10,7 @@ use typescript_parser::types::{
 
 const SOURCE: &str = include_str!("../fixtures/types/native-mixed-alias-variables/cases.ts");
 
-fn check(markers: &[(&str, Option<&str>)]) {
+fn check(markers: &[(&str, &str)]) {
     let fixture = Fixture::existing(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/types/native-mixed-alias-variables"),
@@ -22,7 +22,7 @@ fn check(markers: &[(&str, Option<&str>)]) {
             if reverse {
                 ordered.reverse();
             }
-            for (marker, expected) in ordered {
+            for (marker, summary) in ordered {
                 let tag = format!("/*#{marker}*/");
                 let offset = SOURCE.find(&tag).unwrap() + tag.len();
                 for expand in [false, true] {
@@ -34,52 +34,20 @@ fn check(markers: &[(&str, Option<&str>)]) {
                         expand,
                         depth: 1,
                     });
-                    match expected {
-                        Some(summary) => {
-                            let Ok(TypeAnswer::Selected(answer)) = answer else {
-                                panic!("{profile}/{marker}/{expand}: {answer:?}");
-                            };
-                            assert_eq!(answer.outcome, TypeOutcome::Found);
-                            assert_eq!(answer.description.summary, summary, "{profile}/{marker}");
-                            assert!(answer.issues.is_empty());
-                            if let Some(graph) = answer.description.expansion {
-                                assert!(
-                                    graph.nodes.iter().all(|node| {
-                                        !matches!(node.data, TypeNodeData::Unsupported { .. })
-                                    }),
-                                    "{profile}/{marker}: {graph:?}"
-                                );
-                            }
-                        }
-                        None => {
-                            let Err(AnalysisError::Semantic(error)) = answer else {
-                                panic!("{profile}/{marker}/{expand}: {answer:?}");
-                            };
-                            assert_eq!(error.kind, SemanticErrorKind::UnsupportedSemantic);
-                            assert_eq!(error.reason, SemanticFailureReason::FlowRequired.into());
-                            assert!(
-                                error
-                                    .message
-                                    .contains("native reference flow changes this read"),
-                                "the completed native refinement, rather than a missing mixed-header attachment, must own the failure: {profile}/{marker}: {error:?}"
-                            );
-                            assert_eq!(
-                                error.path.as_deref(),
-                                Some(fixture.path("cases.ts").as_path())
-                            );
-                            let failure_offset = if marker.ends_with("Element") {
-                                offset + SOURCE[offset..].find("records[").unwrap()
-                            } else {
-                                offset
-                            };
-                            assert_eq!(
-                                error.position,
-                                Some(position(SOURCE, failure_offset)),
-                                "{profile}/{marker}: {error:?}"
-                            );
-                            assert!(error.causes.is_empty(), "{profile}/{marker}: {error:?}");
-                            assert!(error.omitted_causes.is_none());
-                        }
+                    let Ok(TypeAnswer::Selected(answer)) = answer else {
+                        panic!("{profile}/{marker}/{expand}: {answer:?}");
+                    };
+                    assert_eq!(answer.outcome, TypeOutcome::Found);
+                    assert_eq!(answer.description.summary, summary, "{profile}/{marker}");
+                    assert!(answer.issues.is_empty());
+                    if let Some(graph) = answer.description.expansion {
+                        assert!(
+                            graph
+                                .nodes
+                                .iter()
+                                .all(|node| !matches!(node.data, TypeNodeData::Unsupported { .. })),
+                            "{profile}/{marker}: {graph:?}"
+                        );
                     }
                 }
             }
@@ -90,42 +58,42 @@ fn check(markers: &[(&str, Option<&str>)]) {
 #[test]
 fn mixed_variable_reads_keep_local_family_and_alias_initialization_in_both_orders() {
     check(&[
-        ("firstVar", Some("number")),
-        ("firstLet", Some("number")),
-        ("firstConst", Some("number")),
-        ("firstUninitialized", Some("number")),
-        ("lastVar", Some("number")),
-        ("lastLet", Some("number")),
-        ("lastConst", Some("number")),
-        ("lastUninitialized", Some("number")),
-        ("directInitialized", Some("number")),
+        ("firstVar", "number"),
+        ("firstLet", "number"),
+        ("firstConst", "number"),
+        ("firstUninitialized", "number"),
+        ("lastVar", "number"),
+        ("lastLet", "number"),
+        ("lastConst", "number"),
+        ("lastUninitialized", "number"),
+        ("directInitialized", "number"),
     ]);
 }
 
 #[test]
 fn mixed_variable_assignments_keep_native_capture_boundaries() {
     check(&[
-        ("captureBefore", Some("string | number")),
-        ("captureAfter", None),
-        ("nestedAssignment", Some("string | number")),
-        ("exportedAssignment", Some("string | number")),
+        ("captureBefore", "string | number"),
+        ("captureAfter", "string"),
+        ("nestedAssignment", "string | number"),
+        ("exportedAssignment", "string | number"),
     ]);
 }
 
 #[test]
 fn mixed_variable_element_keys_distinguish_constants_unassigned_and_assigned_locals() {
     check(&[
-        ("stableConstElement", None),
-        ("stableLetElement", None),
-        ("assignedLetElement", Some("string | number")),
+        ("stableConstElement", "string"),
+        ("stableLetElement", "string"),
+        ("assignedLetElement", "string | number"),
     ]);
 }
 
 #[test]
 fn mixed_variable_alias_conditions_use_actual_assignment_facts() {
     check(&[
-        ("mutableAliasCondition", None),
-        ("assignedAliasCondition", Some("string | number")),
+        ("mutableAliasCondition", "string"),
+        ("assignedAliasCondition", "string | number"),
     ]);
 }
 

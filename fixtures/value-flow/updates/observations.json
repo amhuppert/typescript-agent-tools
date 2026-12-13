@@ -1,0 +1,54 @@
+{
+  "basis": "ECMA-262 compound assignment, Update Expressions, GetValue, PutValue and ToNumeric; pinned TypeScript 7.0.2 emission. Runtime assertions check numeric old/new and stores; payload observations require actual origins.",
+  "entry": "main.ts",
+  "complete": false,
+  "emitDiagnostics": [],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "converted",
+      "file": "main.ts",
+      "line": "    const converted = this.item;",
+      "binding": "converted",
+      "observe": [
+        {
+          "after": "    const converted = this.item;",
+          "value": "converted"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "getterPayload",
+      "file": "main.ts",
+      "line": "    const getterPayload = this.payload;",
+      "binding": "getterPayload",
+      "observe": [
+        {
+          "after": "    const getterPayload = this.payload;",
+          "value": "getterPayload"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "setterPayload",
+      "file": "main.ts",
+      "line": "    const setterPayload = this.payload;",
+      "binding": "setterPayload",
+      "observe": [
+        {
+          "after": "    const setterPayload = this.payload;",
+          "value": "setterPayload"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

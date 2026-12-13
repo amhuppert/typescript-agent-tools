@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
-import {compilerHookOracle} from './type-oracle.mjs';
+import {frozenFixture} from './type-oracle.mjs';
 import {loadSemanticApi,lineStarts,position} from './semantic-oracle.mjs';
 const root=path.resolve('fixtures/types/native-accessor-declaration-resources');
+const {compilerHookOracle,withSnapshot}=frozenFixture(root);
 test('native accessor declaration lists support independent read and write roots',async()=>{
  const native=await loadSemanticApi();assert.equal(native.version,'7.0.2');
  const rows=[];
@@ -13,9 +14,9 @@ test('native accessor declaration lists support independent read and write roots
   const config=path.join(root,variant.config),source=fs.readFileSync(path.join(root,variant.file),'utf8');
   // A separate fresh checker observes raw list size, without warming either
   // independently captured final query's evaluator state.
-  const api=new native.API({tsserverPath:native.binary,cwd:root});let snapshot;let declarations;
-  try {
-   snapshot=api.updateSnapshot({openProject:config});const project=snapshot.getProject(config),program=project.program;
+  let declarations;
+  await withSnapshot(native,config,snapshot=>{
+   const project=snapshot.getProject(config),program=project.program;
    for(const diagnostics of [program.getConfigFileParsingDiagnostics(),program.getProgramDiagnostics(),program.getSyntacticDiagnostics(),program.getBindDiagnostics()])assert.deepEqual(diagnostics,[]);
    const parsed=program.getSourceFile(path.join(root,variant.file));
    const item=parsed.statements.flatMap(s=>s.declarationList?.declarations??[]).find(d=>d.name?.text==='item');assert.ok(item);
@@ -29,7 +30,7 @@ test('native accessor declaration lists support independent read and write roots
     })};
    });
    for(const p of declarations)assert.deepEqual(p.origins.map(o=>o.kind),['GetAccessor','SetAccessor']);
-  } finally {try {snapshot?.dispose();} finally {api.close();}}
+  });
   for(const mode of ['read','write']) {
    const marker=`/*#${mode}*/`;const at={file:variant.file,...position(lineStarts(source),source.indexOf(marker)+marker.length)};
    const answer=await compilerHookOracle(config,{operation:'type',at});

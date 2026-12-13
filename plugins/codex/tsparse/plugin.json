@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tsparse",
-  "description": "TypeScript declaration navigation, definitions, semantic references, types, construction sites, and source-preserving editing with tsparse, including native TypeScript 5.6 project compatibility",
+  "description": "TypeScript declaration and test navigation, definitions, semantic references, flow-sensitive types, construction sites, bounded runtime value flow, and source-preserving editing with tsparse, including native TypeScript 5.6 project compatibility",
   "version": "0.4.3"
 }

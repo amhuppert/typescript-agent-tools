@@ -1,0 +1,48 @@
+{
+ "basis": "Under jsx: react-jsx with jsxImportSource ext, TypeScript 7.0.2 emits _jsx(Panel, { data: rows }) from ext/jsx-runtime, a module outside the program (an ambient declaration only). The runtime here returns props.data, so the element's value is rows.",
+ "entry": "app.tsx",
+ "complete": false,
+ "emitDiagnostics": [
+  "TS2318"
+ ],
+ "runtime": [
+  "node_modules/ext/package.json",
+  "node_modules/ext/jsx-runtime.js"
+ ],
+ "slots": [
+  {
+   "name": "element",
+   "file": "app.tsx",
+   "line": "export const element = <Panel data={rows} />;",
+   "binding": "element",
+   "observe": [
+    {
+     "after": "export const element = <Panel data={rows} />;",
+     "value": "element"
+    }
+   ],
+   "tags": [
+    "rows"
+   ],
+   "unknown": {
+    "reason": "external_code",
+    "site": [
+     "app.tsx",
+     "<Panel data={rows} />"
+    ],
+    "path": [
+     [
+      "escape",
+      "app.tsx",
+      "<Panel data={rows} />"
+     ],
+     [
+      "initialize",
+      "app.tsx",
+      "element = <Panel data={rows} />"
+     ]
+    ]
+   }
+  }
+ ]
+}

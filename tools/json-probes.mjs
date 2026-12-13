@@ -32,14 +32,21 @@
 //                are compiler options), or its exit status when it fails.
 //
 // Cases may also carry `tool`, the Rust tool's expected outcome, which the
-// Rust tests read; this runner never changes it. A case's answers hold on a
-// case-insensitive file system; one whose answers differ where file names keep
-// their case adds `caseSensitive`, a `native` and `tool` that replace them
-// there. The compiler's own case policy (`toPath`) selects the `native` this
-// runner compares and updates. Without --update the runner
-// compares each recorded `native` with a fresh answer and exits 1 on any
-// difference; --update rewrites `native` instead. --only selects cases by
-// name.
+// Rust tests read; this runner never changes it.
+//
+// A case whose answer depends on the file system's case policy (TypeScript's
+// `useCaseSensitiveFileNames`) records one answer per policy instead, in
+// `byCase.sensitive` and `byCase.insensitive`, each with its own `native` and
+// optional `tool`, and has neither at its top level. The runner, like the
+// Rust test, compares with the answer for the policy of the compiler that
+// answers, and --update writes only that one: an answer for the other policy
+// can only be captured on a file system that has it, so it is kept as
+// recorded. In `inputs.json`, `upper-file-files` records the insensitive
+// answer from macOS (APFS) and the sensitive one from Linux (ext4).
+//
+// Without --update the runner compares each recorded answer with a fresh one
+// and exits 1 on any difference; --update rewrites it instead. --only selects
+// cases by name.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -68,8 +75,39 @@ export function readFixture(file) {
     names.add(spec.name);
     if (!spec.files || typeof spec.files !== 'object' || Object.keys(spec.files).length === 0) throw new Error(`${file}: ${spec.name} has no files`);
     if (spec.files['tsconfig.json'] === undefined && typeof fixture.config !== 'string') throw new Error(`${file}: ${spec.name} has no configuration`);
+    if (spec.byCase !== undefined) {
+      if (spec.native !== undefined || spec.tool !== undefined) throw new Error(`${file}: ${spec.name} has answers both by case policy and for every policy`);
+      if (!spec.byCase || typeof spec.byCase !== 'object' || Array.isArray(spec.byCase)) throw new Error(`${file}: ${spec.name} has no answers by case policy`);
+      for (const [policy, answer] of Object.entries(spec.byCase)) {
+        if (!POLICIES.includes(policy)) throw new Error(`${file}: ${spec.name} has an unknown case policy ${policy}`);
+        const unknown = Object.keys(answer ?? {}).filter(key => key !== 'native' && key !== 'tool');
+        if (!answer || typeof answer !== 'object' || Array.isArray(answer) || unknown.length) throw new Error(`${file}: ${spec.name} has an unknown field, or no object, as its ${policy} answer`);
+      }
+    }
   }
   return fixture;
+}
+
+// The file system case policies a case may record answers for, by the name of
+// the Rust tool's `Case` variant.
+export const POLICIES = ['sensitive', 'insensitive'];
+
+// The recorded answer of `spec` for `policy`: its `native` and `tool`, from
+// `byCase` when its answer depends on the policy. `native` is undefined when
+// none is recorded for the policy.
+export function answerFor(spec, policy) {
+  if (!POLICIES.includes(policy)) throw new Error(`unknown case policy ${policy}`);
+  if (spec.byCase === undefined) return { native: spec.native, tool: spec.tool };
+  return { native: spec.byCase[policy]?.native, tool: spec.byCase[policy]?.tool };
+}
+
+// The case policy of the compiler behind `api`, from its own canonical file
+// name (`toPath`, which folds case only on a case-insensitive file system),
+// available once the API has opened a snapshot.
+function compilerPolicy(api, directory) {
+  if (typeof api.toPath !== 'function') throw new Error('Pinned API canonical file name operation is missing');
+  const probe = path.join(directory, '__JsonProbes_CASE_Probe__');
+  return api.toPath(probe) === probe ? 'sensitive' : 'insensitive';
 }
 
 const display = (root, fileName) => path.relative(root, fs.realpathSync(fileName)).split(path.sep).join('/');
@@ -175,26 +213,28 @@ function showConfig(binary, root, keys) {
 }
 
 // Answer every selected case of `file`; returns the differences from the
-// recorded answers and, with `update`, rewrites them.
-export function runFixture(semantic, file, { update = false, only } = {}) {
+// recorded answers and, with `update`, rewrites them. A case that records
+// answers by case policy is compared with, and updated in, the answer for
+// `policy`, by default the compiler's own; a difference then names it.
+// Tests pass `policy` to stand in for the other platform.
+export function runFixture(semantic, file, { update = false, only, policy } = {}) {
   const fixture = readFixture(file);
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tsparse-json-probes-')));
   const api = new semantic.API({ tsserverPath: semantic.binary, cwd: base });
   const differences = [];
   try {
-    const caseProbe = path.join(base, '__JsonProbes_CASE_Probe__');
     for (const spec of fixture.cases) {
       if (only && !only.includes(spec.name)) continue;
       const root = path.join(base, spec.name);
       fs.mkdirSync(root, { recursive: true });
       const native = probe(semantic, api, root, spec, spec.files['tsconfig.json'] === undefined ? fixture.config : undefined);
-      // API.updateSnapshot initializes the compiler's canonical filename operation.
-      if (typeof api.toPath !== 'function') throw new Error('Pinned API canonical filename operation is missing');
-      const caseSensitive = api.toPath(caseProbe) === caseProbe;
-      const answers = caseSensitive && spec.caseSensitive ? spec.caseSensitive : spec;
-      if (!isDeepStrictEqual(native, answers.native)) {
-        differences.push({ file: path.basename(file), name: spec.name, recorded: answers.native ?? null, native });
-        if (update) answers.native = native;
+      policy ??= compilerPolicy(api, base);
+      const recorded = answerFor(spec, policy).native;
+      if (!isDeepStrictEqual(native, recorded)) {
+        const byCase = spec.byCase !== undefined;
+        differences.push({ file: path.basename(file), name: spec.name, ...(byCase ? { policy } : {}), recorded: recorded ?? null, native });
+        if (update && byCase) (spec.byCase[policy] ??= {}).native = native;
+        else if (update) spec.native = native;
       }
     }
   } finally {
@@ -217,7 +257,8 @@ async function main(argv) {
     const differences = runFixture(semantic, file, { update, only });
     for (const difference of differences) {
       count++;
-      console.log(`${update ? 'updated' : 'differs'}: ${difference.file} ${difference.name}`);
+      const policy = difference.policy ? ` (case-${difference.policy})` : '';
+      console.log(`${update ? 'updated' : 'differs'}: ${difference.file} ${difference.name}${policy}`);
       if (!update) console.log(JSON.stringify({ recorded: difference.recorded, native: difference.native }, null, 2));
     }
   }

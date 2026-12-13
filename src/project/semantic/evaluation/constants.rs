@@ -20,40 +20,43 @@ impl Evaluator<'_, '_> {
         let mut sequence = NativeSequence::new();
         let result = (|| {
             let (root, expression) = self.source.constant_expression(root)?;
-            match expression {
+            let syntactically_string = |left, right| expression.syntactically_string(left, right);
+            match &expression {
                 ConstantExpression::Literal(value) => Ok(ConstantResult {
-                    syntactically_string: matches!(value, ConstantValue::String(_)),
-                    value: Some(value),
+                    syntactically_string: syntactically_string(false, false),
+                    value: Some(value.clone()),
                     ..Default::default()
                 }),
                 ConstantExpression::Unary(operator, operand) => {
                     let result = sequence
-                        .read(self.evaluate_constant_completion(operand, location, consumer))?;
+                        .read(self.evaluate_constant_completion(*operand, location, consumer))?;
                     let value = match result.value {
-                        Some(ConstantValue::Number(number)) => match operator {
-                            K::PlusToken => Some(number),
-                            K::MinusToken => Some(-number),
-                            K::TildeToken => {
-                                Some((!crate::numbers::number_to_int32(number)) as f64)
+                        Some(ConstantValue::Number(number))
+                            if ConstantExpression::numeric_unary(*operator) =>
+                        {
+                            match operator {
+                                K::PlusToken => Some(number),
+                                K::MinusToken => Some(-number),
+                                _ => Some((!crate::numbers::number_to_int32(number)) as f64),
                             }
-                            _ => None,
+                            .map(ConstantValue::Number)
                         }
-                        .map(ConstantValue::Number),
                         _ => None,
                     };
                     Ok(ConstantResult {
                         value,
-                        syntactically_string: false,
+                        syntactically_string: syntactically_string(false, false),
                         ..result
                     })
                 }
                 ConstantExpression::Binary(operator, left, right) => {
+                    let operator = *operator;
                     let left = sequence
-                        .read(self.evaluate_constant_completion(left, location, consumer))?;
+                        .read(self.evaluate_constant_completion(*left, location, consumer))?;
                     let right = sequence
-                        .read(self.evaluate_constant_completion(right, location, consumer))?;
-                    let syntactically_string = operator == K::PlusToken
-                        && (left.syntactically_string || right.syntactically_string);
+                        .read(self.evaluate_constant_completion(*right, location, consumer))?;
+                    let syntactically_string =
+                        syntactically_string(left.syntactically_string, right.syntactically_string);
                     let other_files = left.other_files || right.other_files;
                     let external_references = left.external_references || right.external_references;
                     let value = match (left.value, right.value) {
@@ -100,7 +103,7 @@ impl Evaluator<'_, '_> {
                 ConstantExpression::Template => {
                     let recipe = self.source.template_expression_recipe(root)?;
                     let mut result = ConstantResult {
-                        syntactically_string: true,
+                        syntactically_string: syntactically_string(false, false),
                         ..Default::default()
                     };
                     let mut texts = vec![recipe.texts[0].clone()];
@@ -134,14 +137,14 @@ impl Evaluator<'_, '_> {
                 }
                 ConstantExpression::EnumElement { receiver, name } => {
                     let symbol = sequence
-                        .read(self.resolve_value_entity_name_completion(receiver, consumer))?;
+                        .read(self.resolve_value_entity_name_completion(*receiver, consumer))?;
                     if let Some(symbol) = symbol
                         && self.reference_symbol_flags(symbol, consumer)?.enum_
                     {
                         // `evaluateEntity` reads ArgumentExpression.Text only
                         // after resolving an enum receiver. This is an identity
                         // demand at that argument, owned by the shared name rule.
-                        let name = self.source.try_property_name_text(name)?.ok_or_else(|| {
+                        let name = self.source.try_property_name_text(*name)?.ok_or_else(|| {
                             super::super::internal("constant enum element lacks its literal name")
                         })?;
                         if let Some(member) =

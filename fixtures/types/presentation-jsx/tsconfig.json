@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"noLib":true,"jsx":"preserve"},"files":["globals.d.ts","dependency.tsx","cases.ts"]}

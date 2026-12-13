@@ -1,0 +1,161 @@
+{
+  "basis": "Authored ECMA-262 ClassDefinitionEvaluation, Construct, and MakeSuperPropertyReference payload observations, emitted by pinned TypeScript 7.0.2. Lookup uses the lexical base and this remains the derived owner; base replacement receives derived fields only.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "method",
+      "file": "main.ts",
+      "line": "const method = instance.read();",
+      "binding": "method",
+      "observe": [
+        {
+          "after": "const method = instance.read();",
+          "value": "method"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "getter",
+      "file": "main.ts",
+      "line": "const getter = instance.get();",
+      "binding": "getter",
+      "observe": [
+        {
+          "after": "const getter = instance.get();",
+          "value": "getter"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "setter",
+      "file": "main.ts",
+      "line": "const setter = instance.saved;",
+      "binding": "setter",
+      "observe": [
+        {
+          "after": "const setter = instance.saved;",
+          "value": "setter"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "stored",
+      "file": "main.ts",
+      "line": "const stored = instance.ownStore;",
+      "binding": "stored",
+      "observe": [
+        {
+          "after": "const stored = instance.ownStore;",
+          "value": "stored"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "ownField",
+      "file": "main.ts",
+      "line": "const ownField = instance.own;",
+      "binding": "ownField",
+      "observe": [
+        {
+          "after": "const ownField = instance.own;",
+          "value": "ownField"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "staticField",
+      "file": "main.ts",
+      "line": "const staticField = Derived.field;",
+      "binding": "staticField",
+      "observe": [
+        {
+          "after": "const staticField = Derived.field;",
+          "value": "staticField"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "staticBlock",
+      "file": "main.ts",
+      "line": "const staticBlock = Derived.block;",
+      "binding": "staticBlock",
+      "observe": [
+        {
+          "after": "const staticBlock = Derived.block;",
+          "value": "staticBlock"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "staticSetter",
+      "file": "main.ts",
+      "line": "const staticSetter = Derived.saved;",
+      "binding": "staticSetter",
+      "observe": [
+        {
+          "after": "const staticSetter = Derived.saved;",
+          "value": "staticSetter"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "fromReplacement",
+      "file": "main.ts",
+      "line": "const fromReplacement = replacement.initialized;",
+      "binding": "fromReplacement",
+      "observe": [
+        {
+          "after": "const fromReplacement = replacement.initialized;",
+          "value": "fromReplacement"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "absent",
+      "file": "main.ts",
+      "line": "const absent = replacement.base;",
+      "binding": "absent",
+      "observe": [
+        {
+          "after": "const absent = replacement.base;",
+          "value": "absent"
+        }
+      ],
+      "untagged": [
+        "undefined"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,369 @@
+{
+ "basis": "ECMA-262 BindingInitialization, DestructuringAssignmentEvaluation, KeyedBindingInitialization, RestBindingInitialization, CopyDataProperties and PropertyDefinitionEvaluation of an object spread, executed: each pattern element reads its key on the matched value ([[Get]], getters invoked), so s, renamedName, inner, viaKey and g are short, renamed, nested, keyed and gotten; take's parameter pattern binds pv and rv; the assignment pattern stores av into assigned and mv into holder.slot. A default runs only when the read gives undefined: missing is fallback, present is kept. The rest object holds the other own properties, the getter's value included (restKept, lazy) and not secret. An object spread defines own data, so spreadSource's own \"__proto__\" key is a field of copy, which still inherits Object.prototype: copy.inherited is undefined; a getter's value is copied (spreadLazy). outside.js stores the held object into the escaped object, which a spread copy and a rest copy then hold under added (P39), credited to the unknown at the call where it escaped.",
+ "entry": "main.ts",
+ "complete": false,
+ "emitDiagnostics": [],
+ "runtime": [
+  "outside.js"
+ ],
+ "slots": [
+  {
+   "name": "fromShort",
+   "file": "main.ts",
+   "line": "const fromShort = s;",
+   "binding": "fromShort",
+   "observe": [
+    {
+     "after": "const fromShort = s;",
+     "value": "fromShort"
+    }
+   ],
+   "tags": [
+    "short"
+   ]
+  },
+  {
+   "name": "fromRenamed",
+   "file": "main.ts",
+   "line": "const fromRenamed = renamedName;",
+   "binding": "fromRenamed",
+   "observe": [
+    {
+     "after": "const fromRenamed = renamedName;",
+     "value": "fromRenamed"
+    }
+   ],
+   "tags": [
+    "renamed"
+   ]
+  },
+  {
+   "name": "fromNested",
+   "file": "main.ts",
+   "line": "const fromNested = inner;",
+   "binding": "fromNested",
+   "observe": [
+    {
+     "after": "const fromNested = inner;",
+     "value": "fromNested"
+    }
+   ],
+   "tags": [
+    "nested"
+   ]
+  },
+  {
+   "name": "fromKey",
+   "file": "main.ts",
+   "line": "const fromKey = viaKey;",
+   "binding": "fromKey",
+   "observe": [
+    {
+     "after": "const fromKey = viaKey;",
+     "value": "fromKey"
+    }
+   ],
+   "tags": [
+    "keyed"
+   ]
+  },
+  {
+   "name": "fromGetter",
+   "file": "main.ts",
+   "line": "const fromGetter = g;",
+   "binding": "fromGetter",
+   "observe": [
+    {
+     "after": "const fromGetter = g;",
+     "value": "fromGetter"
+    }
+   ],
+   "tags": [
+    "gotten"
+   ]
+  },
+  {
+   "name": "gotP",
+   "file": "main.ts",
+   "line": "  const gotP = p;",
+   "binding": "gotP",
+   "observe": [
+    {
+     "after": "  const gotP = p;",
+     "value": "gotP"
+    }
+   ],
+   "tags": [
+    "pv"
+   ]
+  },
+  {
+   "name": "gotR",
+   "file": "main.ts",
+   "line": "  const gotR = r;",
+   "binding": "gotR",
+   "observe": [
+    {
+     "after": "  const gotR = r;",
+     "value": "gotR"
+    }
+   ],
+   "tags": [
+    "rv"
+   ]
+  },
+  {
+   "name": "fromAssigned",
+   "file": "main.ts",
+   "line": "const fromAssigned = assigned;",
+   "binding": "fromAssigned",
+   "observe": [
+    {
+     "after": "const fromAssigned = assigned;",
+     "value": "fromAssigned"
+    }
+   ],
+   "tags": [
+    "av"
+   ]
+  },
+  {
+   "name": "fromMember",
+   "file": "main.ts",
+   "line": "const fromMember = holder.slot;",
+   "binding": "fromMember",
+   "observe": [
+    {
+     "after": "const fromMember = holder.slot;",
+     "value": "fromMember"
+    }
+   ],
+   "tags": [
+    "mv"
+   ]
+  },
+  {
+   "name": "fromMissing",
+   "file": "main.ts",
+   "line": "const fromMissing = missing;",
+   "binding": "fromMissing",
+   "observe": [
+    {
+     "after": "const fromMissing = missing;",
+     "value": "fromMissing"
+    }
+   ],
+   "tags": [
+    "fallback"
+   ]
+  },
+  {
+   "name": "fromPresent",
+   "file": "main.ts",
+   "line": "const fromPresent = present;",
+   "binding": "fromPresent",
+   "observe": [
+    {
+     "after": "const fromPresent = present;",
+     "value": "fromPresent"
+    }
+   ],
+   "tags": [
+    "kept"
+   ]
+  },
+  {
+   "name": "viaRest",
+   "file": "main.ts",
+   "line": "const viaRest = rest.kept;",
+   "binding": "viaRest",
+   "observe": [
+    {
+     "after": "const viaRest = rest.kept;",
+     "value": "viaRest"
+    }
+   ],
+   "tags": [
+    "restKept"
+   ]
+  },
+  {
+   "name": "viaRestLazy",
+   "file": "main.ts",
+   "line": "const viaRestLazy = rest.lazy;",
+   "binding": "viaRestLazy",
+   "observe": [
+    {
+     "after": "const viaRestLazy = rest.lazy;",
+     "value": "viaRestLazy"
+    }
+   ],
+   "tags": [
+    "lazy"
+   ]
+  },
+  {
+   "name": "noSecret",
+   "file": "main.ts",
+   "line": "const noSecret = (rest as any).secret;",
+   "binding": "noSecret",
+   "observe": [
+    {
+     "after": "const noSecret = (rest as any).secret;",
+     "value": "noSecret"
+    }
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "fromSecret",
+   "file": "main.ts",
+   "line": "const fromSecret = secret;",
+   "binding": "fromSecret",
+   "observe": [
+    {
+     "after": "const fromSecret = secret;",
+     "value": "fromSecret"
+    }
+   ],
+   "tags": [
+    "restSecret"
+   ]
+  },
+  {
+   "name": "viaOwn",
+   "file": "main.ts",
+   "line": "const viaOwn = copy.own;",
+   "binding": "viaOwn",
+   "observe": [
+    {
+     "after": "const viaOwn = copy.own;",
+     "value": "viaOwn"
+    }
+   ],
+   "tags": [
+    "own"
+   ]
+  },
+  {
+   "name": "viaInherited",
+   "file": "main.ts",
+   "line": "const viaInherited = (copy as any).inherited;",
+   "binding": "viaInherited",
+   "observe": [
+    {
+     "after": "const viaInherited = (copy as any).inherited;",
+     "value": "viaInherited"
+    }
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "viaLate",
+   "file": "main.ts",
+   "line": "const viaLate = lazyCopy.late;",
+   "binding": "viaLate",
+   "observe": [
+    {
+     "after": "const viaLate = lazyCopy.late;",
+     "value": "viaLate"
+    }
+   ],
+   "tags": [
+    "spreadLazy"
+   ]
+  },
+  {
+   "name": "viaEscaped",
+   "file": "main.ts",
+   "line": "const viaEscaped = escapedCopy.added;",
+   "binding": "viaEscaped",
+   "observe": [
+    {
+     "after": "const viaEscaped = escapedCopy.added;",
+     "value": "viaEscaped"
+    }
+   ],
+   "tags": [
+    "held"
+   ],
+   "unknown": {
+    "reason": "external_code",
+    "site": [
+     "main.ts",
+     "store(escaped)"
+    ],
+    "path": [
+     [
+      "escape",
+      "main.ts",
+      "store(escaped)"
+     ],
+     [
+      "spread",
+      "main.ts",
+      "...escaped"
+     ],
+     [
+      "unknown_key_load",
+      "main.ts",
+      "escapedCopy.added"
+     ],
+     [
+      "initialize",
+      "main.ts",
+      "viaEscaped = escapedCopy.added"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "viaRestOfEscaped",
+   "file": "main.ts",
+   "line": "const viaRestOfEscaped = restOfEscaped.added;",
+   "binding": "viaRestOfEscaped",
+   "observe": [
+    {
+     "after": "const viaRestOfEscaped = restOfEscaped.added;",
+     "value": "viaRestOfEscaped"
+    }
+   ],
+   "tags": [
+    "held"
+   ],
+   "unknown": {
+    "reason": "external_code",
+    "site": [
+     "main.ts",
+     "store(escaped)"
+    ],
+    "path": [
+     [
+      "escape",
+      "main.ts",
+      "store(escaped)"
+     ],
+     [
+      "rest",
+      "main.ts",
+      "...restOfEscaped"
+     ],
+     [
+      "unknown_key_load",
+      "main.ts",
+      "restOfEscaped.added"
+     ],
+     [
+      "initialize",
+      "main.ts",
+      "viaRestOfEscaped = restOfEscaped.added"
+     ]
+    ]
+   }
+  }
+ ]
+}

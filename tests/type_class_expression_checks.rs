@@ -103,10 +103,6 @@ fn check(group: u8) {
                             SemanticFailureReason::DecoratorTypingRequired,
                             SOURCE.find("@decorate").unwrap(),
                         )),
-                        "initialized" if profile != "loose" => Some((
-                            SemanticFailureReason::FlowRequired,
-                            SOURCE.find("class { static value: 99").unwrap(),
-                        )),
                         _ => None,
                     };
                     if let Some((reason, start)) = boundary {

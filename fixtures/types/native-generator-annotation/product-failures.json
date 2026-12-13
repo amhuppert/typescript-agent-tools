@@ -1,0 +1,50 @@
+{
+  "fallback-sync-none": {
+    "reason": "error_type",
+    "message": "global type 'IterableIterator' dependency consumed compiler recovery",
+    "path": "fallback-sync.ts",
+    "start": {
+      "line": 2,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "Cannot find global type 'IterableIterator'."
+      }
+    ],
+    "omitted": null
+  },
+  "fallback-async-none": {
+    "reason": "error_type",
+    "message": "global type 'AsyncIterableIterator' dependency consumed compiler recovery",
+    "path": "fallback-async.ts",
+    "start": {
+      "line": 2,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "Cannot find global type 'AsyncIterableIterator'."
+      }
+    ],
+    "omitted": null
+  },
+  "nolib-local-nolib": {
+    "reason": "error_type",
+    "message": "global type 'IterableIterator' dependency consumed compiler recovery",
+    "path": "nolib-local.ts",
+    "start": {
+      "line": 3,
+      "column": 26
+    },
+    "causes": [
+      {
+        "reason": "unresolved_symbol",
+        "message": "Cannot find global type 'IterableIterator'."
+      }
+    ],
+    "omitted": null
+  }
+}

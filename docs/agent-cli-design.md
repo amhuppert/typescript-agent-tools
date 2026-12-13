@@ -499,7 +499,7 @@ order:
 The limits finding states the mechanism and the remedy:
 
 ```text
-service limits: TSPARSE_QUERY_TIMEOUT_MS 60000 inherited at start, 120000 in this environment
+service limits: TSPARSE_QUERY_TIMEOUT_MS 120000 inherited at start, 180000 in this environment
   next: tsparse --references-stop --project tsconfig.json
   why: a service keeps the environment it started with
 ```
@@ -513,7 +513,7 @@ compatibility shim. `--references-status` prints text by default:
 
 ```text
 running: pid 59643, generation 1, build 18f3…-2a1c, idle 10m, 7m12s remaining
-limits: 6144 MiB, 60000 ms
+limits: 8192 MiB, 120000 ms
 ```
 
 and the document with `--json`, which the registry now admits for status.
@@ -526,7 +526,7 @@ not validate freshness, and its text says `generation` without adjectives.
 context (direct or service) and renders:
 
 ```text
-query exceeded TSPARSE_QUERY_TIMEOUT_MS (60000 ms) in the project service; that service and its cache exited, and the next request starts a replacement
+query exceeded TSPARSE_QUERY_TIMEOUT_MS (120000 ms) in the project service; that service and its cache exited, and the next request starts a replacement
   next: set a higher TSPARSE_QUERY_TIMEOUT_MS before retrying
 ```
 

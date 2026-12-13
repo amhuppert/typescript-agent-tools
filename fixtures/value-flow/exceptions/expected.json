@@ -1,0 +1,274 @@
+{
+ "basis": "Each catch observes the original allocation, including through an awaited relay or an error field.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "local",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "one",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "two",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "rethrow",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "inCatch",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "inFinally",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "onlyFinally",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "constructorBody",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromInitializer",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "superField",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "read",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "written",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "callback",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "arrayCallback",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "awaited",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "relayed",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "errorField",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "defaultArgument",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "staticBlock",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "staticField",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "computedName",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "heritage",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "observedOriginal",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  },
+  {
+   "name": "observedAdopted",
+   "outcome": "partial",
+   "origins": [
+    [
+     "shared.ts",
+     "object_literal",
+     "{tag: \"exception\"}"
+    ]
+   ]
+  }
+ ]
+}

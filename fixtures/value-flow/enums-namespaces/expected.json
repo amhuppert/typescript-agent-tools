@@ -1,0 +1,332 @@
+{
+ "basis": "Authored from runtimesyntax.go's namespace and enum emit before any product run on this fixture: exports are fields of one object per merged namespace, or of the function or class it merges with; an exported variable's references inside are the field, so readReplaced sees both stores; an enum member's field holds its value, and a numeric key reads the reverse mapping, computed. No value escapes, so every answer is complete. import makeAlias = R.make reads the field R.make, which a store from outside replaced; an exported import = alias is its namespace field, so readA sees the replacement. An exported import = alias of an enum member is its namespace field, holding the member's value; two non-exported aliases of one name in two namespaces read their own members. Another declaration of a merged namespace does not see an exported alias of an enum member (getSymbol's ModuleMember meaning), so its x is the source file's alias of Color.Red, as the emit's N.value = x reads it.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "got",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"seed\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"outside\"}"
+    ]
+   ]
+  },
+  {
+   "name": "seenInside",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"first\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"second\"}"
+    ]
+   ]
+  },
+  {
+   "name": "readN",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"exported\"}"
+    ]
+   ]
+  },
+  {
+   "name": "readMore",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"more\"}"
+    ]
+   ]
+  },
+  {
+   "name": "readFx",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fx\"}"
+    ]
+   ]
+  },
+  {
+   "name": "readCx",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"cx\"}"
+    ]
+   ]
+  },
+  {
+   "name": "readAb",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ab\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaAlias",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"exported\"}"
+    ]
+   ]
+  },
+  {
+   "name": "readMeta",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"meta\"}"
+    ]
+   ]
+  },
+  {
+   "name": "redName",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "computed",
+     "Color[0]"
+    ]
+   ]
+  },
+  {
+   "name": "green",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "literal",
+     "5"
+    ]
+   ]
+  },
+  {
+   "name": "outMade",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"old\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"freshMade\"}"
+    ]
+   ]
+  },
+  {
+   "name": "ra",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fixed\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"qReplacement\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaEnumAlias",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "literal",
+     "5"
+    ]
+   ]
+  },
+  {
+   "name": "right",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "literal",
+     "5"
+    ]
+   ]
+  },
+  {
+   "name": "viaMergedAlias",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "computed",
+     "Red"
+    ]
+   ]
+  },
+  {
+   "at": [
+    "main.ts",
+    70,
+    11
+   ],
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"outerMember\"}"
+    ],
+    [
+     "main.ts",
+     "computed",
+     "A"
+    ],
+    [
+     "main.ts",
+     "computed",
+     "C"
+    ]
+   ]
+  },
+  {
+   "name": "viaImportedMember",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "computed",
+     "B"
+    ],
+    [
+     "members.ts",
+     "object_literal",
+     "{tag: \"importedMember\"}"
+    ],
+    [
+     "members.ts",
+     "computed",
+     "O"
+    ]
+   ]
+  },
+  {
+   "name": "viaMergedEnum",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"outerY\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaOtherDecl",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fqObj\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaChain",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"chainObj\"}"
+    ],
+    [
+     "main.ts",
+     "computed",
+     "A"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"chainReplacement\"}"
+    ]
+   ]
+  },
+  {
+   "name": "viaNamespaceImport",
+   "outcome": "complete",
+   "origins": [
+    [
+     "members.ts",
+     "object_literal",
+     "{tag: \"importedMember\"}"
+    ],
+    [
+     "members.ts",
+     "computed",
+     "O"
+    ]
+   ]
+  },
+  {
+   "name": "viaRoutes",
+   "outcome": "complete",
+   "origins": [
+    [
+     "routes-origin.ts",
+     "object_literal",
+     "{tag: \"routeOrig\"}"
+    ],
+    [
+     "routes-origin.ts",
+     "computed",
+     "M"
+    ],
+    [
+     "routes-origin.ts",
+     "object_literal",
+     "{tag: \"routeReplacement\"}"
+    ]
+   ]
+  }
+ ]
+}

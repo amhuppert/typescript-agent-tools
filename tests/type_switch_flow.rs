@@ -2,7 +2,6 @@
 mod support;
 
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
 use typescript_parser::types::{TypeAnswer, TypeOutcome, TypeQuery, TypeRequest};
 
 const SOURCE: &str = include_str!("../fixtures/types/native-switch-flow/flow.ts");
@@ -98,64 +97,29 @@ fn matching_discriminant_default_and_join_preserve_nonunit_primitive_identity() 
 }
 
 #[test]
-fn changed_switch_reads_require_flow_instead_of_returning_declared_types() {
-    let fixture = fixture();
-    for config in ["tsconfig.json", "loose.json"] {
-        let project = fixture.load_config(config);
-        for marker in [
-            "direct-case",
-            "typeof-default",
-            "duplicate-second",
-            "duplicate-default",
-            "host-case",
-            "grouped-default",
-            "default-later-string",
-            "fallthrough-string",
-            "template-witness-string",
-            "escaped-witness-default",
-            "empty-witness-case",
-            "unpaired-witness",
-        ] {
-            let answer = project.type_of(request(&fixture, marker));
-            assert!(
-                matches!(&answer, Err(AnalysisError::Semantic(error))
-                if error.kind == SemanticErrorKind::UnsupportedSemantic
-                && error.reason == SemanticFailureReason::FlowRequired.into()),
-                "changed native switch identity consumes excluded narrowing ({config}, {marker}): {answer:?}"
-            );
-        }
-    }
+fn changed_switch_reads_return_the_native_narrowed_types() {
+    found(&[
+        ("direct-case", "1"),
+        ("typeof-default", "never"),
+        ("duplicate-second", "never"),
+        ("duplicate-default", "never"),
+        ("host-case", "never"),
+        ("grouped-default", "never"),
+        ("default-later-string", "never"),
+        ("fallthrough-string", "never"),
+        ("template-witness-string", "never"),
+        ("escaped-witness-default", "never"),
+        ("empty-witness-case", "never"),
+        ("unpaired-witness", "never"),
+    ]);
 }
 
 #[test]
 fn exact_surrogate_case_values_keep_changed_and_unchanged_reads_distinct() {
-    found(&[("unpaired-default", "string")]);
-    let fixture = fixture();
-    for config in ["tsconfig.json", "loose.json"] {
-        let project = fixture.load_config(config);
-        let request = request(&fixture, "unpaired-case");
-        let TypeQuery::At { file, position } = &request.query else {
-            unreachable!()
-        };
-        let (file, position) = (file.clone(), *position);
-        let answer = project.type_of(request);
-        let Err(AnalysisError::Semantic(error)) = answer else {
-            panic!("{config}: {answer:?}");
-        };
-        assert_eq!(
-            error.kind,
-            SemanticErrorKind::UnsupportedSemantic,
-            "{error:?}"
-        );
-        assert_eq!(
-            error.reason,
-            SemanticFailureReason::FlowRequired.into(),
-            "{error:?}"
-        );
-        assert_eq!(error.path, Some(file));
-        assert_eq!(error.position, Some(position));
-        assert!(error.causes.is_empty(), "{error:?}");
-    }
+    found(&[
+        ("unpaired-default", "string"),
+        ("unpaired-case", r#""\uD800""#),
+    ]);
 }
 
 #[test]

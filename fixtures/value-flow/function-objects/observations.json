@@ -1,0 +1,131 @@
+{
+  "basis": "Authored ECMA-262 ordinary data fields and EvaluateCall: alias is f, callback receives f as this, and the distinct own prototype holds first. Exact numeric keys stay separate. Only payload literals are tagged; prototypes and functions are never instrumented.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "receiverPayload",
+      "file": "main.ts",
+      "line": "  const receiverPayload = this.item;",
+      "binding": "receiverPayload",
+      "observe": [
+        {
+          "after": "  const receiverPayload = this.item;",
+          "value": "receiverPayload"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "viaField",
+      "file": "main.ts",
+      "line": "const viaField = alias.item;",
+      "binding": "viaField",
+      "observe": [
+        {
+          "after": "const viaField = alias.item;",
+          "value": "viaField"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "viaReceiver",
+      "file": "main.ts",
+      "line": "const viaReceiver = alias.callback();",
+      "binding": "viaReceiver",
+      "observe": [
+        {
+          "after": "const viaReceiver = alias.callback();",
+          "value": "viaReceiver"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "viaPrototype",
+      "file": "main.ts",
+      "line": "const viaPrototype = f.prototype.item;",
+      "binding": "viaPrototype",
+      "observe": [
+        {
+          "after": "const viaPrototype = f.prototype.item;",
+          "value": "viaPrototype"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "zero",
+      "file": "main.ts",
+      "line": "const zero = alias[0];",
+      "binding": "zero",
+      "observe": [
+        {
+          "after": "const zero = alias[0];",
+          "value": "zero"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "one",
+      "file": "main.ts",
+      "line": "const one = f[1];",
+      "binding": "one",
+      "observe": [
+        {
+          "after": "const one = f[1];",
+          "value": "one"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "called",
+      "file": "main.ts",
+      "line": "const called = alias(first);",
+      "binding": "called",
+      "observe": [
+        {
+          "after": "const called = alias(first);",
+          "value": "called"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "separate",
+      "file": "main.ts",
+      "line": "const separate = g.item;",
+      "binding": "separate",
+      "observe": [
+        {
+          "after": "const separate = g.item;",
+          "value": "separate"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "basis": "Each payload must be credited to its actual allocation through an invoked method or accessor and receiver.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "moved",
+      "file": "main.ts",
+      "line": "const moved = receiver.put(payload);",
+      "binding": "moved",
+      "observe": [
+        {
+          "after": "const moved = receiver.put(payload);",
+          "value": "moved"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "stored",
+      "file": "main.ts",
+      "line": "const stored = receiver.item;",
+      "binding": "stored",
+      "observe": [
+        {
+          "after": "const stored = receiver.item;",
+          "value": "stored"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "getter",
+      "file": "main.ts",
+      "line": "const getter = accessors.value;",
+      "binding": "getter",
+      "observe": [
+        {
+          "after": "const getter = accessors.value;",
+          "value": "getter"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    },
+    {
+      "name": "setter",
+      "file": "main.ts",
+      "line": "const setter = accessors.stored;",
+      "binding": "setter",
+      "observe": [
+        {
+          "after": "const setter = accessors.stored;",
+          "value": "setter"
+        }
+      ],
+      "tags": [
+        "payload"
+      ]
+    }
+  ]
+}

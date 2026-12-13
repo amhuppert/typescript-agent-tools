@@ -1,0 +1,370 @@
+{
+ "basis": "TypeScript runtimesyntax.go namespace and enum emit under source_semantics (V4d): one object per merged namespace or enum, or the function or class it merges with; exports are its fields, an exported variable's references inside are that field (a store from outside reaches readReplaced), dotted and nested namespaces are fields of their parent, import x = N.y reads the member (also a function a store from outside replaced), an exported import = alias inside its namespace is its field, and an enum's reverse mapping maps a numeric value back to its name. An import = alias read inside another enum's initializer reads its own target (Uses.B holds held), and another declaration of a merged namespace reads the source file's alias, not an exported alias of an enum member. The binder decides what each name denotes (owner ruling 1): a member of an enclosing enum read from a nested enum is that enum's field (nestedOuter); an alias imported from a module whose only module indicator is export import reads its enum's field (viaImportedMember); a namespace merged with an enum does not see the enum's members, an enum member being no ModuleMember (viaMergedEnum reads the outer y); an export read in another declaration of a merged namespace is its field (viaOtherDecl). Review round five: import chainB = CN.a reads CN's field a as its emit's var chainB = CN.a does, so a store into that field reaches it (viaChain), and a namespace import reads a module's export import alias (viaNamespaceImport). Review round six: two re-exports of one export import alias joined by two export * are one binding, the snapshot a store replaced (viaRoutes).",
+ "entry": "main.ts",
+ "complete": true,
+ "emitDiagnostics": [],
+ "runtime": [],
+ "slots": [
+  {
+   "name": "got",
+   "file": "main.ts",
+   "line": "    const got = x;",
+   "binding": "got",
+   "observe": [
+    {
+     "after": "    const got = x;",
+     "value": "got"
+    }
+   ],
+   "tags": [
+    "seed",
+    "outside"
+   ]
+  },
+  {
+   "name": "seenInside",
+   "file": "main.ts",
+   "line": "    const seenInside = replaced;",
+   "binding": "seenInside",
+   "observe": [
+    {
+     "after": "    const seenInside = replaced;",
+     "value": "seenInside"
+    }
+   ],
+   "tags": [
+    "second"
+   ]
+  },
+  {
+   "name": "readN",
+   "file": "main.ts",
+   "line": "const readN = N.exported;",
+   "binding": "readN",
+   "observe": [
+    {
+     "after": "const readN = N.exported;",
+     "value": "readN"
+    }
+   ],
+   "tags": [
+    "exported"
+   ]
+  },
+  {
+   "name": "readMore",
+   "file": "main.ts",
+   "line": "const readMore = N.more;",
+   "binding": "readMore",
+   "observe": [
+    {
+     "after": "const readMore = N.more;",
+     "value": "readMore"
+    }
+   ],
+   "tags": [
+    "more"
+   ]
+  },
+  {
+   "name": "readFx",
+   "file": "main.ts",
+   "line": "const readFx = fn.fx;",
+   "binding": "readFx",
+   "observe": [
+    {
+     "after": "const readFx = fn.fx;",
+     "value": "readFx"
+    }
+   ],
+   "tags": [
+    "fx"
+   ]
+  },
+  {
+   "name": "readCx",
+   "file": "main.ts",
+   "line": "const readCx = C.cx;",
+   "binding": "readCx",
+   "observe": [
+    {
+     "after": "const readCx = C.cx;",
+     "value": "readCx"
+    }
+   ],
+   "tags": [
+    "cx"
+   ]
+  },
+  {
+   "name": "readAb",
+   "file": "main.ts",
+   "line": "const readAb = A.B.ab;",
+   "binding": "readAb",
+   "observe": [
+    {
+     "after": "const readAb = A.B.ab;",
+     "value": "readAb"
+    }
+   ],
+   "tags": [
+    "ab"
+   ]
+  },
+  {
+   "name": "viaAlias",
+   "file": "main.ts",
+   "line": "const viaAlias = alias;",
+   "binding": "viaAlias",
+   "observe": [
+    {
+     "after": "const viaAlias = alias;",
+     "value": "viaAlias"
+    }
+   ],
+   "tags": [
+    "exported"
+   ]
+  },
+  {
+   "name": "readMeta",
+   "file": "main.ts",
+   "line": "const readMeta = Color.meta;",
+   "binding": "readMeta",
+   "observe": [
+    {
+     "after": "const readMeta = Color.meta;",
+     "value": "readMeta"
+    }
+   ],
+   "tags": [
+    "meta"
+   ]
+  },
+  {
+   "name": "redName",
+   "file": "main.ts",
+   "line": "const redName = Color[0];",
+   "binding": "redName",
+   "observe": [
+    {
+     "after": "const redName = Color[0];",
+     "value": "redName"
+    }
+   ],
+   "untagged": [
+    "string"
+   ]
+  },
+  {
+   "name": "green",
+   "file": "main.ts",
+   "line": "const green = Color.Green;",
+   "binding": "green",
+   "observe": [
+    {
+     "after": "const green = Color.Green;",
+     "value": "green"
+    }
+   ],
+   "untagged": [
+    "number"
+   ]
+  },
+  {
+   "name": "outMade",
+   "file": "main.ts",
+   "line": "const outMade = makeAlias();",
+   "binding": "outMade",
+   "observe": [
+    {
+     "after": "const outMade = makeAlias();",
+     "value": "outMade"
+    }
+   ],
+   "tags": [
+    "freshMade"
+   ]
+  },
+  {
+   "name": "ra",
+   "file": "main.ts",
+   "line": "    const ra = a;",
+   "binding": "ra",
+   "observe": [
+    {
+     "after": "    const ra = a;",
+     "value": "ra"
+    }
+   ],
+   "tags": [
+    "qReplacement"
+   ]
+  },
+  {
+   "name": "viaEnumAlias",
+   "file": "main.ts",
+   "line": "const viaEnumAlias = AE.grn;",
+   "binding": "viaEnumAlias",
+   "observe": [
+    {
+     "after": "const viaEnumAlias = AE.grn;",
+     "value": "viaEnumAlias"
+    }
+   ],
+   "untagged": [
+    "number"
+   ]
+  },
+  {
+   "name": "right",
+   "file": "main.ts",
+   "line": "const right = Right.value;",
+   "binding": "right",
+   "observe": [
+    {
+     "after": "const right = Right.value;",
+     "value": "right"
+    }
+   ],
+   "untagged": [
+    "number"
+   ]
+  },
+  {
+   "name": "viaEnumObject",
+   "file": "main.ts",
+   "line": "const viaEnumObject = Uses.B;",
+   "binding": "viaEnumObject",
+   "observe": [
+    {
+     "after": "const viaEnumObject = Uses.B;",
+     "value": "viaEnumObject"
+    }
+   ],
+   "tags": [
+    "held"
+   ]
+  },
+  {
+   "name": "viaMergedAlias",
+   "file": "main.ts",
+   "line": "const viaMergedAlias = Merged.value;",
+   "binding": "viaMergedAlias",
+   "observe": [
+    {
+     "after": "const viaMergedAlias = Merged.value;",
+     "value": "viaMergedAlias"
+    }
+   ],
+   "untagged": [
+    "number"
+   ]
+  },
+  {
+   "name": "nestedOuter",
+   "file": "main.ts",
+   "line": "    const nestedOuter = InnerE.C;",
+   "binding": "nestedOuter",
+   "observe": [
+    {
+     "after": "    const nestedOuter = InnerE.C;",
+     "value": "nestedOuter"
+    }
+   ],
+   "tags": [
+    "outerMember"
+   ]
+  },
+  {
+   "name": "viaImportedMember",
+   "file": "main.ts",
+   "line": "const viaImportedMember = UsesImported.B;",
+   "binding": "viaImportedMember",
+   "observe": [
+    {
+     "after": "const viaImportedMember = UsesImported.B;",
+     "value": "viaImportedMember"
+    }
+   ],
+   "tags": [
+    "importedMember"
+   ]
+  },
+  {
+   "name": "viaMergedEnum",
+   "file": "main.ts",
+   "line": "const viaMergedEnum = MY.mergedRead;",
+   "binding": "viaMergedEnum",
+   "observe": [
+    {
+     "after": "const viaMergedEnum = MY.mergedRead;",
+     "value": "viaMergedEnum"
+    }
+   ],
+   "tags": [
+    "outerY"
+   ]
+  },
+  {
+   "name": "viaOtherDecl",
+   "file": "main.ts",
+   "line": "const viaOtherDecl = FQ.fqRead;",
+   "binding": "viaOtherDecl",
+   "observe": [
+    {
+     "after": "const viaOtherDecl = FQ.fqRead;",
+     "value": "viaOtherDecl"
+    }
+   ],
+   "tags": [
+    "fqObj"
+   ]
+  },
+  {
+   "name": "viaChain",
+   "file": "main.ts",
+   "line": "const viaChain = chainB;",
+   "binding": "viaChain",
+   "observe": [
+    {
+     "after": "const viaChain = chainB;",
+     "value": "viaChain"
+    }
+   ],
+   "tags": [
+    "chainReplacement"
+   ]
+  },
+  {
+   "name": "viaNamespaceImport",
+   "file": "main.ts",
+   "line": "const viaNamespaceImport = mem.importedObj;",
+   "binding": "viaNamespaceImport",
+   "observe": [
+    {
+     "after": "const viaNamespaceImport = mem.importedObj;",
+     "value": "viaNamespaceImport"
+    }
+   ],
+   "tags": [
+    "importedMember"
+   ]
+  },
+  {
+   "name": "viaRoutes",
+   "file": "main.ts",
+   "line": "const viaRoutes = routed;",
+   "binding": "viaRoutes",
+   "observe": [
+    {
+     "after": "const viaRoutes = routed;",
+     "value": "viaRoutes"
+    }
+   ],
+   "tags": [
+    "routeReplacement"
+   ]
+  }
+ ]
+}

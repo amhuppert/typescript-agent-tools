@@ -17,6 +17,8 @@ use crate::references::Location;
 use crate::types::PrimitiveName;
 use std::collections::HashMap;
 
+/// Native `IterationUse` values reaching this owner. Each use's flags decide
+/// which protocols `getIterationTypesOfIterableWorker` may try.
 #[derive(Clone, Copy)]
 pub(super) enum IterationUse {
     Spread,
@@ -28,13 +30,26 @@ pub(super) enum IterationUse {
     ForAwaitOf,
     ExplicitForOf,
     ExplicitForAwaitOf,
+    /// `IterationUseGeneratorReturnType`: sync iterables only.
+    GeneratorReturnType,
+    /// `IterationUseAsyncGeneratorReturnType`: async iterables only. The
+    /// sync protocol is never tried, and no sync fallback is adapted.
+    AsyncGeneratorReturnType,
 }
 impl IterationUse {
     fn allows_strings(self) -> bool {
         self.for_of()
     }
+    /// `IterationUseAllowsSyncIterablesFlag`: every use except the async
+    /// generator return type.
+    fn allows_sync(self) -> bool {
+        !matches!(self, Self::AsyncGeneratorReturnType)
+    }
     fn allows_async(self) -> bool {
-        matches!(self, Self::ForAwaitOf | Self::ExplicitForAwaitOf)
+        matches!(
+            self,
+            Self::ForAwaitOf | Self::ExplicitForAwaitOf | Self::AsyncGeneratorReturnType
+        )
     }
     fn for_of(self) -> bool {
         matches!(
@@ -48,9 +63,97 @@ impl IterationUse {
     fn checks_next(self) -> bool {
         !matches!(self, Self::Element)
     }
+    /// `use & IterationUseCacheFlags`: the sync, async and for-of bits.
+    /// The async-only use never shares an entry with a sync-allowing use.
     fn cache_flags(self) -> u8 {
-        1 | if self.allows_async() { 2 } else { 0 } | if self.for_of() { 8 } else { 0 }
+        (if self.allows_sync() { 1 } else { 0 })
+            | if self.allows_async() { 2 } else { 0 }
+            | if self.for_of() { 8 } else { 0 }
     }
+}
+
+/// `IterationTypesResolver`: `syncIterationTypesResolver` and
+/// `asyncIterationTypesResolver` own their protocol's global names, iterator
+/// symbol name and `resolveIterationType`. Callers choose a resolver and keep
+/// only their own fallback for a nil resolved type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum IterationResolver {
+    Sync,
+    Async,
+}
+impl IterationResolver {
+    pub(super) fn of(asynchronous: bool) -> Self {
+        if asynchronous {
+            Self::Async
+        } else {
+            Self::Sync
+        }
+    }
+    pub(super) fn is_async(self) -> bool {
+        self == Self::Async
+    }
+    /// `iteratorSymbolName`.
+    fn iterator_symbol_name(self) -> &'static str {
+        match self {
+            Self::Sync => "iterator",
+            Self::Async => "asyncIterator",
+        }
+    }
+    /// `getGlobalIterableType` and `getGlobalIterableTypeChecked`.
+    pub(super) fn iterable(self) -> &'static str {
+        match self {
+            Self::Sync => "Iterable",
+            Self::Async => "AsyncIterable",
+        }
+    }
+    /// `getGlobalIteratorType`.
+    fn iterator(self) -> &'static str {
+        match self {
+            Self::Sync => "Iterator",
+            Self::Async => "AsyncIterator",
+        }
+    }
+    /// `getGlobalIterableIteratorType` and `getGlobalIterableIteratorTypeChecked`.
+    pub(super) fn iterable_iterator(self) -> &'static str {
+        match self {
+            Self::Sync => "IterableIterator",
+            Self::Async => "AsyncIterableIterator",
+        }
+    }
+    /// `getGlobalIteratorObjectType`.
+    fn iterator_object(self) -> &'static str {
+        match self {
+            Self::Sync => "IteratorObject",
+            Self::Async => "AsyncIteratorObject",
+        }
+    }
+    /// `getGlobalGeneratorType`.
+    fn generator(self) -> &'static str {
+        match self {
+            Self::Sync => "Generator",
+            Self::Async => "AsyncGenerator",
+        }
+    }
+    /// The names behind `getGlobalBuiltinIteratorTypes`.
+    pub(super) fn builtin_iterators(self) -> &'static [&'static str] {
+        match self {
+            Self::Sync => &[
+                "ArrayIterator",
+                "MapIterator",
+                "SetIterator",
+                "StringIterator",
+            ],
+            Self::Async => &["ReadableStreamAsyncIterator"],
+        }
+    }
+}
+
+/// Native `IterationTypeKind`, selecting one member of `IterationTypes`.
+#[derive(Clone, Copy)]
+pub(super) enum IterationTypeKind {
+    Yield,
+    Return,
+    Next,
 }
 
 /// `IterationTypes` retains nil independently for yield, return and next.
@@ -70,6 +173,14 @@ impl IterationTypes {
     }
     fn has_types(self) -> bool {
         self.yield_type.is_some() || self.return_type.is_some() || self.next_type.is_some()
+    }
+    /// `IterationTypes.getType`.
+    fn get(self, kind: IterationTypeKind) -> Option<TypeId> {
+        match kind {
+            IterationTypeKind::Yield => self.yield_type,
+            IterationTypeKind::Return => self.return_type,
+            IterationTypeKind::Next => self.next_type,
+        }
     }
 }
 
@@ -174,7 +285,11 @@ impl Evaluator<'_, '_> {
                 return Ok(None);
             }
             let exists = matches!(
-                sequence.read(self.global_type_lookup_completion("Iterable", 3, consumer))?,
+                sequence.read(self.global_type_lookup_completion(
+                    IterationResolver::Sync.iterable(),
+                    3,
+                    consumer
+                ))?,
                 GlobalTypeLookup::Target { .. }
             );
             let out =
@@ -358,6 +473,7 @@ impl Evaluator<'_, '_> {
     /// `getIterationTypesOfIterableWorker`: constituent checks use no error
     /// node. Missing-protocol diagnostics are native deferred callbacks, so
     /// this query does not acquire their later TypeToString dependencies.
+    /// A use without the sync flag stops after the async protocol misses.
     fn iteration_types_of_iterable_worker_completion(
         &mut self,
         ty: TypeId,
@@ -382,8 +498,12 @@ impl Evaluator<'_, '_> {
                 return sequence.read(self.combine_iteration_types_completion(all, consumer));
             }
             if use_.allows_async() {
-                let fast = sequence
-                    .read(self.iteration_types_fast_completion(ty, true, true, consumer))?;
+                let fast = sequence.read(self.iteration_types_fast_completion(
+                    ty,
+                    IterationResolver::Async,
+                    true,
+                    consumer,
+                ))?;
                 if fast.has_types() {
                     return if use_.for_of() {
                         sequence
@@ -392,15 +512,25 @@ impl Evaluator<'_, '_> {
                         Ok(fast)
                     };
                 }
-                let slow = sequence.read(
-                    self.iteration_types_of_iterable_slow_completion(ty, true, error, consumer),
-                )?;
+                let slow = sequence.read(self.iteration_types_of_iterable_slow_completion(
+                    ty,
+                    IterationResolver::Async,
+                    error,
+                    consumer,
+                ))?;
                 if slow.has_types() {
                     return Ok(slow);
                 }
             }
-            let fast =
-                sequence.read(self.iteration_types_fast_completion(ty, false, true, consumer))?;
+            if !use_.allows_sync() {
+                return Ok(IterationTypes::default());
+            }
+            let fast = sequence.read(self.iteration_types_fast_completion(
+                ty,
+                IterationResolver::Sync,
+                true,
+                consumer,
+            ))?;
             if fast.has_types() {
                 return if use_.allows_async() {
                     sequence.read(self.async_from_sync_iteration_completion(fast, error, consumer))
@@ -408,9 +538,12 @@ impl Evaluator<'_, '_> {
                     Ok(fast)
                 };
             }
-            let slow = sequence.read(
-                self.iteration_types_of_iterable_slow_completion(ty, false, error, consumer),
-            )?;
+            let slow = sequence.read(self.iteration_types_of_iterable_slow_completion(
+                ty,
+                IterationResolver::Sync,
+                error,
+                consumer,
+            ))?;
             if slow.has_types() {
                 return if use_.allows_async() {
                     sequence.read(self.async_from_sync_iteration_completion(slow, error, consumer))
@@ -428,43 +561,27 @@ impl Evaluator<'_, '_> {
     fn iteration_types_fast_completion(
         &mut self,
         ty: TypeId,
-        asynchronous: bool,
+        resolver: IterationResolver,
         iterable: bool,
         consumer: &Location,
     ) -> NativeResult<IterationTypes> {
-        let names = match (asynchronous, iterable) {
-            (false, true) => [
-                "Iterable",
-                "IteratorObject",
-                "IterableIterator",
-                "Generator",
-            ],
-            (false, false) => [
-                "Iterator",
-                "IteratorObject",
-                "IterableIterator",
-                "Generator",
-            ],
-            (true, true) => [
-                "AsyncIterable",
-                "AsyncIteratorObject",
-                "AsyncIterableIterator",
-                "AsyncGenerator",
-            ],
-            (true, false) => [
-                "AsyncIterator",
-                "AsyncIteratorObject",
-                "AsyncIterableIterator",
-                "AsyncGenerator",
-            ],
-        };
+        let names = [
+            if iterable {
+                resolver.iterable()
+            } else {
+                resolver.iterator()
+            },
+            resolver.iterator_object(),
+            resolver.iterable_iterator(),
+            resolver.generator(),
+        ];
         let mut sequence = NativeSequence::new();
         let result = (|| {
             for name in names {
                 let global =
                     sequence.read(self.global_type_lookup_completion(name, 3, consumer))?;
                 if let GlobalTypeLookup::Target { ty: target, .. } = global {
-                    if self.model.reference_target(ty) == Some(target) {
+                    if self.model.is_reference_to_type(ty, target)? {
                         let args = sequence.read(self.get_type_arguments_completion(ty))?;
                         if args.len() < 3 {
                             return Err(super::super::internal(
@@ -473,17 +590,13 @@ impl Evaluator<'_, '_> {
                             .into());
                         }
                         return sequence.read(self.resolved_iteration_types_completion(
-                            args[0],
-                            args[1],
-                            args[2],
-                            asynchronous,
-                            consumer,
+                            args[0], args[1], args[2], resolver, consumer,
                         ));
                     }
                 }
             }
             let targets = sequence
-                .read(self.global_builtin_iteration_types_completion(asynchronous, consumer))?;
+                .read(self.global_builtin_iteration_types_completion(resolver, consumer))?;
             if self
                 .model
                 .reference_target(ty)
@@ -506,11 +619,7 @@ impl Evaluator<'_, '_> {
                 );
                 let next = self.model.special(SpecialName::Unknown);
                 return sequence.read(self.resolved_iteration_types_completion(
-                    element,
-                    returned,
-                    next,
-                    asynchronous,
-                    consumer,
+                    element, returned, next, resolver, consumer,
                 ));
             }
             Ok(IterationTypes::default())
@@ -518,30 +627,31 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
+    /// `getResolvedIterationTypes`: the resolver's `resolveIterationType`
+    /// without an error node; a nil result keeps the original type.
     fn resolved_iteration_types_completion(
         &mut self,
         yield_type: TypeId,
         return_type: TypeId,
         next_type: TypeId,
-        asynchronous: bool,
+        resolver: IterationResolver,
         consumer: &Location,
     ) -> NativeResult<IterationTypes> {
         let mut sequence = NativeSequence::new();
         let result = (|| {
-            let yield_type = if asynchronous {
-                sequence
-                    .read(self.awaited_type_for_iteration_completion(yield_type, false, consumer))?
-                    .unwrap_or(yield_type)
-            } else {
-                yield_type
-            };
-            let return_type = if asynchronous {
-                sequence
-                    .read(self.awaited_type_for_iteration_completion(return_type, false, consumer))?
-                    .unwrap_or(return_type)
-            } else {
-                return_type
-            };
+            let yield_type = sequence
+                .read(
+                    self.resolve_iteration_type_completion(resolver, yield_type, false, consumer),
+                )?
+                .unwrap_or(yield_type);
+            let return_type = sequence
+                .read(self.resolve_iteration_type_completion(
+                    resolver,
+                    return_type,
+                    false,
+                    consumer,
+                ))?
+                .unwrap_or(return_type);
             Ok(IterationTypes {
                 yield_type: Some(yield_type),
                 return_type: Some(return_type),
@@ -549,6 +659,24 @@ impl Evaluator<'_, '_> {
             })
         })();
         sequence.finish(result)
+    }
+
+    /// The resolver's `resolveIterationType`: the sync resolver returns its
+    /// input; the async resolver calls `getAwaitedTypeEx`, reporting only with
+    /// an error node. Nil is left to each caller's native fallback.
+    fn resolve_iteration_type_completion(
+        &mut self,
+        resolver: IterationResolver,
+        ty: TypeId,
+        report_errors: bool,
+        consumer: &Location,
+    ) -> NativeResult<Option<TypeId>> {
+        match resolver {
+            IterationResolver::Sync => Ok(NativeCompletion::clean(Some(ty))),
+            IterationResolver::Async => {
+                self.awaited_type_for_iteration_completion(ty, report_errors, consumer)
+            }
+        }
     }
 
     fn combine_iteration_types_completion(
@@ -584,16 +712,18 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
-    /// Slow iterator adoption consumes the native `awaited ?? anyType`
+    /// Slow iterator adoption consumes the native `resolved ?? anyType`
     /// fallback. Fast generic projection instead retains its original type.
-    fn iteration_await_or_any_completion(
+    fn iteration_resolved_or_any_completion(
         &mut self,
+        resolver: IterationResolver,
         ty: TypeId,
         report_errors: bool,
         consumer: &Location,
     ) -> NativeResult<TypeId> {
-        let awaited = self.awaited_type_for_iteration_completion(ty, report_errors, consumer)?;
-        self.iteration_awaited_or_any_completion(awaited, consumer)
+        let resolved =
+            self.resolve_iteration_type_completion(resolver, ty, report_errors, consumer)?;
+        self.iteration_awaited_or_any_completion(resolved, consumer)
     }
 
     fn iteration_awaited_or_any_completion(
@@ -677,18 +807,14 @@ impl Evaluator<'_, '_> {
     fn iteration_types_of_iterable_slow_completion(
         &mut self,
         ty: TypeId,
-        asynchronous: bool,
+        resolver: IterationResolver,
         error: Option<ExpressionNode>,
         consumer: &Location,
     ) -> NativeResult<IterationTypes> {
         let mut sequence = NativeSequence::new();
         let result = (|| {
             let name = sequence.read(self.property_key_for_known_symbol_completion(
-                if asynchronous {
-                    "asyncIterator"
-                } else {
-                    "iterator"
-                },
+                resolver.iterator_symbol_name(),
                 consumer,
             ))?;
             if let Some(method) =
@@ -725,17 +851,14 @@ impl Evaluator<'_, '_> {
                         let iterator =
                             sequence.read(self.intersection_type_completion(returns, consumer))?;
                         return sequence.read(self.iteration_types_of_iterator_completion(
-                            iterator,
-                            asynchronous,
-                            error,
-                            consumer,
+                            iterator, resolver, error, consumer,
                         ));
                     }
                     if let Some(error) = error
                         && !all.is_empty()
                     {
                         let global = sequence.read(
-                            self.global_iterable_type_checked_completion(asynchronous, consumer),
+                            self.global_iterable_type_checked_completion(resolver, consumer),
                         )?;
                         let target = match global {
                             GlobalTypeLookup::Target { ty, .. } => ty,
@@ -759,7 +882,7 @@ impl Evaluator<'_, '_> {
     fn iteration_types_of_iterator_completion(
         &mut self,
         ty: TypeId,
-        asynchronous: bool,
+        resolver: IterationResolver,
         error: Option<ExpressionNode>,
         consumer: &Location,
     ) -> NativeResult<IterationTypes> {
@@ -768,7 +891,7 @@ impl Evaluator<'_, '_> {
                 self.model.special(SpecialName::Any),
             )));
         }
-        self.iteration_types_fast_completion(ty, asynchronous, false, consumer)?
+        self.iteration_types_fast_completion(ty, resolver, false, consumer)?
             .and_then(|fast| {
                 if fast.has_types() {
                     return Ok(NativeCompletion::clean(fast));
@@ -778,11 +901,7 @@ impl Evaluator<'_, '_> {
                     let mut types = Vec::new();
                     for name in ["next", "return", "throw"] {
                         types.push(sequence.read(self.iteration_types_of_method_completion(
-                            ty,
-                            asynchronous,
-                            name,
-                            error,
-                            consumer,
+                            ty, resolver, name, error, consumer,
                         ))?);
                     }
                     sequence.read(self.combine_iteration_types_completion(types, consumer))
@@ -794,7 +913,7 @@ impl Evaluator<'_, '_> {
     fn iteration_types_of_method_completion(
         &mut self,
         ty: TypeId,
-        asynchronous: bool,
+        resolver: IterationResolver,
         name: &str,
         error: Option<ExpressionNode>,
         consumer: &Location,
@@ -840,20 +959,12 @@ impl Evaluator<'_, '_> {
                 && let Some(symbol) = self.reference_symbol_of_type(method_type, consumer)?
             {
                 let generator = sequence.read(self.global_type_lookup_completion(
-                    if asynchronous {
-                        "AsyncGenerator"
-                    } else {
-                        "Generator"
-                    },
+                    resolver.generator(),
                     3,
                     consumer,
                 ))?;
                 let iterator = sequence.read(self.global_type_lookup_completion(
-                    if asynchronous {
-                        "AsyncIterator"
-                    } else {
-                        "Iterator"
-                    },
+                    resolver.iterator(),
                     3,
                     consumer,
                 ))?;
@@ -939,15 +1050,12 @@ impl Evaluator<'_, '_> {
                 if name == "next" {
                     next = Some(parameter);
                 } else {
-                    let resolved = if asynchronous {
-                        sequence.read(self.iteration_await_or_any_completion(
-                            parameter,
-                            error.is_some(),
-                            consumer,
-                        ))?
-                    } else {
-                        parameter
-                    };
+                    let resolved = sequence.read(self.iteration_resolved_or_any_completion(
+                        resolver,
+                        parameter,
+                        error.is_some(),
+                        consumer,
+                    ))?;
                     returned.push(Some(resolved));
                 }
             }
@@ -956,15 +1064,12 @@ impl Evaluator<'_, '_> {
             } else {
                 sequence.read(self.intersection_type_completion(returns, consumer))?
             };
-            let returned_type = if asynchronous {
-                sequence.read(self.iteration_await_or_any_completion(
-                    returned_type,
-                    error.is_some(),
-                    consumer,
-                ))?
-            } else {
-                returned_type
-            };
+            let returned_type = sequence.read(self.iteration_resolved_or_any_completion(
+                resolver,
+                returned_type,
+                error.is_some(),
+                consumer,
+            ))?;
             let iteration = sequence
                 .read(self.iteration_types_of_result_completion(returned_type, consumer))?;
             let yield_type;
@@ -1027,7 +1132,7 @@ impl Evaluator<'_, '_> {
                 if let GlobalTypeLookup::Target { ty: target, .. } =
                     sequence.read(self.global_type_lookup_completion(name, 1, consumer))?
                 {
-                    if self.model.reference_target(ty) == Some(target) {
+                    if self.model.is_reference_to_type(ty, target)? {
                         let args = sequence.read(self.get_type_arguments_completion(ty))?;
                         let value = *args.first().ok_or_else(|| {
                             super::super::internal("iterator result lacks argument")
@@ -1096,8 +1201,12 @@ impl Evaluator<'_, '_> {
                 && !asynchronous
                 && self.source.iteration_error_is_for_of_expression(error)?
             {
-                if let GlobalTypeLookup::Target { ty: target, .. } = sequence
-                    .read(self.global_type_lookup_completion("AsyncIterable", 3, consumer))?
+                if let GlobalTypeLookup::Target { ty: target, .. } =
+                    sequence.read(self.global_type_lookup_completion(
+                        IterationResolver::Async.iterable(),
+                        3,
+                        consumer,
+                    ))?
                 {
                     let any = self.model.special(SpecialName::Any);
                     let reference = self.model.reference(target, vec![any, any, any])?;
@@ -1116,6 +1225,111 @@ impl Evaluator<'_, '_> {
                 consumer,
             ))?;
             Ok(())
+        })();
+        sequence.finish(result)
+    }
+
+    /// `getIterationTypeOfGeneratorFunctionReturnType`: an explicit Any
+    /// return type yields nil before the plural lookup is asked, leaving the
+    /// caller's defaults; otherwise one member of the plural result.
+    pub(super) fn generator_function_return_iteration_type_completion(
+        &mut self,
+        kind: IterationTypeKind,
+        ty: TypeId,
+        asynchronous: bool,
+        consumer: &Location,
+    ) -> NativeResult<Option<TypeId>> {
+        if self.model.has_type_flags(ty, TypeFlags::ANY) {
+            return Ok(NativeCompletion::clean(None));
+        }
+        self.generator_function_return_iteration_types_completion(ty, asynchronous, consumer)?
+            .and_then_value(|types| Ok(types.get(kind)))
+    }
+
+    /// `getIterationTypesOfGeneratorFunctionReturnType`: the iterable
+    /// protocol with the (async) generator return-type use, then the iterator
+    /// protocol with the matching resolver; neither reports.
+    fn generator_function_return_iteration_types_completion(
+        &mut self,
+        ty: TypeId,
+        asynchronous: bool,
+        consumer: &Location,
+    ) -> NativeResult<IterationTypes> {
+        if self.model.has_type_flags(ty, TypeFlags::ANY) {
+            return Ok(NativeCompletion::clean(IterationTypes::any(
+                self.model.special(SpecialName::Any),
+            )));
+        }
+        let use_ = if asynchronous {
+            IterationUse::AsyncGeneratorReturnType
+        } else {
+            IterationUse::GeneratorReturnType
+        };
+        self.iteration_types_of_iterable_completion(ty, use_, None, consumer)?
+            .and_then(|types| {
+                if types.has_types() {
+                    return Ok(NativeCompletion::clean(types));
+                }
+                self.iteration_types_of_iterator_completion(
+                    ty,
+                    IterationResolver::of(asynchronous),
+                    None,
+                    consumer,
+                )
+            })
+    }
+
+    /// `createGeneratorType`: the selected resolver's quiet Generator global,
+    /// then its `resolveIterationType` for yield and return without an error
+    /// node (nil becomes Unknown here). An absent Generator falls back to the
+    /// resolver's quiet IterableIterator global; when that is absent too, the
+    /// resolver's checked IterableIterator getter reports it and the native
+    /// result is emptyObjectType, which consumes that global's recovery.
+    pub(super) fn create_generator_type_completion(
+        &mut self,
+        yield_type: TypeId,
+        return_type: TypeId,
+        next_type: TypeId,
+        asynchronous: bool,
+        consumer: &Location,
+    ) -> NativeResult<TypeId> {
+        let resolver = IterationResolver::of(asynchronous);
+        let mut sequence = NativeSequence::new();
+        let result = (|| {
+            let generator = sequence.read(self.global_type_lookup_completion(
+                resolver.generator(),
+                3,
+                consumer,
+            ))?;
+            let unknown = self.model.special(SpecialName::Unknown);
+            let yield_type = sequence
+                .read(
+                    self.resolve_iteration_type_completion(resolver, yield_type, false, consumer),
+                )?
+                .unwrap_or(unknown);
+            let return_type = sequence
+                .read(self.resolve_iteration_type_completion(
+                    resolver,
+                    return_type,
+                    false,
+                    consumer,
+                ))?
+                .unwrap_or(unknown);
+            let arguments = vec![yield_type, return_type, next_type];
+            if let GlobalTypeLookup::Target { ty, .. } = generator {
+                return self.type_from_generic_global(ty, arguments);
+            }
+            let iterable_iterator = sequence.read(self.global_type_lookup_completion(
+                resolver.iterable_iterator(),
+                3,
+                consumer,
+            ))?;
+            if let GlobalTypeLookup::Target { ty, .. } = iterable_iterator {
+                return self.type_from_generic_global(ty, arguments);
+            }
+            sequence
+                .read(self.global_iterable_iterator_type_checked_completion(resolver, consumer))?;
+            Ok(self.model.empty_object_type())
         })();
         sequence.finish(result)
     }
@@ -1172,5 +1386,52 @@ impl Evaluator<'_, '_> {
                         )
                     })
             })
+    }
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::IterationUse;
+
+    /// Pinned `checker.go` flag values: AllowsSync, AllowsAsync, AllowsString,
+    /// ForOf, YieldStar, Spread, Destructuring, PossiblyOutOfBounds.
+    const SYNC: u8 = 1 << 0;
+    const ASYNC: u8 = 1 << 1;
+    const STRING: u8 = 1 << 2;
+    const FOR_OF: u8 = 1 << 3;
+    const SPREAD: u8 = 1 << 5;
+    const DESTRUCTURING: u8 = 1 << 6;
+    const OUT_OF_BOUNDS: u8 = 1 << 7;
+    const CACHE_FLAGS: u8 = SYNC | ASYNC | FOR_OF;
+
+    /// No current use shares cache key 3 with the async-only use, so a final
+    /// query cannot observe a wrongly set sync bit; this pins the mapping to
+    /// `use & IterationUseCacheFlags` for every native use this owner ports.
+    #[test]
+    fn cache_flags_are_the_native_masked_use() {
+        let uses = [
+            (IterationUse::Spread, SYNC | SPREAD),
+            (IterationUse::Element, SYNC),
+            (IterationUse::Destructuring, SYNC | DESTRUCTURING),
+            (IterationUse::Binding, SYNC | DESTRUCTURING),
+            (
+                IterationUse::BindingOutOfBounds,
+                SYNC | DESTRUCTURING | OUT_OF_BOUNDS,
+            ),
+            (IterationUse::ForOf, SYNC | STRING | FOR_OF),
+            (IterationUse::ForAwaitOf, SYNC | ASYNC | STRING | FOR_OF),
+            (IterationUse::ExplicitForOf, SYNC | STRING | FOR_OF),
+            (
+                IterationUse::ExplicitForAwaitOf,
+                SYNC | ASYNC | STRING | FOR_OF,
+            ),
+            (IterationUse::GeneratorReturnType, SYNC),
+            (IterationUse::AsyncGeneratorReturnType, ASYNC),
+        ];
+        for (use_, native) in uses {
+            assert_eq!(use_.cache_flags(), native & CACHE_FLAGS);
+            assert_eq!(use_.allows_sync(), native & SYNC != 0);
+            assert_eq!(use_.allows_async(), native & ASYNC != 0);
+        }
     }
 }

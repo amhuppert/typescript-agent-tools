@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { completeCapture } from './type-corpus-capture.mjs';
+import { completeCapture, replayInputRoots, verifyCapturedInputs, REPLAY_CORPUS } from './type-corpus-capture.mjs';
+import { sources } from './vendor-typescript-libs.mjs';
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'type-corpus-capture-'));
@@ -182,4 +183,106 @@ test('member capture validates all three seeds and starts a fresh unfinished art
   assert.equal(unfinished.captureComplete, false);
   assert.deepEqual(unfinished.observations, []);
   assert.deepEqual(unfinished.requests, queries.map(query => ({ id: query.id, request: { operation: 'member', at: query.at } })));
+});
+
+// Replay finds a capture's inputs under this checkout's roots, not the
+// recorded machine's. Each case keeps a correct file at the recorded path, so
+// an exact-path check would accept it: only the remap decides the outcome.
+function remapFixture(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'type-corpus-remap-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const roots = [
+    { recorded: path.join(directory, 'recorded/corpus'), local: path.join(directory, 'local/corpus') },
+    { recorded: path.join(directory, 'recorded/package'), local: path.join(directory, 'local/package') },
+  ];
+  const inputs = new Map();
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  for (const [root, relative, text] of [[roots[0], 'src/a.ts', '\uFEFFexport const a = 1;\n'], [roots[0], 'tsconfig.json', '{}'],
+    [roots[1], 'lib/lib.es5.d.ts', 'interface Array<T> {}\n']]) {
+    const recorded = path.join(root.recorded, relative);
+    write(recorded, text);
+    write(path.join(root.local, relative), text);
+    inputs.set(recorded, createHash('sha256').update(text).digest('hex'));
+  }
+  return { directory, roots, inputs, write };
+}
+
+test('replay verifies every recorded input at the local root its recorded root maps to', t => {
+  const f = remapFixture(t);
+  verifyCapturedInputs(f.inputs, f.roots);
+  // The recorded machine's files need not exist here.
+  fs.rmSync(path.join(f.directory, 'recorded'), { recursive: true });
+  verifyCapturedInputs(f.inputs, f.roots);
+});
+
+test('replay fails on a missing or changed local input and names both paths', t => {
+  for (const [change, message] of [
+    [file => fs.rmSync(file), /unreadable \(ENOENT\)/],
+    [file => fs.writeFileSync(file, '\uFEFFexport const a = 2;\n'), /changed/],
+    // A dropped byte order mark is a changed byte.
+    [file => fs.writeFileSync(file, 'export const a = 1;\n'), /changed/],
+  ]) {
+    const f = remapFixture(t);
+    const recorded = path.join(f.roots[0].recorded, 'src/a.ts');
+    const local = path.join(f.roots[0].local, 'src/a.ts');
+    change(local);
+    assert.throws(() => verifyCapturedInputs(f.inputs, f.roots), error =>
+      message.test(error.message) && error.message.includes(recorded) && error.message.includes(local));
+  }
+});
+
+test('replay fails on a library input that changed under the compiler package root', t => {
+  const f = remapFixture(t);
+  f.write(path.join(f.roots[1].local, 'lib/lib.es5.d.ts'), 'interface Array<U> {}\n');
+  assert.throws(() => verifyCapturedInputs(f.inputs, f.roots), /changed: .*lib\.es5\.d\.ts/);
+});
+
+test('replay rejects a recorded path under no recorded root, including a segment near-miss', t => {
+  for (const relative of ['elsewhere/b.ts', 'recorded/corpus2/b.ts', 'recorded/corpus']) {
+    const f = remapFixture(t);
+    const outside = path.join(f.directory, relative);
+    if (relative !== 'recorded/corpus') f.write(outside, 'export {};\n');
+    f.inputs.set(outside, createHash('sha256').update('export {};\n').digest('hex'));
+    assert.throws(() => verifyCapturedInputs(f.inputs, f.roots), error =>
+      /under no recorded root/.test(error.message) && error.message.endsWith(outside));
+  }
+});
+
+test('replay rejects a recorded path that leaves or re-enters its root through a dot segment', t => {
+  // Each target file exists with the recorded digest, both at the recorded
+  // and at the local side, so only the segment rule can reject it.
+  for (const relative of ['recorded/corpus/../outside.ts', 'recorded/corpus/src/../a2.ts',
+    'recorded/corpus/./src/a3.ts', 'recorded/corpus//src/a4.ts']) {
+    const f = remapFixture(t);
+    const text = 'export const escaped = 1;\n';
+    const recorded = f.directory + '/' + relative;
+    const local = recorded.replace(f.roots[0].recorded, f.roots[0].local);
+    for (const file of [recorded, local]) f.write(path.resolve(file), text);
+    f.inputs.set(recorded, createHash('sha256').update(text).digest('hex'));
+    assert.throws(() => verifyCapturedInputs(f.inputs, f.roots), error =>
+      /does not name a file inside its recorded root/.test(error.message) && error.message.endsWith(recorded));
+  }
+});
+
+test('replay rejects a recorded name that is not well-formed UTF-16 before reading', t => {
+  // On Linux the filesystem call would encode the lone surrogate as U+FFFD,
+  // and a file of that spelling with the recorded digest exists.
+  const f = remapFixture(t);
+  const text = 'export const replaced = 1;\n';
+  for (const root of [f.roots[0].recorded, f.roots[0].local]) f.write(path.join(root, 'src/\uFFFD.ts'), text);
+  f.inputs.set(path.join(f.roots[0].recorded, 'src/\uD800.ts'), createHash('sha256').update(text).digest('hex'));
+  assert.throws(() => verifyCapturedInputs(f.inputs, f.roots), /Unsupported consumed input name/);
+});
+
+test('the default roots are the capture manifest roots mapped to this checkout', () => {
+  const manifest = JSON.parse(fs.readFileSync(fileURLToPath(new URL(
+    '../fixtures/types/command-center/aa484f4-2026-10-12/single-threaded-native/input-manifest.json', import.meta.url)), 'utf8'));
+  assert.deepEqual(replayInputRoots(), [
+    { recorded: manifest.physicalRoot, local: REPLAY_CORPUS },
+    { recorded: path.dirname(path.dirname(manifest.compiler.binary)), local: sources().packageDir },
+  ]);
+  assert.equal(REPLAY_CORPUS, fileURLToPath(new URL('../.cc/temp/command-center-aa484f4-corpus', import.meta.url)));
 });

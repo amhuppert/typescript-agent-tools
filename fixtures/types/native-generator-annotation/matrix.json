@@ -1,0 +1,222 @@
+[
+  {
+    "name": "sync-generator",
+    "profile": "lib",
+    "file": "sync-generator.ts"
+  },
+  {
+    "name": "async-generator",
+    "profile": "lib",
+    "file": "async-generator.ts"
+  },
+  {
+    "name": "sync-iterable",
+    "profile": "lib",
+    "file": "sync-iterable.ts"
+  },
+  {
+    "name": "sync-iterable-iterator",
+    "profile": "lib",
+    "file": "sync-iterable-iterator.ts"
+  },
+  {
+    "name": "sync-iterator",
+    "profile": "lib",
+    "file": "sync-iterator.ts"
+  },
+  {
+    "name": "async-iterable",
+    "profile": "lib",
+    "file": "async-iterable.ts"
+  },
+  {
+    "name": "async-iterable-iterator",
+    "profile": "lib",
+    "file": "async-iterable-iterator.ts"
+  },
+  {
+    "name": "async-iterator",
+    "profile": "lib",
+    "file": "async-iterator.ts"
+  },
+  {
+    "name": "sync-any",
+    "profile": "lib",
+    "file": "sync-any.ts"
+  },
+  {
+    "name": "async-any",
+    "profile": "lib",
+    "file": "async-any.ts"
+  },
+  {
+    "name": "sync-void",
+    "profile": "lib",
+    "file": "sync-void.ts"
+  },
+  {
+    "name": "sync-void",
+    "profile": "nolib",
+    "file": "sync-void.ts"
+  },
+  {
+    "name": "async-void",
+    "profile": "lib",
+    "file": "async-void.ts"
+  },
+  {
+    "name": "async-void",
+    "profile": "nolib",
+    "file": "async-void.ts"
+  },
+  {
+    "name": "sync-unrelated",
+    "profile": "lib",
+    "file": "sync-unrelated.ts"
+  },
+  {
+    "name": "async-unrelated",
+    "profile": "lib",
+    "file": "async-unrelated.ts"
+  },
+  {
+    "name": "bad-generator",
+    "profile": "lib",
+    "file": "bad-generator.ts"
+  },
+  {
+    "name": "yield-only",
+    "profile": "lib",
+    "file": "yield-only.ts"
+  },
+  {
+    "name": "async-sync-iterable",
+    "profile": "lib",
+    "file": "async-sync-iterable.ts"
+  },
+  {
+    "name": "sync-async-iterable",
+    "profile": "lib",
+    "file": "sync-async-iterable.ts"
+  },
+  {
+    "name": "awaited-failure",
+    "profile": "protocol",
+    "file": "awaited-failure.ts"
+  },
+  {
+    "name": "awaited-failure",
+    "profile": "lib",
+    "file": "awaited-failure.ts"
+  },
+  {
+    "name": "async-sync-thenable",
+    "profile": "protocol",
+    "file": "async-sync-thenable.ts"
+  },
+  {
+    "name": "cache",
+    "profile": "lib",
+    "file": "cache.ts"
+  },
+  {
+    "name": "cache-quiet",
+    "profile": "no-iterable",
+    "file": "cache-quiet.ts"
+  },
+  {
+    "name": "method",
+    "profile": "lib",
+    "file": "method.ts"
+  },
+  {
+    "name": "sync-generator",
+    "profile": "nocheck",
+    "file": "sync-generator.ts"
+  },
+  {
+    "name": "sync-unrelated",
+    "profile": "nocheck",
+    "file": "sync-unrelated.ts"
+  },
+  {
+    "name": "fallback-sync",
+    "profile": "no-generator",
+    "file": "fallback-sync.ts"
+  },
+  {
+    "name": "fallback-async",
+    "profile": "no-generator",
+    "file": "fallback-async.ts"
+  },
+  {
+    "name": "fallback-sync",
+    "profile": "none",
+    "file": "fallback-sync.ts"
+  },
+  {
+    "name": "fallback-async",
+    "profile": "none",
+    "file": "fallback-async.ts"
+  },
+  {
+    "name": "nolib-local",
+    "profile": "nolib",
+    "file": "nolib-local.ts"
+  },
+  {
+    "name": "sync-merged-global",
+    "profile": "lib",
+    "file": "sync-merged-global.ts"
+  },
+  {
+    "name": "async-promise-yield",
+    "profile": "lib",
+    "file": "async-promise-yield.ts"
+  },
+  {
+    "name": "async-promise-return",
+    "profile": "lib",
+    "file": "async-promise-return.ts"
+  },
+  {
+    "name": "async-promise-method",
+    "profile": "lib",
+    "file": "async-promise-method.ts"
+  },
+  {
+    "name": "async-promise-annotation",
+    "profile": "lib",
+    "file": "async-promise-annotation.ts"
+  },
+  {
+    "name": "async-function-variance",
+    "profile": "lib",
+    "file": "async-function-variance.ts"
+  },
+  {
+    "name": "async-function-variance",
+    "profile": "loose-functions",
+    "file": "async-function-variance.ts"
+  },
+  {
+    "name": "async-bad-generator",
+    "profile": "lib",
+    "file": "async-bad-generator.ts"
+  },
+  {
+    "name": "async-yield-only",
+    "profile": "lib",
+    "file": "async-yield-only.ts"
+  },
+  {
+    "name": "value-sync",
+    "profile": "lib",
+    "file": "value-sync.ts"
+  },
+  {
+    "name": "value-async",
+    "profile": "lib",
+    "file": "value-async.ts"
+  }
+]

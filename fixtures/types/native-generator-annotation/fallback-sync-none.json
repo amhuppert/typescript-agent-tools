@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"target":"ES2018","module":"ESNext","noLib":true,"types":[]},"files":["globals.d.ts","protocol.d.ts","iterable.d.ts","fallback-sync.ts"]}

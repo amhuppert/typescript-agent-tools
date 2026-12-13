@@ -7,11 +7,11 @@ import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {assertMemberJourney} from './native-corpus-comparison.mjs';
-import {verifyCapturedInputs} from './type-corpus-capture.mjs';
+import {REPLAY_CORPUS, verifyCapturedInputs} from './type-corpus-capture.mjs';
 import {measuredRun, sampleResidentBytes} from './native-corpus-resources.mjs';
 
 const root = process.cwd();
-const corpus = path.join(root, '.cc/temp/command-center-aa484f4-corpus');
+const corpus = REPLAY_CORPUS;
 const evidence = path.join(root, 'fixtures/types/command-center/aa484f4-2026-10-12/single-threaded-native');
 const binary = path.resolve(process.env.TSPARSE ?? 'target/release/tsparse');
 const fullSummaryBytes = fs.readFileSync(path.join(evidence, 'no-truncation-observations.json'));

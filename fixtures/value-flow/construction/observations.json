@@ -1,0 +1,131 @@
+{
+  "basis": "Authored EvaluateNew, OrdinaryGet and OrdinarySet: C writes first to its instance, inherited method/getter keep that receiver, the setter writes second on it, and R returns second. Only literal payload objects are instrumented.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [
+    "TS2318"
+  ],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "viaField",
+      "file": "main.ts",
+      "line": "const viaField = instance.item;",
+      "binding": "viaField",
+      "observe": [
+        {
+          "after": "const viaField = instance.item;",
+          "value": "viaField"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "viaMethod",
+      "file": "main.ts",
+      "line": "const viaMethod = instance.read();",
+      "binding": "viaMethod",
+      "observe": [
+        {
+          "after": "const viaMethod = instance.read();",
+          "value": "viaMethod"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "viaInherited",
+      "file": "main.ts",
+      "line": "const viaInherited = instance.inherited;",
+      "binding": "viaInherited",
+      "observe": [
+        {
+          "after": "const viaInherited = instance.inherited;",
+          "value": "viaInherited"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "viaGetter",
+      "file": "main.ts",
+      "line": "const viaGetter = instance.pair;",
+      "binding": "viaGetter",
+      "observe": [
+        {
+          "after": "const viaGetter = instance.pair;",
+          "value": "viaGetter"
+        }
+      ],
+      "tags": [
+        "first"
+      ]
+    },
+    {
+      "name": "assigned",
+      "file": "main.ts",
+      "line": "const assigned = (instance.pair = second);",
+      "binding": "assigned",
+      "observe": [
+        {
+          "after": "const assigned = (instance.pair = second);",
+          "value": "assigned"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "viaSetter",
+      "file": "main.ts",
+      "line": "const viaSetter = instance.stored;",
+      "binding": "viaSetter",
+      "observe": [
+        {
+          "after": "const viaSetter = instance.stored;",
+          "value": "viaSetter"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "prototypeUnchanged",
+      "file": "main.ts",
+      "line": "const prototypeUnchanged = proto.inherited;",
+      "binding": "prototypeUnchanged",
+      "observe": [
+        {
+          "after": "const prototypeUnchanged = proto.inherited;",
+          "value": "prototypeUnchanged"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    },
+    {
+      "name": "replaced",
+      "file": "main.ts",
+      "line": "const replaced = new R();",
+      "binding": "replaced",
+      "observe": [
+        {
+          "after": "const replaced = new R();",
+          "value": "replaced"
+        }
+      ],
+      "tags": [
+        "second"
+      ]
+    }
+  ]
+}

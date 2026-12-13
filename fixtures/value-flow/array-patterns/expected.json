@@ -1,0 +1,317 @@
+{
+ "basis": "Authored from the Part V rows for destructuring and iteration (rows 4, 6 and 8, V4e-2) before any product run on this fixture: an array pattern, an array rest, an array spread and for\u2026of read their operand through the iteration rule, so an array literal or a rest array yields its elements, index-insensitive: every element of a pattern holds every element of the array (fromA and fromB hold first and second, fromHole first and holed, fromHead and fromTail h and t, fromMerged sa and sy, gotKey and gotValue kv and vv, fromLow and fromHigh lo and hi). A default reaches its element unless every iterated array literal defines the position with a value written there directly: missing holds fallback, present holds only the present literal. Iterating the external call's value is a located unknown at the pattern, external_code.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "fromA",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"first\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"second\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromB",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"first\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"second\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromHole",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"first\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"holed\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMissing",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fallback\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromPresent",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"present\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromNested",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"inner\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromId",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"idValue\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromListed",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"listed\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotP",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromAssigned",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"av\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMember",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"av\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromHead",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"h\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"t\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromTail",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"h\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"t\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMerged",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sa\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sy\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotItem",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"iv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotRow",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"rowId\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotKey",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"kv\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"vv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotValue",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"kv\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"vv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromTarget",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"iv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromLow",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"lo\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"hi\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromHigh",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"lo\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"hi\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotOutside",
+   "outcome": "partial",
+   "origins": [],
+   "unknowns": [
+    {
+     "reason": "external_code",
+     "site": [
+      "main.ts",
+      "[gotOutside]"
+     ],
+     "path": [
+      [
+       "spread",
+       "main.ts",
+       "[gotOutside]"
+      ],
+      [
+       "initialize",
+       "main.ts",
+       "gotOutside"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

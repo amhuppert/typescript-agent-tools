@@ -4,7 +4,7 @@ use super::*;
 use crate::project::binding::NativePropertyKey;
 use crate::project::semantic::evaluation::{ReferenceDeclaration, ReferenceSymbol};
 use crate::project::semantic::model::{NativeSequence, Property};
-use crate::project::semantic::source::DeclarationIdentity;
+use crate::project::semantic::source::{DeclarationIdentity, ExpressionRoot};
 
 impl Evaluator<'_, '_> {
     /// `checkPrivateIdentifierExpression` checks the lexical private symbol
@@ -41,6 +41,29 @@ impl Evaluator<'_, '_> {
         Ok(NativePropertyKey::private(identity, description))
     }
 
+    /// `getSymbolForPrivateIdentifierExpression`: the node's resolvedSymbol
+    /// link, else the lexical lookup of its exact text. Only a found symbol
+    /// is installed; native nil installs nothing and is asked again.
+    pub(in crate::project::semantic::evaluation) fn private_identifier_expression_symbol_completion(
+        &mut self,
+        root: ExpressionRoot,
+        consumer: &Location,
+    ) -> NativeResult<Option<ReferenceSymbol>> {
+        if let Some(symbol) = self.reference_symbols.identifiers.get(&root) {
+            return Ok(symbol.clone().map(Some));
+        }
+        let description = self.source.private_identifier_text(root)?;
+        let location = self.source.declaration_from_expression_root(root)?;
+        let symbol =
+            self.lookup_private_identifier_declaration(&description, location, consumer)?;
+        if let Some(symbol) = symbol {
+            self.reference_symbols
+                .identifiers
+                .insert(root, NativeCompletion::clean(symbol));
+        }
+        Ok(NativeCompletion::clean(symbol))
+    }
+
     /// `lookupSymbolForPrivateIdentifierDeclaration` walks lexical classes
     /// lazily and asks Members before Exports. These are raw keyed table reads,
     /// without late binding, merging, or acquisition of unrelated entries.
@@ -50,27 +73,17 @@ impl Evaluator<'_, '_> {
         location: DeclarationIdentity,
         consumer: &Location,
     ) -> Result<Option<ReferenceSymbol>, DemandError> {
-        let mut class = self.source.private_identifier_containing_class(location)?;
-        while let Some(current) = class {
-            let symbol = self
-                .reference_raw_symbol_of_declaration(current)?
-                .ok_or_else(|| {
-                    super::super::super::internal("containing class lacks its native raw symbol")
-                })?;
-            let key = self.private_identifier_key(symbol, description, consumer)?;
-            if let Some(table) = self.reference_raw_symbol_table(symbol, false)?
-                && let Some(property) = self.reference_raw_table_lookup(table, &key, consumer)?
-            {
-                return Ok(Some(property));
-            }
-            if let Some(table) = self.reference_raw_symbol_table(symbol, true)?
-                && let Some(property) = self.reference_raw_table_lookup(table, &key, consumer)?
-            {
-                return Ok(Some(property));
-            }
-            class = self.source.containing_class(current)?;
-        }
-        Ok(None)
+        let model = &mut self.model;
+        self.source
+            .lookup_private_identifier_declaration(
+                description,
+                location,
+                Some(consumer),
+                |identity| {
+                    model.observe_symbol_identity(identity);
+                },
+            )
+            .map(|found| found.map(|(_, symbol)| ReferenceSymbol::from_origin(symbol)))
     }
 
     /// `getPrivateIdentifierPropertyOfType` uses the lexical symbol's exact

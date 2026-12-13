@@ -1,5 +1,5 @@
-//! Outline, show, and references through the project service: the same
-//! bytes as direct answers on identical inputs, one generation per change
+//! Outline, show, references, types and value flow through the project
+//! service: the same bytes as direct answers on identical inputs, one generation per change
 //! for every operation, no answer from an earlier generation after a failed
 //! refresh, and clients in any working directory, one after another or at
 //! once.
@@ -58,6 +58,23 @@ const QUERIES: &[&[&str]] = &[
     &["--references", "--at", "5:21", "src/a.ts"],
     &["--references", "--at", "99:1", "src/a.ts"],
     &["--references", "--name", "run", "other/outside.ts"],
+    &["--type", "--name", "café"],
+    &["--type", "--json", "--at", "5:14", "src/a.ts"],
+    &["--type", "--json", "--name", "Tools.run"],
+    &["--type", "--name", "absent"],
+    &["--value-flow", "--name", "café", "--sources"],
+    &["--value-flow", "--json", "--name", "café", "--sinks"],
+    &[
+        "--value-flow",
+        "--json",
+        "--at",
+        "5:14",
+        "src/a.ts",
+        "--sources",
+        "--limit",
+        "all",
+    ],
+    &["--value-flow", "--name", "absent", "--sinks"],
 ];
 
 fn run(service: &Service, directory: &Path, project: &str, args: &[&str]) -> Output {
@@ -110,6 +127,8 @@ fn service_answers_are_the_bytes_of_direct_answers_for_every_operation() {
         &["--outline", "--json", "src/a.ts"][..],
         &["--show", "--name", "Tools.run"],
         &["--references", "--name", "run"],
+        &["--type", "--json", "--name", "café"],
+        &["--value-flow", "--json", "--name", "café", "--sources"],
     ] {
         let to_file = |direct: bool, name: &str| {
             let mut args = query.to_vec();
@@ -326,6 +345,8 @@ fn concurrent_cold_clients_of_every_operation_share_one_generation() {
         &["--outline", "--json", "src/b.ts"],
         &["--show", "--json", "--name", "Tools.run"],
         &["--references", "--at", "5:21", "src/a.ts"],
+        &["--type", "--json", "--name", "café"],
+        &["--value-flow", "--json", "--name", "café", "--sources"],
     ];
     let expected: Vec<Output> = queries
         .iter()

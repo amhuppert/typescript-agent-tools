@@ -1,5 +1,6 @@
-//! Native before-use diagnostics remain ordinary answers; consumed synthetic
-//! static-block flow must pass the same final-identity admission as other reads.
+//! Native before-use diagnostics remain ordinary answers; the synthetic
+//! static-block reads they consume (`isPropertyInitializedInStaticBlocks`)
+//! complete like any other reference read.
 mod support;
 
 use support::{Fixture, position};
@@ -69,20 +70,27 @@ fn native_before_use_false_diagnostics_and_identity_static_flow_keep_healthy_typ
     }
 }
 
+/// A static block assigns the property, so the static-block read's type
+/// differs from its initial type; the queried read is the declared type
+/// (tools/type-before-use-oracle.test.mjs).
 #[test]
-fn before_use_static_initialization_requires_flow_when_final_type_differs_from_initial() {
+fn before_use_static_initialization_reads_the_declared_type_after_block_flow() {
     let fixture = fixture();
     for config in ["tsconfig.json", "legacy.json"] {
         let project = fixture.load_config(config);
-        for marker in ["initialized", "alreadyOptional", "optionalInitialized"] {
+        for (marker, summary) in [
+            ("initialized", "number"),
+            ("alreadyOptional", "number | undefined"),
+            ("optionalInitialized", "number | undefined"),
+        ] {
             for expand in [false, true] {
                 let answer = project.type_of(request(&fixture, marker, expand));
-                assert!(
-                    matches!(&answer, Err(AnalysisError::Semantic(error))
-                    if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                    "{config}/{marker}: {answer:?}"
-                );
+                let Ok(TypeAnswer::Selected(result)) = answer else {
+                    panic!("{config}/{marker}: {answer:?}");
+                };
+                assert_eq!(result.outcome, TypeOutcome::Found, "{config}/{marker}");
+                assert_eq!(result.description.summary, summary, "{config}/{marker}");
+                assert!(result.issues.is_empty(), "{config}/{marker}: {result:?}");
             }
         }
     }

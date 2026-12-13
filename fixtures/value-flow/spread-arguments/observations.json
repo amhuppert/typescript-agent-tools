@@ -1,0 +1,27 @@
+{
+  "basis": "ECMA-262 ArgumentListEvaluation, FunctionDeclarationInstantiation, EvaluateCall, [[Get]], [[Set]], assignment and return, executed in order: four(head, ...items, middle, last) binds p0 to head, p1 to first (items' one element), p2 to middle and p3 to last; pair(...none, after) binds left to after and leaves right undefined, the empty array yielding nothing; split(...ones, ...twos) binds start to spreadOne and others to [spreadTwo], so its element 0 is spreadTwo; split(leading, ...twos, trailing) binds start to leading and others to [spreadTwo, trailing], so its element 1 is trailing; viaAlias receives aliased through the alias, viaReturn returned from makeList's array, target forwarded from forward's rest array, and later late, which pending[0] = late stores before runLater runs; handler is onLeft at the first call and onRight at the second, each receiving chosen; callbacks[0] is onCallback, which receives called and returns it. Only the registered {tag} payloads are observed, never an array.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": ["TS2318"],
+  "runtime": [],
+  "slots": [
+    {"name": "atZero", "file": "main.ts", "line": "  const atZero = p0;", "binding": "atZero", "observe": [{"after": "  const atZero = p0;", "value": "atZero"}], "tags": ["head"]},
+    {"name": "atOne", "file": "main.ts", "line": "  const atOne = p1;", "binding": "atOne", "observe": [{"after": "  const atOne = p1;", "value": "atOne"}], "tags": ["first"]},
+    {"name": "atTwo", "file": "main.ts", "line": "  const atTwo = p2;", "binding": "atTwo", "observe": [{"after": "  const atTwo = p2;", "value": "atTwo"}], "tags": ["middle"]},
+    {"name": "atThree", "file": "main.ts", "line": "  const atThree = p3;", "binding": "atThree", "observe": [{"after": "  const atThree = p3;", "value": "atThree"}], "tags": ["last"]},
+    {"name": "leftValue", "file": "main.ts", "line": "  const leftValue = left;", "binding": "leftValue", "observe": [{"after": "  const leftValue = left;", "value": "leftValue"}], "tags": ["after"]},
+    {"name": "rightValue", "file": "main.ts", "line": "  const rightValue = right;", "binding": "rightValue", "observe": [{"after": "  const rightValue = right;", "value": "rightValue"}], "untagged": ["undefined"]},
+    {"name": "fixed", "file": "main.ts", "line": "  const fixed = start;", "binding": "fixed", "observe": [{"after": "  const fixed = start;", "value": "fixed"}], "tags": ["leading", "spreadOne"]},
+    {"name": "extra", "file": "main.ts", "line": "  const extra = others[0];", "binding": "extra", "observe": [{"after": "  const extra = others[0];", "value": "extra"}], "tags": ["spreadTwo"]},
+    {"name": "fromSpreads", "file": "main.ts", "line": "const fromSpreads = split(...ones, ...twos)[0];", "binding": "fromSpreads", "observe": [{"after": "const fromSpreads = split(...ones, ...twos)[0];", "value": "fromSpreads"}], "tags": ["spreadTwo"]},
+    {"name": "fromLeading", "file": "main.ts", "line": "const fromLeading = split(leading, ...twos, trailing)[1];", "binding": "fromLeading", "observe": [{"after": "const fromLeading = split(leading, ...twos, trailing)[1];", "value": "fromLeading"}], "tags": ["trailing"]},
+    {"name": "aliasValue", "file": "main.ts", "line": "  const aliasValue = value;", "binding": "aliasValue", "observe": [{"after": "  const aliasValue = value;", "value": "aliasValue"}], "tags": ["aliased"]},
+    {"name": "returnValue", "file": "main.ts", "line": "  const returnValue = value;", "binding": "returnValue", "observe": [{"after": "  const returnValue = value;", "value": "returnValue"}], "tags": ["returned"]},
+    {"name": "forwardValue", "file": "main.ts", "line": "  const forwardValue = value;", "binding": "forwardValue", "observe": [{"after": "  const forwardValue = value;", "value": "forwardValue"}], "tags": ["forwarded"]},
+    {"name": "lateValue", "file": "main.ts", "line": "  const lateValue = value;", "binding": "lateValue", "observe": [{"after": "  const lateValue = value;", "value": "lateValue"}], "tags": ["late"]},
+    {"name": "leftSeen", "file": "main.ts", "line": "  const leftSeen = value;", "binding": "leftSeen", "observe": [{"after": "  const leftSeen = value;", "value": "leftSeen"}], "tags": ["chosen"]},
+    {"name": "rightSeen", "file": "main.ts", "line": "  const rightSeen = value;", "binding": "rightSeen", "observe": [{"after": "  const rightSeen = value;", "value": "rightSeen"}], "tags": ["chosen"]},
+    {"name": "callbackSeen", "file": "main.ts", "line": "  const callbackSeen = value;", "binding": "callbackSeen", "observe": [{"after": "  const callbackSeen = value;", "value": "callbackSeen"}], "tags": ["called"]},
+    {"name": "echoed", "file": "main.ts", "line": "const echoed = callbacks[0]?.(...[called]);", "binding": "echoed", "observe": [{"after": "const echoed = callbacks[0]?.(...[called]);", "value": "echoed"}], "tags": ["called"]}
+  ]
+}

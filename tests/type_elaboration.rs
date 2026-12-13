@@ -57,25 +57,6 @@ fn assignments_and_satisfies_share_native_elaboration_and_failure_provenance() {
                 request.expand = expand;
                 request.depth = 2;
                 let answer = project.type_of(request);
-                // These local receivers have no initializer. The compiler's
-                // definite-assignment flow changes their initial read in strict
-                // mode, which remains outside the admitted flow profile.
-                if profile != "loose"
-                    && matches!(
-                        name,
-                        "assignOptional"
-                            | "compoundGetterSetter"
-                            | "compoundParenthesizedGetterSetter"
-                            | "compoundReadonly"
-                    )
-                {
-                    let Err(AnalysisError::Semantic(error)) = answer else {
-                        panic!("{profile}/{name}/{expand}: {answer:?}");
-                    };
-                    assert_eq!(error.kind, SemanticErrorKind::UnsupportedSemantic);
-                    assert_eq!(error.reason, SemanticFailureReason::FlowRequired.into());
-                    continue;
-                }
                 let missing = !row["symbolError"].is_null();
                 if missing || row["errorType"] == true {
                     let Err(AnalysisError::Semantic(error)) = answer else {

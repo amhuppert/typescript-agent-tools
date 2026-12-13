@@ -75,9 +75,9 @@ pub(super) fn declaration_key(ast: &Ast<'_>, node: &Node<'_>) -> MemberKey {
     if name.syntax_kind != SyntaxKind::ComputedPropertyName {
         return literal_key(ast, name);
     }
-    let expression =
+    let expression_id =
         syntax::id(name, "expression").expect("accepted computed property has its expression");
-    let expression = ast.node(expression);
+    let expression = ast.node(expression_id);
     if matches!(
         expression.syntax_kind,
         SyntaxKind::StringLiteral
@@ -86,12 +86,9 @@ pub(super) fn declaration_key(ast: &Ast<'_>, node: &Node<'_>) -> MemberKey {
     ) {
         return literal_key(ast, expression);
     }
-    if expression.syntax_kind == SyntaxKind::PrefixUnaryExpression
+    if syntax::is_signed_numeric_literal(ast, expression_id)
         && let Some(operand) = syntax::child(ast, expression, "operand")
-        && operand.syntax_kind == SyntaxKind::NumericLiteral
         && let Some(operator) = syntax::number(expression, "operator")
-        && (operator == SyntaxKind::PlusToken.number()
-            || operator == SyntaxKind::MinusToken.number())
     {
         let text = super::text::exact_text(ast, operand)
             .expect("numeric literal payload has exact scalar text");

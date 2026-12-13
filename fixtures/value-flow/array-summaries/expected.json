@@ -1,0 +1,384 @@
+{
+ "basis": "Origins authored from the V4h-3 summaries (docs/flow-design.md Part V, built-in method summaries) for a receiver that is an array the project created, and for Array.from of a project Set, Map, array or iterator: elements are index-insensitive and removal is not modeled, so a sorted, spliced or removed element's row holds every element the array was given; sort's comparator receives two elements and sort and reverse return the receiver; a removal or reordering lets an array pattern's default apply; reduce's accumulator holds initialValue (or an element) and every callback return; entries yields a pair of a computed index and an element; Array.from's new array holds what iterating its argument yields (a Map's pair mixes its positions, and an array-literal entry gives a Map both positions), or with mapFn only what mapFn returns, whatever the input.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "sortLeft",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sa\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sb\"}"
+    ]
+   ]
+  },
+  {
+   "name": "sortRight",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sa\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sb\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromSorted",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sa\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sb\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromReversed",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ra\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromAt",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"aa\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromShift",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sh\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromPop",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"po\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromFindLast",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fl\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotFindIndex",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fi\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotFindLastIndex",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fx\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromUnshift",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"un\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromPopDefault",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pd\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"pp\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromRemoved",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sp\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"si\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromSpliced",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"sp\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"si\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotAccumulator",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ri\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"rw\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotReduceElement",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"re\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromReduce",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ri\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"rw\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromReduceFirst",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"rf\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotEntry",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"en\"}"
+    ],
+    [
+     "main.ts",
+     "computed",
+     "[en].entries()"
+    ]
+   ]
+  },
+  {
+   "name": "fromSet",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fs\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMapKey",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"mk\"}"
+    ],
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"mv\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromArray",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fa\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromValues",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fv\"}"
+    ],
+    [
+     "main.ts",
+     "literal",
+     "\"k\""
+    ]
+   ]
+  },
+  {
+   "name": "fromMapMapped",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"mr\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromArrayMapped",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ar\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromIteratorMapped",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"ir\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotMapFnValue",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"fm\"}"
+    ]
+   ]
+  },
+  {
+   "name": "gotMapFnThis",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"mapThis\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromMapFn",
+   "outcome": "complete",
+   "origins": [
+    [
+     "main.ts",
+     "object_literal",
+     "{tag: \"mapped\"}"
+    ]
+   ]
+  }
+ ]
+}

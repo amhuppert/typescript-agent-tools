@@ -167,12 +167,14 @@ impl Source<'_, '_> {
                 }
             }
             SyntaxKind::DeleteExpression => AssignmentTypeRecipe::Undefined,
+            // `getAssignedTypeOfArrayLiteralElement`.
             SyntaxKind::ArrayLiteralExpression => AssignmentTypeRecipe::Projected {
                 source: Site::new(ast, parent),
                 projection: AssignmentProjection::ArrayElement(element_index(ast, parent, id)?),
                 initializer: None,
                 location: location(parent),
             },
+            // `getAssignedTypeOfSpreadExpression`.
             SyntaxKind::SpreadElement => {
                 let array = parents[parent.index()].ok_or_else(|| {
                     super::super::internal("assignment spread has no containing array")
@@ -184,6 +186,9 @@ impl Source<'_, '_> {
                     location: location(parent),
                 }
             }
+            // `getAssignedTypeOfPropertyAssignment` and
+            // `getAssignedTypeOfShorthandPropertyAssignment`, whose
+            // object-assignment initializer is its default.
             SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
                 let object = parents[parent.index()].ok_or_else(|| {
                     super::super::internal("assigned property has no containing object")

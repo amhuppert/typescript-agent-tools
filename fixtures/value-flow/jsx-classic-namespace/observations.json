@@ -1,0 +1,125 @@
+{
+ "basis": "TypeScript 7.0.2's JSX transform under jsx: react with reactNamespace R emits R.createElement(Panel, null) and R.createElement(R.Fragment, null, child) (createJsxFactoryExpression, createJsxFragmentFactoryExpression); pragma.tsx's @jsx h pragma emits h(Other, { data: rows }); source.tsx's @jsxImportSource projrt pragma forces the automatic runtime (GetJSXImplicitImportBase): _jsx(Other, { data: sourced }) from projrt/jsx-runtime. Argument i initializes parameter i.",
+ "entry": "app.tsx",
+ "complete": true,
+ "emitDiagnostics": [
+  "TS2318"
+ ],
+ "runtime": [
+  "node_modules/projrt/package.json",
+  "node_modules/projrt/jsx-runtime.js"
+ ],
+ "slots": [
+  {
+   "name": "rType",
+   "file": "ns.ts",
+   "line": "    const rType = typeof type === \"function\" ? void 0 : type;",
+   "binding": "rType",
+   "observe": [
+    {
+     "after": "    const rType = typeof type === \"function\" ? void 0 : type;",
+     "value": "rType"
+    }
+   ],
+   "tags": [
+    "rFragment"
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "rChild",
+   "file": "ns.ts",
+   "line": "    const rChild = children[0];",
+   "binding": "rChild",
+   "observe": [
+    {
+     "after": "    const rChild = children[0];",
+     "value": "rChild"
+    }
+   ],
+   "tags": [
+    "child"
+   ],
+   "untagged": [
+    "undefined"
+   ]
+  },
+  {
+   "name": "hData",
+   "file": "ns.ts",
+   "line": "  const hData = props === null ? void 0 : props.data;",
+   "binding": "hData",
+   "observe": [
+    {
+     "after": "  const hData = props === null ? void 0 : props.data;",
+     "value": "hData"
+    }
+   ],
+   "tags": [
+    "rows"
+   ]
+  },
+  {
+   "name": "runtimeData",
+   "file": "rt-jsx-runtime.ts",
+   "line": "  const runtimeData = props.data;",
+   "binding": "runtimeData",
+   "observe": [
+    {
+     "after": "  const runtimeData = props.data;",
+     "value": "runtimeData"
+    }
+   ],
+   "tags": [
+    "sourced"
+   ]
+  },
+  {
+   "name": "element",
+   "file": "app.tsx",
+   "line": "export const element = <Panel />;",
+   "binding": "element",
+   "observe": [
+    {
+     "after": "export const element = <Panel />;",
+     "value": "element"
+    }
+   ],
+   "tags": [
+    "fromR"
+   ]
+  },
+  {
+   "name": "fromPragma",
+   "file": "app.tsx",
+   "line": "export const fromPragma = viaPragma;",
+   "binding": "fromPragma",
+   "observe": [
+    {
+     "after": "export const fromPragma = viaPragma;",
+     "value": "fromPragma"
+    }
+   ],
+   "tags": [
+    "fromH"
+   ]
+  },
+  {
+   "name": "fromSource",
+   "file": "app.tsx",
+   "line": "export const fromSource = viaSource;",
+   "binding": "fromSource",
+   "observe": [
+    {
+     "after": "export const fromSource = viaSource;",
+     "value": "fromSource"
+    }
+   ],
+   "tags": [
+    "fromJsx"
+   ]
+  }
+ ]
+}

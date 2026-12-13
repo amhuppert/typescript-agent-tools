@@ -123,7 +123,6 @@ pub(super) fn sequence_order<T>(
 fn reason_name(reason: SemanticFailureReason) -> &'static str {
     use SemanticFailureReason::*;
     match reason {
-        FlowRequired => "flow_required",
         JsxTypingRequired => "jsx_typing_required",
         GeneratorInferenceRequired => "generator_inference_required",
         DecoratorTypingRequired => "decorator_typing_required",

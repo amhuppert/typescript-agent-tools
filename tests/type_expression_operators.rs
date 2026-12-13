@@ -56,25 +56,6 @@ fn conditional_delete_and_in_expressions_preserve_native_dependency_boundaries()
                 request.expand = expand;
                 request.depth = 2;
                 let answer = project.type_of(request);
-                if name == "conditionalNested" {
-                    // Pinned native and API probes establish `true` at this
-                    // inner read, differing from its declared boolean. The
-                    // selected T profile therefore requires flow admission.
-                    let Err(AnalysisError::Semantic(error)) = answer else {
-                        panic!("{profile}/{name}/{expand}: {answer:?}");
-                    };
-                    assert_eq!(error.kind, SemanticErrorKind::UnsupportedSemantic);
-                    assert_eq!(error.reason, SemanticFailureReason::FlowRequired.into());
-                    assert_eq!(error.path.as_deref(), Some(path.as_path()));
-                    assert_eq!(
-                        error.position,
-                        Some(position(
-                            SOURCE,
-                            SOURCE.find("booleanValue ? 1 : 2").unwrap()
-                        ))
-                    );
-                    continue;
-                }
                 let missing = !row["symbolError"].is_null()
                     || matches!(name, "deleteHidden" | "conditionalBothArms");
                 let unknown =
@@ -127,6 +108,24 @@ fn conditional_delete_and_in_expressions_preserve_native_dependency_boundaries()
                     assert!(result.issues.is_empty(), "{profile}/{name}: {result:?}");
                 }
             }
+        }
+        // The outer condition narrows `conditionalNested`'s inner read from its
+        // declared boolean to `true` in pinned native and API probes.
+        let inner = SOURCE.find("booleanValue ? 1 : 2").unwrap();
+        for expand in [false, true] {
+            let mut request = TypeRequest::new(TypeQuery::At {
+                file: fixture.path("cases.ts"),
+                position: position(SOURCE, inner),
+            });
+            request.expand = expand;
+            request.depth = 2;
+            let answer = project.type_of(request);
+            let Ok(TypeAnswer::Selected(result)) = answer else {
+                panic!("{profile}/conditionalNested inner/{expand}: {answer:?}");
+            };
+            assert_eq!(result.outcome, TypeOutcome::Found, "{profile}: {result:?}");
+            assert_eq!(result.description.summary, "true", "{profile}/{expand}");
+            assert!(result.issues.is_empty(), "{profile}: {result:?}");
         }
     }
 }

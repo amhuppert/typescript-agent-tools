@@ -1214,6 +1214,9 @@ fn files_outside_the_configuration_directory_are_named_through_it() {
         let project = Project::of(Fixture::existing(&fixture.root), entry);
         let config = project.path("app/tsconfig.json");
         let config = config.to_str().unwrap();
+        // The service this spelling starts is not the one the fixture stops,
+        // which `tsconfig.json` names: this guard stops it on every path.
+        let _stops = project.service.stops(project.root(), config);
         let util = project.path("shared/util.ts");
         let output = project.run_in(
             project.root(),
@@ -1249,8 +1252,6 @@ fn files_outside_the_configuration_directory_are_named_through_it() {
             );
         }
         project.check_no_service();
-        // The service this spelling started is not the one the fixture
-        // stops, which `tsconfig.json` names.
         if entry == Entry::Service {
             let stopped =
                 project.run_in(project.root(), &["--references-stop", "--project", config]);
@@ -1268,6 +1269,9 @@ fn files_outside_the_configuration_directory_are_named_through_it() {
 fn no_ancestor_directory_is_searched_for_a_configuration() {
     let service = Service::new(&[("child/app.ts", "export const value = 1;\n")]);
     let child = service.fixture.path("child");
+    // A served request for the missing `child/tsconfig.json` starts a
+    // service for that spelling, which the fixture's drop does not reach.
+    let in_child = service.stops(&child, "tsconfig.json");
     let named = format!(
         "{}: No such file or directory (os error 2)\n",
         child.join("tsconfig.json").display()
@@ -1290,6 +1294,12 @@ fn no_ancestor_directory_is_searched_for_a_configuration() {
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), named, "{args:?}");
     }
+    // On success, stop it here and see that it is gone; on any failure, the
+    // guard stops it.
+    let stopped = in_child.run(&["--references-stop"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let status = support::service::json(in_child.run(&["--references-status", "--json"]));
+    assert_eq!(status["running"], false, "{status}");
     let output = service
         .command()
         .current_dir(&child)
@@ -1316,6 +1326,9 @@ fn no_ancestor_directory_is_searched_for_a_configuration() {
 fn each_spelling_of_a_configuration_owns_its_own_service() {
     let service = Service::new(&[("app.ts", "export const value = 1;\n")]);
     std::os::unix::fs::symlink("tsconfig.json", service.fixture.path("link.json")).unwrap();
+    // The link's service, which the fixture's drop does not reach, is
+    // stopped below; on any failure before that, this guard stops it.
+    let _link = service.stops(&service.fixture.root, "link.json");
     let request = |args: &[&str], config: &str| {
         service
             .command()

@@ -1,0 +1,444 @@
+{
+ "basis": "ECMA-262 Array.prototype.sort, reverse, at, shift, pop, findLast, findIndex, findLastIndex, unshift, splice, reduce and entries, and Array.from, executed: sort calls its comparator with sb then sa and returns the receiver, whose stable order starts with sa; reverse returns [ra]; at, shift, pop and findLast return aa, sh, po and fl; findIndex and findLastIndex call their callbacks with fi and fx; unshift stores un; splice returns [sp] and leaves [si]; pop empties [pp], so the pattern default pd applies; reduce's callback receives ri and re and returns rw, reduce without initialValue returns rf; entries yields [0, en]; Array.from copies fs from a Set, the pair [mk, mv] from a Map, fa from an array and fv from a Map's values(), and with mapFn stores only its returns: mr for a Map, ar for an array, ir for a Map's values(), and the mapped literal for a Set, whose mapFn receives fm with this = mapThis.",
+ "entry": "main.ts",
+ "complete": true,
+ "emitDiagnostics": [],
+ "runtime": [],
+ "slots": [
+  {
+   "name": "sortLeft",
+   "file": "main.ts",
+   "line": "  const sortLeft = x;",
+   "binding": "sortLeft",
+   "observe": [
+    {
+     "after": "  const sortLeft = x;",
+     "value": "sortLeft"
+    }
+   ],
+   "tags": [
+    "sb"
+   ]
+  },
+  {
+   "name": "sortRight",
+   "file": "main.ts",
+   "line": "  const sortRight = y;",
+   "binding": "sortRight",
+   "observe": [
+    {
+     "after": "  const sortRight = y;",
+     "value": "sortRight"
+    }
+   ],
+   "tags": [
+    "sa"
+   ]
+  },
+  {
+   "name": "fromSorted",
+   "file": "main.ts",
+   "line": "const fromSorted = sorted[0];",
+   "binding": "fromSorted",
+   "observe": [
+    {
+     "after": "const fromSorted = sorted[0];",
+     "value": "fromSorted"
+    }
+   ],
+   "tags": [
+    "sa"
+   ]
+  },
+  {
+   "name": "fromReversed",
+   "file": "main.ts",
+   "line": "const fromReversed = [ra].reverse()[0];",
+   "binding": "fromReversed",
+   "observe": [
+    {
+     "after": "const fromReversed = [ra].reverse()[0];",
+     "value": "fromReversed"
+    }
+   ],
+   "tags": [
+    "ra"
+   ]
+  },
+  {
+   "name": "fromAt",
+   "file": "main.ts",
+   "line": "const fromAt = [aa].at(0);",
+   "binding": "fromAt",
+   "observe": [
+    {
+     "after": "const fromAt = [aa].at(0);",
+     "value": "fromAt"
+    }
+   ],
+   "tags": [
+    "aa"
+   ]
+  },
+  {
+   "name": "fromShift",
+   "file": "main.ts",
+   "line": "const fromShift = [sh].shift();",
+   "binding": "fromShift",
+   "observe": [
+    {
+     "after": "const fromShift = [sh].shift();",
+     "value": "fromShift"
+    }
+   ],
+   "tags": [
+    "sh"
+   ]
+  },
+  {
+   "name": "fromPop",
+   "file": "main.ts",
+   "line": "const fromPop = [po].pop();",
+   "binding": "fromPop",
+   "observe": [
+    {
+     "after": "const fromPop = [po].pop();",
+     "value": "fromPop"
+    }
+   ],
+   "tags": [
+    "po"
+   ]
+  },
+  {
+   "name": "fromFindLast",
+   "file": "main.ts",
+   "line": "const fromFindLast = [fl].findLast((x) => x === fl);",
+   "binding": "fromFindLast",
+   "observe": [
+    {
+     "after": "const fromFindLast = [fl].findLast((x) => x === fl);",
+     "value": "fromFindLast"
+    }
+   ],
+   "tags": [
+    "fl"
+   ]
+  },
+  {
+   "name": "gotFindIndex",
+   "file": "main.ts",
+   "line": "  const gotFindIndex = x;",
+   "binding": "gotFindIndex",
+   "observe": [
+    {
+     "after": "  const gotFindIndex = x;",
+     "value": "gotFindIndex"
+    }
+   ],
+   "tags": [
+    "fi"
+   ]
+  },
+  {
+   "name": "gotFindLastIndex",
+   "file": "main.ts",
+   "line": "  const gotFindLastIndex = x;",
+   "binding": "gotFindLastIndex",
+   "observe": [
+    {
+     "after": "  const gotFindLastIndex = x;",
+     "value": "gotFindLastIndex"
+    }
+   ],
+   "tags": [
+    "fx"
+   ]
+  },
+  {
+   "name": "fromUnshift",
+   "file": "main.ts",
+   "line": "const fromUnshift = unshifted[0];",
+   "binding": "fromUnshift",
+   "observe": [
+    {
+     "after": "const fromUnshift = unshifted[0];",
+     "value": "fromUnshift"
+    }
+   ],
+   "tags": [
+    "un"
+   ]
+  },
+  {
+   "name": "fromPopDefault",
+   "file": "main.ts",
+   "line": "const [fromPopDefault = pd] = emptied;",
+   "binding": "fromPopDefault",
+   "observe": [
+    {
+     "after": "const [fromPopDefault = pd] = emptied;",
+     "value": "fromPopDefault"
+    }
+   ],
+   "tags": [
+    "pd"
+   ]
+  },
+  {
+   "name": "fromRemoved",
+   "file": "main.ts",
+   "line": "const fromRemoved = removed[0];",
+   "binding": "fromRemoved",
+   "observe": [
+    {
+     "after": "const fromRemoved = removed[0];",
+     "value": "fromRemoved"
+    }
+   ],
+   "tags": [
+    "sp"
+   ]
+  },
+  {
+   "name": "fromSpliced",
+   "file": "main.ts",
+   "line": "const fromSpliced = spliced[0];",
+   "binding": "fromSpliced",
+   "observe": [
+    {
+     "after": "const fromSpliced = spliced[0];",
+     "value": "fromSpliced"
+    }
+   ],
+   "tags": [
+    "si"
+   ]
+  },
+  {
+   "name": "gotAccumulator",
+   "file": "main.ts",
+   "line": "  const gotAccumulator = acc;",
+   "binding": "gotAccumulator",
+   "observe": [
+    {
+     "after": "  const gotAccumulator = acc;",
+     "value": "gotAccumulator"
+    }
+   ],
+   "tags": [
+    "ri"
+   ]
+  },
+  {
+   "name": "gotReduceElement",
+   "file": "main.ts",
+   "line": "  const gotReduceElement = x;",
+   "binding": "gotReduceElement",
+   "observe": [
+    {
+     "after": "  const gotReduceElement = x;",
+     "value": "gotReduceElement"
+    }
+   ],
+   "tags": [
+    "re"
+   ]
+  },
+  {
+   "name": "fromReduce",
+   "file": "main.ts",
+   "line": "const fromReduce = reduced;",
+   "binding": "fromReduce",
+   "observe": [
+    {
+     "after": "const fromReduce = reduced;",
+     "value": "fromReduce"
+    }
+   ],
+   "tags": [
+    "rw"
+   ]
+  },
+  {
+   "name": "fromReduceFirst",
+   "file": "main.ts",
+   "line": "const fromReduceFirst = [rf].reduce((acc) => acc);",
+   "binding": "fromReduceFirst",
+   "observe": [
+    {
+     "after": "const fromReduceFirst = [rf].reduce((acc) => acc);",
+     "value": "fromReduceFirst"
+    }
+   ],
+   "tags": [
+    "rf"
+   ]
+  },
+  {
+   "name": "gotEntry",
+   "file": "main.ts",
+   "line": "  const gotEntry = value;",
+   "binding": "gotEntry",
+   "observe": [
+    {
+     "after": "  const gotEntry = value;",
+     "value": "gotEntry"
+    }
+   ],
+   "tags": [
+    "en"
+   ]
+  },
+  {
+   "name": "fromSet",
+   "file": "main.ts",
+   "line": "const fromSet = Array.from(new Set([fs]))[0];",
+   "binding": "fromSet",
+   "observe": [
+    {
+     "after": "const fromSet = Array.from(new Set([fs]))[0];",
+     "value": "fromSet"
+    }
+   ],
+   "tags": [
+    "fs"
+   ]
+  },
+  {
+   "name": "fromMapKey",
+   "file": "main.ts",
+   "line": "const fromMapKey = pair[0];",
+   "binding": "fromMapKey",
+   "observe": [
+    {
+     "after": "const fromMapKey = pair[0];",
+     "value": "fromMapKey"
+    }
+   ],
+   "tags": [
+    "mk"
+   ]
+  },
+  {
+   "name": "fromArray",
+   "file": "main.ts",
+   "line": "const fromArray = Array.from([fa])[0];",
+   "binding": "fromArray",
+   "observe": [
+    {
+     "after": "const fromArray = Array.from([fa])[0];",
+     "value": "fromArray"
+    }
+   ],
+   "tags": [
+    "fa"
+   ]
+  },
+  {
+   "name": "fromValues",
+   "file": "main.ts",
+   "line": "const fromValues = Array.from(new Map([[\"k\", fv]]).values())[0];",
+   "binding": "fromValues",
+   "observe": [
+    {
+     "after": "const fromValues = Array.from(new Map([[\"k\", fv]]).values())[0];",
+     "value": "fromValues"
+    }
+   ],
+   "tags": [
+    "fv"
+   ]
+  },
+  {
+   "name": "fromMapMapped",
+   "file": "main.ts",
+   "line": "const fromMapMapped = Array.from(new Map([[mk, mv]]), () => mr)[0];",
+   "binding": "fromMapMapped",
+   "observe": [
+    {
+     "after": "const fromMapMapped = Array.from(new Map([[mk, mv]]), () => mr)[0];",
+     "value": "fromMapMapped"
+    }
+   ],
+   "tags": [
+    "mr"
+   ]
+  },
+  {
+   "name": "fromArrayMapped",
+   "file": "main.ts",
+   "line": "const fromArrayMapped = Array.from([fa], () => ar)[0];",
+   "binding": "fromArrayMapped",
+   "observe": [
+    {
+     "after": "const fromArrayMapped = Array.from([fa], () => ar)[0];",
+     "value": "fromArrayMapped"
+    }
+   ],
+   "tags": [
+    "ar"
+   ]
+  },
+  {
+   "name": "fromIteratorMapped",
+   "file": "main.ts",
+   "line": "const fromIteratorMapped = Array.from(new Map([[\"k\", fv]]).values(), () => ir)[0];",
+   "binding": "fromIteratorMapped",
+   "observe": [
+    {
+     "after": "const fromIteratorMapped = Array.from(new Map([[\"k\", fv]]).values(), () => ir)[0];",
+     "value": "fromIteratorMapped"
+    }
+   ],
+   "tags": [
+    "ir"
+   ]
+  },
+  {
+   "name": "gotMapFnValue",
+   "file": "main.ts",
+   "line": "  const gotMapFnValue = v;",
+   "binding": "gotMapFnValue",
+   "observe": [
+    {
+     "after": "  const gotMapFnValue = v;",
+     "value": "gotMapFnValue"
+    }
+   ],
+   "tags": [
+    "fm"
+   ]
+  },
+  {
+   "name": "gotMapFnThis",
+   "file": "main.ts",
+   "line": "  const gotMapFnThis = this;",
+   "binding": "gotMapFnThis",
+   "observe": [
+    {
+     "after": "  const gotMapFnThis = this;",
+     "value": "gotMapFnThis"
+    }
+   ],
+   "tags": [
+    "mapThis"
+   ]
+  },
+  {
+   "name": "fromMapFn",
+   "file": "main.ts",
+   "line": "const fromMapFn = Array.from(new Set([fm]), function (this: object, v: object, i: number) {",
+   "binding": "fromMapFn",
+   "observe": [
+    {
+     "after": "}, mapThis)[0];",
+     "value": "fromMapFn"
+    }
+   ],
+   "tags": [
+    "mapped"
+   ]
+  }
+ ]
+}

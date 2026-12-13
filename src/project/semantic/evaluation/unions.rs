@@ -540,6 +540,11 @@ impl Evaluator<'_, '_> {
         if self.model.has_type_flags(ty, TypeFlags::ENUM_LIKE) {
             return self.base_type_of_enum_like_completion(ty, consumer);
         }
+        // An object type is its own base, including the flow-only evolving
+        // array a compound assignment's antecedent can be.
+        if self.model.has_type_flags(ty, TypeFlags::OBJECT) {
+            return Ok(NativeCompletion::clean(ty));
+        }
         match self.model.get(ty)? {
             TypeView::Literal { base, .. } => {
                 return Ok(NativeCompletion::clean(self.model.primitive(base)));

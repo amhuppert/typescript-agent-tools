@@ -89,34 +89,44 @@ fn type_query_initialization_suppression_is_narrow_and_preserves_flow_obligation
             assert_eq!(result.target.kind, question);
             assert_eq!(result.description.summary, "number");
             assert_eq!(result.outcome, TypeOutcome::Found);
-            for prefix in ["automatic", "narrowed"] {
-                let marker = format!("{prefix}-{suffix}");
-                let answer = project.type_of(request(&fixture, &marker));
-                if prefix == "automatic" && config == "loose.json" {
-                    assert!(
-                        matches!(&answer, Ok(TypeAnswer::Selected(result)) if result.description.summary == "any"),
-                        "{marker}: {answer:?}"
-                    );
-                } else {
-                    assert!(
-                        matches!(&answer, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::UnsupportedSemantic && error.reason == SemanticFailureReason::FlowRequired.into()),
-                        "typeof must preserve the admitted flow boundary {config}/{marker}: {answer:?}"
-                    );
-                }
+            let marker = format!("narrowed-{suffix}");
+            let answer = project.type_of(request(&fixture, &marker));
+            assert!(
+                matches!(&answer, Ok(TypeAnswer::Selected(_))),
+                "typeof reads the operand's flow type {config}/{marker}: {answer:?}"
+            );
+            let TypeAnswer::Selected(result) = answer.unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(result.target.kind, question, "{config}/{marker}");
+            assert_eq!(result.outcome, TypeOutcome::Found);
+            assert_eq!(result.description.summary, "number", "{config}/{marker}");
+            assert!(result.issues.is_empty());
+            let marker = format!("automatic-{suffix}");
+            let answer = project.type_of(request(&fixture, &marker));
+            if config == "loose.json" {
+                assert!(
+                    matches!(&answer, Ok(TypeAnswer::Selected(result)) if result.description.summary == "any"),
+                    "{marker}: {answer:?}"
+                );
+            } else {
+                // `typeof` does not suppress automatic evolution: the
+                // unassigned automatic `let` reads its initial `undefined`.
+                assert!(
+                    matches!(&answer, Ok(TypeAnswer::Selected(result))
+                        if result.target.kind == question
+                            && result.outcome == TypeOutcome::Found
+                            && result.description.summary == "undefined"
+                            && result.issues.is_empty()),
+                    "{config}/{marker}: {answer:?}"
+                );
             }
         }
         let ordinary = project.type_of(request(&fixture, "ordinary-pending"));
-        if config == "tsconfig.json" {
-            assert!(
-                matches!(&ordinary, Err(AnalysisError::Semantic(error)) if error.reason == SemanticFailureReason::FlowRequired.into()),
-                "ordinary definite assignment remains excluded: {ordinary:?}"
-            );
-        } else {
-            assert!(
-                matches!(&ordinary, Ok(TypeAnswer::Selected(result)) if result.description.summary == "number"),
-                "{ordinary:?}"
-            );
-        }
+        assert!(
+            matches!(&ordinary, Ok(TypeAnswer::Selected(result)) if result.target.kind == TypeQuestion::Expression && result.outcome == TypeOutcome::Found && result.description.summary == "number" && result.issues.is_empty()),
+            "ordinary definite assignment reads the declared type ({config}): {ordinary:?}"
+        );
     }
 }
 

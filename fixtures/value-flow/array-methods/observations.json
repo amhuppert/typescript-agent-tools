@@ -1,0 +1,320 @@
+{
+ "basis": "ECMA-262 Array.prototype.push, map, filter, find, forEach, some, every, flatMap, slice, flat, includes, indexOf and join, executed: push stores pa and pb (pushed[1] is pb) and the loop's push stores lp; map stores the wrapped literal its arrow returns for ma; seeAll receives fa, its index and the receiver, whose element is fa; map with thisArg calls methods.pick with this = owner and returns ta; filter, find, forEach, some, every and flatMap call their callbacks with fl, fd, fe, so, ev and fm and filter, find and flatMap return them; slice copies sl, flat flattens [[ft]] to ft, the filter-map chain returns ch; includes, indexOf and join leave inc in its array. outside.js's ident returns the element oa it receives, credited to the unknown at the external callback's call.",
+ "entry": "main.ts",
+ "complete": false,
+ "emitDiagnostics": [],
+ "runtime": [
+  "outside.js"
+ ],
+ "slots": [
+  {
+   "name": "fromPushed",
+   "file": "main.ts",
+   "line": "const fromPushed = pushed[1];",
+   "binding": "fromPushed",
+   "observe": [
+    {
+     "after": "const fromPushed = pushed[1];",
+     "value": "fromPushed"
+    }
+   ],
+   "tags": [
+    "pb"
+   ]
+  },
+  {
+   "name": "fromLooped",
+   "file": "main.ts",
+   "line": "const fromLooped = looped[0];",
+   "binding": "fromLooped",
+   "observe": [
+    {
+     "after": "const fromLooped = looped[0];",
+     "value": "fromLooped"
+    }
+   ],
+   "tags": [
+    "lp"
+   ]
+  },
+  {
+   "name": "fromMapped",
+   "file": "main.ts",
+   "line": "const fromMapped = mapped[0];",
+   "binding": "fromMapped",
+   "observe": [
+    {
+     "after": "const fromMapped = mapped[0];",
+     "value": "fromMapped"
+    }
+   ],
+   "tags": [
+    "wrapped"
+   ]
+  },
+  {
+   "name": "gotElement",
+   "file": "main.ts",
+   "line": "  const gotElement = v;",
+   "binding": "gotElement",
+   "observe": [
+    {
+     "after": "  const gotElement = v;",
+     "value": "gotElement"
+    }
+   ],
+   "tags": [
+    "fa"
+   ]
+  },
+  {
+   "name": "gotReceiverItem",
+   "file": "main.ts",
+   "line": "  const gotReceiverItem = all[0];",
+   "binding": "gotReceiverItem",
+   "observe": [
+    {
+     "after": "  const gotReceiverItem = all[0];",
+     "value": "gotReceiverItem"
+    }
+   ],
+   "tags": [
+    "fa"
+   ]
+  },
+  {
+   "name": "fromReference",
+   "file": "main.ts",
+   "line": "const fromReference = [fa].map(seeAll)[0];",
+   "binding": "fromReference",
+   "observe": [
+    {
+     "after": "const fromReference = [fa].map(seeAll)[0];",
+     "value": "fromReference"
+    }
+   ],
+   "tags": [
+    "fa"
+   ]
+  },
+  {
+   "name": "fromThis",
+   "file": "main.ts",
+   "line": "const fromThis = [ta].map(methods.pick, owner)[0];",
+   "binding": "fromThis",
+   "observe": [
+    {
+     "after": "const fromThis = [ta].map(methods.pick, owner)[0];",
+     "value": "fromThis"
+    }
+   ],
+   "tags": [
+    "ta"
+   ]
+  },
+  {
+   "name": "self",
+   "file": "main.ts",
+   "line": "    const self = this;",
+   "binding": "self",
+   "observe": [
+    {
+     "after": "    const self = this;",
+     "value": "self"
+    }
+   ],
+   "tags": [
+    "owner"
+   ]
+  },
+  {
+   "name": "fromFilter",
+   "file": "main.ts",
+   "line": "const fromFilter = [fl].filter((x) => x === fl)[0];",
+   "binding": "fromFilter",
+   "observe": [
+    {
+     "after": "const fromFilter = [fl].filter((x) => x === fl)[0];",
+     "value": "fromFilter"
+    }
+   ],
+   "tags": [
+    "fl"
+   ]
+  },
+  {
+   "name": "fromFind",
+   "file": "main.ts",
+   "line": "const fromFind = [fd].find((x) => x === fd);",
+   "binding": "fromFind",
+   "observe": [
+    {
+     "after": "const fromFind = [fd].find((x) => x === fd);",
+     "value": "fromFind"
+    }
+   ],
+   "tags": [
+    "fd"
+   ]
+  },
+  {
+   "name": "gotEach",
+   "file": "main.ts",
+   "line": "  const gotEach = x;",
+   "binding": "gotEach",
+   "observe": [
+    {
+     "after": "  const gotEach = x;",
+     "value": "gotEach"
+    }
+   ],
+   "tags": [
+    "fe"
+   ]
+  },
+  {
+   "name": "gotSome",
+   "file": "main.ts",
+   "line": "  const gotSome = x;",
+   "binding": "gotSome",
+   "observe": [
+    {
+     "after": "  const gotSome = x;",
+     "value": "gotSome"
+    }
+   ],
+   "tags": [
+    "so"
+   ]
+  },
+  {
+   "name": "gotEvery",
+   "file": "main.ts",
+   "line": "  const gotEvery = x;",
+   "binding": "gotEvery",
+   "observe": [
+    {
+     "after": "  const gotEvery = x;",
+     "value": "gotEvery"
+    }
+   ],
+   "tags": [
+    "ev"
+   ]
+  },
+  {
+   "name": "fromFlatMap",
+   "file": "main.ts",
+   "line": "const fromFlatMap = [fm].flatMap((x) => [x])[0];",
+   "binding": "fromFlatMap",
+   "observe": [
+    {
+     "after": "const fromFlatMap = [fm].flatMap((x) => [x])[0];",
+     "value": "fromFlatMap"
+    }
+   ],
+   "tags": [
+    "fm"
+   ]
+  },
+  {
+   "name": "fromSlice",
+   "file": "main.ts",
+   "line": "const fromSlice = [sl].slice(0)[0];",
+   "binding": "fromSlice",
+   "observe": [
+    {
+     "after": "const fromSlice = [sl].slice(0)[0];",
+     "value": "fromSlice"
+    }
+   ],
+   "tags": [
+    "sl"
+   ]
+  },
+  {
+   "name": "fromFlat",
+   "file": "main.ts",
+   "line": "const fromFlat = [[ft]].flat()[0];",
+   "binding": "fromFlat",
+   "observe": [
+    {
+     "after": "const fromFlat = [[ft]].flat()[0];",
+     "value": "fromFlat"
+    }
+   ],
+   "tags": [
+    "ft"
+   ]
+  },
+  {
+   "name": "fromChain",
+   "file": "main.ts",
+   "line": "const fromChain = [ch].filter((x) => x === ch).map((x) => x)[0];",
+   "binding": "fromChain",
+   "observe": [
+    {
+     "after": "const fromChain = [ch].filter((x) => x === ch).map((x) => x)[0];",
+     "value": "fromChain"
+    }
+   ],
+   "tags": [
+    "ch"
+   ]
+  },
+  {
+   "name": "fromIncs",
+   "file": "main.ts",
+   "line": "const fromIncs = incs[0];",
+   "binding": "fromIncs",
+   "observe": [
+    {
+     "after": "const fromIncs = incs[0];",
+     "value": "fromIncs"
+    }
+   ],
+   "tags": [
+    "inc"
+   ]
+  },
+  {
+   "name": "fromOutside",
+   "file": "main.ts",
+   "line": "const fromOutside = [oa].map(ident)[0];",
+   "binding": "fromOutside",
+   "observe": [
+    {
+     "after": "const fromOutside = [oa].map(ident)[0];",
+     "value": "fromOutside"
+    }
+   ],
+   "tags": [
+    "oa"
+   ],
+   "unknown": {
+    "reason": "external_code",
+    "site": [
+     "main.ts",
+     "[oa].map(ident)"
+    ],
+    "path": [
+     [
+      "escape",
+      "main.ts",
+      "[oa].map(ident)"
+     ],
+     [
+      "field_load",
+      "main.ts",
+      "[oa].map(ident)[0]"
+     ],
+     [
+      "initialize",
+      "main.ts",
+      "fromOutside = [oa].map(ident)[0]"
+     ]
+    ]
+   }
+  }
+ ]
+}

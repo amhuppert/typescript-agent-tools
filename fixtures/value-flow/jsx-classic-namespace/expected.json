@@ -1,0 +1,95 @@
+{
+ "basis": "Row 1: the classic factory is reactNamespace's createElement, read as R.createElement at the element (a method call on R); a default fragment's tag is R.Fragment, never React.Fragment; a file's @jsx pragma names its own factory, and an @jsxImportSource pragma makes its elements calls of the runtime's jsx. Hand authored from the emit.",
+ "assumptions": [
+  "closed_project",
+  "unmodified_builtins",
+  "source_semantics"
+ ],
+ "sources": [
+  {
+   "name": "rType",
+   "origins": [
+    [
+     "app.tsx",
+     "function",
+     "function Panel() { return null; }"
+    ],
+    [
+     "ns.ts",
+     "computed",
+     "void 0"
+    ],
+    [
+     "ns.ts",
+     "object_literal",
+     "{tag: \"rFragment\"}"
+    ]
+   ]
+  },
+  {
+   "name": "rChild",
+   "origins": [
+    [
+     "app.tsx",
+     "object_literal",
+     "{tag: \"child\"}"
+    ]
+   ]
+  },
+  {
+   "name": "hData",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"rows\"}"
+    ],
+    [
+     "ns.ts",
+     "computed",
+     "void 0"
+    ]
+   ]
+  },
+  {
+   "name": "runtimeData",
+   "origins": [
+    [
+     "data.ts",
+     "object_literal",
+     "{tag: \"sourced\"}"
+    ]
+   ]
+  },
+  {
+   "name": "element",
+   "origins": [
+    [
+     "ns.ts",
+     "object_literal",
+     "{tag: \"fromR\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromPragma",
+   "origins": [
+    [
+     "ns.ts",
+     "object_literal",
+     "{tag: \"fromH\"}"
+    ]
+   ]
+  },
+  {
+   "name": "fromSource",
+   "origins": [
+    [
+     "rt-jsx-runtime.ts",
+     "object_literal",
+     "{tag: \"fromJsx\"}"
+    ]
+   ]
+  }
+ ]
+}

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A project's current generation. Every request refreshes changed disk
-/// inputs before answering, through one boundary (`execute`); failed
+/// inputs before answering, through one boundary (`execute_then`); failed
 /// refreshes never answer from an earlier generation.
 pub struct ProjectSession {
     config: PathBuf,
@@ -20,21 +20,40 @@ pub struct ProjectSession {
 
 type Answer = Result<ProjectResponse, AnalysisError>;
 
+/// A speculative attempt owns its own storage. Discarding a stale attempt
+/// frees it before we reload or try again.
+struct Prepared {
+    answer: Answer,
+    state: Option<Box<super::semantic::FlowState>>,
+}
+
+impl Prepared {
+    fn new(
+        project: &Project,
+        request: &ProjectRequest,
+        superseded: Option<&Arc<AtomicBool>>,
+    ) -> Self {
+        let mut state = None;
+        let answer = project.execute_unless(request.clone(), superseded, &mut state);
+        Self { answer, state }
+    }
+}
+
 #[cfg(test)]
 mod reuse_tests;
 
 /// The answer a thread `answering` started gives, resuming its panic; without
 /// a thread of its own the answer is made here.
 fn answered(
-    answering: std::io::Result<std::thread::ScopedJoinHandle<'_, Answer>>,
+    answering: std::io::Result<std::thread::ScopedJoinHandle<'_, Prepared>>,
     project: &Project,
     request: &ProjectRequest,
-) -> Answer {
+) -> Prepared {
     match answering {
         Ok(answering) => answering
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        Err(_) => project.execute(request.clone()),
+        Err(_) => Prepared::new(project, request, None),
     }
 }
 
@@ -76,10 +95,34 @@ impl ProjectSession {
     /// Relative request paths use the current directory. Inputs changing
     /// during construction produce an error, not a partial snapshot.
     pub fn execute(&mut self, request: ProjectRequest) -> Result<ProjectResponse, AnalysisError> {
+        self.execute_then(request, std::convert::identity)
+    }
+
+    /// Like [Self::execute], delivering the validated answer (or failure)
+    /// before freeing value flow's solver and graph. The callback receives
+    /// only the answer. Cleanup finishes before the session is available
+    /// for another request, even when delivery fails.
+    pub fn execute_then<T>(
+        &mut self,
+        request: ProjectRequest,
+        deliver: impl FnOnce(Result<ProjectResponse, AnalysisError>) -> T,
+    ) -> T {
+        let Prepared { answer, state } = self.prepare(request);
+        let result = deliver(answer);
+        drop(state);
+        result
+    }
+
+    fn prepare(&mut self, request: ProjectRequest) -> Prepared {
         if let Some(answer) = self.answer_if_current(&request) {
             return answer;
         }
-        self.reload()?;
+        if let Err(error) = self.reload() {
+            return Prepared {
+                answer: Err(error),
+                state: None,
+            };
+        }
         let (project, _) = self
             .current
             .as_ref()
@@ -101,7 +144,7 @@ impl ProjectSession {
         project: &'scope Project,
         request: &'scope ProjectRequest,
         superseded: Option<&'scope Arc<AtomicBool>>,
-    ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, Answer>> {
+    ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, Prepared>> {
         #[cfg(test)]
         let fails = superseded.is_some() && self.tests.panic_answering == Some(self.generation);
         #[cfg(test)]
@@ -121,7 +164,7 @@ impl ProjectSession {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             }
-            project.execute_unless(request.clone(), superseded)
+            Prepared::new(project, request, superseded)
         })
     }
 
@@ -129,10 +172,7 @@ impl ProjectSession {
     /// unchanged. The answer is prepared while the inputs are validated; an
     /// answer from a generation that validation does not confirm is stopped
     /// as soon as some input differs, and discarded, never delivered.
-    fn answer_if_current(
-        &self,
-        request: &ProjectRequest,
-    ) -> Option<Result<ProjectResponse, AnalysisError>> {
+    fn answer_if_current(&self, request: &ProjectRequest) -> Option<Prepared> {
         let (project, observations) = self.current.as_ref()?;
         let superseded = Arc::new(AtomicBool::new(false));
         std::thread::scope(|scope| {
@@ -437,13 +477,13 @@ mod tests {
             }))
         };
         let superseded = Arc::new(AtomicBool::new(true));
-        let stopped = project.execute_unless(request(), Some(&superseded));
+        let stopped = project.execute_unless(request(), Some(&superseded), &mut None);
         assert!(
             matches!(&stopped, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::Internal),
             "{stopped:?}"
         );
         let wanted = Arc::new(AtomicBool::new(false));
-        let answered = project.execute_unless(request(), Some(&wanted));
+        let answered = project.execute_unless(request(), Some(&wanted), &mut None);
         assert!(
             matches!(&answered, Ok(ProjectResponse::Type(answer)) if matches!(**answer, TypeAnswer::Selected(_))),
             "{answered:?}"

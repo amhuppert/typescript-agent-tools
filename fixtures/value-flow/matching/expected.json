@@ -1,0 +1,90 @@
+{
+  "basis": "The returned reference is the argument of the same invocation.",
+  "assumptions": [
+    "closed_project",
+    "unmodified_builtins",
+    "source_semantics"
+  ],
+  "sources": [
+    {
+      "name": "directA",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"A\"}"
+        ]
+      ]
+    },
+    {
+      "name": "directB",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"B\"}"
+        ]
+      ]
+    },
+    {
+      "name": "nestedA",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"A\"}"
+        ]
+      ]
+    },
+    {
+      "name": "nestedB",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"B\"}"
+        ]
+      ]
+    },
+    {
+      "name": "methodA",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"A\"}"
+        ]
+      ]
+    },
+    {
+      "name": "methodB",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"B\"}"
+        ]
+      ]
+    },
+    {
+      "name": "mappedA",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"A\"}"
+        ]
+      ]
+    },
+    {
+      "name": "mappedB",
+      "origins": [
+        [
+          "main.ts",
+          "object_literal",
+          "{tag: \"B\"}"
+        ]
+      ]
+    }
+  ]
+}

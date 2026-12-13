@@ -15,7 +15,33 @@ Set `TYPE_SCRIPT_GO_SOURCE` to that checkout, or place it at
 compiler dependency. Missing or changed source, version mismatch, failed replay,
 and missing hook output fail validation.
 
-Frozen isolated resource fixtures replay through `tools/type-oracle-fixture.mjs`.
+Frozen resource and object-facts tests opt into `frozenFixture` in
+`tools/type-oracle.mjs` before opening a project. Give it the physical resource
+directory containing the config. Object facts declare both `flow-switch-boundary`
+and `flow-families` for inherited configs and globals. The API, hook capture,
+late replay operations and verification use the same view. Inside these roots
+the host supplies real files, including local manifests and nested
+`node_modules`. Every successful read counts with its original bytes.
+Use stable, symlink-free directories and normalized absolute paths. Every
+root, including a sibling, must use its physical spelling. Host lookups and
+realpath results must match a declared root by exact path components even
+when the compiler folds case. A snapshot stays open until its action settles.
+If a filesystem callback fails, the harness closes the failed channel without
+sending a snapshot release and reports the original error.
+
+Strict ancestors are directories listing only the next directories toward the
+roots. For each such ancestor outside the roots, only a file existence probe
+for its `package.json` and a directory existence probe for its `node_modules`
+report absence without consulting the host. These two names follow the
+compiler's case policy. Other outside paths or operations
+on those two names fail. This lets TypeScript walk package scopes and search
+for emit helpers. Callbacks cannot distinguish an identical explicit lookup
+or bare import. Before opting in or changing inputs, check that no dependency
+needs either probe to succeed. The frozen helpers use ambient or local
+`tslib`. Ordinary `typeOracle` and `compilerHookOracle` projects retain host
+package discovery and symlink behavior.
+
+Frozen resource answers replay through `tools/type-oracle-fixture.mjs`.
 It rebases only the six captured input-path metadata fields to the explicitly
 supplied physical fixture root; semantic identities, source text, ranges,
 diagnostics, hashes and external paths remain exact. The original raw goldens
@@ -49,6 +75,28 @@ Its inherited/configuration values are distinguished from operation defaults.
 [API observations](../fixtures/types/command-center/api-observations.json) are
 demand-only compiler observations; their exploratory timings include project
 load and do not establish native performance or profile admission.
+
+The registered `native-corpus-journeys` and `native-corpus-load-baseline`
+replays compare the product against the completed single-threaded native
+captures in `fixtures/types/command-center/aa484f4-2026-10-12/single-threaded-native`
+(Git LFS; run `git lfs pull` first). Before and after each pass they rehash
+every input the capture consumed through `verifyCapturedInputs` in
+[`tools/type-corpus-capture.mjs`](../tools/type-corpus-capture.mjs). The
+capture recorded absolute paths on the machine that took it, so replay maps
+its two recorded roots from `input-manifest.json` to this checkout: the
+corpus snapshot's `physicalRoot` to `.cc/temp/command-center-aa484f4-corpus`,
+and the package directory of `compiler.binary` to the native package
+`sources().packageDir` in `tools/vendor-typescript-libs.mjs` locates (the
+canonical checkout's `.cache/compiler-oracles`, or `TYPE_SCRIPT_NATIVE`). Every
+recorded path must be a well-formed UTF-16 name and lie under exactly one of
+those roots at a `/` boundary, with no empty, `.` or `..` segment after it. The
+mapped file must exist and match its recorded sha256 exactly. Each of these
+fails and names the file: an unmapped or escaping path, an ill-formed name
+(unsupported, since the filesystem call would substitute U+FFFD), an
+unreadable or missing file, or a changed byte. Capture publication
+(`completeCapture`) still checks the exact recorded paths, and the in-memory
+comparisons of recorded paths are unchanged. `tools/type-corpus-capture.test.mjs`
+pins each case.
 
 | Check | Latest result and scope |
 | --- | --- |
@@ -125,10 +173,12 @@ cctl validate run test --queue-if-busy --require-match -- src/lib.rs tests/refer
 For the resolution tests alone, select
 `src/project/program/resolve/reuse_tests.rs`. This exact existing file is accepted
 only on its own and must execute at least one test; mixing it with another target
-fails before Cargo runs. It uses the same resources as every Rust test run. Until
-the wrapper change reaches the canonical checkout, exercise that new selector
-locally with `scripts/validate/test-changed.sh src/project/program/resolve/reuse_tests.rs`;
-Command Center resolves registered wrappers from the canonical checkout.
+fails before Cargo runs. It uses the same resources as every Rust test run.
+
+A registered run takes `CommandCenter.json` and the wrapper it names from the
+worktree it runs in (its receipt's `origins.configPath` and
+`origins.executablePath`), so a registration or wrapper change applies at once
+to runs from the worktree that has it, and to runs on `main` once merged.
 
 ### Selecting Rust tests
 
@@ -177,9 +227,13 @@ scratch took 475 s instead of 183 s with 12 jobs.
 
 ## Harness tests
 
-The registered `harness-test` command runs the Node tests in `tools/*.test.mjs` on two workers. `scripts/validate/harness-test-full.sh` runs all of them and records its pass. `scripts/validate/harness-test-changed.sh` runs only the paths it is given; each must name an existing `tools/<name>.test.mjs`, and any other path exits 2 before a test runs, because a runner such as `tools/robustness-corpus.mjs` would execute as a corpus tool and another module would pass trivially. An explicit run records nothing.
+Use `harness-test` for ordinary Node checks with up to two workers.
+`--scope full` runs all `tools/*.test.mjs` files and records a pass on success.
+Explicit paths select only the named files and record no pass. Each must
+name an existing `tools/<name>.test.mjs` or the wrapper exits 2 before
+testing. Other modules could run a corpus tool or pass trivially.
 
-Without paths, the changed command runs the test files that the changes since the last passing run can affect, as [`tools/harness-selection.mjs`](../tools/harness-selection.mjs) decides from each test file's closure: the file and every module it reaches through a relative import or a module path it names.
+Without paths, the ordinary changed command runs the test files that the changes since the last passing run can affect, as [`tools/harness-selection.mjs`](../tools/harness-selection.mjs) decides from each test file's closure: the file and every module it reaches through a relative import or a module path it names.
 
 | Changed path | Runs |
 | --- | --- |
@@ -190,15 +244,106 @@ Without paths, the changed command runs the test files that the changes since th
 | `scripts/`, `docs/`, `memory-bank/`, `plugins/` (the agent plugins and their generated packages), top-level Markdown such as `README.md`, `AGENTS.md`, and `SHARED_AGENTS_BLOCK.md`, `CommandCenter.json`, `LICENSE`, `.gitignore`, and other files under `tools/` | the test files whose closure names that directory or file |
 | anything else, such as package files | every test file |
 
-The base works as for Rust tests, recorded in `target/validation/harness-tests-passed.tree` with the Node version and each compiler variable's value, size, and time; a change to any of them runs every test file. `test` and `harness-test` allow 60 minutes (`timeoutMs` in `CommandCenter.json`); other commands get Command Center's global default. Most harness tests check the pinned compilers, so their time is the compilers': in a 58-file sample, two workers took 607 s, four 564 s, and eight 384 s at a load near 13.
+The base works as for Rust tests, recorded in `target/validation/harness-tests-passed.tree` with the Node version and each compiler variable's value, size, and time; a change to any of them runs every test file. `CommandCenter.json` gives `test`, `harness-test` and `harness-test-strict` 60 minutes (`"timeoutMs": 3600000`), because `tools/type-flow-families-oracle.test.mjs` alone took 1,179 to 1,825 s on the Linux machine. Every other command sets no `timeoutMs` and gets Command Center's global `validation.defaultTimeoutMs`, 30 minutes (1800000) in this machine's Command Center configuration; a complete Rust suite took 396 s here on 2026-12-03. A run's limit comes from the registration in the worktree it runs in, as its command and wrapper do: Command Center's server log records it when it spawns the run (`validation.runner.spawned`, `timeoutMs`), 3600000 for this worktree's `harness-test` runs (`vrun-c8d7ad6f`, `vrun-3db27ca0`) and 1800000 for its `format` and earlier `test` runs before the Rust timeout was raised. The `timeoutMs` field of `cctl validate status` is set only for a run that timed out, so `null` there does not mean no limit. Most harness tests check the pinned compilers, so their time is the compilers': in a 58-file sample, two workers took 607 s, four 564 s, and eight 384 s at a load near 13.
 
-Compiler variables that are set are used as they are. Unset ones are filled from the canonical checkout's `.cache/compiler-oracles`: `TYPE_SCRIPT_API` from `typescript-6.0.3/package/lib/typescript.js`, and the TypeScript 7.0.2 semantic API and native compiler as for the [`semantic` command](#reference-semantics). `TYPE_SCRIPT_56_API`, behind the [5.6.3 tools](#typescript-563-oracle), is filled from `typescript-5.6.3/package` the same way, and strict mode's check before the run and the compiler values recorded with a pass include it. A test whose compiler is still missing skips with a stated reason. On success the wrapper prints one line, for example:
+Compiler variables that are set are used as they are. Unset ones are filled from the canonical checkout's `.cache/compiler-oracles`: `TYPE_SCRIPT_API` from `typescript-6.0.3/package/lib/typescript.js`, and the TypeScript 7.0.2 semantic API and native compiler as for the [`semantic` command](#reference-semantics). `TYPE_SCRIPT_56_API`, behind the [5.6.3 tools](#typescript-563-oracle), is filled from `typescript-5.6.3/package` the same way, and strict mode's check before the run and the compiler values recorded with a pass include it. A test whose compiler is still missing skips with a stated reason. On success the wrapper prints one line, which ends with the version of the Node that ran the tests (the summary reporter reads it inside the test runner), for example:
 
 ```text
-harness tests: 74 total, 67 executed, 67 passed, 7 skipped (HARNESS_REQUIRE_COMPILERS=1 fails on skips)
+harness tests: 74 total, 67 executed, 67 passed, 7 skipped on Node v24.16.0 (HARNESS_REQUIRE_COMPILERS=1 fails on skips)
 ```
 
-A failure replays the complete test output, and a run in which no test executed fails. The Rust `test` command reports the same way: on success one line, `rust tests: passed, 0 skipped`, or the count followed by each `SKIP name: reason` line from a test that cannot run on this platform, such as a permission test run as the superuser or a case-policy test on a case-sensitive file system; a failure replays Cargo's build diagnostics or each failed executable's output. A run without paths first prints which targets or files it selected and why. `HARNESS_REQUIRE_COMPILERS=1` selects strict mode. In strict mode, a missing compiler exits 2 before any test runs and names what was not found, and any skipped test fails the run with a list of the skipped tests and their reasons. Values other than `1`, `0`, or unset exit 2.
+A failure replays the complete test output, and a run in which no test executed fails. The Rust `test` command reports the same way: on success one line, `rust tests: passed, 0 skipped`, or the count followed by each `SKIP name: reason` line from a test that cannot run on this platform, such as a permission test run as the superuser or a case-policy test on a case-sensitive file system; a failure replays Cargo's build diagnostics or each failed executable's output. A run without paths first prints which targets or files it selected and why.
+
+Use `harness-test-strict` to require all pinned compilers and zero skips.
+Its wrappers set `HARNESS_REQUIRE_COMPILERS=1` inside the runner. A client
+export may never reach it. A missing compiler exits 2 before tests start.
+Any skip fails the run and reports the test and reason. The ordinary wrappers
+accept `1`, `0` or an unset variable and reject other values with exit 2.
+
+Strict changed runs require explicit files because an ordinary recorded
+pass can include skips. For example, to check only the wrappers, run
+
+```sh
+cctl validate run harness-test-strict --queue-if-busy --require-match -- tools/harness-wrapper.test.mjs
+```
+
+Use `cctl validate run harness-test-strict --queue-if-busy --scope full`
+only when you intend to run the entire suite in one job.
+
+## Capability F validation
+
+Run from the repository root, one command at a time. Finish Rust integration
+tests first (the full Rust suite for [D](flow-plan.md#d-completion)).
+They build `target/debug/tsparse`. The harness does no Rust build. Leave
+`TSPARSE` unset to use that binary. Avoid concurrent Rust builds in this worktree.
+Use the [pinned compilers](#harness-tests), Node, Go and the pristine
+TypeScript Go checkout described above.
+
+These focused examples cover Part N's narrowed reads, consumers and service
+refresh and Part V's CLI, value limit and [authored runtime fixtures](#value-flow-dynamic-oracle).
+
+```sh
+cctl validate run test --queue-if-busy --require-match -- tests/flow_consumers.rs tests/flow_cli.rs
+cctl validate run test --queue-if-busy --require-match -- tests/value_flow_cli.rs tests/value_flow_value_limit.rs
+cctl validate run harness-test --queue-if-busy --require-match -- tools/type-flow-cli-oracle.test.mjs
+cctl validate run harness-test --queue-if-busy --require-match -- tools/value-flow-oracle.test.mjs tools/value-flow-scoped-boundaries.test.mjs
+```
+
+**D requires explicit `harness-test-strict` batches.** A single full run can
+exceed the one-hour server timeout. Never omit the paths. A zero-skip
+summary alone does not establish strict mode.
+
+Preview the three batches in Bash. The hash pins the newline-terminated
+path list in C order for the merged suite. Files 1–71 include the long
+`tools/type-flow-families-oracle.test.mjs` (65), followed by 72–223 and
+224–377. If the list changes, reconcile it and revise the split and hash
+before running. Set `submit=yes` below only for final validation.
+
+```bash
+bash <<'BASH'
+set -euo pipefail
+export LC_ALL=C
+submit=no
+if [[ $submit == yes && ! -x target/debug/tsparse ]]; then
+  echo 'Missing target/debug/tsparse' >&2; exit 1
+fi
+files=(tools/*.test.mjs)
+hash=$(printf '%s\n' "${files[@]}" | shasum -a 256)
+expected=fa4275098764f867b4c3ecf4e4771c8a5382aea798ecdec8661e6b641eeede4f
+[[ ${#files[@]} == 377 && ${hash%% *} == "$expected" ]] ||
+  { echo 'Harness file list changed' >&2; exit 1; }
+for file in "${files[@]}"; do
+  [[ -f $file ]] || { echo "Missing file $file" >&2; exit 1; }
+done
+sizes=(71 152 154)
+total=0
+for count in "${sizes[@]}"; do
+  (( count > 0 )) || { echo 'Bad batch size' >&2; exit 1; }
+  total=$((total+count))
+done
+(( ${#sizes[@]} == 3 && total == ${#files[@]} )) ||
+  { echo 'Incomplete batch split' >&2; exit 1; }
+offset=0
+for count in "${sizes[@]}"; do
+  batch=("${files[@]:offset:count}")
+  (( ${#batch[@]} == count )) || { echo 'Bad batch size' >&2; exit 1; }
+  echo "Files $((offset+1))–$((offset+count))" >&2
+  if [[ $submit == yes ]]; then
+    cctl validate run harness-test-strict --queue-if-busy --require-match -- "${batch[@]}"
+  else
+    printf '%s\n' "${batch[@]}"
+  fi
+  offset=$((offset+count))
+done
+BASH
+```
+
+Keep the path lists and run IDs. Require passing receipts matching 71, 152
+and 154 files respectively, zero skips and every path covered once on the
+same candidate. A client wait can expire while the run continues. Follow
+the printed status command. A **server timeout** (one hour) leaves coverage
+incomplete. Rerun unproven files in smaller explicit groups and reconcile
+their receipts against the preview.
 
 ## Reference semantics
 
@@ -229,7 +374,7 @@ Standard library targets are ordinary symbols: their groups include their librar
 
 The vendored data has three checks. `node tools/vendor-typescript-libs.mjs --check` compares every vendored file with the native package and its archive, and with the typescript-go checkout at tag `typescript/v7.0.2` (`TYPE_SCRIPT_GO_SOURCE`, or `.cache/typescript-go-7.0.2` in the canonical checkout), whose `enummaps.go` supplies the `LibMap` and target defaults recorded in `provenance.json`; without `--check` it regenerates the directory. The Rust unit tests in `src/references/project/libraries.rs` check the tool's catalog against `provenance.json` and the vendored file set. `tools/vendor-typescript-libs.test.mjs` checks the recorded hashes and, with `TYPE_SCRIPT_NATIVE`, that the vendored files are the native compiler's, that its TS6046 message lists the recorded library names in order, that each name selects its recorded file, and that each target loads its recorded default.
 
-The registered `semantic` validation command, `scripts/validate/semantic-full.sh`, builds `reference_batch` and `tsparse`, runs `markers` and `compare` over `fixtures/references`, and then runs the [navigation](#navigation) comparison over `fixtures/navigation`. It takes the compilers from the three variables (`TYPE_SCRIPT_SEMANTIC_API`, `TYPE_SCRIPT_NATIVE`, and `TYPE_SCRIPT_API`) or, when they are unset, from the canonical checkout's `.cache/compiler-oracles`: `typescript-7.0.2/package`, the native package for the current platform, `typescript-<platform>-<arch>-7.0.2/package/lib/tsc`, or the only native 7.0.2 package present, and `typescript-6.0.3/package/lib/typescript.js`. When one is missing it says so and exits 2: the comparison did not run, which is never a pass. It runs in `preMerge` after the Node harness tests. Command Center resolves registered wrappers from the canonical project root, so the registration and wrapper take effect once they are integrated there; before that, run the wrapper directly.
+The registered `semantic` validation command, `scripts/validate/semantic-full.sh`, builds `reference_batch` and `tsparse`, runs `markers` and `compare` over `fixtures/references`, and then runs the [navigation](#navigation) comparison over `fixtures/navigation`. It takes the compilers from the three variables (`TYPE_SCRIPT_SEMANTIC_API`, `TYPE_SCRIPT_NATIVE`, and `TYPE_SCRIPT_API`) or, when they are unset, from the canonical checkout's `.cache/compiler-oracles`: `typescript-7.0.2/package`, the native package for the current platform, `typescript-<platform>-<arch>-7.0.2/package/lib/tsc`, or the only native 7.0.2 package present, and `typescript-6.0.3/package/lib/typescript.js`. When one is missing it says so and exits 2: the comparison did not run, which is never a pass. It runs in `preMerge` after the Node harness tests. A registered run takes the registration and wrapper from the worktree it runs in, so a change to either applies at once to runs there.
 
 | Check | Result and scope |
 | --- | --- |
@@ -294,6 +439,21 @@ exits 1 on any difference; `--update` records new or changed cases and
 node tools/json-probes.mjs [--update] [--only=NAME,...] [fixtures/json-probes/FILE.json ...]
 ```
 
+A case whose answer depends on the file system's case policy records one
+answer per policy, in `byCase.sensitive` and `byCase.insensitive`, each with
+its own `native` and optional `tool`. The runner and the Rust test compare
+with the answer for the policy of the compiler that answers (the Rust test
+with `Case::detect`'s), and `--update` writes only that one and keeps the
+other, which can only be captured on a file system that has the other policy.
+One case has this shape: `upper-file-files` in `inputs.json`, which lists
+`Data.JSON` in `files`. Its case-insensitive answer, both files and no
+diagnostic, was captured on macOS (APFS); its case-sensitive answer, `main.ts`
+alone with TS6054 for `Data.JSON`, was captured on Linux (ext4) on 2026-11-30.
+The Linux re-derivation of that day found no other case whose answer differs
+between the two policies; among the cases whose names differ from a file's
+only by case or have an upper-case extension, `upper-specifier`, an import of
+`./DATA.JSON` beside `data.json`, is TS2307 under both.
+
 The Rust test `compiler_probe_projects_load_and_answer_as_recorded` loads each
 project with `Project::load` and requires the recorded program and an
 answer at each watched name that follows the documented model: no symbol is
@@ -301,12 +461,9 @@ answer at each watched name that follows the documented model: no symbol is
 `UnsupportedTarget`; any other symbol is a group with its declarations. A
 case's `tool` field states where this tool's outcome is a failure, `error` with
 the kind and the compiler diagnostic (or position) it reports, or where a
-documented difference changes an answer, `names` with a `note` naming it. 460
-cases carry such a field, 52 of them with a note. A case's answers hold on a
-case-insensitive file system; `upper-file-files`, whose `Data.JSON` is a JSON
-input only where TypeScript folds case, adds `caseSensitive`, the `native` and
-`tool` that replace them where file names keep their case, which the Rust test
-reads after `Case::detect` and the runner after the compiler's `toPath`. `tools/json-probes.test.mjs`
+documented difference changes an answer, `names` with a `note` naming it. 462
+cases carry such a field, 48 of them with a note, and `upper-file-files`
+carries one, with a note, for a case-sensitive file system only. `tools/json-probes.test.mjs`
 runs the re-derivation in the harness tests, which skip it without the
 compilers. Measured 2026-10-08, after the final review's fixes: every recorded
 answer of the 926 agrees with the compiler, and every case passes the Rust
@@ -730,6 +887,22 @@ Preparation through a warm service costs about what a warm show does; a
 direct preview loads the project. Applying takes milliseconds. The first query
 after applying reloads the project, as after any edit: editing does not
 remove the rebuild cost. Diffs are minimal (3 to 10 changed lines per file).
+
+## Value-flow dynamic oracle
+
+V3l accessor declaration selection has focused library/direct/service tests in
+`tests/value_flow_accessor_selection.rs` and three static-only rows in the
+existing accessor oracle fixture. [V3l evidence](value-flow-v3l-evidence.md)
+records scoped checks, candidate hashes and review coverage separately; this
+selector proof adds no runtime observation or performance certification.
+
+`tools/value-flow-oracle.mjs` executes the authored fixtures in `fixtures/value-flow` (`basics`, `calls`, `partial`, `allocations`, `heap-fields`, `array-elements`, `rest-parameters`, `spread-arguments`, `tagged-templates`, `receivers`, `accessors`, `function-objects`, `construction`, `classes`, `class-init-native`, `class-init-define`, `class-init-set` and `class-inheritance`; never a corpus or user project, and it takes no project argument) and checks `tsparse --value-flow` against the values they hold at runtime ([V2 evidence](value-flow-v2-evidence.md), [V3a evidence](value-flow-v3a-evidence.md), [V3b evidence](value-flow-v3b-evidence.md), [V3j evidence](value-flow-v3j-evidence.md), [V3k evidence](value-flow-v3k-evidence.md), [V3m evidence](value-flow-v3m-evidence.md), [V3n evidence](value-flow-v3n-evidence.md), [V3o evidence](value-flow-v3o-evidence.md), [V3p evidence](value-flow-v3p-evidence.md), [V3q evidence](value-flow-v3q-evidence.md)):
+
+```sh
+TYPE_SCRIPT_NATIVE=/abs/tsc [TSPARSE=/abs/tsparse] node tools/value-flow-oracle.mjs [--report=PATH]
+```
+
+Each fixture's `observations.json` names slots by exact whole-line anchors. Each authored `{tag: "NAME"}` literal is an origin: one source site, which its tag only labels. It must follow `=`, `(`, a comma, `[`, `:`, `?` or `return`, where it can only be an object literal expression. In disposable copies, the runner inserts `/*@slot NAME*/` comments, whole lines `observe("NAME", identifier); // @observe`, the recorder import of just the helpers each file uses, and wraps each origin literal as `__valueFlowAllocation("FILE:LINE:COLUMN", {tag: "NAME"})`. The wrapper evaluates the literal once, where it stood, registers the object it allocates by identity with that site and its ordinal there, and returns it. No source may contain the helper's name. The runner emits that copy with the native compiler under the fixture's own configuration (type checking included; the declared diagnostics are `noLib`'s missing global types, TS2318), and runs it under Node. An observed object or function is its registration or unregistered; the recorder never reads its properties. The runner then asks `tsparse --value-flow --direct --json --sources` about each slot in an analysis copy. That copy removes exactly the import, the observation lines and the wrappers. It refuses any other removed line or a non-bare argument, any use of the helper that is not a wrapper of the one form, wrappers other than the inserted ones in source order, a wrapper around anything but its own origin's literal and span, and any result that does not give back the canonical bytes once the slot comments are removed. Finally, applying the inserted list to the canonical bytes again must reproduce the execution copy exactly, so every removed line, comment and wrapper was the inserted one, in its own place. Each answer's root must be the slot's own binding (or the return root of the declaration it names, with only that declaration's header before the name), and the observed origins (by tag) and untagged primitive kinds must equal the declared ones. An unregistered object, such as a copy or an object made by other code, is an `identity` failure, whatever its properties, and is credited to nothing. Every observed origin needs its literal among the results, or the partial fixture's declared unknown with exactly its witness steps; repeated allocations at one site are that one origin, and a fixture marked complete needs complete answers. Independently, each fixture's `expected.json` is compared with the answers to its own requests. The report, `.cache/value-flow-oracle.json` by default, records the tools' identities, input, copy and output hashes, each origin's site and allocation count, each slot's observations (with the allocation ordinals seen) and each static case, with how its slots observed it: with tags, with unregistered objects, only untagged, or static-only. The runner exits 0 when everything passes; 1 on any failure, including a wrong compiler version, a binary that cannot run, a signal or timeout, malformed output and a failed query; and 2 when tsparse or the native compiler is absent or the arguments are invalid. `tools/value-flow-oracle.test.mjs` drives it with the built debug binary, which a registered `test` run of any Rust integration test file builds, and with the wrapper's `TYPE_SCRIPT_NATIVE`; without either, its tests skip with the runner's reason, which strict mode fails. Its negative controls alter disposable fixture copies, rewrite the built binary's answers through a stand-in, or rewrite execution copies through `runOracle`'s test-only `tamper` option. Observations are lower bounds on the executed paths, not proofs of completeness or precision.
 
 ## Performance and memory
 

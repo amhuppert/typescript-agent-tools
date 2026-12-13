@@ -69,3 +69,10 @@ declare const /*#intersectionLiteralEmptyNumber*/intersectionLiteralEmptyNumber:
 declare const /*#intersectionLiteralEmptyBigint*/intersectionLiteralEmptyBigint: {} & bigint;
 type EmptyIntersectionAlias = {};
 declare const /*#intersectionAliasedEmptyString*/intersectionAliasedEmptyString: EmptyIntersectionAlias & string;
+declare const /*#intersectionConflict*/intersectionConflict: { kind: "a"; a: number } & { kind: "b"; b: string };
+declare const /*#intersectionProductConflict*/intersectionProductConflict: ({ kind: "a"; a: number } | { kind: "b"; b: string }) & { kind: "c"; c: boolean };
+declare const /*#intersectionProductPartial*/intersectionProductPartial: ({ kind: "a"; a: number } | { kind: "c"; d: string }) & { kind: "c"; c: boolean };
+declare const /*#intersectionConflictElement*/intersectionConflictElement: ({ kind: "a" } & { kind: "b" })[];
+declare const /*#intersectionConflictMember*/intersectionConflictMember: string | ({ kind: "a" } & { kind: "b" });
+declare const /*#intersectionConflictProperty*/intersectionConflictProperty: { value: { kind: "a" } & { kind: "b" } };
+declare const /*#intersectionOptionalConflict*/intersectionOptionalConflict: { kind?: "a" } & { kind?: "b" };

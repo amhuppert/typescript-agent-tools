@@ -1,7 +1,7 @@
 //! Native intrinsic identity survives ordinary binding, aliases and flow setup.
 mod support;
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
+use typescript_parser::analysis::{AnalysisError, SemanticErrorKind};
 use typescript_parser::types::{TypeAnswer, TypeOutcome, TypeQuery, TypeRequest};
 
 const SOURCE: &str = include_str!("../fixtures/types/native-intrinsic-undefined/cases.ts");
@@ -96,7 +96,7 @@ fn intrinsic_reads_widening_and_shadow_symbols_keep_native_values() {
     }
 }
 #[test]
-fn intrinsic_automatic_initializer_keeps_the_existing_flow_boundary() {
+fn intrinsic_automatic_initializer_evolves_through_its_assignment() {
     let fixture = fixture();
     for config in ["tsconfig.json", "loose.json", "exact.json"] {
         let project = fixture.load_config(config);
@@ -115,12 +115,14 @@ fn intrinsic_automatic_initializer_keeps_the_existing_flow_boundary() {
                 assert_eq!(result.outcome, TypeOutcome::Found);
                 assert_eq!(result.description.summary, "any");
             } else {
-                assert!(
-                    matches!(&answer, Err(AnalysisError::Semantic(error))
-                    if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                    "{config}: {answer:?}"
-                );
+                // The `undefined` initializer makes the variable automatic;
+                // its later assignment of `1` widens to `number`.
+                let Ok(TypeAnswer::Selected(result)) = answer else {
+                    panic!("{config}: {answer:?}");
+                };
+                assert_eq!(result.outcome, TypeOutcome::Found, "{config}");
+                assert_eq!(result.description.summary, "number", "{config}");
+                assert!(result.issues.is_empty(), "{config}: {:?}", result.issues);
             }
         }
     }

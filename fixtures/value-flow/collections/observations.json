@@ -1,0 +1,356 @@
+{
+ "basis": "ECMA-262 Map and Set operations executed by the pinned emitter.",
+ "entry": "main.ts",
+ "complete": false,
+ "emitDiagnostics": [],
+ "runtime": [
+  "outside.js"
+ ],
+ "slots": [
+  {
+   "name": "retrieved",
+   "file": "main.ts",
+   "line": "const retrieved = sameMap.get(key)!;",
+   "binding": "retrieved",
+   "observe": [
+    {
+     "after": "const retrieved = sameMap.get(key)!;",
+     "value": "retrieved"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "fromCopy",
+   "file": "main.ts",
+   "line": "const fromCopy = copy.get(key)!;",
+   "binding": "fromCopy",
+   "observe": [
+    {
+     "after": "const fromCopy = copy.get(key)!;",
+     "value": "fromCopy"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "fromSet",
+   "file": "main.ts",
+   "line": "const fromSet = [...copiedSet][0];",
+   "binding": "fromSet",
+   "observe": [
+    {
+     "after": "const fromSet = [...copiedSet][0];",
+     "value": "fromSet"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapLoop",
+   "file": "main.ts",
+   "line": "  const mapLoop = item[1];",
+   "binding": "mapLoop",
+   "observe": [
+    {
+     "after": "  const mapLoop = item[1];",
+     "value": "mapLoop"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapSpread",
+   "file": "main.ts",
+   "line": "const mapSpread = [...map][0][1];",
+   "binding": "mapSpread",
+   "observe": [
+    {
+     "after": "const mapSpread = [...map][0][1];",
+     "value": "mapSpread"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapArgument",
+   "file": "main.ts",
+   "line": "const mapArgument = firstmap(...map)[1];",
+   "binding": "mapArgument",
+   "observe": [
+    {
+     "after": "const mapArgument = firstmap(...map)[1];",
+     "value": "mapArgument"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapPattern",
+   "file": "main.ts",
+   "line": "const mapPattern = mapItem[1];",
+   "binding": "mapPattern",
+   "observe": [
+    {
+     "after": "const mapPattern = mapItem[1];",
+     "value": "mapPattern"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "setLoop",
+   "file": "main.ts",
+   "line": "  const setLoop = item;",
+   "binding": "setLoop",
+   "observe": [
+    {
+     "after": "  const setLoop = item;",
+     "value": "setLoop"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "setSpread",
+   "file": "main.ts",
+   "line": "const setSpread = [...sameSet][0];",
+   "binding": "setSpread",
+   "observe": [
+    {
+     "after": "const setSpread = [...sameSet][0];",
+     "value": "setSpread"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "setArgument",
+   "file": "main.ts",
+   "line": "const setArgument = firstset(...sameSet);",
+   "binding": "setArgument",
+   "observe": [
+    {
+     "after": "const setArgument = firstset(...sameSet);",
+     "value": "setArgument"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "setPattern",
+   "file": "main.ts",
+   "line": "const setPattern = setItem;",
+   "binding": "setPattern",
+   "observe": [
+    {
+     "after": "const setPattern = setItem;",
+     "value": "setPattern"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapValuesLoop",
+   "file": "main.ts",
+   "line": "  const mapValuesLoop = item;",
+   "binding": "mapValuesLoop",
+   "observe": [
+    {
+     "after": "  const mapValuesLoop = item;",
+     "value": "mapValuesLoop"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapValuesSpread",
+   "file": "main.ts",
+   "line": "const mapValuesSpread = [...map.values()][0];",
+   "binding": "mapValuesSpread",
+   "observe": [
+    {
+     "after": "const mapValuesSpread = [...map.values()][0];",
+     "value": "mapValuesSpread"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapValuesArgument",
+   "file": "main.ts",
+   "line": "const mapValuesArgument = firstmapValues(...map.values());",
+   "binding": "mapValuesArgument",
+   "observe": [
+    {
+     "after": "const mapValuesArgument = firstmapValues(...map.values());",
+     "value": "mapValuesArgument"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapValuesPattern",
+   "file": "main.ts",
+   "line": "const mapValuesPattern = mapValuesItem;",
+   "binding": "mapValuesPattern",
+   "observe": [
+    {
+     "after": "const mapValuesPattern = mapValuesItem;",
+     "value": "mapValuesPattern"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapKeysLoop",
+   "file": "main.ts",
+   "line": "  const mapKeysLoop = item;",
+   "binding": "mapKeysLoop",
+   "observe": [
+    {
+     "after": "  const mapKeysLoop = item;",
+     "value": "mapKeysLoop"
+    }
+   ],
+   "tags": [
+    "key"
+   ]
+  },
+  {
+   "name": "mapKeysSpread",
+   "file": "main.ts",
+   "line": "const mapKeysSpread = [...map.keys()][0];",
+   "binding": "mapKeysSpread",
+   "observe": [
+    {
+     "after": "const mapKeysSpread = [...map.keys()][0];",
+     "value": "mapKeysSpread"
+    }
+   ],
+   "tags": [
+    "key"
+   ]
+  },
+  {
+   "name": "mapKeysArgument",
+   "file": "main.ts",
+   "line": "const mapKeysArgument = firstmapKeys(...map.keys());",
+   "binding": "mapKeysArgument",
+   "observe": [
+    {
+     "after": "const mapKeysArgument = firstmapKeys(...map.keys());",
+     "value": "mapKeysArgument"
+    }
+   ],
+   "tags": [
+    "key"
+   ]
+  },
+  {
+   "name": "mapKeysPattern",
+   "file": "main.ts",
+   "line": "const mapKeysPattern = mapKeysItem;",
+   "binding": "mapKeysPattern",
+   "observe": [
+    {
+     "after": "const mapKeysPattern = mapKeysItem;",
+     "value": "mapKeysPattern"
+    }
+   ],
+   "tags": [
+    "key"
+   ]
+  },
+  {
+   "name": "mapEntriesLoop",
+   "file": "main.ts",
+   "line": "  const mapEntriesLoop = item[1];",
+   "binding": "mapEntriesLoop",
+   "observe": [
+    {
+     "after": "  const mapEntriesLoop = item[1];",
+     "value": "mapEntriesLoop"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapEntriesSpread",
+   "file": "main.ts",
+   "line": "const mapEntriesSpread = [...map.entries()][0][1];",
+   "binding": "mapEntriesSpread",
+   "observe": [
+    {
+     "after": "const mapEntriesSpread = [...map.entries()][0][1];",
+     "value": "mapEntriesSpread"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapEntriesArgument",
+   "file": "main.ts",
+   "line": "const mapEntriesArgument = firstmapEntries(...map.entries())[1];",
+   "binding": "mapEntriesArgument",
+   "observe": [
+    {
+     "after": "const mapEntriesArgument = firstmapEntries(...map.entries())[1];",
+     "value": "mapEntriesArgument"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  },
+  {
+   "name": "mapEntriesPattern",
+   "file": "main.ts",
+   "line": "const mapEntriesPattern = mapEntriesItem[1];",
+   "binding": "mapEntriesPattern",
+   "observe": [
+    {
+     "after": "const mapEntriesPattern = mapEntriesItem[1];",
+     "value": "mapEntriesPattern"
+    }
+   ],
+   "tags": [
+    "value"
+   ]
+  }
+ ]
+}

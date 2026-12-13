@@ -1,5 +1,7 @@
 // Node test reporter for the harness validation wrappers. The first line holds
-// the run's final counts, "TESTS EXECUTED PASSED SKIPPED TODO"; each further
+// the run's final counts and the version of the Node that ran them, "TESTS
+// EXECUTED PASSED SKIPPED TODO VERSION" (the reporter runs in the test
+// runner's own process, so `process.version` is that Node's); each further
 // line names one skipped test or suite, "skipped: FILE: NAME (REASON)". Nothing
 // is written when the runner reports no final summary. What the counts mean
 // for the gate is decided by run_harness_tests in scripts/validate/common.sh.
@@ -20,6 +22,6 @@ export default async function* summaryReporter(source) {
   }
   if (!counts) return;
   const { tests, passed, skipped, todo } = counts;
-  yield `${tests} ${tests - skipped} ${passed} ${skipped} ${todo}\n`;
+  yield `${tests} ${tests - skipped} ${passed} ${skipped} ${todo} ${process.version}\n`;
   yield* skips;
 }

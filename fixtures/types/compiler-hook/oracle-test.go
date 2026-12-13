@@ -19,6 +19,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/compiler"
 	"github.com/microsoft/typescript-go/internal/core"
+	tsjson "github.com/microsoft/typescript-go/internal/json"
 	"github.com/microsoft/typescript-go/internal/ls"
 	"github.com/microsoft/typescript-go/internal/scanner"
 	"github.com/microsoft/typescript-go/internal/tsoptions"
@@ -42,6 +43,7 @@ type oracleInput struct {
 	CompilerOptions     map[string]any
 	InspectArrayElement bool
 	NoTruncation bool
+	NoTypeReduction bool
 	InspectSummaryBytes bool
 	InspectDiagnosticCache bool
 	InspectExpressionAcquisitions bool
@@ -223,7 +225,9 @@ func TestAgentTypeOracle(t *testing.T) {
 	if len(errors) != 0 {
 		t.Fatalf("configuration rejected: %v", errors)
 	}
-	optionBytes, err := json.Marshal(config.CompilerOptions())
+	// Match the API's encoder. encoding/json misses OrderedMap.MarshalJSONTo
+	// and serializes even nonempty paths as {}.
+	optionBytes, err := tsjson.Marshal(config.CompilerOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,8 +496,16 @@ func TestAgentTypeOracle(t *testing.T) {
 			output["arrayElement"] = map[string]any{"errorType": c.AgentOracleIsErrorType(element), "constituents": count}
 		}
         var summary string
-        if input.NoTruncation {
-            summary = c.TypeToStringEx(typ, nil, checker.TypeFormatFlagsAllowUniqueESSymbolType|checker.TypeFormatFlagsUseAliasDefinedOutsideCurrentScope|checker.TypeFormatFlagsNoTruncation, nil)
+        if input.NoTruncation || input.NoTypeReduction {
+            // TypeToString's flags, plus the requested display options.
+            flags := checker.TypeFormatFlagsAllowUniqueESSymbolType|checker.TypeFormatFlagsUseAliasDefinedOutsideCurrentScope
+            if input.NoTruncation {
+                flags |= checker.TypeFormatFlagsNoTruncation
+            }
+            if input.NoTypeReduction {
+                flags |= checker.TypeFormatFlagsNoTypeReduction
+            }
+            summary = c.TypeToStringEx(typ, nil, flags, nil)
         } else {
             summary = c.TypeToString(typ)
         }

@@ -2,7 +2,7 @@
 mod support;
 
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
+use typescript_parser::analysis::AnalysisError;
 use typescript_parser::types::{TypeAnswer, TypeNodeData, TypeOutcome, TypeQuery, TypeRequest};
 
 const SOURCE: &str = include_str!("../fixtures/types/native-loop-cache/loops.ts");
@@ -105,17 +105,26 @@ fn declared_entry_skips_the_invalid_backedge_and_unreachable_read_keeps_its_nati
 }
 
 #[test]
-fn actual_narrowed_loop_results_and_shadowed_origins_remain_flow_obligations() {
+fn actual_narrowed_loop_results_and_shadowed_origins_return_their_changed_types() {
     let fixture = fixture();
     for config in ["tsconfig.json", "loose.json"] {
-        for marker in ["narrowedAfter", "doAfter", "shadowInner", "shadowOuter"] {
+        for (marker, summary) in [
+            ("narrowedAfter", "number"),
+            ("doAfter", "string"),
+            ("shadowInner", "string"),
+            ("shadowOuter", "number"),
+        ] {
             let answer = answer(&fixture, config, marker);
-            assert!(
-                matches!(&answer, Err(AnalysisError::Semantic(error))
-                if error.kind == SemanticErrorKind::UnsupportedSemantic
-                    && error.reason == SemanticFailureReason::FlowRequired.into()),
-                "an actual changed native read requires F ({config}, {marker}): {answer:?}"
+            let Ok(TypeAnswer::Selected(result)) = &answer else {
+                panic!("{config}: {marker}: {answer:?}");
+            };
+            assert_eq!(
+                result.outcome,
+                TypeOutcome::Found,
+                "{config}: {marker}: {result:?}"
             );
+            assert_eq!(result.description.summary, summary, "{config}: {marker}");
+            assert!(result.issues.is_empty(), "{config}: {marker}: {result:?}");
         }
     }
 }

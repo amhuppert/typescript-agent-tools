@@ -60,7 +60,6 @@ pub(super) struct ReadInvocations {
 
     // `sharedFlowStart`: entries belong to this reference question only.
     shared: HashMap<FlowId, NativeCompletion<FlowType>>,
-    pub(super) admitted_literal_base: Option<TypeId>,
     pub(super) reference_key: Option<Option<super::loops::FlowCacheKey>>,
 }
 impl ReadInvocations {
@@ -71,7 +70,6 @@ impl ReadInvocations {
             reductions: Vec::new(),
 
             shared: HashMap::new(),
-            admitted_literal_base: None,
             reference_key: None,
         }
     }

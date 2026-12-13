@@ -2,7 +2,6 @@
 //! Reversed requests prove isolation, not a same-evaluator warm-cache path.
 mod support;
 use support::{Fixture, position};
-use typescript_parser::analysis::{AnalysisError, SemanticErrorKind, SemanticFailureReason};
 use typescript_parser::source::SourcePosition;
 use typescript_parser::types::{
     PrimitiveName, TypeAnswer, TypeNodeData, TypeOutcome, TypeQuery, TypeRequest,
@@ -38,13 +37,12 @@ fn native_filter_origin_reuse_rebuild_and_discard_survive_final_projection() {
 }
 
 #[test]
-fn actual_changed_flow_reads_keep_the_existing_flow_boundary() {
+fn actual_changed_flow_reads_return_the_native_filtered_type() {
     check(true);
 }
 
 fn check(flow: bool) {
     let fixture = fixture();
-    let path = fixture.path("cases.ts").canonicalize().unwrap();
     for (profile, baseline) in [
         (
             "tsconfig",
@@ -82,10 +80,6 @@ fn check(flow: bool) {
                 }
                 assert_eq!(row["errorType"], false, "{profile}/{name}");
                 assert_eq!(row["codes"], serde_json::json!([]), "{profile}/{name}");
-                // Loose null-elision makes equality/default-switch reads retain
-                // the original Pair identity. Other selected flow reads change it.
-                let flow_required = flow_row
-                    && !(profile == "loose" && matches!(name, "equalityFilter" | "switchFilter"));
                 for expand in [false, true] {
                     let answer = project.type_of(TypeRequest {
                         query: TypeQuery::At {
@@ -95,36 +89,6 @@ fn check(flow: bool) {
                         expand,
                         depth: 4,
                     });
-                    if flow_required {
-                        let Err(AnalysisError::Semantic(error)) = answer else {
-                            panic!("{profile}/{name}/{expand}: {answer:?}");
-                        };
-                        assert_eq!(
-                            error.kind,
-                            SemanticErrorKind::UnsupportedSemantic,
-                            "{profile}/{name}/{expand}: {error:?}"
-                        );
-                        assert_eq!(
-                            error.reason,
-                            SemanticFailureReason::FlowRequired.into(),
-                            "{profile}/{name}/{expand}: {error:?}"
-                        );
-                        assert_eq!(error.path.as_deref(), Some(path.as_path()));
-                        assert_eq!(
-                            error.position,
-                            Some(marked(name)),
-                            "{profile}/{name}/{expand}: {error:?}"
-                        );
-                        assert!(
-                            error.causes.is_empty(),
-                            "{profile}/{name}/{expand}: {error:?}"
-                        );
-                        assert!(
-                            error.omitted_causes.is_none(),
-                            "{profile}/{name}/{expand}: {error:?}"
-                        );
-                        continue;
-                    }
                     let Ok(TypeAnswer::Selected(result)) = answer else {
                         panic!("{profile}/{name}/{expand}: {answer:?}");
                     };
@@ -174,7 +138,7 @@ fn check(flow: bool) {
                                 TypeNodeData::Never
                             }
                         ),
-                        "scalar" => assert_eq!(
+                        "scalar" | "assignmentFilter" => assert_eq!(
                             root.data,
                             TypeNodeData::Primitive {
                                 name: PrimitiveName::String

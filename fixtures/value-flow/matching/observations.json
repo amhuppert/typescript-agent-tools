@@ -1,0 +1,129 @@
+{
+  "basis": "EvaluateCall and Array.prototype.map pass each project object by identity to its own call.",
+  "entry": "main.ts",
+  "complete": true,
+  "emitDiagnostics": [],
+  "runtime": [],
+  "slots": [
+    {
+      "name": "directA",
+      "file": "main.ts",
+      "line": "const directA = wrap(x);",
+      "binding": "directA",
+      "observe": [
+        {
+          "after": "const directA = wrap(x);",
+          "value": "directA"
+        }
+      ],
+      "tags": [
+        "A"
+      ]
+    },
+    {
+      "name": "directB",
+      "file": "main.ts",
+      "line": "const directB = wrap(y);",
+      "binding": "directB",
+      "observe": [
+        {
+          "after": "const directB = wrap(y);",
+          "value": "directB"
+        }
+      ],
+      "tags": [
+        "B"
+      ]
+    },
+    {
+      "name": "nestedA",
+      "file": "main.ts",
+      "line": "const nestedA = nested(x);",
+      "binding": "nestedA",
+      "observe": [
+        {
+          "after": "const nestedA = nested(x);",
+          "value": "nestedA"
+        }
+      ],
+      "tags": [
+        "A"
+      ]
+    },
+    {
+      "name": "nestedB",
+      "file": "main.ts",
+      "line": "const nestedB = nested(y);",
+      "binding": "nestedB",
+      "observe": [
+        {
+          "after": "const nestedB = nested(y);",
+          "value": "nestedB"
+        }
+      ],
+      "tags": [
+        "B"
+      ]
+    },
+    {
+      "name": "methodA",
+      "file": "main.ts",
+      "line": "const methodA = methods.wrap(x);",
+      "binding": "methodA",
+      "observe": [
+        {
+          "after": "const methodA = methods.wrap(x);",
+          "value": "methodA"
+        }
+      ],
+      "tags": [
+        "A"
+      ]
+    },
+    {
+      "name": "methodB",
+      "file": "main.ts",
+      "line": "const methodB = methods.wrap(y);",
+      "binding": "methodB",
+      "observe": [
+        {
+          "after": "const methodB = methods.wrap(y);",
+          "value": "methodB"
+        }
+      ],
+      "tags": [
+        "B"
+      ]
+    },
+    {
+      "name": "mappedA",
+      "file": "main.ts",
+      "line": "const mappedA = [x].map(wrap)[0];",
+      "binding": "mappedA",
+      "observe": [
+        {
+          "after": "const mappedA = [x].map(wrap)[0];",
+          "value": "mappedA"
+        }
+      ],
+      "tags": [
+        "A"
+      ]
+    },
+    {
+      "name": "mappedB",
+      "file": "main.ts",
+      "line": "const mappedB = [y].map(wrap)[0];",
+      "binding": "mappedB",
+      "observe": [
+        {
+          "after": "const mappedB = [y].map(wrap)[0];",
+          "value": "mappedB"
+        }
+      ],
+      "tags": [
+        "B"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"compilerOptions":{"lib":["esnext"],"target":"ESNext","module":"ESNext","moduleResolution":"bundler","strict":true},"files":["main.ts","a.ts","re.ts","thenable.ts"]}

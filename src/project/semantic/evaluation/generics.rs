@@ -2976,6 +2976,9 @@ impl Evaluator<'_, '_> {
         self.generics.instantiation_count = 0;
     }
 
+    /// `instantiateTypeWorker` follows a union's origin only when it supplies
+    /// union or intersection constituents. An Index origin preserves the
+    /// `keyof` spelling for display while substitution maps the union itself.
     fn instantiate_type_worker_completion(
         &mut self,
         ty: TypeId,
@@ -3107,7 +3110,14 @@ impl Evaluator<'_, '_> {
                 }
                 TypeView::Union(_) | TypeView::Intersection(_) => {
                     let metadata = self.model.metadata(ty)?;
-                    let source = metadata.summary_origin.unwrap_or(ty);
+                    let composite = TypeFlags::UNION | TypeFlags::INTERSECTION;
+                    let source = metadata
+                        .summary_origin
+                        .filter(|&origin| {
+                            self.model.has_type_flags(ty, TypeFlags::UNION)
+                                && self.model.has_type_flags(origin, composite)
+                        })
+                        .unwrap_or(ty);
                     let intersection = self.model.has_type_flags(source, TypeFlags::INTERSECTION);
                     let types = self
                         .model
