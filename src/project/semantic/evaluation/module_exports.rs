@@ -178,7 +178,7 @@ impl worker::Symbols for Symbols<'_, '_, '_> {
     fn star_module(
         &mut self,
         declaration: &ReferenceDeclaration,
-    ) -> Result<ReferenceSymbol, DemandError> {
+    ) -> Result<Option<ReferenceSymbol>, DemandError> {
         let ReferenceDeclaration::Captured(captured) = *declaration else {
             return Err(super::super::internal("export-star request lacks captured syntax").into());
         };
@@ -189,7 +189,8 @@ impl worker::Symbols for Symbols<'_, '_, '_> {
             .bindings
             .reference_export_star_recipe(captured.file, span)
             .map_err(|error| self.checker.generic_binding_failure(error, self.consumer))?;
-        self.checker.reference_module_symbol(site, self.consumer)
+        self.checker
+            .reference_module_symbol_ignore_errors(site, self.consumer)
     }
     fn supplemental_type(&mut self, symbol: ReferenceSymbol) -> Result<bool, DemandError> {
         let flags = self

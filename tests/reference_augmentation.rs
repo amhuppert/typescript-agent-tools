@@ -282,6 +282,70 @@ fn augmentations_merge_with_what_the_augmented_export_names() {
 }
 
 #[test]
+fn missing_optional_star_exports_do_not_block_augmentation_or_unrelated_references() {
+    // Like vitest/browser: one installed provider and optional siblings.
+    // getExportsOfModuleWorker visits nil for an absent module, an untyped
+    // JS file or a script. The other stars still supply their declarations.
+    let fixture = Fixture::new(&[
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "skipLibCheck": true, "jsx": "preserve" } }"#,
+        ),
+        ("node_modules/pkg/package.json", MANIFEST),
+        (
+            "node_modules/pkg/index.d.ts",
+            r#"// @ts-ignore
+export * from "optional-before";
+export * from "./commands";
+// @ts-ignore
+export type * from "optional-after";
+export * from "./untyped.js";
+export * from "./script";
+"#,
+        ),
+        (
+            "node_modules/pkg/untyped.js",
+            "export const optional = 1;\n",
+        ),
+        ("node_modules/pkg/script.d.ts", "interface Global {}\n"),
+        (
+            "node_modules/pkg/commands.d.ts",
+            "export interface Commands<T = any> {}\n",
+        ),
+        ("main.ts", AUGMENT),
+        (
+            "panel.ts",
+            "export function /*@p:de*/Panel() { return null; }\n",
+        ),
+        (
+            "app.tsx",
+            "import { /*@p:i*/Panel } from './panel'; < /*@p:u*/Panel />;\n",
+        ),
+    ]);
+    let project = load(&fixture, "optional star exports");
+    fixture.check_name(&project, "Panel", None, &["p"]);
+    fixture.check_markers(&project);
+    assert_eq!(
+        package_declarations(&fixture, &project, "C"),
+        ["node_modules/pkg/commands.d.ts:1:18"]
+    );
+}
+
+#[test]
+fn a_missing_star_target_in_checked_source_still_fails_loading() {
+    // TypeScript 7.0.2 reports TS2307 at the module specifier.
+    let error = support::load_error(&[("required.ts", "export * from \"required\";\n")]);
+    assert_eq!(
+        failure(&error),
+        (
+            InputErrorKind::UnresolvedImport,
+            "required.ts".into(),
+            Some(at(1, 15))
+        )
+    );
+}
+
+#[test]
 fn every_augmentation_joins_one_identity_with_the_package_self_augmentation() {
     // TipTap augments its own `Commands` before declaring it, then exports it
     // with an element-level type-only specifier; each plugin augments it

@@ -44,7 +44,10 @@ pub(in crate::project) trait Symbols {
     fn merged(&mut self, symbol: Self::Symbol) -> Result<Self::Symbol, Self::Error>;
     fn name(&mut self, symbol: Self::Symbol) -> Result<NativePropertyKey, Self::Error>;
     fn stars(&mut self, symbol: Self::Symbol) -> Result<Vec<Star<Self::Declaration>>, Self::Error>;
-    fn star_module(&mut self, star: &Self::Declaration) -> Result<Self::Symbol, Self::Error>;
+    fn star_module(
+        &mut self,
+        star: &Self::Declaration,
+    ) -> Result<Option<Self::Symbol>, Self::Error>;
     fn supplemental_type(&mut self, symbol: Self::Symbol) -> Result<bool, Self::Error>;
 }
 
@@ -151,8 +154,12 @@ pub(in crate::project) fn exports<O: Symbols>(
                 type_only,
             } => {
                 if let Some(next) = stars.next() {
-                    let symbol = operations.star_module(&next.declaration)?;
-                    let module = operations.module(symbol)?;
+                    // resolveExternalModuleName can return nil. As in
+                    // visit(nil), that star contributes no names.
+                    let module = operations
+                        .star_module(&next.declaration)?
+                        .map(|symbol| operations.module(symbol))
+                        .transpose()?;
                     let nested_type_only = type_only || next.type_only;
                     stack.push(Visit::Extend {
                         symbols,
@@ -162,7 +169,7 @@ pub(in crate::project) fn exports<O: Symbols>(
                         type_only,
                     });
                     stack.push(Visit::Enter {
-                        module: Some(module),
+                        module,
                         star: Some(next),
                         type_only: nested_type_only,
                     });

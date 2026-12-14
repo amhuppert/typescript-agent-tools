@@ -294,7 +294,11 @@ idle (`TSPARSE_SERVICE_IDLE_SECS`) or `--references-stop` stops it.
 Requests are limited to 1 MiB including their terminating newline. Socket reads
 and writes at the server allow five seconds without progress. A client waits
 for a result 300 seconds or, when longer, its own `TSPARSE_QUERY_TIMEOUT_MS`
-plus 15 seconds ([design](flow-design.md#the-clients-wait)). A transport failure is exit 2, `CODE: message` and
+plus 15 seconds ([design](flow-design.md#the-clients-wait)). If the service
+closes the connection before the client reads its reply, the client reads
+the buffered bytes. A complete reply stands, a truncated reply gives
+`transport.socket`, and trailing data gives `transport.protocol`.
+A transport failure is exit 2, `CODE: message` and
 its `why` and `next` lines on stderr or, with `--json`, a document with the same
 parts, and never a silent direct load. Its message ends with the command that
 diagnoses it, `run: tsparse --doctor --project CONFIG`. Its code names the cause:
@@ -1130,9 +1134,13 @@ non-relative names, and pattern ambient modules (`"*.css"`) satisfy any
 otherwise unresolved name: the one with the longest text before its `*`, the
 first declared on a tie, in program order, as in TypeScript's
 `findBestPatternMatch`. A name with more than one `*` is no pattern.
-An `export *` route whose export of a name fails to resolve still exports it:
-alone, its failure is the result; beside another route, the name is
-ambiguous, as TypeScript reports TS2308.
+When the loader accepts a missing module, for example an optional peer in a
+package declaration, an `export *` or `export type *` from it supplies no
+names. Other exports still participate in module augmentation and searches.
+If a module exists and exports a name whose target cannot be resolved,
+`export *` still carries that name. On its own this route reports the
+unresolved target. A second route supplying the name makes it ambiguous
+(TS2308).
 
 A file's triple-slash `<reference ...>` directives, `@ts-check` and
 `@ts-nocheck` pragmas, and JSX pragmas follow TypeScript 7: only spaces and

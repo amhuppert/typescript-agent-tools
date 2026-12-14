@@ -154,6 +154,8 @@ tsparse --type --project tsconfig.json --name createRunHost --expand --depth 2 -
 ### `--references`
 Finds and groups all declarations and occurrences of a symbol across a project, following import/export aliases and keeping shadowed bindings in separate groups.
 
+If a dependency declaration uses `export *` or `export type *` from a missing optional package, that re-export supplies no names. The remaining exports stay searchable.
+
 ```sh
 tsparse --references --project TSCONFIG (--name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [-o OUTPUT]
 ```
@@ -161,7 +163,7 @@ tsparse --references --project TSCONFIG (--name NAME [FILE] | --at [FILE:]LINE:C
 - **`--name NAME`**: A bare name (e.g., `run`) searches lexical declarations, imports, and export aliases and notes any unsearched members; a dotted name (e.g., `RunHost.observe`) searches a member by resolved receiver type. Optional `FILE` operand narrows candidate declarations to `FILE`.
 - **`--at [FILE:]LINE:COLUMN`**: Select the identifier at the given position.
 - **`--calls`**: Keep only direct call, `new`, and tagged-template occurrences.
-- **`--no-tests`**: Omit occurrences in test files while keeping the selected declarations.
+- **`--no-tests`** filters occurrences after loading the project. Test files and their dependencies still load, and selected declarations stay in the result.
 - **`--file FILE`**: Filter occurrences to `FILE` without narrowing candidate declarations.
 - **`--limit N|all`**: Cap displayed occurrences across groups ([display caps](#display-caps)).
 - **`--pretty`**: Alone or with `--json`, emits the indented JSON result document.
@@ -311,6 +313,8 @@ tsparse --references-serve --project TSCONFIG
 Runs read-only health checks on what project queries depend on (loads no project, starts no service). Without `--project`, checks build capabilities, `TSPARSE_*` environment variables, and the runtime directory (the rule that chose it, `0700` permissions, and socket path length). With `--project`, also checks `tsconfig.json` readability; compiler compatibility (the nearest installed TypeScript manifest/version, the selected dialect, the 5.6.3-only validation caveat and standard-library source); service status; and whether a running service's inherited limits differ from the current environment. An unreadable or versionless compiler manifest is a finding, as loading would fail.
 
 A passing runtime metadata check does not prove lock writability. Directory creation/inspection and lock failures retain exit `2` and name `TMPDIR`/`TSPARSE_SERVICE_DIR` remedies, including why `TMPDIR` was skipped. A directory privacy failure instead names the permission or ownership remedy, such as `chmod 700`.
+
+The client reads a complete reply even if the service has already closed the connection. If a query reports `transport.socket` and the doctor finds no issue, repeat the query once with `--direct` to isolate the service.
 
 ```sh
 tsparse --doctor [--project TSCONFIG] [--json [--pretty]]

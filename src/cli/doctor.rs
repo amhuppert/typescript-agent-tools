@@ -618,13 +618,17 @@ mod tests {
             huge_kb: 0,
         };
         let allowed = build_with(Ok(1), Some(&HugePages::Allowed), Some(Ok(observed)));
+        let detail = allowed
+            .outcome
+            .unwrap_or_else(|finding| panic!("{}", finding.detail));
         assert!(
-            allowed.outcome.as_ref().is_ok_and(|detail| detail.contains(
-                ", memory monitoring yes, huge pages: THP allowed, heap not advised, 0 kB on huge pages; a service this starts "
-            )),
-            "{:?}",
-            allowed.outcome.as_ref().map_err(|finding| &finding.detail)
+            detail.contains(
+                ", memory monitoring yes, huge pages: THP allowed, heap not advised, 0 kB on huge pages"
+            ),
+            "{detail}"
         );
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        assert!(detail.contains("; a service this starts "), "{detail}");
         let failed = HugePages::Failed {
             step: "clear the inherited THP-disable flag (prctl PR_SET_THP_DISABLE)",
             error: io::Error::other("denied"),

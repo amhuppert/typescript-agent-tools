@@ -135,6 +135,21 @@ fn decoded(
     }
 }
 
+impl Patient<'_> {
+    /// Read only what has arrived, keeping the reason we cannot wait when
+    /// the socket would block.
+    fn read_available(&self, buffer: &mut [u8], blocked: io::Error) -> io::Result<usize> {
+        let mut stream = self.stream;
+        stream.set_nonblocking(true)?;
+        let read = stream.read(buffer);
+        stream.set_nonblocking(false)?;
+        match read {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(blocked),
+            read => read,
+        }
+    }
+}
+
 impl Read for Patient<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         loop {
@@ -147,17 +162,16 @@ impl Read for Patient<'_> {
                 // The wait has run out, but what has already arrived, such
                 // as a failure the service wrote while this process was not
                 // running, is still read.
-                stream.set_nonblocking(true)?;
-                let read = stream.read(buffer);
-                stream.set_nonblocking(false)?;
-                return match read {
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        Err(io::ErrorKind::TimedOut.into())
-                    }
-                    read => read,
-                };
+                return self.read_available(buffer, io::ErrorKind::TimedOut.into());
             }
-            stream.set_read_timeout(Some(left.min(self.piece)))?;
+            if let Err(error) = stream.set_read_timeout(Some(left.min(self.piece))) {
+                // Once the peer closes, macOS rejects SO_RCVTIMEO with
+                // EINVAL. The queued bytes and EOF are still readable.
+                if cfg!(target_os = "macos") && error.kind() == io::ErrorKind::InvalidInput {
+                    return self.read_available(buffer, error);
+                }
+                return Err(error);
+            }
             match stream.read(buffer) {
                 // A piece of the wait, or a signal: the whole wait decides.
                 Err(error)
@@ -2314,6 +2328,27 @@ mod tests {
                 io::Error::from(io::ErrorKind::ConnectionReset)
             )
         );
+    }
+
+    /// The service can close before the client starts reading or between
+    /// reads. On macOS a closed peer makes setting SO_RCVTIMEO fail even
+    /// when the entire answer is still in the receive buffer.
+    #[test]
+    fn a_closed_service_leaves_its_answer_and_eof_for_the_client() {
+        let read = |bytes: &[u8]| {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            server.write_all(bytes).unwrap();
+            drop(server);
+            let wait = Wait::SERVICE;
+            decoded(&client, Instant::now().checked_add(wait.floor), wait.piece)
+        };
+        let mut bytes = serde_json::to_vec(&Response::Stopped(42)).unwrap();
+        assert!(matches!(read(&bytes).unwrap(), Response::Stopped(42)));
+        for end in [0, bytes.len() - 1] {
+            assert!(matches!(read(&bytes[..end]), Err(error) if error.is_eof()));
+        }
+        bytes.push(b'x');
+        assert!(matches!(read(&bytes), Err(error) if error.is_syntax()));
     }
 
     /// A client waits 300 s or, when longer, its own deadline and 15 s:
