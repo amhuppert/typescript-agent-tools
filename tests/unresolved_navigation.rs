@@ -277,23 +277,110 @@ fn member_search_preserves_confirmed_calls_and_marks_the_same_missing_edge() {
 
 /// Member search follows a default export through the native ImportTracker.
 /// An unrelated unresolved import must not discard the entire direct map.
+/// TypeScript 7.0.2's `getDirectImportsMap` skips an import whose module
+/// `resolveExternalModuleName` leaves nil: an absent module, a script, or
+/// untyped JavaScript.
 #[test]
 fn exported_member_keeps_aliased_callers() {
-    for (options, other, partial) in [
-        ("", "import {unrelated} from './draft'", true),
+    const SCRIPT: (&str, &str) = ("global.ts", "const g = 1\n");
+    const PLAIN: (&str, &str) = ("plain.js", "export const unrelated = 1\n");
+    for (options, other, extra, partial) in [
+        ("", "import {unrelated} from './draft'", &[][..], true),
         (
             r#","noUncheckedSideEffectImports":true"#,
             "import './draft'",
+            &[],
             true,
         ),
         (
             r#","noUncheckedSideEffectImports":false"#,
             "import './draft'",
+            &[],
             false,
         ),
         // No helper or JSX tag needs either implicit module.
-        (r#","importHelpers":true"#, "export {}", false),
-        (r#","jsx":"react-jsx""#, "export {}", false),
+        (r#","importHelpers":true"#, "export {}", &[], false),
+        (r#","jsx":"react-jsx""#, "export {}", &[], false),
+        (
+            "",
+            "// @ts-ignore\nimport {unrelated} from './global'",
+            &[SCRIPT],
+            false,
+        ),
+        (
+            "",
+            "// @ts-ignore\nimport {unrelated} from './plain.js'",
+            &[PLAIN],
+            false,
+        ),
+        (
+            r#","noImplicitAny":false"#,
+            "import {unrelated} from './plain.js'",
+            &[PLAIN],
+            false,
+        ),
+    ] {
+        let config = format!(
+            r#"{{"compilerOptions":{{{}{options}}}}}"#,
+            support::BASE_OPTIONS
+        );
+        let mut files = vec![
+            ("tsconfig.json", config.as_str()),
+            (
+                "api.ts",
+                "class API { static run() {} }\nexport default API.run;\n",
+            ),
+            ("user.ts", "import invoke from './api'\ninvoke()\n"),
+            ("other.ts", other),
+        ];
+        files.extend_from_slice(extra);
+        let service = Service::of(Fixture::new(&files));
+        let result = document(
+            &service,
+            &["--references", "--at", "api.ts:1:20", "--calls"],
+            i32::from(partial),
+        );
+        let gaps = result["coverage"]["gaps"].as_array().unwrap();
+        if partial {
+            assert_eq!(result["outcome"], "partial", "{result}");
+            assert_eq!(gaps[0]["location"]["file"], "other.ts");
+        } else {
+            assert_eq!(result["outcome"], "complete", "{other}: {result}");
+            assert!(gaps.is_empty(), "{options}: {gaps:?}");
+        }
+        assert!(
+            result["groups"].as_array().unwrap().iter().any(|group| {
+                group["occurrences"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|call| call["location"]["file"] == "user.ts" && call["name"] == "invoke")
+            }),
+            "{options}: {result}"
+        );
+    }
+}
+
+/// TypeScript 7.0.2 also skips an import that found only a file the program
+/// declines: JavaScript behind an unchecked side-effect import, or an
+/// arbitrary-extension declaration without `allowArbitraryExtensions`. This
+/// tool does not establish what such a file would supply, so the member
+/// search stays partial at the request instead of certifying no callers.
+#[test]
+fn an_import_of_a_declined_file_leaves_the_member_search_partial() {
+    for (options, other, extra, start) in [
+        (
+            r#","noUncheckedSideEffectImports":false"#,
+            "import './plain.js'\n",
+            ("plain.js", "export const unrelated = 1\n"),
+            json!({"line": 1, "column": 8}),
+        ),
+        (
+            "",
+            "// @ts-ignore\nimport {data} from './color.css'\n",
+            ("color.d.css.ts", "export declare const data: number\n"),
+            json!({"line": 2, "column": 20}),
+        ),
     ] {
         let config = format!(
             r#"{{"compilerOptions":{{{}{options}}}}}"#,
@@ -307,29 +394,20 @@ fn exported_member_keeps_aliased_callers() {
             ),
             ("user.ts", "import invoke from './api'\ninvoke()\n"),
             ("other.ts", other),
+            extra,
         ]));
         let result = document(
             &service,
             &["--references", "--at", "api.ts:1:20", "--calls"],
-            i32::from(partial),
+            1,
         );
+        assert_eq!(result["outcome"], "partial", "{other}: {result}");
         let gaps = result["coverage"]["gaps"].as_array().unwrap();
-        if partial {
-            assert_eq!(result["outcome"], "partial", "{result}");
-            assert_eq!(gaps[0]["location"]["file"], "other.ts");
-        } else {
-            assert!(gaps.is_empty(), "{options}: {gaps:?}");
-        }
-        assert!(
-            result["groups"].as_array().unwrap().iter().any(|group| {
-                group["occurrences"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|call| call["location"]["file"] == "user.ts" && call["name"] == "invoke")
-            }),
-            "{options}: {result}"
-        );
+        assert_eq!(gaps.len(), 1, "{other}: {result}");
+        let cause = &gaps[0]["causes"][0];
+        assert_eq!(cause["location"]["file"], "other.ts", "{result}");
+        assert_eq!(cause["location"]["start"], start, "{result}");
+        assert_eq!(cause["reason"], "unresolved_symbol", "{result}");
     }
 }
 

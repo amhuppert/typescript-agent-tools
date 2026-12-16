@@ -939,19 +939,6 @@ impl Evaluator<'_, '_> {
             }
         }
     }
-    /// For inventories that visit only present modules. A demand for a
-    /// specific import still uses `reference_module_symbol` and can fail.
-    pub(in crate::project::semantic) fn reference_module_if_present(
-        &self,
-        site: binding::ReferenceModuleSite,
-        consumer: &Location,
-    ) -> Result<Option<ReferenceSymbol>, DemandError> {
-        if self.source.bindings().missing_module(site) {
-            return Ok(None);
-        }
-        self.reference_module_symbol(site, consumer).map(Some)
-    }
-
     pub(in crate::project::semantic) fn reference_module_symbol(
         &self,
         site: binding::ReferenceModuleSite,
@@ -975,7 +962,10 @@ impl Evaluator<'_, '_> {
             .unwrap_or_else(|| selected.symbol.into());
         self.get_merged_reference_symbol_at(symbol, consumer)
     }
-    pub(super) fn reference_module_symbol_ignore_errors(
+    /// For inventories that skip a module TypeScript does not find; which
+    /// requests those are is `module_selection_ignore_errors`'s decision. A
+    /// demand for one specific import uses `reference_module_symbol`.
+    pub(in crate::project::semantic) fn reference_module_symbol_ignore_errors(
         &self,
         site: binding::ReferenceModuleSite,
         consumer: &Location,

@@ -136,7 +136,12 @@ search lost coverage. It cannot tell whether a caller exists beyond it.
   a test. A reported missing import in that set conservatively affects the
   whole search. A skipped or suppressed request matters when a searched
   name depends on it. An unused optional peer behind a package's
-  `export *` contributes no names. A blocked candidate of a bare name
+  `export *` contributes no names. An import of a script or of untyped
+  JavaScript has no module, as in TypeScript, and leaves no gap. An import
+  that finds only a file the program declines, such as JavaScript behind
+  an unchecked side-effect import, leaves a member search partial:
+  TypeScript skips it, but this tool does not establish what the file
+  would supply. A blocked candidate of a bare name
   counts even when its occurrences would be filtered. Neither `--calls`
   nor a display limit establishes completeness.
 

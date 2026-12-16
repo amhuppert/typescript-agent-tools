@@ -1448,20 +1448,6 @@ impl<'p> NativeInputs<'p> {
             .iter()
             .map(|(_, header)| BoundSymbol(*header))
     }
-    /// A nil `resolveExternalModuleName` due to an absent module. A file
-    /// lookup miss alone is insufficient because an ambient declaration can
-    /// satisfy it. An unchecked request may also have found a file declined
-    /// at admission. Only a real absence can be skipped by an inventory.
-    pub(in crate::project) fn missing_module(self, site: super::ReferenceModuleSite) -> bool {
-        matches!(
-            self.raw.requests[site.file.index()][site.request.index()],
-            super::raw::RawModuleRequest::Ignored
-        ) && matches!(
-            self.files.file(site.file).modules()[site.request.index()],
-            super::ModuleResolution::Missing | super::ModuleResolution::Unchecked
-        ) && self.files.reference_resolved_module_path(site).is_none()
-    }
-
     pub(in crate::project) fn module_selection(
         self,
         site: super::ReferenceModuleSite,
@@ -1487,6 +1473,15 @@ impl<'p> NativeInputs<'p> {
             }),
         }
     }
+    /// `resolveExternalModuleName` with `ignoreErrors`, for inventories that
+    /// pass over a nil module (`getExportsOfModuleWorker`,
+    /// `getDirectImportsMap`, `getAlternativeContainingModules`,
+    /// `mergeModuleAugmentation`). Nil is a script, a module absent after
+    /// ambient lookup, untyped JavaScript, or an unchecked side-effect import
+    /// that found no file. TypeScript also passes over a file declined at
+    /// admission; this tool keeps that request an unresolved dependency, and
+    /// an input outside the supported profile stays unsupported. A demand for
+    /// one specific import uses `module_selection`.
     pub(in crate::project) fn module_selection_ignore_errors(
         self,
         site: super::ReferenceModuleSite,
@@ -1499,11 +1494,18 @@ impl<'p> NativeInputs<'p> {
                     super::ModuleResolution::Missing | super::ModuleResolution::Untyped(_) => {
                         Ok(None)
                     }
-                    super::ModuleResolution::Unchecked => Err(TypeBindingFailure::Pending(
-                        "native module resolution request has not been established",
-                    )),
-                    super::ModuleResolution::NotAdmitted(..)
-                    | super::ModuleResolution::Unsupported(_) => Err(TypeBindingFailure::Pending(
+                    super::ModuleResolution::Unchecked
+                        if self.files.reference_resolved_module_path(site).is_none() =>
+                    {
+                        Ok(None)
+                    }
+                    // A file found outside the program: `module_selection`'s
+                    // unresolved dependency at this request.
+                    super::ModuleResolution::Unchecked
+                    | super::ModuleResolution::NotAdmitted(..) => {
+                        self.module_selection(site).map(Some)
+                    }
+                    super::ModuleResolution::Unsupported(_) => Err(TypeBindingFailure::Pending(
                         "module resolution is outside the admitted input profile",
                     )),
                     super::ModuleResolution::File(_) => Err(TypeBindingFailure::NotRetained),

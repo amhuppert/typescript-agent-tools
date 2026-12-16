@@ -130,8 +130,8 @@ impl<'p> ImportTracker<'p> {
     }
 
     /// `getDirectImportsMap` inserts only imports with a module symbol.
-    /// Missing modules are accounted for in search coverage. A failure
-    /// obtaining a present module still fails this acquisition.
+    /// Missing modules are accounted for in search coverage. Any other
+    /// failure to obtain a module still fails this acquisition.
     fn direct_imports(
         &self,
         evaluator: &mut Evaluator<'_, '_>,
@@ -143,7 +143,9 @@ impl<'p> ImportTracker<'p> {
                 continue;
             }
             for (site, import) in evaluator.source().reference_imports(file)? {
-                let Some(symbol) = evaluator.reference_module_if_present(site, consumer)? else {
+                let Some(symbol) =
+                    evaluator.reference_module_symbol_ignore_errors(site, consumer)?
+                else {
                     continue;
                 };
                 let identity = evaluator.reference_symbol_identity(symbol, consumer)?;
