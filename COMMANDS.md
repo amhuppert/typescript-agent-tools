@@ -15,6 +15,7 @@
 | **Navigate** | `--outline` | List a file's declarations in source order, indented by containment. |
 | | `--test-outline` | List a test file's `describe`/`it`/`test` calls and hooks in source order, indented by containment, with each test's name. |
 | | `--show` | Print one declaration's exact source with original line numbers. |
+| | `--show-batch FILE` | Read several declarations in order, including diagnostics for every unsuccessful selection. Use `-` for stdin. |
 | **Project Queries** | `--type` | Inspect the type (and optional structural graph) of a declaration or token. |
 | | `--references` | Group declarations and occurrences of a symbol or member across a project. |
 | | `--definition` | Print the declarations a name denotes, following import and export aliases. |
@@ -109,6 +110,21 @@ tsparse --show --name createRunHost src/host.ts
 tsparse --show --project tsconfig.json --name RunHost.run
 tsparse --show --at src/host.ts:42:10
 ```
+
+### `--show-batch`
+
+Read a JSON object with a nonempty `selections` array from a file or stdin. Each file is parsed once without a project. Paths start at the working directory.
+
+```sh
+tsparse --show-batch reads.json --json -o results.json
+tsparse --show-batch - <<'JSON'
+{"selections":[{"file":"src/host.ts","name":"RunHost.run"},{"at":"src/main.ts:12:3"}]}
+JSON
+```
+
+Use `file` with a bare or dotted `name`, `file` with `at` as `LINE:COLUMN`, or `at` as `FILE:LINE:COLUMN`. Each selection uses the same rules as `--show`. The `--limit N|all` option applies per selection.
+
+Keep the result even on a nonzero exit. Text and JSON both deliver successful excerpts and diagnostics together in order. With `--json`, inspect `results` for each outcome and `found` for the count. The highest individual exit code wins. Malformed input rejects the whole request before reading sources. See [batch reads](docs/navigation.md#batch-reads).
 
 ---
 
@@ -350,6 +366,8 @@ Each list an operation bounds shows at most its default unless `--limit N|all` i
 | `--test-outline` | `entries` | `200` | entries, in source order |
 | `--show` | `lines` | `400` | lines of the declaration from its first line |
 | `--show` | `candidates` | `50` | candidates of an ambiguous selection |
+| `--show-batch` | `lines` | `400` | lines of the declaration from its first line |
+| `--show-batch` | `candidates` | `50` | candidates of an ambiguous selection |
 | `--type` | `candidates` | `50` | candidates of an ambiguous selection |
 | `--references` | `occurrences` | `200` | occurrences counted across groups |
 | `--constructs` | `sites` | `200` | construction sites |

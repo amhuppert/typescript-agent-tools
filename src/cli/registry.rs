@@ -20,6 +20,7 @@ pub(crate) enum FlagId {
     Outline,
     TestOutline,
     Show,
+    ShowBatch,
     Type,
     References,
     Definition,
@@ -162,6 +163,11 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         FlagId::Show,
         "--show",
         "Print one declaration's exact source with its line numbers.",
+    ),
+    switch(
+        FlagId::ShowBatch,
+        "--show-batch",
+        "Read several declarations from a JSON file or stdin.",
     ),
     switch(
         FlagId::Type,
@@ -413,6 +419,7 @@ pub(crate) enum OperationId {
     Outline,
     TestOutline,
     Show,
+    ShowBatch,
     Type,
     References,
     Definition,
@@ -955,9 +962,58 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         ],
         related: &[
             OperationId::Outline,
+            OperationId::ShowBatch,
             OperationId::Definition,
             OperationId::Type,
             OperationId::ReplaceBody,
+        ],
+        doc: "docs/navigation.md",
+        repeat: RepeatedValue::Reject,
+        pretty: Some(Pretty::WithJson),
+        limits: &[LINES, CANDIDATES],
+    },
+    Operation {
+        id: OperationId::ShowBatch,
+        name: "show-batch",
+        flag: Some(F::ShowBatch),
+        summary: "Read several declarations across files and report every selection in order.",
+        details: concat!(
+            r#"Give a JSON file or - for stdin. For example, {"selections":[{"file":"host.ts","name":"Host.run"},{"at":"app.ts:4:8"}]}. "#,
+            "Each selection uses --show rules. Give a file and an exact or dotted name, a file and at LINE:COLUMN, or just at FILE:LINE:COLUMN. Lines and UTF-16 columns start at one. Paths start at the working directory. ",
+            "The nonempty list is validated before reading any source. Each file is parsed once without a project. The result includes numbered excerpts, candidates, misses and errors in request order, even on a nonzero exit. With --json, the results array holds one --show document per selection with its query. The outcome is ok when every selection succeeds and partial otherwise. Limits apply to each selection independently."
+        ),
+        usage: &[
+            "tsparse --show-batch (FILE | -) [--limit N|all] [--json [--pretty]] [--output OUTPUT]",
+        ],
+        flags: &[F::Limit, F::Json, F::Pretty, F::Output],
+        examples: &[
+            Example {
+                args: &["--show-batch", "reads.json"],
+                summary: "Read the selections in reads.json with original line numbers.",
+            },
+            Example {
+                args: &["--show-batch", "reads.json", "--json", "-o", "results.json"],
+                summary: "Save all selections and diagnostics in one JSON document.",
+            },
+        ],
+        exits: &[
+            ExitMeaning {
+                code: 0,
+                meaning: "Every selection found one declaration.",
+            },
+            ExitMeaning {
+                code: 1,
+                meaning: "A missing or ambiguous selection, a syntax error or unsupported input, unless an error requires exit 2.",
+            },
+            ExitMeaning {
+                code: 2,
+                meaning: "A usage error, invalid batch, unreadable file, invalid position or failure to write the result.",
+            },
+        ],
+        related: &[
+            OperationId::Show,
+            OperationId::Outline,
+            OperationId::TestOutline,
         ],
         doc: "docs/navigation.md",
         repeat: RepeatedValue::Reject,

@@ -7,11 +7,13 @@
 
 use super::catalog::{self, Catalog};
 use super::test_outline;
-use super::{Outline, Selector, Show, ShowOutcome, TestOutline};
+use super::{FileShow, Outline, Selector, Show, ShowOutcome, TestOutline};
 use crate::Ast;
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use crate::input::{Case, InputKind};
 use crate::source::{self, SourceText};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,22 +32,63 @@ pub fn outline_file(path: &Path) -> Result<Outline, AnalysisError> {
 /// source, or every candidate when it is ambiguous; a name that selects
 /// nothing lists the file's specifiers that spell it.
 pub fn show_file(path: &Path, selector: &Selector) -> Result<Show, AnalysisError> {
-    navigate(path, |file, catalog| {
-        let selection = catalog
-            .select(selector)
-            .map_err(|error| super::invalid_position(error, Path::new(file), selector))?;
-        let outcome = match (catalog::outcome(file, catalog, &selection), selector) {
-            (ShowOutcome::NotFound { .. }, Selector::Name(name)) => ShowOutcome::NotFound {
-                specifiers: catalog.specifiers(name),
-            },
-            (outcome, _) => outcome,
-        };
-        Ok(Show {
-            project: None,
-            file: Some(file.to_owned()),
-            query: selector.clone(),
-            outcome,
+    navigate(path, |file, catalog| show(file, catalog, selector))
+}
+
+/// Answer in request order, reading and projecting each absolute path
+/// once. Group by path so the next file never retains this one's catalog.
+/// Read and parse errors affect every selection of a file, a bad position
+/// only its own selection.
+pub fn show_files(selections: Vec<(PathBuf, Selector)>) -> Vec<FileShow> {
+    // Path comparison drops trailing separators, but input classification
+    // distinguishes "host.ts/" from "host.ts".
+    let mut groups = BTreeMap::<OsString, Vec<usize>>::new();
+    let mut answers = vec![None; selections.len()];
+    for (index, (path, _)) in selections.iter().enumerate() {
+        match absolute(path) {
+            Ok(file) => groups.entry(file.into_os_string()).or_default().push(index),
+            Err(error) => answers[index] = Some(Err(error)),
+        }
+    }
+    for (path, indices) in groups {
+        let read = navigate(Path::new(&path), |file, catalog| {
+            for &index in &indices {
+                answers[index] = Some(show(file, catalog, &selections[index].1));
+            }
+            Ok(())
+        });
+        if let Err(error) = read {
+            for index in indices {
+                answers[index] = Some(Err(error.clone()));
+            }
+        }
+    }
+    selections
+        .into_iter()
+        .zip(answers)
+        .map(|((file, selector), result)| FileShow {
+            file,
+            selector,
+            result: result.expect("each selection belongs to one file or has a path error"),
         })
+        .collect()
+}
+
+fn show(file: &str, catalog: &Catalog, selector: &Selector) -> Result<Show, AnalysisError> {
+    let selection = catalog
+        .select(selector)
+        .map_err(|error| super::invalid_position(error, Path::new(file), selector))?;
+    let outcome = match (catalog::outcome(file, catalog, &selection), selector) {
+        (ShowOutcome::NotFound { .. }, Selector::Name(name)) => ShowOutcome::NotFound {
+            specifiers: catalog.specifiers(name),
+        },
+        (outcome, _) => outcome,
+    };
+    Ok(Show {
+        project: None,
+        file: Some(file.to_owned()),
+        query: selector.clone(),
+        outcome,
     })
 }
 
@@ -83,6 +126,10 @@ fn navigate<T: Send>(
     })
 }
 
+fn absolute(path: &Path) -> Result<PathBuf, AnalysisError> {
+    std::path::absolute(path).map_err(|error| failure(InputErrorKind::Io, error.to_string(), path))
+}
+
 /// Read, classify, and parse `path`, then answer from its syntax tree and
 /// the source it was parsed from, with the file's absolute name, on the
 /// parsing thread: the one input step of file navigation, whose failures
@@ -91,8 +138,7 @@ fn parsed<T: Send>(
     path: &Path,
     answer: impl for<'s> FnOnce(&str, Ast<'s>, &'s Arc<SourceText>) -> Result<T, AnalysisError> + Send,
 ) -> Result<T, AnalysisError> {
-    let file: PathBuf = std::path::absolute(path)
-        .map_err(|error| failure(InputErrorKind::Io, error.to_string(), path))?;
+    let file = absolute(path)?;
     let name = crate::input::exact_path(&file)?;
     match InputKind::of(name, Case::detect()) {
         InputKind::TypeScript | InputKind::JavaScript => {}

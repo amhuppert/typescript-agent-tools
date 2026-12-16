@@ -13,7 +13,7 @@ use super::request::{FileOperation, Query, Target};
 use crate::process_limits::{Context, Environment};
 use std::path::Path;
 use typescript_parser::analysis::AnalysisError;
-use typescript_parser::navigation::{outline_file, show_file, test_outline_file};
+use typescript_parser::navigation::{outline_file, show_file, show_files, test_outline_file};
 use typescript_parser::project::{ProjectRequest, ProjectResponse, ProjectSession};
 
 /// An answer, or the failure that left none.
@@ -95,13 +95,17 @@ impl Query {
 
 fn answer<T>(target: &Target, deliver: impl FnOnce(Answer) -> T) -> T {
     match target {
-        Target::File { file, operation } => deliver(Ok(match operation {
-            FileOperation::Outline => outline_file(file).map(ProjectResponse::Outline),
+        Target::File { file, operation } => deliver(match operation {
+            FileOperation::Outline => Ok(outline_file(file).map(ProjectResponse::Outline)),
             FileOperation::Show(selector) => {
-                show_file(file, selector).map(|show| ProjectResponse::Show(Box::new(show)))
+                Ok(show_file(file, selector).map(|show| ProjectResponse::Show(Box::new(show))))
             }
-            FileOperation::TestOutline => test_outline_file(file).map(ProjectResponse::TestOutline),
-        })),
+            FileOperation::TestOutline => {
+                Ok(test_outline_file(file).map(ProjectResponse::TestOutline))
+            }
+            FileOperation::ShowBatch => super::batch::selections(file)
+                .map(|selections| Ok(ProjectResponse::ShowBatch(show_files(selections)))),
+        }),
         Target::Project {
             config,
             request,
@@ -177,6 +181,7 @@ fn delivery<'a>(
         Ok(ProjectResponse::Show(show)) => {
             navigation::show(show, &query.display, query.target.project())
         }
+        Ok(ProjectResponse::ShowBatch(results)) => navigation::show_batch(results, &query.display),
         Ok(ProjectResponse::TestOutline(outline)) => {
             navigation::test_outline(outline, &query.display)
         }

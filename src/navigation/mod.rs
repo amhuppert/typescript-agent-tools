@@ -42,7 +42,7 @@ mod signature;
 mod test_outline;
 
 pub(crate) use catalog::{Catalog, Index, SiteSyntax, Syntax, outcome};
-pub use file::{outline_file, show_file, test_outline_file};
+pub use file::{outline_file, show_file, show_files, test_outline_file};
 
 use crate::analysis::{InputError, InputErrorKind, QueryError};
 use crate::input::InputKind;
@@ -236,6 +236,15 @@ pub enum ShowQuery {
         file: PathBuf,
         position: SourcePosition,
     },
+}
+
+/// One file selection in a batch. A failure still identifies the
+/// selector and file that produced it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileShow {
+    pub file: PathBuf,
+    pub selector: Selector,
+    pub result: Result<Show, crate::analysis::AnalysisError>,
 }
 
 /// A selection result. Ambiguity and absence are outcomes, not errors.

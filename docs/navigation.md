@@ -21,6 +21,7 @@ tsparse --outline --depth all --json --pretty src/runs/host.ts
 tsparse --outline --depth all --limit all src/runs/host.ts
 tsparse --show --name createRunHost.startEligible src/runs/host.ts
 tsparse --show --at 42:10 src/runs/host.ts --json -o shown.json
+tsparse --show-batch reads.json --json
 tsparse --outline --project tsconfig.json src/runs/host.ts
 tsparse --show --project tsconfig.json --name createRunHost.startEligible
 tsparse --show --project tsconfig.json --at 42:10 src/runs/host.ts --json
@@ -34,6 +35,7 @@ tsparse --test-outline src/runs/host.test.ts
 | `--outline` | optional | exactly one named file | none | `--depth N` or `--depth all` (default 2), `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
 | `--show` by name | optional | required without `--project`; optional with it, to narrow the search | `--name NAME` | `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
 | `--show` by position | optional | exactly one named file, as the operand or in `--at` | `--at LINE:COLUMN FILE` or `--at FILE:LINE:COLUMN` | `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
+| `--show-batch` | none | JSON file or `-` for stdin | [selections](#batch-reads) in the JSON request | `--limit N\|all` per selection, `--json`, `--pretty` with `--json`, `-o` |
 | `--references` | required | required for `--at`, as for show; optional for `--name`, to narrow the candidates | exactly one of `--name` (one identifier), `--at` | `--calls`, `--no-tests`, `--file FILE`, `--limit N` or `--limit all`, `--json`, `--pretty` (alone, the indented document), `-o` ([find references](references.md)) |
 | `--test-outline` | none | exactly one named file | none | `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` ([test view](#test-view)) |
 
@@ -41,8 +43,8 @@ tsparse --test-outline src/runs/host.test.ts
 `--project`) in the CLI process instead of the [service](#project-mode).
 One request parser
 decides validity before anything runs, and nothing starts or loads for an
-invalid request. Navigation rejects, as usage errors: stdin (`-`), `--direct`
-without `--project`, `--check`, `--tsx`, `--pretty` without `--json`, `--depth`
+invalid request. Usage errors include stdin (`-`) for source files,
+`--direct` without `--project`, `--check`, `--tsx`, `--pretty` without `--json`, `--depth`
 with `--show`, `--at` or `--name` with `--outline`, both or neither of `--at`
 and `--name` with `--show`, a missing file, a FILE operand beside
 `--at FILE:LINE:COLUMN`, more than one file, a `--limit` that is neither a
@@ -81,6 +83,44 @@ Contents that are not UTF-8, including UTF-16, are unreadable (`Io`). A pipe,
 device, or socket that project loading selects is refused before it is opened,
 as `Io`, `PATH: not a regular file`, where TypeScript would read it. Parse
 mode is unchanged: it parses the bytes it is given, mark included.
+
+### Batch reads
+
+Use `tsparse --show-batch reads.json` to read several declarations in one
+invocation. Use `-` to supply the same document on stdin.
+
+```sh
+tsparse --show-batch - <<'JSON'
+{"selections":[
+  {"file":"src/runs/host.ts","name":"createRunHost"},
+  {"file":"src/runs/host.ts","name":"createRunHost.startEligible"},
+  {"at":"src/runs/host.test.ts:12:1"},
+  {"file":"src/runs/host.ts","at":"42:10"}
+]}
+JSON
+```
+
+Supply a nonempty array. Each entry takes exactly one of `name` and
+`at`, plus `file` unless the position already includes it. As in edit
+batches, these fields are strings and `null` means absent. Unknown and
+duplicate fields are errors. Invalid JSON or a malformed request fails
+the whole batch with `input.batch` (exit 2). Inspect `error.issues` in
+JSON for paths such as `selections[1].at`. Validation precedes source reads.
+
+Paths are relative to the caller's working directory. Each distinct absolute
+path is read and parsed once, without loading a project. The selectors use
+the same rules as standalone `--show`, including statement positions from
+`--test-outline`. A file error affects its selections. A bad position,
+missing name or ambiguity affects only that selection.
+
+Text starts with the number found and labels each result in request order,
+starting at 1. With `--json`, the `show-batch` document has a `found` count,
+an `outcome` of `ok` if every selection succeeded or `partial` otherwise,
+and an ordered `results` array. Each element is a `--show` document with its
+`query`, including on hits and errors. The outcomes are `found`, `not_found`,
+`ambiguous` and `error`. Duplicates retain their own slots. Always read the
+result, even when every selector failed. The exit code is the highest code
+of the individual reads.
 
 ### Project mode
 
@@ -128,6 +168,7 @@ does; this table gives the channel that receives it:
 | Outcome | Text | JSON (`--json`) |
 | --- | --- | --- |
 | Outline, test view, or one declaration found | Result on stdout or `-o` | `"outcome": "ok"` / `"found"` document on stdout or `-o` |
+| Valid read batch, including failed selections | All outcomes together on stdout or `-o` | One `ok` or `partial` document on stdout or `-o` |
 | Ambiguous or missing selection | Diagnostic and candidate anchors, or a missed name's [import hint](#import-hint), on stderr | `"ambiguous"` / `"not_found"` document on stdout or `-o` |
 | Syntax error, unsupported input, project analysis failure (`Config`, `Binding`, `UnresolvedImport`) | `path:line:column: message` on stderr | `"error"` document on stdout or `-o` |
 | Unreadable file, invalid position, file outside the project | Diagnostic on stderr | `"error"` document on stdout or `-o` |
@@ -581,9 +622,14 @@ outline's `omitted_children` and `… N more children` lines still count what
 `--depth` hides, a cut show is still `found`, and a cut ambiguity still exits
 1 with every candidate counted in its first line.
 
-A cut text ends with one line naming what it withheld and the command that
-shows it: the request as given, with `--limit all` in place of any `--limit`
-value, rendered so a shell reads it back exactly.
+For `--show-batch`, the show limits apply independently to each entry.
+No limit removes a selection. Each cut gives a standalone `--show` command
+that retrieves just that selection in full on stdout. This works with a
+request read from stdin and leaves any saved batch result intact.
+
+Other operations end a truncated result with the number of items withheld
+and a shell command to see them. The command repeats the original request
+with `--limit all` in place of any `--limit` value.
 
 ```text
 … 812 more entries; see all with: tsparse --outline src/app.ts --limit all, or write them to a file with -o FILE
@@ -598,8 +644,8 @@ the cut falls inside an import declaration, its line lists the names before
 the cut and counts the declaration's others, as it counts those past the
 eighth, so the line never reads as the whole import. A cut show
 prints the declaration's first N lines, numbered as the whole declaration is.
-Candidates are a diagnostic on stderr, which never reaches `-o`, so their line
-suggests narrowing instead of a file. A cut document adds `display`, present
+For a single read, candidates go to stderr even with `-o`. Their last line
+suggests narrowing the selection. A cut document adds `display`, present
 only when something was withheld, so every document that shows all its items
 is unchanged; a cut show's `source` is the first N lines of the excerpt,
 ending before the line break after the last:
@@ -610,11 +656,10 @@ ending before the line break after the last:
             "truncated": true}
 ```
 
-`next.argv` is the same command as an argument list, `tsparse` first. It
-keeps the request's `-o`, so following it writes every item to the file the
-request named, and it names no transport: the service and a direct load
-answer alike, so it leaves out `--direct`, and the service's answer and a
-direct one stay byte-identical. Followed from the same working directory, a
+`next.argv` is the same command as an argument list, `tsparse` first.
+Outside a read batch it keeps the request's `-o`, so following it writes
+every item to the file the request named. It omits `--direct` to keep
+service and direct answers byte-identical. Followed from the same working directory, a
 project request's command (one with `--project`) answers through the
 project's service, as every project request without `--direct` does; to
 continue a `--direct` request (for example when the service directory is
@@ -638,6 +683,10 @@ project builds each searched file's index without rendering signatures or
 the labels of unnamed sites, which only outlines and shows use.
 
 ## Library
+
+`navigation::show_files` accepts a vector of `(PathBuf, Selector)` pairs
+and returns a `FileShow` per request, in order. Each carries the input file,
+the selector and its own `Result<Show, AnalysisError>`.
 
 ```rust
 use std::path::Path;

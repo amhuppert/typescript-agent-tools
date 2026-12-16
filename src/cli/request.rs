@@ -153,6 +153,8 @@ pub(crate) enum Target {
 pub(crate) enum FileOperation {
     Outline,
     Show(Selector),
+    /// The file operand holds selections, or is stdin for `-`.
+    ShowBatch,
     /// The test view, which only file navigation answers.
     TestOutline,
 }
@@ -182,6 +184,10 @@ impl Target {
                 operation: FileOperation::TestOutline,
                 ..
             } => "test-outline",
+            Self::File {
+                operation: FileOperation::ShowBatch,
+                ..
+            } => "show-batch",
             Self::File {
                 operation: FileOperation::Show(_),
                 ..
@@ -599,7 +605,7 @@ fn validate(flags: Flags) -> Result<Request, Refusal> {
     let request = match operation.id {
         OperationId::Parse => Ok(parse_mode(flags)),
         OperationId::Outline => navigation(operation, true, flags),
-        OperationId::TestOutline => test_outline(operation, flags),
+        OperationId::TestOutline | OperationId::ShowBatch => file_query(operation, flags),
         OperationId::Show => navigation(operation, false, flags),
         OperationId::Type => type_query(operation, flags),
         OperationId::References => references(operation, flags),
@@ -1098,15 +1104,26 @@ fn named_file(operation: &Operation, flags: &Flags) -> Result<Option<String>, Fa
     }
 }
 
-/// The test view of one named file: file navigation only, showing every
-/// level, so its registry entry takes neither `--project` nor `--depth`.
-fn test_outline(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
-    let file = named_file(operation, &flags)?
-        .ok_or_else(|| Failure::new(Code::Operands, format!("{operation} requires a FILE")))?;
+/// File-only queries with one input and no command-line selector. Only
+/// the batch can read stdin, which holds the request, never a source.
+fn file_query(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
+    let (file, action) = if operation.id == OperationId::ShowBatch {
+        let file = flags.files.first().cloned().ok_or_else(|| {
+            Failure::new(
+                Code::Operands,
+                format!("{operation} requires a JSON file or - for stdin"),
+            )
+        })?;
+        (file, FileOperation::ShowBatch)
+    } else {
+        let file = named_file(operation, &flags)?
+            .ok_or_else(|| Failure::new(Code::Operands, format!("{operation} requires a FILE")))?;
+        (file, FileOperation::TestOutline)
+    };
     Ok(Request::Query(Query {
         target: Target::File {
             file: PathBuf::from(file),
-            operation: FileOperation::TestOutline,
+            operation: action,
         },
         format: flags.format(),
         pretty: flags.has(FlagId::Pretty),
@@ -1251,7 +1268,7 @@ pub(crate) enum Unlocated {
 /// `file`, or `FILE:LINE:COLUMN`, the form results print, without one, read
 /// from the right so that FILE may contain `:`, as a Windows path does. LINE
 /// is one-based and COLUMN a one-based count of UTF-16 units. The one owner
-/// of this syntax, for `--at` with the FILE operand and for a batch edit's
+/// of this syntax, for `--at` with the FILE operand and for a batch selection's
 /// `at` with its `file`; each words its refusals for its own spelling.
 pub(crate) fn locate(
     at: &str,
@@ -1325,6 +1342,7 @@ mod tests {
                 "outline" => OperationId::Outline,
                 "test-outline" => OperationId::TestOutline,
                 "show" => OperationId::Show,
+                "show-batch" => OperationId::ShowBatch,
                 "type" => OperationId::Type,
                 "references" => OperationId::References,
                 "definition" => OperationId::Definition,

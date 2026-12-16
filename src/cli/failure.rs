@@ -186,7 +186,7 @@ pub(crate) static CODES: [CodeEntry; Code::COUNT] = [
         Code::Batch,
         Category::Input,
         "input.batch",
-        "A batch file is not JSON, or not a valid edit batch: each issue is named by its JSON path, and next prints the batch format.",
+        "A batch has invalid JSON or invalid selections or edits. Each issue names its JSON path and next prints the batch format.",
     ),
     code(
         Code::Directory,

@@ -17,13 +17,14 @@
 //! candidates (`super::delivery::Cap`).
 
 use super::command_line;
-use super::delivery::{Cap, Delivery, Display, write_document};
+use super::delivery::{self, Base, Cap, Delivery, Display, write_document};
 use super::registry::{self, CANDIDATES, ENTRIES, FlagId, LINES, TEST_ENTRIES};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use typescript_parser::navigation::{
-    self, Declaration, Kind, Outline, Selector, ShowOutcome, Specifier, TestEntry, TestOutline,
+    self, Declaration, FileShow, Kind, Outline, Selector, ShowOutcome, Specifier, TestEntry,
+    TestOutline,
 };
 
 /// How many outline levels to display; parsing and the catalog never
@@ -167,15 +168,97 @@ pub(crate) fn show<'a>(
 ) -> Delivery<'a> {
     Delivery {
         text_is_result: matches!(show.outcome, ShowOutcome::Found(_)),
-        code: match show.outcome {
-            ShowOutcome::Found(_) => 0,
-            ShowOutcome::Ambiguous(_) | ShowOutcome::NotFound { .. } => super::delivery::UNSELECTED,
-        },
+        code: show_status(show).1,
         document: Box::new(move |writer, pretty| {
             write_document(writer, &show_json(show, display, config), pretty)
         }),
         text: Some(Box::new(move || show_text(show, display, config))),
     }
+}
+
+/// The wire name and exit code of a selection, alone or in a batch.
+fn show_status(show: &navigation::Show) -> (&'static str, u8) {
+    match show.outcome {
+        ShowOutcome::Found(_) => ("found", 0),
+        ShowOutcome::Ambiguous(_) => ("ambiguous", delivery::UNSELECTED),
+        ShowOutcome::NotFound { .. } => ("not_found", delivery::UNSELECTED),
+    }
+}
+
+/// Every valid batch is one result, even when every selection failed.
+/// Keep diagnostics beside the corresponding excerpts on the result
+/// channel. No later success can mask an earlier failure.
+pub(crate) fn show_batch<'a>(items: &'a [FileShow], display: &'a Display) -> Delivery<'a> {
+    let mut code = 0;
+    let mut found = 0;
+    for item in items {
+        let status = match &item.result {
+            Ok(show) => show_status(show).1,
+            Err(error) => delivery::failure_code(error),
+        };
+        code = code.max(status);
+        found += usize::from(status == 0);
+    }
+    Delivery {
+        code,
+        text_is_result: true,
+        document: Box::new(move |writer, pretty| {
+            let results = items
+                .iter()
+                .map(|item| {
+                    let mut result = match &item.result {
+                        Ok(show) => show_json(show, &selection_display(display, show, true), None),
+                        Err(error) => {
+                            delivery::failure_json("show", Base::File(&item.file), error, &[])
+                        }
+                    };
+                    result["query"] = json!(item.selector);
+                    result
+                })
+                .collect::<Vec<_>>();
+            let mut document = json!({
+                "operation": "show-batch",
+                "outcome": if code == 0 { "ok" } else { "partial" },
+                "found": found,
+            });
+            document["results"] = results.into();
+            write_document(writer, &document, pretty)
+        }),
+        text: Some(Box::new(move || {
+            let mut text = format!("{found} of {} selections found", items.len());
+            for (index, item) in items.iter().enumerate() {
+                let (outcome, body) = match &item.result {
+                    Ok(show) => (
+                        show_status(show).0,
+                        show_text(show, &selection_display(display, show, false), None),
+                    ),
+                    Err(error) => (
+                        "error",
+                        delivery::failure_text(Base::File(&item.file), error),
+                    ),
+                };
+                let _ = write!(text, "\n\n[{}] {outcome}\n{body}", index + 1);
+            }
+            text
+        })),
+    }
+}
+
+/// A cut in a batch points to a complete, standalone read of just that
+/// selection. Replaying it never consumes stdin or overwrites the batch.
+fn selection_display(display: &Display, show: &navigation::Show, json: bool) -> Display {
+    let mut argv = vec!["tsparse".into(), FlagId::Show.to_string()];
+    match &show.query {
+        Selector::Name(name) => argv.extend([FlagId::Name.to_string(), name.clone()]),
+        Selector::At(at) => {
+            argv.extend([FlagId::At.to_string(), format!("{}:{}", at.line, at.column)])
+        }
+    }
+    argv.extend([scope(show), FlagId::Limit.to_string(), "all".into()]);
+    if json {
+        argv.push(FlagId::Json.to_string());
+    }
+    display.selection(argv)
 }
 
 /// The first `lines` lines of `found`'s source, as the library splits them
@@ -225,7 +308,7 @@ pub(crate) fn place(project: Option<&Path>, file: &str) -> String {
 /// lines or of the candidates, and a missed name's `specifiers`, each with
 /// its command as `next` only where `config` completes it.
 pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Option<&str>) -> Value {
-    let mut document = json!({ "operation": "show" });
+    let mut document = json!({ "operation": "show", "outcome": show_status(show).0 });
     project(&mut document, show.project.as_deref());
     // The searched file; absent when a name searched every file.
     let scope = |document: &mut Value| {
@@ -238,7 +321,6 @@ pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Opti
             let cap = display.cap(&LINES);
             let total = found.lines().count();
             let returned = cap.shown(total);
-            document["outcome"] = json!("found");
             document["file"] = json!(found.file);
             document["declaration"] = declaration(&found.declaration);
             document["source"] = json!(excerpt(found, returned));
@@ -249,7 +331,6 @@ pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Opti
         ShowOutcome::Ambiguous(candidates) => {
             let cap = display.cap(&CANDIDATES);
             let returned = cap.shown(candidates.len());
-            document["outcome"] = json!("ambiguous");
             scope(&mut document);
             document["query"] = json!(show.query);
             let list: Vec<Value> = candidates[..returned]
@@ -272,7 +353,6 @@ pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Opti
             }
         }
         ShowOutcome::NotFound { specifiers } => {
-            document["outcome"] = json!("not_found");
             scope(&mut document);
             document["query"] = json!(show.query);
             if !specifiers.is_empty() {

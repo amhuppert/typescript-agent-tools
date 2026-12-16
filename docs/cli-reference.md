@@ -50,7 +50,7 @@ own documents, described in each operation's document.
 | `usage.output` | usage | An editing command cannot write its result or plan at the path given: it exists, names the other output or a file the command reads or edits, or cannot be inspected. |
 | `usage.environment` | usage | A TSPARSE_* variable holds a value it does not accept. |
 | `input.read` | input | An input the request names cannot be read: the file to parse, stdin, a fragment, or a batch file. |
-| `input.batch` | input | A batch file is not JSON, or not a valid edit batch: each issue is named by its JSON path, and next prints the batch format. |
+| `input.batch` | input | A batch has invalid JSON or invalid selections or edits. Each issue names its JSON path and next prints the batch format. |
 | `transport.directory` | transport | The service's runtime directory cannot be created or inspected, or is not a private directory owned by this user with mode 0700; next or remedy says how to fix it. |
 | `transport.socket` | transport | The service's socket cannot be bound, connected, or used: its path is too long for a socket address or names another kind of file, or the connection failed or closed before an answer. |
 | `transport.lock` | transport | A lock file in the service's runtime directory cannot be opened or locked; next or remedy says how to select a writable directory. |
@@ -70,6 +70,7 @@ own documents, described in each operation's document.
 | [outline](#outline) | `--outline` | List the declarations of one file in source order, one per line, indented by containment. |
 | [test-outline](#test-outline) | `--test-outline` | List the test calls of one test file in source order, one per line, indented by containment, with each test's name. |
 | [show](#show) | `--show` | Print one declaration's exact source with its original line numbers. |
+| [show-batch](#show-batch) | `--show-batch` | Read several declarations across files and report every selection in order. |
 | [type](#type) | `--type` | Inspect the type of the selected declaration or token in one explicit project. |
 | [references](#references) | `--references` | Group the declarations and occurrences of the selected symbol in one explicit project. |
 | [definition](#definition) | `--definition` | Find the declarations the selected name denotes, following import and export aliases, in one explicit project. |
@@ -236,7 +237,42 @@ Examples:
 | 1 | An ambiguous or missing selection, a syntax error, unsupported input, or a project analysis failure. |
 | 2 | A usage error, a file that cannot be read, an invalid position, a file outside the project, a service that cannot be started or reached, or a result that cannot be written. |
 
-Related: [outline](#outline), [definition](#definition), [type](#type), [replace-body](#replace-body). Document: [docs/navigation.md](navigation.md).
+Related: [outline](#outline), [show-batch](#show-batch), [definition](#definition), [type](#type), [replace-body](#replace-body). Document: [docs/navigation.md](navigation.md).
+
+## show-batch
+
+Read several declarations across files and report every selection in order.
+
+```text
+tsparse --show-batch (FILE | -) [--limit N|all] [--json [--pretty]] [--output OUTPUT]
+```
+
+Give a JSON file or - for stdin. For example, {"selections":[{"file":"host.ts","name":"Host.run"},{"at":"app.ts:4:8"}]}. Each selection uses --show rules. Give a file and an exact or dotted name, a file and at LINE:COLUMN, or just at FILE:LINE:COLUMN. Lines and UTF-16 columns start at one. Paths start at the working directory. The nonempty list is validated before reading any source. Each file is parsed once without a project. The result includes numbered excerpts, candidates, misses and errors in request order, even on a nonzero exit. With --json, the results array holds one --show document per selection with its query. The outcome is ok when every selection succeeds and partial otherwise. Limits apply to each selection independently.
+
+| Flag | Summary |
+| --- | --- |
+| `--show-batch` | Read several declarations from a JSON file or stdin. |
+| `--limit N|all` | Show at most N items of each list the operation bounds, or all of them; without it each list has a default, which -o removes. |
+| `--json` | Write one result document, also for a failure the analysis reports. |
+| `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
+| `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
+| `-h, --help` | Print help and exit. |
+| `-V, --version` | Print the version and exit. |
+
+A value flag may be given once. --pretty is valid only with --json. Display limits: at most 400 lines of the declaration from its first line and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
+
+Examples:
+
+- `tsparse --show-batch reads.json`: Read the selections in reads.json with original line numbers.
+- `tsparse --show-batch reads.json --json -o results.json`: Save all selections and diagnostics in one JSON document.
+
+| Exit | Reports |
+| --- | --- |
+| 0 | Every selection found one declaration. |
+| 1 | A missing or ambiguous selection, a syntax error or unsupported input, unless an error requires exit 2. |
+| 2 | A usage error, invalid batch, unreadable file, invalid position or failure to write the result. |
+
+Related: [show](#show), [outline](#outline), [test-outline](#test-outline). Document: [docs/navigation.md](navigation.md).
 
 ## type
 
@@ -744,6 +780,7 @@ Related: [references-status](#references-status), [references-stop](#references-
 | `--outline` | stays on | List one file's declarations, indented by containment. |
 | `--test-outline` | stays on | List one test file's describe, it, and test calls and hooks, indented by containment. |
 | `--show` | stays on | Print one declaration's exact source with its line numbers. |
+| `--show-batch` | stays on | Read several declarations from a JSON file or stdin. |
 | `--type` | stays on | Inspect the type of a declaration or token in one project. |
 | `--references` | stays on | Group a symbol's declarations and occurrences in one project. |
 | `--definition` | stays on | Find the declarations a name denotes, following import and export aliases, in one project. |

@@ -162,6 +162,17 @@ impl Display {
         }
     }
 
+    /// Carry the batch's limits over to one selection. Revealing that
+    /// selection works even when the original request consumed stdin.
+    pub(crate) fn selection(&self, reveal: Vec<String>) -> Display {
+        Display::new(
+            super::registry::OperationId::Show.operation(),
+            self.limit,
+            self.spill,
+            reveal,
+        )
+    }
+
     /// The cap of `bounded`, one of the registry's bounded lists.
     pub(crate) fn cap(&self, bounded: &Bounded) -> Cap<'_> {
         let bound = match self.limit {
@@ -585,72 +596,84 @@ pub(crate) fn failure_with<'a>(
         code: failure_code(error),
         text_is_result: false,
         document: Box::new(move |writer, pretty| {
-            let (kind, message, error_path, position) = match error {
-                AnalysisError::Input(error) => (
-                    json!(error.kind),
-                    &error.message,
-                    &error.path,
-                    error.position,
-                ),
-                AnalysisError::Query(error) => (
-                    json!(error.kind),
-                    &error.message,
-                    &error.path,
-                    error.position,
-                ),
-                AnalysisError::Semantic(error) => (
-                    json!(error.kind),
-                    &error.message,
-                    &error.path,
-                    error.position,
-                ),
-            };
-            // The file the failure concerns: its own path, or else the
-            // navigated file.
-            let named = match base {
-                Base::File(file) => Some(error_path.as_deref().unwrap_or(file)),
-                Base::Project(_) => error_path.as_deref(),
-            };
-            let message = format!("{message}{}", membership(error, base));
-            let message = match named.filter(|path| path.to_str().is_none()) {
-                Some(path) => format!("{}: {message}", path.display()),
-                None => message,
-            };
-            let mut document = json!({ "operation": operation, "outcome": "error" });
-            for (field, value) in fields {
-                document[*field] = json!(value);
-            }
-            match base {
-                Base::File(_) => document["file"] = json!(named.and_then(Path::to_str)),
-                Base::Project(config) => document["project"] = json!(config),
-            }
-            document["error"] = json!({
-                "kind": kind,
-                "message": message,
-                "path": error_path.as_deref().and_then(Path::to_str),
-                "position": position,
-            });
-            if let AnalysisError::Semantic(error) = error {
-                document["error"]["reason"] = json!(error.reason);
-                if !error.causes.is_empty() {
-                    document["error"]["causes"] = json!(error.causes);
-                }
-                if let Some(omitted) = error.omitted_causes {
-                    document["error"]["omittedCauses"] = json!(omitted);
-                }
-            }
-            if let Some(remedy) = process_limits::remedy(error) {
-                document["error"]["remedy"] = json!(remedy);
-            }
+            let document = failure_json(operation, base, error, fields);
             write_document(writer, &document, pretty)
         }),
-        text: Some(Box::new(move || {
-            let membership = membership(error, base);
-            match process_limits::remedy(error) {
-                Some(remedy) => format!("{error}{membership}\n  next: {remedy}"),
-                None => format!("{error}{membership}"),
-            }
-        })),
+        text: Some(Box::new(move || failure_text(base, error))),
+    }
+}
+
+pub(crate) fn failure_json(
+    operation: &'static str,
+    base: Base,
+    error: &AnalysisError,
+    fields: &[(&'static str, &'static str)],
+) -> Value {
+    let (kind, message, error_path, position) = match error {
+        AnalysisError::Input(error) => (
+            json!(error.kind),
+            &error.message,
+            &error.path,
+            error.position,
+        ),
+        AnalysisError::Query(error) => (
+            json!(error.kind),
+            &error.message,
+            &error.path,
+            error.position,
+        ),
+        AnalysisError::Semantic(error) => (
+            json!(error.kind),
+            &error.message,
+            &error.path,
+            error.position,
+        ),
+    };
+    // The file the failure concerns: its own path, or else the
+    // navigated file.
+    let named = match base {
+        Base::File(file) => Some(error_path.as_deref().unwrap_or(file)),
+        Base::Project(_) => error_path.as_deref(),
+    };
+    let message = format!("{message}{}", membership(error, base));
+    let message = match named.filter(|path| path.to_str().is_none()) {
+        Some(path) => format!("{}: {message}", path.display()),
+        None => message,
+    };
+    let mut document = json!({ "operation": operation, "outcome": "error" });
+    for (field, value) in fields {
+        document[*field] = json!(value);
+    }
+    match base {
+        Base::File(_) => document["file"] = json!(named.and_then(Path::to_str)),
+        Base::Project(config) => document["project"] = json!(config),
+    }
+    document["error"] = json!({
+        "kind": kind,
+        "message": message,
+        "path": error_path.as_deref().and_then(Path::to_str),
+        "position": position,
+    });
+    if let AnalysisError::Semantic(error) = error {
+        document["error"]["reason"] = json!(error.reason);
+        if !error.causes.is_empty() {
+            document["error"]["causes"] = json!(error.causes);
+        }
+        if let Some(omitted) = error.omitted_causes {
+            document["error"]["omittedCauses"] = json!(omitted);
+        }
+    }
+    if let Some(remedy) = process_limits::remedy(error) {
+        document["error"]["remedy"] = json!(remedy);
+    }
+    document
+}
+
+pub(crate) fn failure_text(base: Base, error: &AnalysisError) -> String {
+    let membership = membership(error, base);
+    match process_limits::remedy(error) {
+        Some(remedy) => format!("{error}{membership}\n  next: {remedy}"),
+        None => format!("{error}{membership}"),
     }
 }
 

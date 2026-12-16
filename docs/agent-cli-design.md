@@ -347,13 +347,17 @@ error about `--json` itself, an argument that is not Unicode, and
 
 ### Batch validation reports every issue
 
-`cli::editing::batch` decodes a batch file in two stages: `serde_json::Value`
-first, then a validator that walks every edit and collects every issue
-(unknown field, both or neither of `name` and `at`, both or neither of
-`fragment` and `from`, a malformed `at`, an empty batch) before building the
-`EditRequest`. Strictness is unchanged: an unknown field is still an error.
-Only the first stage can fail with one issue (the file is not JSON), and that
-issue carries the line and column serde reports.
+`cli::batch` decodes both edit and read batches in two stages. Its JSON
+reader preserves duplicate keys and reports malformed JSON at the line
+and column serde gives. Validation then walks all entries, collecting
+issues in source order before opening any target or fragment. Both formats
+use the same `name`, `file` and `at` rules. Reads require a named file.
+Edits can search a project and must also specify an operation and exactly
+one of `fragment` and `from`.
+
+A valid [read batch](navigation.md#batch-reads) is one result. A missing
+declaration or a file error belongs to the corresponding entry. The
+highest individual exit code preserves failure even if later reads succeed.
 
 ### Administration and transport
 
@@ -599,7 +603,7 @@ Verdicts are one line, say what was checked, and never imply type checking.
 | Rendering an argument list as a shell command line | `cli::command_line` |
 | Reading and validating every `TSPARSE_*` variable | `process_limits::Environment` |
 | The exit code and channel of every outcome, analysis failures and `Failure` alike | `cli::delivery` |
-| Decoding and validating a batch file | `cli::editing::batch` |
+| Decoding and validating a batch file | `cli::batch` |
 | Display caps and the `display` key | each renderer in `cli`, through one `Cap` helper in `cli::delivery` |
 | The text form of a reference answer | `cli::references` |
 | Service identity, status fields, startup error file, transport failures | `service::Endpoint` and `service::handle` |

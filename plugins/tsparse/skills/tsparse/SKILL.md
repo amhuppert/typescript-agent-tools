@@ -4,7 +4,7 @@ description: Navigate, query, and edit TypeScript and TSX code with the `tsparse
   CLI. Use when working in a TypeScript project (.ts, .tsx, .mts, .cts,
   tsconfig.json, and ES module or single-`module.exports` JavaScript under allowJs) to list declarations in a file (`--outline`) or the
   describe/it/test tree of a test file (`--test-outline`), read a
-  declaration's exact source (`--show`), find where an imported or used name
+  declaration's exact source (`--show`) or several in order (`--show-batch`), find where an imported or used name
   is declared (`--definition`), find symbol or member references and call
   sites across a project (`--references`), inspect types (`--type`), list the
   object literals that construct a type and the properties each lacks
@@ -27,6 +27,7 @@ Assume `tsparse` is on `PATH`; it builds and runs on macOS and Linux only. For a
 | Map what a file declares | `tsparse --outline src/host.ts` | Lists every declaration's `LINE:COLUMN`, kind, and one-line signature indented by containment without reading the full file. |
 | Map a test file's suites, tests, and hooks | `tsparse --test-outline src/host.test.ts` | Lists every `describe`/`it`/`test` call and hook at every level as `LINE:COLUMN call name` (`it.each() "adds %i"`); `--outline` lists a test only as its callback (`function it("…") callback`), and by default only two levels deep. |
 | Read one declaration's source | `tsparse --show --name RunHost.run src/host.ts` | Prints only that declaration with original line numbers; overloads and shadowed locals stay separate candidates instead of guessing. |
+| Read several declarations across files | `tsparse --show-batch reads.json` | Keeps numbered excerpts and diagnostics together in order, even when a selection fails. |
 | Find where a name is declared | `tsparse --definition --project tsconfig.json --at src/app.ts:1:10` | Follows import/export aliases and barrel re-exports from an import or a use to the original declarations, printing only their `FILE:LINE:COLUMN`s, at warm-query cost. |
 | Find all uses of a symbol | `tsparse --references --project tsconfig.json --name start` | Follows import/export renames and barrel re-exports while keeping shadowed bindings in separate groups. |
 | Find uses or callers of a member | `tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests` | Matches members by resolved receiver type rather than property spelling, optionally restricted to call sites outside tests. |
@@ -80,6 +81,24 @@ Every selector is exact so a typo or overloaded name never silently targets the 
     ```
 - **Ambiguity (`exit 1`):** Overloads, merged interfaces/namespaces, and same-named locals in separate blocks are distinct syntax sites. When `--name` matches more than one in `--show`, `--type`, an edit, or a dotted `--references` name, `tsparse` exits `1` and lists every candidate's `FILE:LINE:COLUMN` and qualified selector. Re-run with the desired candidate's `--at FILE:LINE:COLUMN` or narrower `--name`.
 - **Every symbol (`exit 0`):** When any symbol matches, a bare `--references` name and `--definition --name` select every symbol spelled NAME and print one group per symbol: same-named locals are separate groups, and an overload set or merged declaration is one group listing each declaration. Narrow with `FILE` or `--at` when you want one. With no match, a bare `--references` name exits `0` with no groups, while `--definition` exits `1` with `not_found`.
+
+## Read Several Declarations (`--show-batch`)
+
+Use one request when comparing declarations or tests. Pass a JSON file or use stdin.
+
+```sh
+tsparse --show-batch - --json <<'JSON'
+{"selections":[
+  {"file":"src/host.ts","name":"createRunHost"},
+  {"file":"src/host.ts","name":"RunHost.run"},
+  {"at":"src/host.test.ts:12:1"}
+]}
+JSON
+```
+
+Each entry uses `--show` rules. Use `file` with `name` or `at` (`LINE:COLUMN`), or paste `FILE:LINE:COLUMN` into `at` by itself. Paths start at the working directory. Each file is parsed once without loading a project. For tests, copy a position from `--test-outline`.
+
+Keep the result on exits `1` and `2`. The highest individual exit wins. Text includes all excerpts and diagnostics together. In JSON, inspect `results` in request order for `found`, `not_found`, `ambiguous` or `error`. Retry just the failed entries using candidate anchors or import hints. A malformed request gives `input.batch` and no results. Fix the fields in `error.issues` first.
 
 ## Find Where a Name Is Declared (`--definition`)
 
@@ -685,7 +704,7 @@ To protect context windows, stdout responses are capped by default (both in text
 - `--value-flow`: `200` results, `50` unknowns, and `16` steps per path shown (one `--limit N` sets all three); a cut never changes the outcome, counts, or exit code
 - `--outline`: `200` entries (after `--depth` filtering)
 - `--test-outline`: `200` entries
-- `--show`: `400` declaration lines
+- `--show` and each `--show-batch` selection show up to `400` declaration lines. A cut in a batch gives a standalone `--show` command for that entry.
 - Edit previews: `400` diff lines per changed file
 - Ambiguity diagnostics: `50` candidates
 

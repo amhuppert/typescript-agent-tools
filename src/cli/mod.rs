@@ -8,6 +8,7 @@
 //! report of what project queries depend on (`doctor`), and printed
 //! follow-up commands (`command_line`).
 
+mod batch;
 pub(crate) mod command_line;
 pub(crate) mod constructs;
 pub(crate) mod delivery;

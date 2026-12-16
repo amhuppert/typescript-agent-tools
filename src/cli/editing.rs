@@ -15,6 +15,7 @@
 //! leaves the outcome and `effect` as they are.
 
 use super::Failure;
+use super::batch::{self, Fragment, Pending};
 use super::command_line;
 use super::delivery::{
     self, Base, Delivered, Delivery, Display, Route, Undelivered, write_document,
@@ -26,7 +27,7 @@ use super::query;
 use super::registry::{DIFF_LINES, FlagId, OperationId};
 use super::request::{EditAction, EditCommand, EditSource};
 use serde_json::{Value, json};
-use std::io::{self, Read as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use typescript_parser::editing::{
     self, Applied, Edit, EditRequest, Effect, FileState, LoadError, LoadErrorKind, Operation,
@@ -34,8 +35,6 @@ use typescript_parser::editing::{
 };
 use typescript_parser::navigation::{Show, ShowQuery};
 use typescript_parser::project::{ProjectRequest, ProjectResponse};
-
-mod batch;
 
 /// How an editing command's documents name it, and the fields each
 /// carries, before any file is written.
@@ -70,6 +69,7 @@ pub(crate) fn documents(operation: OperationId) -> Option<Documents> {
         | OperationId::Outline
         | OperationId::TestOutline
         | OperationId::Show
+        | OperationId::ShowBatch
         | OperationId::Type
         | OperationId::References
         | OperationId::ValueFlow
@@ -108,33 +108,6 @@ pub(crate) fn run(command: EditCommand) -> Result<(), Delivered> {
     }
 }
 
-/// Read a fragment from a file, or stdin for `-`, exactly.
-fn read_fragment(path: &Path) -> Result<String, Failure> {
-    if path == Path::new("-") {
-        let mut text = String::new();
-        io::stdin()
-            .read_to_string(&mut text)
-            .map_err(|error| Failure::new(Code::Read, format!("-: {error}")))?;
-        return Ok(text);
-    }
-    std::fs::read_to_string(path)
-        .map_err(|error| Failure::new(Code::Read, format!("{}: {error}", path.display())))
-}
-
-/// An edit whose target is known and whose fragment may still have to be
-/// read.
-struct Pending {
-    operation: Operation,
-    target: ShowQuery,
-    fragment: Fragment,
-}
-
-enum Fragment {
-    Inline(String),
-    /// A file, or stdin for `-`.
-    From(PathBuf),
-}
-
 /// The edits a command's source names, each with its target, before any
 /// fragment is read: a batch file's are read and validated by `batch`.
 fn pending(source: &EditSource) -> Result<Vec<Pending>, Failure> {
@@ -148,7 +121,7 @@ fn pending(source: &EditSource) -> Result<Vec<Pending>, Failure> {
             target: target.clone(),
             fragment: Fragment::From(from.clone()),
         }]),
-        EditSource::Batch(path) => batch::read(path),
+        EditSource::Batch(path) => batch::edits(path),
     }
 }
 
@@ -161,7 +134,7 @@ fn request(pending: Vec<Pending>) -> Result<EditRequest, Failure> {
             target: edit.target,
             fragment: match edit.fragment {
                 Fragment::Inline(fragment) => fragment,
-                Fragment::From(from) => read_fragment(&from)?,
+                Fragment::From(from) => batch::read_input(&from)?,
             },
         });
     }

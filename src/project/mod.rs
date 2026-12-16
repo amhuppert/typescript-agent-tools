@@ -633,6 +633,8 @@ pub enum ProjectResponse {
     /// A file's test view, which no `ProjectRequest` produces: file
     /// navigation answers it, and file answers reach delivery as responses.
     TestOutline(crate::navigation::TestOutline),
+    /// Like a test view, answered by file navigation alone.
+    ShowBatch(Vec<crate::navigation::FileShow>),
 }
 
 #[cfg(test)]

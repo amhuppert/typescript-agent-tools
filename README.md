@@ -195,6 +195,16 @@ original line numbers:
 ./target/release/tsparse --show --project ./tsconfig.json --name createRunHost.startEligible
 ```
 
+To compare several declarations, use [`tsparse --show-batch reads.json`](docs/navigation.md#batch-reads)
+or pass the request on stdin. The command reads each named file once without a project.
+It keeps excerpts and diagnostics in order and exits nonzero if any selection fails.
+
+```sh
+./target/release/tsparse --show-batch - <<'JSON'
+{"selections":[{"file":"src/runs/host.ts","name":"createRunHost.startEligible"},{"at":"src/main.ts:42:10"}]}
+JSON
+```
+
 Entries are syntax sites: overloads, merged interfaces, and same-named locals stay
 separate, so an ambiguous name lists every candidate's `FILE:LINE:COLUMN` and qualified
 selector and exits 1, and `--show --at FILE:LINE:COLUMN` with that location selects one.

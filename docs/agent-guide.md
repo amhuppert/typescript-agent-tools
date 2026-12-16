@@ -17,6 +17,7 @@ operation; a text match cannot tell a symbol from its spelling.
 | What a file declares, and where | `--outline` | it lists each declaration with its `LINE:COLUMN` and signature, indented by containment, so you need not read the file |
 | A test file's suites, tests, and hooks | `--test-outline` | it lists every `describe`, `it`, and `test` call and hook with its `LINE:COLUMN` and the test's name, at every level; each position selects that test's statement for `--show --at` and `--insert-after --at` |
 | One declaration's source | `--show` | it prints exactly that declaration with its original line numbers; overloads and same-named locals are separate candidates, never a guess |
+| Several declarations or tests across files | [`--show-batch`](navigation.md#batch-reads) | it reads each file once and reports every selection in order, including misses |
 | Every use of a symbol | `--references` | it follows import and export aliases and keeps shadowed bindings and same-named symbols apart |
 | Every use or call of a member | `--references` with a dotted `--name`, and `--calls` for calls | member identity follows resolved receiver types, not spelling |
 | A type | `--type` | it reports the type of the declaration or token, and a bounded graph with `--expand` |
@@ -43,6 +44,7 @@ Keep text search for:
 | Learn what a file declares | `tsparse --outline src/host.ts` |
 | Learn a test file's tests, or where to add one | `tsparse --test-outline src/host.test.ts` |
 | Read one declaration | `tsparse --show --project tsconfig.json --name RunHost.run` |
+| Compare declarations in named files | `tsparse --show-batch reads.json --json` |
 | Find every use of a function, variable, class, or import | `tsparse --references --project tsconfig.json --name start` |
 | Find a method's calls outside tests | `tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests` |
 | Learn a type | `tsparse --type --project tsconfig.json --at src/host.ts:8:17` |
@@ -125,6 +127,9 @@ So:
 - Expect a member search to take seconds.
 - When one file answers the question, use `--outline FILE` or
   `--show … FILE` without `--project`: no project loads.
+- When reading several known sites, pass a [selection list](navigation.md#batch-reads)
+  to `--show-batch`. It runs without a project. Inspect the ordered results
+  even on a nonzero exit, then retry only the entries that failed.
 - `--references-status` and `--doctor` load nothing and start nothing.
 
 ## Friction
