@@ -2794,6 +2794,7 @@ impl Facts {
             Some(
                 OccurrenceTarget::Unsearched
                 | OccurrenceTarget::NotReference(_)
+                | OccurrenceTarget::Missing(_)
                 | OccurrenceTarget::Unresolved(_),
             )
             | None => Vec::new(),

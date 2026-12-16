@@ -939,6 +939,19 @@ impl Evaluator<'_, '_> {
             }
         }
     }
+    /// For inventories that visit only present modules. A demand for a
+    /// specific import still uses `reference_module_symbol` and can fail.
+    pub(in crate::project::semantic) fn reference_module_if_present(
+        &self,
+        site: binding::ReferenceModuleSite,
+        consumer: &Location,
+    ) -> Result<Option<ReferenceSymbol>, DemandError> {
+        if self.source.bindings().missing_module(site) {
+            return Ok(None);
+        }
+        self.reference_module_symbol(site, consumer).map(Some)
+    }
+
     pub(in crate::project::semantic) fn reference_module_symbol(
         &self,
         site: binding::ReferenceModuleSite,

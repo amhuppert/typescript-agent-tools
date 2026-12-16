@@ -263,6 +263,8 @@ pub(super) enum Direction {
 pub(super) enum RequestTarget {
     Module(ModuleId),
     Script,
+    /// The index of a missing request deferred to the navigation operation.
+    Missing(super::MissingImportId),
     /// A tolerated failure: names imported through the request are
     /// unresolved, and an augmentation of it binds nothing.
     Ignored,

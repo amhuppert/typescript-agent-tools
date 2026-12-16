@@ -78,6 +78,14 @@ pub struct Project {
     specifier_environment: Result<program::specifier_environment::SpecifierEnvironment, InputError>,
 }
 
+/// Only definitions and references have a contract for a missing import.
+/// A session may reuse such a generation for either, in any request order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportPolicy {
+    Strict,
+    Navigation,
+}
+
 /// Where a load frees the state only loading used (`retained::LoadOnly`).
 #[derive(Debug, Clone, Copy)]
 enum Release {
@@ -218,6 +226,7 @@ impl Project {
                 &program::disk::Disk::default(),
                 parser,
                 Release::Inline,
+                ImportPolicy::Strict,
             )
         })
     }
@@ -243,8 +252,14 @@ impl Project {
         disk: &program::disk::Disk,
         parser: &crate::analysis::Parser,
         release: Release,
+        imports: ImportPolicy,
     ) -> Result<Self, AnalysisError> {
-        Self::from_program(program::load(config, disk, parser)?, parser, release)
+        Self::from_program(
+            program::load(config, disk, parser)?,
+            parser,
+            release,
+            imports,
+        )
     }
 
     fn load_reusing(
@@ -253,22 +268,24 @@ impl Project {
         parser: &crate::analysis::Parser,
         previous: &mut program::Reuse,
         release: Release,
+        imports: ImportPolicy,
     ) -> Result<(Self, program::Reuse), AnalysisError> {
         let (program, next) = program::load_reusing(config, disk, parser, previous)?;
         // New captures already share every reusable input they need. Release
         // obsolete inputs before the binding peak, without publishing a cache
         // from an unvalidated generation. A later failure simply retries cold.
         *previous = program::Reuse::default();
-        Ok((Self::from_program(program, parser, release)?, next))
+        Ok((Self::from_program(program, parser, release, imports)?, next))
     }
 
     fn from_program(
         mut program: program::Program,
         parser: &crate::analysis::Parser,
         release: Release,
+        imports: ImportPolicy,
     ) -> Result<Self, AnalysisError> {
         let files = program.file_lookup();
-        let linked = binding::bind(&program, parser)?;
+        let linked = binding::bind(&program, parser, imports)?;
         let navigation = navigation::Navigation::new(
             program
                 .files
@@ -306,6 +323,15 @@ impl Project {
         superseded: Option<&semantic::Superseded>,
         state: &mut Option<Box<semantic::FlowState>>,
     ) -> Result<ProjectResponse, AnalysisError> {
+        if request.import_policy() == ImportPolicy::Strict
+            && let Some(error) = self
+                .bindings
+                .missing
+                .iter()
+                .find_map(|m| m.diagnostic.as_ref())
+        {
+            return Err(error.clone().into());
+        }
         Ok(match request {
             ProjectRequest::References(query) => {
                 ProjectResponse::References(self.find_references(query)?)
@@ -475,6 +501,15 @@ pub enum ProjectRequest {
 }
 
 impl ProjectRequest {
+    fn import_policy(&self) -> ImportPolicy {
+        match self {
+            Self::References(_) | Self::ReferenceSearch(_) | Self::Definition(_) => {
+                ImportPolicy::Navigation
+            }
+            _ => ImportPolicy::Strict,
+        }
+    }
+
     /// Make the request's file operands absolute against the working
     /// directory (`FileLookup::absolute`), so that a process with another
     /// working directory, such as the project's service, answers it as this

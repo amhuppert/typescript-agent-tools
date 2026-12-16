@@ -643,7 +643,7 @@ fn failures_keep_their_kind_channel_and_exit_code() {
         1,
         &work(
             &service,
-            "/work/src/nocheck.ts:3:19: `gone`: module is not resolved\n",
+            "/work/src/nocheck.ts:3:19: cannot resolve module on path src/nocheck.ts -> \"./gone-module\"\n",
         ),
     );
     let output = definition(&service, &["--name", "gone", "--json"]);
@@ -684,24 +684,26 @@ fn failures_keep_their_kind_channel_and_exit_code() {
     );
 }
 
-/// The load fails before anything is selected (K3): an unresolved module
-/// in a file TypeScript checks.
+/// A checked import still fails at its own module literal when selected.
+/// Other definitions use the same generation and their own import chains.
 #[test]
-fn an_unresolved_import_fails_the_load() {
+fn an_unresolved_import_blocks_only_the_definition_that_needs_it() {
     let service = examples(&[(
         "src/missing.ts",
         "import { missing } from \"./missing-module\";\nexport const m = missing;\n",
     )]);
     let output = definition(&service, &["--at", "src/app.ts:1:10"]);
+    result(&output, &work(&service, FORMAT_TITLE));
+    let output = definition(&service, &["--at", "src/missing.ts:2:18"]);
     diagnostic(
         &output,
         1,
         &work(
             &service,
-            "/work/src/missing.ts:1:25: cannot resolve module \"./missing-module\"\n",
+            "/work/src/missing.ts:1:25: cannot resolve module on path src/missing.ts -> \"./missing-module\"\n",
         ),
     );
-    let output = definition(&service, &["--at", "src/app.ts:1:10", "--json"]);
+    let output = definition(&service, &["--at", "src/missing.ts:2:18", "--json"]);
     assert_eq!(document(&output, 1)["error"]["kind"], "UnresolvedImport");
 }
 

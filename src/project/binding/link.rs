@@ -386,6 +386,9 @@ impl FieldTarget {
 pub(super) struct ResolutionFailure {
     pub(super) reason: String,
     pub(super) dependency: Option<(FileId, crate::Span)>,
+    /// A dependency deferred by the loader can be followed back through
+    /// alias chains without parsing the diagnostic or growing index records.
+    pub(super) missing: Option<super::MissingImportId>,
 }
 impl ResolutionFailure {
     pub(super) fn at_dependency(mut self, file: FileId, span: crate::Span) -> Self {
@@ -400,6 +403,7 @@ impl From<String> for ResolutionFailure {
         Self {
             reason,
             dependency: None,
+            missing: None,
         }
     }
 }
@@ -513,6 +517,7 @@ pub(super) struct Fragment {
 }
 
 pub(in crate::project) struct LinkState {
+    pub(super) missing: Vec<super::MissingImport>,
     /// Tables, symbols, modules, and request targets, whose writes
     /// invalidate resolutions made while merges still change them.
     store: Store,
@@ -595,7 +600,11 @@ const JSON_VALUE: &str = "JSON module value";
 /// Why a property of a JSON module's value is not a reference target.
 const JSON_PROPERTY: &str = "JSON property";
 
-pub(super) fn link(program: &Program, parser: &crate::analysis::Parser) -> Result<Linked> {
+pub(super) fn link(
+    program: &Program,
+    parser: &crate::analysis::Parser,
+    imports: project::ImportPolicy,
+) -> Result<Linked> {
     let mut state = LinkState::new(program);
     let raw = {
         let mut linker = Linker {
@@ -608,7 +617,7 @@ pub(super) fn link(program: &Program, parser: &crate::analysis::Parser) -> Resul
         linker.check_module_declarations()?;
         linker.create_modules()?;
         linker.create_augmentations();
-        linker.resolve_requests()?;
+        linker.resolve_requests(imports)?;
         linker.declare_all()?;
         linker.prepare_checker_inputs()?
     };
@@ -665,6 +674,7 @@ impl LinkState {
             .map(|file| file.facts.facts.decls.len() + file.facts.facts.aliases.len() + 1)
             .sum();
         Self {
+            missing: Vec::new(),
             store: Store::new(symbols),
             scope_tables: files
                 .iter()
@@ -898,7 +908,7 @@ impl<'p> Linker<'p, '_> {
         &self,
         file: FileId,
         request: RequestId,
-    ) -> std::result::Result<ModuleId, &'static str> {
+    ) -> std::result::Result<ModuleId, ResolutionFailure> {
         self.inputs().request_module(file, request)
     }
     fn storage(&self, file: FileId, scope: ScopeId) -> Storage {
@@ -908,7 +918,7 @@ impl<'p> Linker<'p, '_> {
         self.inputs().exports_have(module, name)
     }
     fn module_stars(&self, module: ModuleId) -> SmallVec<[(ModuleId, bool); 2]> {
-        self.inputs().module_stars(module)
+        self.inputs().module_stars(module).resolved
     }
 
     fn file_ids(&self) -> impl Iterator<Item = FileId> + use<'p> {
@@ -923,8 +933,8 @@ impl<'p> Linker<'p, '_> {
     fn search(&self, file: FileId) -> bool {
         self.program.files[file.index()].search
     }
-    /// Whether a diagnostic with `code` at `offset` of `file` fails the
-    /// load: the one reporting decision (`Diagnostics::reports`), which every
+    /// Whether to report a diagnostic with `code` at `offset` of `file`.
+    /// The one reporting decision (`Diagnostics::reports`), which every
     /// binding error and missing module here goes through.
     fn reports(&self, file: FileId, offset: usize, code: Code) -> bool {
         self.program.files[file.index()].diagnostics.reports(
@@ -1074,7 +1084,7 @@ impl<'p> Linker<'p, '_> {
     /// `resolveExternalModuleNameWorker` selects the raw module/script result
     /// before this tool's diagnostic admission. A tolerated script augmentation
     /// is ignored by lexical linking but remains Script in checker inputs.
-    fn resolve_requests(&mut self) -> Result<()> {
+    fn resolve_requests(&mut self, imports: project::ImportPolicy) -> Result<()> {
         for file in self.file_ids() {
             let program_file = &self.program.files[file.index()];
             let mut modules = Vec::with_capacity(program_file.facts.requests.len());
@@ -1134,20 +1144,7 @@ impl<'p> Linker<'p, '_> {
                             None if augmentation => {
                                 self.augmentation_target_failed(file, index, false)?
                             }
-                            // Where the error is not reported, only names
-                            // imported through the request stay unresolved.
-                            None if !self.reports(file, span.start, missing_code(resolution)) => {
-                                RequestTarget::Ignored
-                            }
-                            None => {
-                                let message = match resolution {
-                                    ModuleResolution::NotAdmitted(_, message) => message.clone(),
-                                    _ => format!("cannot resolve module \"{}\"", request.specifier),
-                                };
-                                return Err(self
-                                    .error(InputErrorKind::UnresolvedImport, file, span, message)
-                                    .into());
-                            }
+                            None => self.missing_module(file, index, imports)?,
                         }
                     }
                     // A dependency's request is tolerated (above).
@@ -1158,7 +1155,9 @@ impl<'p> Linker<'p, '_> {
                     // prepare_checker_inputs captures that header afterward.
                     RequestTarget::Module(_) => None,
                     RequestTarget::Script => Some(super::raw::RawModuleRequest::Script),
-                    RequestTarget::Ignored => Some(super::raw::RawModuleRequest::Ignored),
+                    RequestTarget::Missing(_) | RequestTarget::Ignored => {
+                        Some(super::raw::RawModuleRequest::Ignored)
+                    }
                 };
                 if let Some(raw_target) = raw_target {
                     self.state.store.native_headers_mut().set_request(
@@ -1177,6 +1176,59 @@ impl<'p> Linker<'p, '_> {
             self.state.store.push_requests(modules);
         }
         Ok(())
+    }
+
+    /// After ambient lookup, only an explicit request for an absent
+    /// module can leave a hole in navigation. A refused input or a required
+    /// implicit runtime still fails where the diagnostic is reported.
+    fn missing_module(
+        &mut self,
+        file: FileId,
+        index: usize,
+        imports: project::ImportPolicy,
+    ) -> Result<RequestTarget> {
+        let input = &self.program.files[file.index()];
+        let request = &input.facts.requests[index];
+        let resolution = &input.modules[index];
+        let reported = self.reports(file, request.span.start, missing_code(resolution));
+        let explicit =
+            matches!(resolution, ModuleResolution::Missing) && request.implicit.is_none();
+        // A skipped import can be re-exported by a later statement.
+        // Keep its provenance until we know which names depend on it.
+        if !reported && !explicit {
+            return Ok(RequestTarget::Ignored);
+        }
+        let diagnostic = if reported {
+            let message = match resolution {
+                ModuleResolution::NotAdmitted(_, message) => message.clone(),
+                ModuleResolution::Missing => {
+                    format!("cannot resolve module \"{}\"", request.specifier)
+                }
+                _ => unreachable!("only absent and non-admitted inputs reach missing_module"),
+            };
+            let error = self.error(
+                InputErrorKind::UnresolvedImport,
+                file,
+                request.span,
+                message,
+            );
+            if imports == project::ImportPolicy::Strict || !explicit {
+                return Err(error.into());
+            }
+            Some(error)
+        } else {
+            None
+        };
+        let id = super::MissingImportId::new(self.state.missing.len());
+        self.state.missing.push(super::MissingImport {
+            site: super::ReferenceModuleSite {
+                file,
+                request: RequestId::new(index),
+            },
+            diagnostic,
+            consumers: Vec::new(),
+        });
+        Ok(RequestTarget::Missing(id))
     }
 
     /// What an untyped module means for the request that names it, as
@@ -3873,6 +3925,12 @@ impl<'p> Linker<'p, '_> {
                             NameTarget::Unresolved(why) => Target::Unresolved(index.intern(why)),
                         }
                     };
+                    if let Target::Missing(id) = target {
+                        let consumers = &mut self.state.missing[id.index()].consumers;
+                        if consumers.last() != Some(&file) {
+                            consumers.push(file);
+                        }
+                    }
                     tokens.push(Token {
                         source: NameId::new(position),
                         span: name.span,
@@ -4053,9 +4111,10 @@ impl<'p> Linker<'p, '_> {
             Target::NotReference(why) if why == super::resolution::IMPLICIT_ARGUMENTS => {
                 super::jsx_names::JsxTarget::Arguments
             }
-            Target::Unsearched | Target::NotReference(_) | Target::Unresolved(_) => {
-                super::jsx_names::JsxTarget::External
-            }
+            Target::Unsearched
+            | Target::NotReference(_)
+            | Target::Missing(_)
+            | Target::Unresolved(_) => super::jsx_names::JsxTarget::External,
         }
     }
 
@@ -4120,7 +4179,9 @@ impl<'p> Linker<'p, '_> {
                         // the program examines, so the runtime is external.
                         match self.state.store.request(file, RequestId::new(request)) {
                             RequestTarget::Module(module) => Some(module),
-                            RequestTarget::Script | RequestTarget::Ignored => None,
+                            RequestTarget::Script
+                            | RequestTarget::Ignored
+                            | RequestTarget::Missing(_) => None,
                         }
                     });
                 let base = match &program_file.jsx.base {
@@ -4202,7 +4263,9 @@ impl<'p> Linker<'p, '_> {
     ) -> Result<Target> {
         let resolution = self.force(Task::Ref(reference))?;
         let facts = &self.facts(reference.file).refs[reference.id.index()];
-        if facts.property && matches!(resolution, Resolution::Unresolved(_)) {
+        if facts.property
+            && matches!(&resolution, Resolution::Unresolved(failure) if failure.missing.is_none())
+        {
             if let super::collect::RefBase::Member(receiver) = facts.base {
                 if matches!(
                     self.state.ref_states[reference.file.index()][receiver.index()],
@@ -4252,7 +4315,10 @@ impl<'p> Linker<'p, '_> {
             Resolution::Value { target, .. } => Target::NotReference(value_reason(&target)),
             Resolution::Field(field) => Target::NotReference(field.reason()),
             Resolution::NotReference(why) => Target::NotReference(why),
-            Resolution::Unresolved(why) => Target::Unresolved(index.intern(&why)),
+            Resolution::Unresolved(why) => match why.missing {
+                Some(id) => Target::Missing(id),
+                None => Target::Unresolved(index.intern(&why)),
+            },
         }
     }
 

@@ -1448,6 +1448,20 @@ impl<'p> NativeInputs<'p> {
             .iter()
             .map(|(_, header)| BoundSymbol(*header))
     }
+    /// A nil `resolveExternalModuleName` due to an absent module. A file
+    /// lookup miss alone is insufficient because an ambient declaration can
+    /// satisfy it. An unchecked request may also have found a file declined
+    /// at admission. Only a real absence can be skipped by an inventory.
+    pub(in crate::project) fn missing_module(self, site: super::ReferenceModuleSite) -> bool {
+        matches!(
+            self.raw.requests[site.file.index()][site.request.index()],
+            super::raw::RawModuleRequest::Ignored
+        ) && matches!(
+            self.files.file(site.file).modules()[site.request.index()],
+            super::ModuleResolution::Missing | super::ModuleResolution::Unchecked
+        ) && self.files.reference_resolved_module_path(site).is_none()
+    }
+
     pub(in crate::project) fn module_selection(
         self,
         site: super::ReferenceModuleSite,

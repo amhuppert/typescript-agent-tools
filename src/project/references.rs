@@ -2,47 +2,47 @@
 //! or name, and result grouping. Both entry points select symbols and share
 //! one grouping operation.
 
+mod imports;
+
 use super::Project;
 use super::binding::{self, Index, OccurrenceTarget, SymbolId, roles};
+use super::sources::FileId;
 use crate::analysis::{AnalysisError, QueryError, QueryErrorKind};
 use crate::references::{
     DefinitionGroup, Location, NamedLocation, Occurrence, ReferenceBaseline, ReferenceCoverage,
-    ReferenceFilters, ReferenceGroup, ReferenceOperation, ReferenceOutcome, ReferenceQuery,
-    ReferenceResult, Role, UnsearchedMembers,
+    ReferenceFilters, ReferenceGap, ReferenceGroup, ReferenceOperation, ReferenceOutcome,
+    ReferenceQuery, ReferenceResult, Role, UnsearchedMembers,
 };
-use crate::source::SourcePosition;
+use imports::Blocked;
 use std::path::PathBuf;
 
 /// Actual symbols from the existing lexical operation, used for canonical
 /// dotted-selector collapse without interpreting its public declaration groups.
 pub(super) fn lexical_symbols_at(
     project: &Project,
-    file: super::sources::FileId,
+    file: FileId,
     offset: usize,
 ) -> Result<Vec<SymbolId>, AnalysisError> {
     let Some(occurrence) = project.bindings.index.occurrence_at(file, offset) else {
         return Ok(Vec::new());
     };
-    let source = project.sources.get(file);
-    Ok(selected(&project.bindings.index, occurrence, || {
-        (source.path.clone(), source.text.position(offset))
-    })?
-    .to_vec())
+    Ok(selected(project, file, offset, occurrence)?.to_vec())
 }
 
 /// Existing qualified namespace resolution is a lexical question even though
-/// its final segment has PropertyAccess syntax. An unresolved/member token is
-/// not inferred to have a lexical symbol from its spelling.
-pub(super) fn has_lexical_target(
-    project: &Project,
-    file: super::sources::FileId,
-    offset: usize,
-) -> bool {
+/// its final segment has PropertyAccess syntax. A blocked import chain
+/// belongs to that same lookup, so preserve its cause at this position.
+pub(super) fn has_lexical_target(project: &Project, file: FileId, offset: usize) -> bool {
     project
         .bindings
         .index
         .occurrence_at(file, offset)
-        .is_some_and(|occurrence| matches!(occurrence.target, OccurrenceTarget::Symbols(_)))
+        .is_some_and(|occurrence| {
+            matches!(
+                occurrence.target,
+                OccurrenceTarget::Symbols(_) | OccurrenceTarget::Missing(_)
+            )
+        })
 }
 
 /// The selection a result echoes: `query` with its file named as
@@ -106,7 +106,7 @@ pub(super) fn echoed_file(
 pub(super) struct Filters {
     calls: bool,
     exclude_tests: bool,
-    file: Option<super::sources::FileId>,
+    file: Option<FileId>,
 }
 
 impl Filters {
@@ -129,14 +129,12 @@ impl Filters {
 
     /// Whether an occurrence in `file`, a call target when `call`, is
     /// reported.
-    pub(super) fn allows(
-        &self,
-        project: &Project,
-        file: super::sources::FileId,
-        call: bool,
-    ) -> bool {
-        (!self.calls || call)
-            && (!self.exclude_tests || !is_test_path(&project.sources.get(file).display))
+    pub(super) fn allows(&self, project: &Project, file: FileId, call: bool) -> bool {
+        (!self.calls || call) && self.allows_file(project, file)
+    }
+
+    fn allows_file(&self, project: &Project, file: FileId) -> bool {
+        (!self.exclude_tests || !is_test_path(&project.sources.get(file).display))
             && self.file.is_none_or(|only| only == file)
     }
 
@@ -170,7 +168,7 @@ pub(super) fn lexical(
     selection: ReferenceQuery,
 ) -> Result<ReferenceResult, AnalysisError> {
     let index = &project.bindings.index;
-    let symbols = lexical_symbols(project, &query)?;
+    let LexicalSelection { symbols, blocked } = select_lexical(project, &query)?;
     // This is an advisory about catalog entries, independent of the
     // report filters and of whether the lexical question finds groups.
     let unsearched_members = match &query {
@@ -188,20 +186,62 @@ pub(super) fn lexical(
         .map(|symbol| group(project, index, symbol, filters))
         .collect();
     groups.sort_by(|a, b| first_location(a).cmp(&first_location(b)));
+    let coverage = coverage(
+        project,
+        filters,
+        ReferenceBaseline::Lexical,
+        Vec::new(),
+        &blocked,
+    );
     Ok(ReferenceResult {
         operation: ReferenceOperation::References,
-        outcome: ReferenceOutcome::Complete,
+        outcome: coverage.status,
         project: project.config.clone(),
         selection,
         groups,
         filters: filters.echo(project),
-        coverage: ReferenceCoverage {
-            baseline: ReferenceBaseline::Lexical,
-            status: ReferenceOutcome::Complete,
-            gaps: Vec::new(),
-        },
+        coverage,
         unsearched_members,
     })
+}
+
+/// Both search baselines include the same module gaps. The display limit
+/// never participates in the decision to certify a result as complete.
+pub(super) fn coverage(
+    project: &Project,
+    filters: Filters,
+    baseline: ReferenceBaseline,
+    mut gaps: Vec<ReferenceGap>,
+    blocked: &[Blocked],
+) -> ReferenceCoverage {
+    imports::add_gaps(project, filters, blocked, &mut gaps);
+    let status = if gaps.is_empty() {
+        ReferenceOutcome::Complete
+    } else {
+        ReferenceOutcome::Partial
+    };
+    ReferenceCoverage {
+        baseline,
+        status,
+        gaps,
+    }
+}
+
+struct LexicalSelection {
+    symbols: Vec<SymbolId>,
+    blocked: Vec<Blocked>,
+}
+
+/// A definition has no partial outcome. It needs every selected alias.
+pub(super) fn lexical_symbols(
+    project: &Project,
+    query: &ReferenceQuery,
+) -> Result<Vec<SymbolId>, AnalysisError> {
+    let selection = select_lexical(project, query)?;
+    if let Some(first) = selection.blocked.first() {
+        return Err(first.error(project));
+    }
+    Ok(selection.symbols)
 }
 
 /// The symbols a lexical selection denotes, sorted and deduplicated: those
@@ -210,10 +250,11 @@ pub(super) fn lexical(
 /// narrows to its own. A position in no identifier, or a name with no
 /// candidate, selects none. The one owner of lexical symbol selection, for
 /// reference searches and definitions alike.
-pub(super) fn lexical_symbols(
+fn select_lexical(
     project: &Project,
     query: &ReferenceQuery,
-) -> Result<Vec<SymbolId>, AnalysisError> {
+) -> Result<LexicalSelection, AnalysisError> {
+    let mut blocked = Vec::new();
     let index = &project.bindings.index;
     let mut symbols = Vec::new();
     match query {
@@ -224,9 +265,7 @@ pub(super) fn lexical_symbols(
                 .offset(*position)
                 .map_err(|error| QueryError::invalid_position(error, file, Some(*position)))?;
             if let Some(occurrence) = index.occurrence_at(id, offset) {
-                let path = &project.sources.get(id).path;
-                symbols
-                    .extend_from_slice(selected(index, occurrence, || (path.clone(), *position))?);
+                symbols.extend_from_slice(selected(project, id, offset, occurrence)?);
             }
         }
         ReferenceQuery::Name { name, file } => {
@@ -239,19 +278,31 @@ pub(super) fn lexical_symbols(
                     continue;
                 }
                 let occurrence = index.occurrence(candidate);
-                let source = project.sources.get(candidate.file);
-                symbols.extend_from_slice(selected(index, occurrence, || {
-                    (
-                        source.path.clone(),
-                        source.text.position(occurrence.span.start),
-                    )
-                })?);
+                if let OccurrenceTarget::Missing(import) = occurrence.target {
+                    blocked.push(Blocked {
+                        file: candidate.file,
+                        offset: occurrence.span.start,
+                        import,
+                    });
+                    continue;
+                }
+                symbols.extend_from_slice(selected(
+                    project,
+                    candidate.file,
+                    occurrence.span.start,
+                    occurrence,
+                )?);
             }
         }
     }
     symbols.sort();
     symbols.dedup();
-    Ok(symbols)
+    if symbols.is_empty()
+        && let Some(first) = blocked.first()
+    {
+        return Err(first.error(project));
+    }
+    Ok(LexicalSelection { symbols, blocked })
 }
 
 /// The declarations of `symbols`, one group per symbol, ordered by their
@@ -287,12 +338,22 @@ fn first_location(group: &ReferenceGroup) -> Option<&Location> {
 /// that is not a supported target or does not resolve, rather than letting
 /// it vanish from an otherwise successful result.
 fn selected<'a>(
-    index: &Index,
+    project: &Project,
+    file: FileId,
+    offset: usize,
     occurrence: binding::Occurrence<'a>,
-    at: impl FnOnce() -> (PathBuf, SourcePosition),
-) -> Result<&'a [SymbolId], QueryError> {
+) -> Result<&'a [SymbolId], AnalysisError> {
+    let index = &project.bindings.index;
     let (kind, message) = match occurrence.target {
         OccurrenceTarget::Symbols(found) => return Ok(found),
+        OccurrenceTarget::Missing(import) => {
+            return Err(Blocked {
+                file,
+                offset,
+                import,
+            }
+            .error(project));
+        }
         OccurrenceTarget::Unsearched => {
             unreachable!("dependency tokens never enter lexical selectors")
         }
@@ -308,13 +369,14 @@ fn selected<'a>(
             format!("`{}`: {}", index.text(occurrence.name), why),
         ),
     };
-    let (path, position) = at();
+    let source = project.sources.get(file);
     Err(QueryError {
         kind,
         message,
-        path: Some(path),
-        position: Some(position),
-    })
+        path: Some(source.path.clone()),
+        position: Some(source.text.position(offset)),
+    }
+    .into())
 }
 
 /// A symbol's declarations: its sites (`Index::sites`), in their order,
@@ -387,7 +449,7 @@ pub(super) fn role_list(bits: u8) -> impl Iterator<Item = Role> {
 
 /// The public location of `span` in `file`; the index keeps offsets, and a
 /// query converts only the locations it returns.
-fn location(project: &Project, file: super::sources::FileId, span: crate::Span) -> Location {
+fn location(project: &Project, file: FileId, span: crate::Span) -> Location {
     let source = project.sources.get(file);
     Location {
         file: source.display.clone(),

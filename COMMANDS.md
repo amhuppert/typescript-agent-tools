@@ -152,7 +152,9 @@ tsparse --type --project tsconfig.json --name createRunHost --expand --depth 2 -
 ```
 
 ### `--references`
-Finds and groups all declarations and occurrences of a symbol across a project, following import/export aliases and keeping shadowed bindings in separate groups.
+Groups declarations and occurrences of a symbol across a project, following import/export aliases and keeping shadowed bindings in separate groups.
+
+A missing import can leave a lexical or member search `partial` (exit `1`). Read the confirmed hits on stdout and the path in each gap (`coverage.gaps` in JSON). Zero confirmed calls on a partial result cannot rule out callers. `--no-tests` can exclude an unrelated broken test. Neither it nor `--file` hides a dependency of a file still in scope. See [missing imports](docs/references.md#missing-imports).
 
 If a dependency declaration uses `export *` or `export type *` from a missing optional package, that re-export supplies no names. The remaining exports stay searchable.
 
@@ -176,6 +178,8 @@ tsparse --references --project tsconfig.json --at src/app.ts:12:8 --pretty
 ```
 
 ### `--definition`
+Use `--at` to follow a known import chain while other imports are broken. If a selected alias needs a missing module, the diagnostic gives its dependency path and the command exits `1`. A bare name needs every matching candidate to resolve.
+
 Prints the declarations of the symbols a position or name selects, following import and export aliases (including re-exports and `export *`) to the original declarations: one group per symbol, one `FILE:LINE:COLUMN` per declaration. A call or `new` lists every declaration of the callee, never one signature. A position in no identifier (a keyword, whitespace, a module specifier) or a name with no candidate exits `1` with `not_found`, never an empty result; a member position (a property access, a member's name, a literal key, a parameter property's modifier) exits `1` naming the `--references --at` command that finds the member's declarations.
 
 ```sh

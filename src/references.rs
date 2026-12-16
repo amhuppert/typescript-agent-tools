@@ -208,7 +208,8 @@ pub struct ReferenceCoverage {
     pub gaps: Vec<ReferenceGap>,
 }
 
-/// A candidate whose semantic dependencies could not establish a reference.
+/// A missing module that may hide references, or a candidate whose semantic
+/// dependencies could not establish a reference.
 /// Resource and internal failures abort a query; they are never coverage gaps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

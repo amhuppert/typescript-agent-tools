@@ -409,7 +409,7 @@ fn an_unresolved_module_fails_the_load_or_the_name() {
     assert_eq!(
         error.to_string(),
         format!(
-            "{}:3:19: `gone`: module is not resolved",
+            "{}:3:19: cannot resolve module on path src/nocheck.ts -> \"./gone-module\"",
             fixture.path("src/nocheck.ts").display()
         )
     );
@@ -665,7 +665,10 @@ fn a_refused_or_unresolved_target_fails_with_its_kind() {
         }),
         (
             QueryErrorKind::UnresolvedTarget,
-            format!("{}:2:10: `gone`: module is not resolved", src("nocheck.ts"))
+            format!(
+                "{}:2:10: cannot resolve module on path src/nocheck.ts -> \"./gone-module\"",
+                src("nocheck.ts")
+            )
         )
     );
 }

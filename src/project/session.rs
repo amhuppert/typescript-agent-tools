@@ -117,7 +117,7 @@ impl ProjectSession {
         if let Some(answer) = self.answer_if_current(&request) {
             return answer;
         }
-        if let Err(error) = self.reload() {
+        if let Err(error) = self.reload(request.import_policy()) {
             return Prepared {
                 answer: Err(error),
                 state: None,
@@ -213,7 +213,7 @@ impl ProjectSession {
         })
     }
 
-    fn reload(&mut self) -> Result<(), AnalysisError> {
+    fn reload(&mut self, imports: super::ImportPolicy) -> Result<(), AnalysisError> {
         // Release the obsolete project before loading. Reusable file products
         // survive capture; load_reusing releases the unused ones before binding.
         self.current = None;
@@ -227,11 +227,18 @@ impl ProjectSession {
                         parser,
                         previous,
                         super::Release::Background,
+                        imports,
                     )?;
                     (project, Some(reuse))
                 }
                 None => (
-                    Project::load_here(&self.config, &disk, parser, super::Release::Background)?,
+                    Project::load_here(
+                        &self.config,
+                        &disk,
+                        parser,
+                        super::Release::Background,
+                        imports,
+                    )?,
                     None,
                 ),
             };

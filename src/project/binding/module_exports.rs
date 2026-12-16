@@ -154,8 +154,9 @@ pub(in crate::project) fn exports<O: Symbols>(
                 type_only,
             } => {
                 if let Some(next) = stars.next() {
-                    // resolveExternalModuleName can return nil. As in
-                    // visit(nil), that star contributes no names.
+                    // resolveExternalModuleName can return nil. getExportsOfModuleWorker
+                    // visits nil as an empty table and continues with the next star,
+                    // even during a merge.
                     let module = operations
                         .star_module(&next.declaration)?
                         .map(|symbol| operations.module(symbol))

@@ -113,6 +113,7 @@ pub(crate) enum Target {
     NotReference(&'static str),
     /// The reason, as an `Index::text` string.
     Unresolved(StringId),
+    Missing(super::MissingImportId),
 }
 
 /// What an occurrence denotes, as a query reads it.
@@ -122,6 +123,7 @@ pub(crate) enum OccurrenceTarget<'a> {
     Unsearched,
     NotReference(&'a str),
     Unresolved(&'a str),
+    Missing(super::MissingImportId),
 }
 
 /// A captured name token, shared by semantic and lexical projections.
@@ -157,6 +159,7 @@ enum StoredTarget {
     Unsearched,
     NotReference(StringId),
     Unresolved(StringId),
+    Missing(super::MissingImportId),
 }
 
 /// One occurrence's facts besides its spans (`FileOccurrences::spans`).
@@ -307,6 +310,7 @@ impl Index {
                 }
                 StoredTarget::Unsearched => OccurrenceTarget::Unsearched,
                 StoredTarget::NotReference(why) => OccurrenceTarget::NotReference(self.text(*why)),
+                StoredTarget::Missing(id) => OccurrenceTarget::Missing(*id),
                 StoredTarget::Unresolved(why) => OccurrenceTarget::Unresolved(self.text(*why)),
             },
         }
@@ -524,6 +528,7 @@ impl Builder {
                 }
                 Target::Unsearched => StoredTarget::Unsearched,
                 Target::NotReference(why) => StoredTarget::NotReference(self.intern(why)),
+                Target::Missing(id) => StoredTarget::Missing(id),
                 Target::Unresolved(why) => StoredTarget::Unresolved(why),
             };
             spans.push(token.span);

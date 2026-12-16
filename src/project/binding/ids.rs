@@ -36,6 +36,7 @@ ids!(
     AliasId,
     NameId,
     RequestId,
+    MissingImportId,
     AmbientId,
     TableId,
     ModuleId,

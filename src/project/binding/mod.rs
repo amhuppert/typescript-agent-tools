@@ -261,7 +261,7 @@ pub(super) enum ModuleResolution {
     Untyped(String),
 }
 
-pub(super) use ids::{ScopeId, SymbolId};
+pub(super) use ids::{MissingImportId, ScopeId, SymbolId};
 pub(super) use index::{Index, Occurrence, OccurrenceTarget, Site};
 pub(super) use retained::Bindings;
 pub(super) use semantic::{
@@ -358,13 +358,26 @@ pub(super) fn collect_json(text: &JsonText, source: &str) -> FileFacts {
     }
 }
 
+/// A module lookup miss. Binding keeps the original diagnostic for
+/// operations that require a complete project, and the site for navigation.
+#[derive(Debug)]
+pub(super) struct MissingImport {
+    pub(super) site: ReferenceModuleSite,
+    /// Absent where TypeScript's diagnostic is suppressed. The request
+    /// then affects coverage only if a searched name depends on it.
+    pub(super) diagnostic: Option<InputError>,
+    /// Searched files containing a name blocked by this particular request.
+    pub(super) consumers: Vec<FileId>,
+}
+
 /// Complete every existing link/check before retaining its lexical decisions.
 /// The caller then transfers the owned file facts with `Linked::retain_files`.
 pub(super) fn bind(
     program: &Program,
     parser: &crate::analysis::Parser,
+    imports: super::ImportPolicy,
 ) -> Result<retained::Linked, crate::analysis::AnalysisError> {
-    link::link(program, parser)
+    link::link(program, parser, imports)
 }
 
 /// What in one file's syntax decides, with its `FileOptions`, whether the

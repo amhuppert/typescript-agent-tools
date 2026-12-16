@@ -86,9 +86,9 @@ not establish candidates outside FILE. The filters are echoed in the result
 (`filters.file` names FILE as locations name files, and is present only when
 given) and rejected on service-administration commands.
 Results identify their coverage as `lexical` or `member`. Bare-name lexical
-results list matching catalog members in `unsearchedMembers`. Member searches
-report `complete` or `partial` coverage and located gaps; they do not merge
-unrelated properties by spelling. See [types.md](types.md) for semantic selection,
+results list matching catalog members in `unsearchedMembers`. Both searches
+report `complete` or `partial` coverage and located gaps. Member searches
+keep unrelated properties with the same spelling separate. See [types.md](types.md) for semantic selection,
 partial results, and process limits. Final delivery validation is tracked in
 [the completion checkpoint](types-completion-correctness-2026-10-13.md).
 
@@ -103,6 +103,66 @@ text, so first-line columns in queries, results, and diagnostics are the ones
 selects there, which TypeScript would read, is refused before it is opened, as
 an `Io` failure `PATH: not a regular file` (exit 2), so no query waits on a
 pipe's writer.
+
+## Missing imports
+
+A project can contain a broken import during a refactor. For example,
+`main.ts` imports `stable as inc` from `lib.ts`, and an unrelated
+`extra.test.ts` imports a missing `./draft`. A definition at `inc` still
+finds `stable`. A reference search for `stable` with `--no-tests` still
+finds the production call and can report complete coverage.
+
+If `consumer.ts` imports a name from `barrel.ts`, which contains
+`export * from './draft'`, the missing module might re-export `stable`
+under any name. The same search now returns its confirmed hits and a gap
+at the module literal. Even `--calls --file consumer.ts` with zero hits
+reports **partial coverage and exit 1**. A gap gives a dependency path
+such as `consumer.ts -> barrel.ts -> "./draft"`. It identifies where
+search lost coverage. It cannot tell whether a caller exists beyond it.
+
+- **Definitions** follow the selected aliases. A missing module on a
+  required path fails the selection (exit 1). The diagnostic points to
+  the module literal or, if TypeScript suppressed the error, the requested
+  position or name. Narrow a broad `--name` with FILE or `--at` to follow
+  just one known import.
+- **References** keep the groups they can establish. In text, read the
+  header and gaps on stdout. In JSON, check `outcome` and
+  `coverage.status` before using the counts. A module gap has reason
+  `unresolved_symbol`, a location spanning the specifier, and a message
+  naming the path. If the selection itself is blocked and no symbol was
+  established, the command returns the selection error.
+- **Coverage** starts at searched files allowed by `--file` and `--no-tests`
+  and follows captured dependencies through any intermediate file, even
+  a test. A reported missing import in that set conservatively affects the
+  whole search. A skipped or suppressed request matters when a searched
+  name depends on it. An unused optional peer behind a package's
+  `export *` contributes no names. A blocked candidate of a bare name
+  counts even when its occurrences would be filtered. Neither `--calls`
+  nor a display limit establishes completeness.
+
+### Why keep the missing request
+
+A local service answers successive queries over thousands of files.
+Rebuilding a smaller project for each selector would discard ambient
+declarations and change what the remaining files mean. Silently dropping
+all failed requests would certify empty searches and let edits proceed
+on incomplete input. Instead, the binder records an absent explicit module
+after exact and pattern ambient lookup. Tokens carry the request identity
+through aliases. As in TypeScript 7.0.2's `getExportsOfModuleWorker` and
+`getDirectImportsMap`, inventories continue with the remaining modules.
+Search builds paths over the captured file graph only when needed, with
+one visit per reached file. A path is one route to the missing import,
+which may have several consumers.
+
+Direct and service requests use the same decision. The service validates
+failed file probes along with other inputs, so creating the missing file
+can restore complete coverage on the next query. Explicit `Project::load`
+and project operations other than definitions and references still reject
+reported missing imports, even if navigation already loaded a generation.
+Configuration, syntax, binding, I/O and resource failures retain their
+existing behavior. This recovery applies only to absent explicit modules.
+Required runtimes, reference directives, unsupported inputs and files
+rejected by the compiler options still follow their own admission rules.
 
 ## Persistent CLI service
 
@@ -324,10 +384,9 @@ See [the design](reference-service-design.md) for ownership and consistency limi
 `session.execute(ProjectRequest::References(query))` validates or rebuilds and
 returns either `ProjectResponse::References` with the usual result or an
 `analysis::AnalysisError` (`AnalysisError::Input` / `AnalysisError::Query`).
-The session has this one
-request method for every operation (`References`, `Outline`, `Show`), so each
-one refreshes the same way; the CLI's direct queries and the service both
-answer through it. Configuration
+Every operation refreshes through this method, in both the CLI's direct
+queries and the service. Use the session for definitions or reference
+searches that need [missing import recovery](#missing-imports). Configuration
 paths are fixed at construction; relative query paths use the caller's current
 directory. `session.generation()` counts successful publications. Failed refreshes
 discard the old generation. An unreadable *previous* input forces a full load:
@@ -621,8 +680,9 @@ semantic worker `--references` uses:
 2. Otherwise the identifier at the position gives its symbols, as
    `--references --at` does ([lexical selection](#lexical-selection)), or is a
    refused token (`UnsupportedTarget`) or an unresolved one
-   (`UnresolvedTarget`). A name with a lexical target ends here even where its
-   syntax is member access, as `formatTitle` in `lib.formatTitle` does.
+   (`UnresolvedTarget` or a [missing import](#missing-imports)). A name with
+   a lexical target ends here even where its syntax is member access, as
+   `formatTitle` in `lib.formatTitle` does.
 3. Otherwise nothing is selected: `not_found`. That is a position in
    whitespace, a comment, punctuation, a keyword, a module specifier, a string
    specifier name, or the argument of a type's `import("./m")`.
@@ -744,9 +804,10 @@ denotes after following import and export aliases. TypeScript 7.0.2 answers
   TypeScript starts at the declaration's first token, and at a file's first
   token after leading trivia. The declaration is the same.
 - **K3. Unresolved modules.** TypeScript answers the import specifier itself.
-  Here a module that does not resolve in a file TypeScript checks fails the
-  load (`UnresolvedImport`, exit 1), and in a file it skips, such as one under
-  `// @ts-nocheck`, the names it imports are `UnresolvedTarget` (exit 1).
+  Here a selected alias that needs a [missing import](#missing-imports)
+  fails with `UnresolvedImport` at the reported module literal, or
+  `UnresolvedTarget` at the selected name if the diagnostic was suppressed
+  (both exit 1). Other definitions can still resolve.
 - **K4. Members.** TypeScript follows a property of a value (`obj.method`,
   `this.n`), a member declaration's name, an enum member, a private name, a
   JSX attribute, a binding element's property name, an object literal key, a
@@ -806,8 +867,9 @@ candidates, not results. Every matching candidate's symbols are grouped, so two
 shadowed declarations give two groups and two aliases of one symbol give one.
 A candidate that is not a supported target, such as an import of a member or an
 export of `globalThis`, makes the query fail with `UnsupportedTarget`, and an
-unresolved candidate with `UnresolvedTarget`, exactly as a position query on
-that token would, rather than silently omitting it.
+unresolved candidate with `UnresolvedTarget`, as a position query on that
+token would. A [missing import](#missing-imports) has a distinct outcome
+when a reference search can still establish other candidates.
 
 ## Binding model
 
@@ -2271,8 +2333,8 @@ canonical path, as this tool does, unless `preserveSymlinks` is set.
   same-named local declaration, even when it resolves back to that local
   through its own module (TS2440). Constraints and default types are not
   compared, including between a declaration and its module augmentations.
-- An unresolved side-effect import fails the project, as TypeScript reports
-  TS2882, unless `noUncheckedSideEffectImports` is false.
+- An unresolved side-effect import counts as a [missing import](#missing-imports)
+  (TS2882) unless `noUncheckedSideEffectImports` is false.
 - Binding errors and missing inputs in dependency and standard library files
   are not reported (Binding model), so a name that depends on such a missing
   input is unresolved, and conflicting declarations there merge; TypeScript
@@ -2306,9 +2368,11 @@ canonical path, as this tool does, unless `preserveSymlinks` is set.
   empty up to CR, LF, or the end of the file, or begins with `//`. This is
   not the ECMAScript notion of a blank line: a line holding a no-break space,
   vertical tab, form feed, or byte order mark, or an empty line that U+2028
-  or U+2029 ends, stops the directive, and the error fails the load as
+  or U+2029 ends, stops the directive. The diagnostic then applies as
   `tsc` reports it (`fixtures/json-probes/suppression-lines.json` and
-  `suppression-directives.json`). Such a comment counts anywhere between
+  `suppression-directives.json`). For [missing imports](#missing-imports)
+  the operation determines how the diagnostic affects the answer.
+  Such a comment counts anywhere between
   tokens, including inside an import's braces or after code on its line, but
   not inside a string, template, regular expression, or JSX text. A missing automatic JSX runtime is reported once per
   file, at its first JSX tag in source order; TypeScript uses the first tag it

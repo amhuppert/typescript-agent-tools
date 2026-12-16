@@ -163,3 +163,20 @@ impl<'a> BindingFiles<'a> {
             .as_deref()
     }
 }
+
+impl super::Bindings {
+    /// File edges as captured by the loader, with package redirects applied.
+    /// An ambient match can supply a symbol without a corresponding file edge.
+    pub(in crate::project) fn imported_files(
+        &self,
+        file: FileId,
+    ) -> impl Iterator<Item = FileId> + '_ {
+        self.files[file.index()]
+            .modules
+            .iter()
+            .filter_map(|resolution| match resolution {
+                super::ModuleResolution::File(target) => Some(*target),
+                _ => None,
+            })
+    }
+}

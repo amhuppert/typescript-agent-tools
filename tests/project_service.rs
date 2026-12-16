@@ -575,20 +575,8 @@ fn failed_refreshes_answer_no_operation_until_the_input_is_repaired() {
         "tsconfig.json:1:",
         write("tsconfig.json", CONFIG),
     );
-    // A comment directive reaches only across lines that are empty or a
-    // `//` comment after spaces and tabs (`isCommentOrBlankLine`): a line
-    // holding a no-break space, or an empty line that U+2028 ends, stops it,
-    // so the compiler reports the missing module and the conflicting
-    // declarations, and the service publishes no answer.
-    check_failed_refresh(
-        &service,
-        write(
-            "src/b.ts",
-            &format!("// @ts-ignore\n\u{a0}\nimport {{ gone }} from \"./gone\";\n{source}"),
-        ),
-        "b.ts:3:22: ",
-        write("src/b.ts", &source),
-    );
+    // An empty line ending in U+2028 stops the preceding directive.
+    // The conflicting declarations still fail the whole generation.
     check_failed_refresh(
         &service,
         write(
@@ -611,6 +599,67 @@ fn failed_refreshes_answer_no_operation_until_the_input_is_repaired() {
         "index.d.ts:1:",
         write("node_modules/dep/index.d.ts", &dependency),
     );
+}
+
+#[test]
+fn a_missing_import_refresh_serves_navigation_but_no_strict_operation() {
+    let service = service();
+    let path = service.fixture.path("src/b.ts");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let references = ["--references", "--name", "run", "--json"];
+    let before = service.both(&references);
+    assert!(before.status.success());
+    std::fs::write(service.fixture.path("body.txt"), "{ return; }").unwrap();
+    let edit = [
+        "--replace-body",
+        "--name",
+        "Tools.run",
+        "--from",
+        "body.txt",
+    ];
+    assert!(service.both(&edit).status.success());
+    let generation = service.generation();
+    // A line containing NBSP stops the preceding directive. TypeScript
+    // reports this missing module, so strict requests still have to fail.
+    std::fs::write(
+        &path,
+        format!("// @ts-ignore\n\u{a0}\nimport {{ gone }} from \"./gone\";\n{source}"),
+    )
+    .unwrap();
+    for strict in [
+        &["--outline", "src/a.ts"][..],
+        &["--show", "--name", "Tools.run"],
+        &["--type", "--name", "run"],
+        &["--constructs", "--name", "run"],
+        &["--value-flow", "--name", "run", "--sources"],
+    ] {
+        let output = service.both(strict);
+        assert_eq!(output.status.code(), Some(1), "{strict:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("b.ts:3:22: ")
+        );
+        let output = service.both(&references);
+        assert_eq!(output.status.code(), Some(1));
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["outcome"], "partial");
+        assert_eq!(doc["coverage"]["gaps"][0]["location"]["start"]["line"], 3);
+        assert_eq!(service.generation(), generation + 1);
+    }
+    let plan = service.both(&[&edit[..], &["--plan", "preview.json"]].concat());
+    assert_eq!(plan.status.code(), Some(1), "{plan:?}");
+    assert!(
+        String::from_utf8(plan.stderr)
+            .unwrap()
+            .contains("b.ts:3:22: ")
+    );
+    assert!(!service.fixture.path("preview.json").exists());
+    std::fs::write(path, source).unwrap();
+    same(&service.run(&references), &before, "after repair");
+    assert!(service.both(&edit).status.success());
+    assert_eq!(service.generation(), generation + 2);
 }
 
 #[test]

@@ -40,10 +40,12 @@ fn kernel_mode() -> Option<String> {
     Some(text[start..start + text[start..].find(']')?].to_string())
 }
 
-/// Whether glibc advises a heap started with `glibc.malloc.hugetlb=1`
-/// here: only under the kernel's `madvise` mode, and only from glibc 2.35,
-/// which added the tunable (earlier glibc ignores it).
-fn madvise() -> bool {
+/// Tunables for a predictable first heap extension and whether to expect
+/// advice. glibc's sysmalloc rounds the *end* of the heap up to a huge-page
+/// boundary. Depending on the randomized starting address, the extension
+/// can be too small for madvise_thp. Reserve one huge page of padding in
+/// these test processes so the extension always reaches that threshold.
+fn padded_heap() -> (String, bool) {
     unsafe extern "C" {
         fn gnu_get_libc_version() -> *const std::ffi::c_char;
     }
@@ -55,7 +57,16 @@ fn madvise() -> bool {
         .split('.')
         .map(|part| part.parse::<u32>().unwrap_or(0));
     let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    kernel_mode().as_deref() == Some("madvise") && (major, minor) >= (2, 35)
+    // glibc added the tunable in 2.35 and uses it in madvise mode.
+    if (major, minor) < (2, 35) || kernel_mode().as_deref() != Some("madvise") {
+        return (HUGETLB.into(), false);
+    }
+    let size = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size")
+        .unwrap()
+        .trim()
+        .parse::<usize>()
+        .unwrap();
+    (format!("{HUGETLB}:glibc.malloc.top_pad={size}"), true)
 }
 
 /// A project of one file and a private service directory, removed on drop.
@@ -282,9 +293,8 @@ fn outline(project: &Project, tunables: Option<&str>) -> Output {
 
 /// A client started as Command Center starts processes (THP disabled,
 /// `GLIBC_TUNABLES` as `tunables` says) asks for an outline, which starts
-/// the project's service; assert that `/proc` shows `expected` for that
-/// service, then stop it.
-fn assert_client_starts_service_as(project: &Project, tunables: Option<&str>, expected: Observed) {
+/// the project's service. Observe the service after it answers, then stop it.
+fn client_service(project: &Project, tunables: Option<&str>) -> Observed {
     let client = start(
         project.command(&["--outline", "value.ts", "--project", "tsconfig.json"]),
         true,
@@ -292,6 +302,13 @@ fn assert_client_starts_service_as(project: &Project, tunables: Option<&str>, ex
     );
     let answered = client.wait_with_output().unwrap();
     assert!(answered.status.success(), "{answered:?}");
+    let observed = observe(service_pid(project, tunables));
+    outline(project, tunables);
+    stop(project, tunables, None);
+    observed.expect("read the running service's /proc state")
+}
+
+fn service_pid(project: &Project, tunables: Option<&str>) -> u32 {
     let status = project.run(
         &[
             "--references-status",
@@ -301,49 +318,37 @@ fn assert_client_starts_service_as(project: &Project, tunables: Option<&str>, ex
         ],
         tunables,
     );
+    assert!(status.status.success(), "{status:?}");
     let document: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     let pid = document["pid"]
         .as_u64()
-        .unwrap_or_else(|| panic!("{document}")) as u32;
-    let started = Instant::now();
-    let mut observed = observe(pid);
-    while observed.as_ref() != Some(&expected) && started.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-        observed = observe(pid);
-    }
-    outline(project, tunables);
-    stop(project, tunables, None);
-    assert_eq!(observed, Some(expected), "tunables: {tunables:?}");
+        .unwrap_or_else(|| panic!("{document}"));
+    u32::try_from(pid).unwrap()
 }
 
-/// A service a client starts: THP allowed, and with the caller's
-/// `GLIBC_TUNABLES` unset, `glibc.malloc.hugetlb=1` and, under `madvise`,
-/// its heap advised onto huge pages; it keeps the client's other variables.
-/// A caller's own `GLIBC_TUNABLES`, another tunable or empty, passes on
-/// unchanged and the heap is not advised.
+/// The default promises a tunable and THP permission. Whether the small
+/// project's main heap gets advice depends on its layout. Check advice
+/// separately with a known minimum allocation and with the tunable absent.
 #[test]
 fn a_service_a_client_starts_gets_the_tunable_unless_the_caller_set_one() {
-    let madvise = madvise();
     let project = Project::new("client");
-    assert_client_starts_service_as(
-        &project,
-        None,
-        Observed {
-            thp_enabled: true,
-            tunables: Some(HUGETLB.into()),
-            kept: true,
-            heap_advised: madvise,
-        },
-    );
-    for set in ["glibc.malloc.arena_max=4", ""] {
-        assert_client_starts_service_as(
-            &project,
-            Some(set),
+    let default = client_service(&project, None);
+    assert!(default.thp_enabled && default.kept, "{default:?}");
+    assert_eq!(default.tunables.as_deref(), Some(HUGETLB));
+
+    let (padded, advised) = padded_heap();
+    for (set, heap_advised) in [
+        ("glibc.malloc.arena_max=4", false),
+        ("", false),
+        (padded.as_str(), advised),
+    ] {
+        assert_eq!(
+            client_service(&project, Some(set)),
             Observed {
                 thp_enabled: true,
                 tunables: Some(set.into()),
                 kept: true,
-                heap_advised: false,
+                heap_advised,
             },
         );
     }
@@ -354,9 +359,9 @@ fn a_service_a_client_starts_gets_the_tunable_unless_the_caller_set_one() {
 /// tunable; nothing re-executes or adds it.
 #[test]
 fn a_supervised_service_follows_its_own_environment() {
-    let madvise = madvise();
+    let (padded, madvise) = padded_heap();
     let project = Project::new("supervised");
-    for (tunables, advised) in [(None, false), (Some(HUGETLB), madvise)] {
+    for (tunables, advised) in [(None, false), (Some(padded.as_str()), madvise)] {
         let expected = Observed {
             thp_enabled: true,
             tunables: tunables.map(str::to_string),
@@ -381,7 +386,7 @@ fn a_supervised_service_follows_its_own_environment() {
 /// what a service it starts is given.
 #[test]
 fn the_doctor_reports_observed_huge_pages() {
-    let madvise = madvise();
+    let (padded, madvise) = padded_heap();
     let project = Project::new("doctor");
     let line = |args: &[&str], tunables, check: &str| {
         let doctor = project.run(args, tunables);
@@ -405,7 +410,7 @@ fn the_doctor_reports_observed_huge_pages() {
         ),
         "{set}"
     );
-    let advised = line(&["--doctor"], Some(HUGETLB), "build: ");
+    let advised = line(&["--doctor"], Some(&padded), "build: ");
     assert!(
         advised.contains(&format!(
             ", huge pages: THP allowed, heap {}, ",
@@ -413,20 +418,24 @@ fn the_doctor_reports_observed_huge_pages() {
         )),
         "{advised}"
     );
-    outline(&project, None);
-    let service = line(
-        &["--doctor", "--project", "tsconfig.json"],
-        None,
-        "service huge pages: ",
-    );
-    stop(&project, None, None);
-    assert!(
-        service.starts_with(&format!(
-            "service huge pages: THP allowed, heap {}, ",
-            if madvise { "advised" } else { "not advised" }
-        )),
-        "{service}"
-    );
+    for tunables in [None, Some(padded.as_str())] {
+        outline(&project, tunables);
+        let observed = observe(service_pid(&project, tunables));
+        let service = line(
+            &["--doctor", "--project", "tsconfig.json"],
+            None,
+            "service huge pages: ",
+        );
+        stop(&project, tunables, None);
+        let advised = observed.unwrap().heap_advised;
+        assert!(
+            service.starts_with(&format!(
+                "service huge pages: THP allowed, heap {}, ",
+                if advised { "advised" } else { "not advised" }
+            )),
+            "{service}"
+        );
+    }
 }
 
 /// Run `tsparse` with `args` and exactly the environment `entries`, in
@@ -505,19 +514,7 @@ fn a_caller_environment_with_duplicates_reaches_the_service_unchanged() {
             &entries,
         );
         assert_eq!(status, 0, "{extra:?}");
-        let report = project.run(
-            &[
-                "--references-status",
-                "--project",
-                "tsconfig.json",
-                "--json",
-            ],
-            None,
-        );
-        let document: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
-        let pid = document["pid"]
-            .as_u64()
-            .unwrap_or_else(|| panic!("{document}"));
+        let pid = service_pid(&project, None);
         let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
         let received: Vec<String> = environ
             .split(|&byte| byte == 0)

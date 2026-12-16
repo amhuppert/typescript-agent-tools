@@ -129,9 +129,9 @@ impl<'p> ImportTracker<'p> {
         })
     }
 
-    /// `getDirectImportsMap`. A semantic module dependency failure cannot
-    /// become native nil or a partial healthy map. Cancellation/resource
-    /// failures likewise retain the outer request's whole-failure contract.
+    /// `getDirectImportsMap` inserts only imports with a module symbol.
+    /// Missing modules are accounted for in search coverage. A failure
+    /// obtaining a present module still fails this acquisition.
     fn direct_imports(
         &self,
         evaluator: &mut Evaluator<'_, '_>,
@@ -143,7 +143,9 @@ impl<'p> ImportTracker<'p> {
                 continue;
             }
             for (site, import) in evaluator.source().reference_imports(file)? {
-                let symbol = evaluator.reference_module_symbol(site, consumer)?;
+                let Some(symbol) = evaluator.reference_module_if_present(site, consumer)? else {
+                    continue;
+                };
                 let identity = evaluator.reference_symbol_identity(symbol, consumer)?;
                 result.entry(identity).or_default();
                 let imports = result

@@ -17,6 +17,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub(in crate::project) struct Bindings {
     pub(in crate::project) index: Index,
+    pub(in crate::project) missing: Vec<super::MissingImport>,
     pub(super) raw: super::raw::RawBindingSnapshot,
     pub(super) files: Vec<File>,
     /// By file, the names its JSX calls read (`jsx_names`).
@@ -118,7 +119,10 @@ impl Bindings {
 }
 
 impl Linked {
-    pub(in crate::project) fn retain_files(self, files: Vec<ProgramFile>) -> (Bindings, LoadOnly) {
+    pub(in crate::project) fn retain_files(
+        mut self,
+        files: Vec<ProgramFile>,
+    ) -> (Bindings, LoadOnly) {
         assert_eq!(files.len(), self.reference_sources.len());
         let mut recipes = Vec::with_capacity(files.len());
         let files = files
@@ -132,6 +136,7 @@ impl Linked {
             .collect();
         let bindings = Bindings {
             index: self.index,
+            missing: std::mem::take(&mut self.link_state.missing),
             raw: self.raw,
             files,
             jsx: self.jsx,

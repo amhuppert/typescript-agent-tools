@@ -267,12 +267,19 @@ impl<'a> Inputs<'a> {
         &self,
         file: FileId,
         request: RequestId,
-    ) -> std::result::Result<ModuleId, &'static str> {
-        match self.store.request(file, request) {
-            RequestTarget::Module(module) => Ok(module),
-            RequestTarget::Script => Err("imported file is not a module"),
-            RequestTarget::Ignored => Err("module is not resolved"),
-        }
+    ) -> Result<ModuleId, ResolutionFailure> {
+        let (reason, missing) = match self.store.request(file, request) {
+            RequestTarget::Module(module) => return Ok(module),
+            RequestTarget::Script => ("imported file is not a module", None),
+            RequestTarget::Ignored => ("module is not resolved", None),
+            RequestTarget::Missing(id) => ("module is not resolved", Some(id)),
+        };
+        let span = self.file(file).requests()[request.index()].span;
+        Err(ResolutionFailure {
+            reason: reason.into(),
+            dependency: Some((file, span)),
+            missing,
+        })
     }
 
     /// `resolveNameHelper` uses the same complete current-header precheck as
@@ -337,21 +344,31 @@ impl<'a> Inputs<'a> {
             })
     }
     /// A module's star exports, completed as `probe_export` completes its
-    /// exports, in declaration order.
-    pub(super) fn module_stars(&self, module: ModuleId) -> SmallVec<[(ModuleId, bool); 2]> {
+    /// exports, in declaration order. Missing modules supply no symbols.
+    pub(super) fn module_stars(&self, module: ModuleId) -> ModuleStars {
         let data = self.store.module(module);
         let pattern = data
             .pattern
             .map(|pattern| self.store.module(pattern).stars.iter());
-        data.stars
-            .iter()
-            .chain(pattern.into_iter().flatten())
-            .filter_map(|star| match self.store.request(star.file, star.request) {
-                RequestTarget::Module(target) => Some((target, star.type_only)),
-                RequestTarget::Script | RequestTarget::Ignored => None,
-            })
-            .collect()
+        let mut stars = ModuleStars::default();
+        for star in data.stars.iter().chain(pattern.into_iter().flatten()) {
+            match self.store.request(star.file, star.request) {
+                RequestTarget::Module(target) => stars.resolved.push((target, star.type_only)),
+                RequestTarget::Missing(_) => {
+                    stars.missing.get_or_insert(*star);
+                }
+                RequestTarget::Script | RequestTarget::Ignored => {}
+            }
+        }
+        stars
     }
+}
+
+#[derive(Default)]
+pub(super) struct ModuleStars {
+    pub(super) resolved: SmallVec<[(ModuleId, bool); 2]>,
+    /// A fallback diagnostic only when no known route provides the name.
+    missing: Option<super::store::StarRequest>,
 }
 
 /// Caches whose semantics are common to both stages. A load journal is present
@@ -1246,10 +1263,11 @@ impl<'a> Resolver<'a> {
         name: &str,
         type_only: bool,
     ) -> Step<ExportLookup> {
+        let stars = self.inputs.module_stars(module);
+        let mut missing = stars.missing;
         let mut best: HashMap<ModuleId, bool> = HashMap::from([(module, type_only)]);
-        let mut stack: Vec<(ModuleId, bool)> = self
-            .inputs
-            .module_stars(module)
+        let mut stack: Vec<(ModuleId, bool)> = stars
+            .resolved
             .iter()
             .rev()
             .map(|&(star, star_type_only)| (star, type_only || star_type_only))
@@ -1325,7 +1343,9 @@ impl<'a> Resolver<'a> {
                     }
                 }
                 Probe::Missing => {
-                    for &(next, next_type_only) in self.inputs.module_stars(star).iter().rev() {
+                    let stars = self.inputs.module_stars(star);
+                    missing = missing.or(stars.missing);
+                    for &(next, next_type_only) in stars.resolved.iter().rev() {
                         stack.push((next, next_type_only || route_type_only));
                     }
                 }
@@ -1346,9 +1366,13 @@ impl<'a> Resolver<'a> {
         // different targets are.
         let failed_count = failed.len() + fields.len();
         Step::Done(match (found.as_slice(), values.as_slice(), failed_count) {
-            ([], [], 0) => ExportLookup::direct(Resolution::Unresolved(
-                format!("`{name}` is not exported").into(),
-            )),
+            ([], [], 0) => ExportLookup::direct(Resolution::Unresolved(match missing {
+                Some(star) => self
+                    .inputs
+                    .request_module(star.file, star.request)
+                    .expect_err("the missing star has no module"),
+                None => format!("`{name}` is not exported").into(),
+            })),
             ([(targets, via)], [], 0) => ExportLookup {
                 resolution: Resolution::Found(*targets),
                 via: *via,
@@ -1655,10 +1679,7 @@ impl<'a> Resolver<'a> {
                         }
                         step => step,
                     },
-                    Err(why) => Step::Done(Resolution::Unresolved(
-                        ResolutionFailure::from(why)
-                            .at_dependency(alias.file, facts.requests()[request.index()].span),
-                    )),
+                    Err(why) => Step::Done(Resolution::Unresolved(why)),
                 }
             }
             AliasKind::Namespace { request } => {
@@ -1667,10 +1688,7 @@ impl<'a> Resolver<'a> {
                         value_origin = found.via.map(ValueOrigin::Alias);
                         found.resolution
                     }),
-                    Err(why) => Step::Done(Resolution::Unresolved(
-                        ResolutionFailure::from(why)
-                            .at_dependency(alias.file, facts.requests()[request.index()].span),
-                    )),
+                    Err(why) => Step::Done(Resolution::Unresolved(why)),
                 }
             }
             AliasKind::SelfModule => match self.inputs.file_modules[alias.file.index()] {
@@ -1870,12 +1888,7 @@ impl<'a> Resolver<'a> {
                         Step::Failed(failure) => Step::Failed(failure),
                     },
                 },
-                Err(why) => Step::Done(Resolution::Unresolved(
-                    ResolutionFailure::from(why).at_dependency(
-                        reference.file,
-                        self.inputs.file(reference.file).requests()[request.index()].span,
-                    ),
-                )),
+                Err(why) => Step::Done(Resolution::Unresolved(why)),
             },
         };
         match step {

@@ -15,9 +15,9 @@ use crate::project::sources::FileId;
 use crate::project::{Project, references};
 use crate::references::{
     Location, NamedLocation, Occurrence, ReferenceAnchor, ReferenceAnswer, ReferenceBaseline,
-    ReferenceCoverage, ReferenceGap, ReferenceGroup, ReferenceOperation, ReferenceOutcome,
-    ReferenceQuery, ReferenceRequest, ReferenceResult, ReferenceSelection as SelectionDocument,
-    ReferenceSelectionFailure, UnsearchedMembers,
+    ReferenceGap, ReferenceGroup, ReferenceOperation, ReferenceQuery, ReferenceRequest,
+    ReferenceResult, ReferenceSelection as SelectionDocument, ReferenceSelectionFailure,
+    UnsearchedMembers,
 };
 use crate::syntax_kind::SyntaxKind;
 use std::collections::HashMap;
@@ -214,23 +214,15 @@ fn member_search(
             .ensure_group(seed_group_identity, seed_declarations);
     }
     let (groups, gaps) = state.ledger.finish();
-    let outcome = if gaps.is_empty() {
-        ReferenceOutcome::Complete
-    } else {
-        ReferenceOutcome::Partial
-    };
+    let coverage = references::coverage(project, filters, ReferenceBaseline::Member, gaps, &[]);
     Ok(ReferenceResult {
         operation: ReferenceOperation::References,
-        outcome,
+        outcome: coverage.status,
         project: project.config.clone(),
         selection,
         groups,
         filters: filters.echo(project),
-        coverage: ReferenceCoverage {
-            baseline: ReferenceBaseline::Member,
-            status: outcome,
-            gaps,
-        },
+        coverage,
         unsearched_members: UnsearchedMembers::default(),
     })
 }

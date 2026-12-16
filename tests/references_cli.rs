@@ -250,7 +250,7 @@ fn usage_and_io_errors_exit_2() {
 }
 
 #[test]
-fn analysis_failures_exit_1_with_located_diagnostics() {
+fn failures_and_partial_results_exit_1_on_their_respective_channels() {
     let fixture = aliases();
     let output = tsparse(
         &fixture,
@@ -284,12 +284,15 @@ fn analysis_failures_exit_1_with_located_diagnostics() {
         ],
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("coverage lexical, partial"), "{text}");
+    assert!(text.contains("src/app.ts:2:1 use (start)"), "{text}");
     assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("broken.ts:1:19:")
+        text.contains("src/broken.ts:1:19: unresolved_symbol"),
+        "{text}"
     );
+    assert!(text.contains("./missing"), "{text}");
 }
 
 #[test]
