@@ -88,7 +88,7 @@ pub(crate) fn decode_text(mut bytes: Vec<u8>) -> io::Result<String> {
 
 /// The ECMAScript line breaks in `text` as byte ranges, in order. CRLF is
 /// one break; CR, LF, U+2028, and U+2029 are also breaks.
-pub(crate) fn line_breaks(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+pub fn line_breaks(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let mut from = 0;
     std::iter::from_fn(move || {
         let at = from + crate::lexer::first_line_break(&text[from..])?;
@@ -101,6 +101,18 @@ pub(crate) fn line_breaks(text: &str) -> impl Iterator<Item = std::ops::Range<us
         from = at + length;
         Some(at..from)
     })
+}
+
+/// Byte ranges of ECMAScript lines, excluding each terminating break.
+pub fn line_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut start = 0;
+    line_breaks(text)
+        .chain(std::iter::once(text.len()..text.len()))
+        .map(move |br| {
+            let line = start..br.start;
+            start = br.end;
+            line
+        })
 }
 
 /// Source text with an index of ECMAScript line starts (`line_breaks`).

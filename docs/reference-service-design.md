@@ -138,6 +138,14 @@ the inputs keep changing, fail with a located I/O-class diagnostic rather than
 retry indefinitely. As with ordinary filesystem loading, there is no atomic
 filesystem snapshot and no guarantee against a write after its final check.
 
+The session can retain one deterministic load failure with the observations
+leading to it. It reuses the failure across selectors only under the same
+missing-import policy and after rechecking those observations, including
+negative resolution probes. A strict failure therefore cannot block navigation
+or `--doctor --project CONFIG --load` from loading a usable snapshot. Creating
+the missing file invalidates either result. I/O and resource failures are
+retried. A failed load never advances the generation counter.
+
 Serialize requests within a project service. Concurrent cold requests therefore
 share one build, and no reader observes a partially replaced index. This is
 proportionate to measured query costs and avoids concurrent rebuild memory peaks.

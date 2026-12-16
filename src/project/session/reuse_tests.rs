@@ -54,7 +54,9 @@ impl Drop for Fixture {
 }
 
 fn source(session: &ProjectSession, display: &str) -> Arc<crate::source::SourceText> {
-    let project = &session.current.as_ref().unwrap().0;
+    let Some((Load::Bound(project), _)) = &session.current else {
+        panic!("expected a bound project");
+    };
     project
         .sources
         .ids()
@@ -71,6 +73,34 @@ fn identity(session: &ProjectSession, fixture: &Fixture, file: &str) -> (usize, 
         .as_ref()
         .unwrap()
         .capture_identity(&fixture.0.join(file))
+}
+
+#[test]
+fn a_failed_load_is_shared_across_targets_until_a_negative_probe_changes() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"noLib":true,"types":[]},"files":["main.ts"]}"#,
+    );
+    fixture.write("main.ts", "export * from './draft';");
+    let mut session = fixture.session();
+    let outline = |file: &str| ProjectRequest::Outline {
+        file: fixture.0.join(file),
+    };
+    let failure = session.execute(outline("main.ts")).unwrap_err();
+    assert!(
+        matches!(&failure, AnalysisError::Input(error) if error.kind == InputErrorKind::UnresolvedImport)
+    );
+    assert_eq!(session.execute(outline("other.ts")).unwrap_err(), failure);
+    assert_eq!(session.generation(), 0);
+    assert_eq!(session.tests.load_attempts, 1);
+    fixture.write("draft.ts", "export const ready = true;");
+    assert!(matches!(
+        session.execute(outline("main.ts")),
+        Ok(ProjectResponse::Outline(_))
+    ));
+    assert_eq!(session.generation(), 1);
+    assert_eq!(session.tests.load_attempts, 2);
 }
 
 #[test]
@@ -316,8 +346,10 @@ fn parse_failure_preserves_reuse_but_never_answers_from_it() {
         name: "value".into(),
         file: None,
     });
-    assert!(session.execute(request).is_err());
-    assert!(session.current.is_none());
+    let error = session.execute(request.clone()).unwrap_err();
+    assert_eq!(session.execute(request).unwrap_err(), error);
+    assert!(matches!(session.current, Some((Load::Failed { .. }, _))));
+    assert_eq!(session.tests.load_attempts, 2);
     assert_eq!(session.generation(), 1);
     fixture.write("a.ts", "export const value = 3;\n");
     fixture.references(&mut session, "value");

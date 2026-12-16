@@ -162,7 +162,7 @@ which may have several consumers.
 Direct and service requests use the same decision. The service validates
 failed file probes along with other inputs, so creating the missing file
 can restore complete coverage on the next query. Explicit `Project::load`
-and project operations other than definitions and references still reject
+and project operations other than definitions, references and load checks still reject
 reported missing imports, even if navigation already loaded a generation.
 Configuration, syntax, binding, I/O and resource failures retain their
 existing behavior. This recovery applies only to absent explicit modules.
@@ -221,8 +221,8 @@ the document's `error.remedy`; it never says to stop a service, which has
 already exited, and the replacement the next request starts reads that
 request's environment.
 
-`tsparse --doctor` checks what project queries depend on, one line per check,
-and loads nothing, starts nothing, and creates nothing: `build` (the version,
+By default, `tsparse --doctor` checks prerequisites without starting a
+service or loading a project. It reports `build` (the version,
 build stamp, platform, and whether the service, `--apply`, and memory
 monitoring work there), `environment` (each `TSPARSE_*` variable with its value
 or default, and every invalid value), and `runtime directory` (its path, that
@@ -248,6 +248,37 @@ something; a check the doctor cannot perform is a finding. It exits 0 when
 every check passes and 1 when any finding is present. `--json` prints one
 document with an entry per check: `name`, `status` (`pass` or `finding`),
 `detail`, and a finding's `why`, `next.argv`, or `remedy`.
+
+### Checking a project load
+
+When prerequisites pass but queries keep failing, run
+`tsparse --doctor --project tsconfig.json --load`. This starts or reuses the
+project service and asks it to load and bind the project without selecting a
+symbol. It performs the same freshness check as a project query. A successful
+load says nothing about type correctness or the completeness of a particular
+search.
+
+The `project load` check reports one of three outcomes.
+
+- **Pass** means the project loaded with no import blocking loading or
+  navigation. A suppressed optional peer with no dependent name is harmless.
+- **Partial coverage** means navigation has a usable snapshot. For example,
+  `main.ts -> bridge.ts -> "./draft"` points to an unresolved re-export in
+  `bridge.ts`. Known definitions remain usable. Check each reference search
+  for gaps. Operations requiring a complete load still reject reported
+  missing imports.
+- **Unavailable coverage** means the check could not get a usable snapshot.
+  Read the failing stage and diagnostic. A failed load publishes no generation.
+
+Both findings give exit 1. With `--json`, the check includes `stage` and
+`coverage` (`partial` or `unavailable`) on failure. A partial finding gives the
+number of unresolved requests in `unresolved` and shows the first one with
+`importer`, `position`, `specifier` and a `path` of files ending at the
+importer. The service reuses the summary while the captured inputs still
+match. After creating `draft.ts`, retry the original query without restarting
+the service.
+
+### Runtime directory
 
 The private runtime directory is chosen from the environment alone, without
 looking at the file system, by the first of these rules that applies:

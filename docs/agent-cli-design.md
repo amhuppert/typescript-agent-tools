@@ -243,10 +243,11 @@ Every surface derives from it:
 
 The parser keeps its per-operation semantic checks (exactly one of `--at`
 and `--name`, `--from` required, `--apply` takes only the plan) in
-`cli::request`; those are rules about combinations, not vocabulary. Help is
-resolved before any other validation: `--help` anywhere in the arguments,
-with the operation flags present anywhere in the arguments, selects the
-node, exits 0, reads no file, and contacts no service.
+`cli::request`; those are rules about combinations, not vocabulary. Help takes
+precedence over validation. In flag position or in place of an operation's
+own input, `--help` or `-h` selects help for the named operation, exits 0,
+reads no file and contacts no service. Other options still consume their
+values, so `--name --help` selects the literal name `--help`.
 
 Examples teach the shapes the audit found failure-prone: `--at
 FILE:LINE:COLUMN` beside `--at LINE:COLUMN FILE`; a bare `--name run` beside
@@ -484,12 +485,13 @@ touch semantic behavior.
 
 ```sh
 tsparse --doctor
-tsparse --doctor --project tsconfig.json [--json]
+tsparse --doctor --project tsconfig.json [--load] [--json]
 ```
 
-A read-only report, one line per check, exit 0 when every check passes and
-exit 1 when any finding is present. It never loads a project. Checks, in
-order:
+The report gives one line per check, exit 0 when every check passes and
+exit 1 when any finding is present. Only `--load` asks the project service
+to load a project. This keeps the default report usable when a project
+cannot start or a load exceeds the service's limits.
 
 | Check | Without `--project` | With `--project` |
 | --- | --- | --- |
@@ -499,6 +501,7 @@ order:
 | Configuration | | the spelling as given, its absolute form, readable, and a note that another spelling of the same file would own a separate service |
 | Compatibility | | the TypeScript package installed nearest the configuration (manifest and version, or none), the dialect it selects, the semantic authority (TypeScript 7.0.2), and the standard library's source, from the selection loading makes; a manifest loading would refuse is a finding |
 | Service | | running or not; when running: pid, build (must equal the client's), generation, started time, idle timeout and remaining seconds, and the limits it inherited beside the client's current values, with a finding when they differ |
+| Project load | | Only with `--load`. Start or reuse the service and [check the project](references.md#checking-a-project-load) without choosing a symbol. |
 
 The limits finding states the mechanism and the remedy:
 
@@ -548,7 +551,7 @@ message follows the same shape with the observed and configured values.
 | `--json applies to --outline and --show` and the two other stale scope messages | derived from the registry's per-operation flag sets | `cli::request` |
 | `Reference service directory must be a private directory owned by this user: P` | `transport.directory` with `next` and `why` as in step 3 | `service::Endpoint::check_directory` |
 | `--plan P already exists; an edit command writes its result and plan only as new files` | append `; choose another path` and `why: no outcome may replace a file the command read or edits` | `cli::editing::new_outputs` |
-| `X cannot have its body replaced: this interface has no body to replace` | keep; add `member-list editing is not supported; select a declaration with a body` and never name `--insert-after`, which inserts after the whole interface | `editing::policy` message, rendered by `cli::editing` |
+| `X cannot have its body replaced: this interface has no body to replace` | keep; add `body replacement does not edit a member list; select a declaration with a body` and never name `--insert-after`, which inserts after the whole interface | `editing::policy` message, rendered by `cli::editing` |
 | `not one of the project's searched files` | append the configuration whose `files`, `include`, and `exclude` decide membership; a listing verb is later work | `cli::delivery::failure` for `OutsideProject` |
 | `Reference service …` in every message, help, and document | `project service`; help states that `--references-status`, `--references-stop`, and `--references-serve` administer the service that answers every project query | `service`, `main.rs` help via the registry |
 

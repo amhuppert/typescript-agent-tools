@@ -56,6 +56,9 @@ its configuration read and its modules resolved, `baseUrl` included, with
 TypeScript 5.6.3's rules, the TypeScript 5.6 dialect; every other project is
 read as TypeScript 7.0.2 reads it, which also decides every answer ([compiler selection](docs/references.md#compiler-selection)).
 `tsparse --doctor --project ./tsconfig.json` names the compiler and dialect.
+Add `--load` to check the project through its service, starting it if needed.
+A missing import can leave known definitions usable while hiding callers.
+The [load report](docs/references.md#checking-a-project-load) shows where the dependency path breaks.
 Definitions and construction queries use that same program. File-only test
 outlines and statement selection also accept JavaScript; edits remain
 TypeScript-only.
@@ -178,6 +181,11 @@ takes. Use `--sinks` instead of `--sources` to follow values to destinations.
 Each request analyzes the whole searched project. On a 16 GiB machine
 run one at a time across all services and allow for [cleanup after the
 reply](ENVELOPE.md#capability-f-value-flow-exception-approved-2026-11-30).
+To [compare call paths](docs/call-paths.md) across entry points, run
+`tsparse --call-paths --project tsconfig.json checkWorkflow launchWorkflow --to compileBind2`.
+Shared calls appear once alongside argument text, other branches and callers.
+This uses the same whole-project analysis and resource budget as value flow.
+
 See the [value-flow options](docs/cli-reference.md#value-flow).
 
 ## Navigate declarations
@@ -195,6 +203,11 @@ original line numbers:
 ./target/release/tsparse --show --project ./tsconfig.json --name createRunHost.startEligible
 ```
 
+For [selected lines](docs/navigation.md#selected-lines) in a large declaration,
+add `--lines 1-3,8,20-25 --match deadline --context 2 --compact` to a show
+request. Each span keeps its file coordinates. For long literals in outlines,
+`--literal-limit all` expands the previews without changing the entry count.
+
 To compare several declarations, use [`tsparse --show-batch reads.json`](docs/navigation.md#batch-reads)
 or pass the request on stdin. The command reads each named file once without a project.
 It keeps excerpts and diagnostics in order and exits nonzero if any selection fails.
@@ -204,6 +217,11 @@ It keeps excerpts and diagnostics in order and exits nonzero if any selection fa
 {"selections":[{"file":"src/runs/host.ts","name":"createRunHost.startEligible"},{"at":"src/main.ts:42:10"}]}
 JSON
 ```
+
+Narrow a name read with `--kind function`, `--top-level` or both.
+For a test that has moved, copy the full `--test-path` from `--test-outline`
+into a file-only `--show`, or use its `test_path` array in a read batch.
+Valid position misses and ambiguities offer exact retries when available.
 
 Entries are syntax sites: overloads, merged interfaces, and same-named locals stay
 separate, so an ambiguous name lists every candidate's `FILE:LINE:COLUMN` and qualified
@@ -232,7 +250,7 @@ TypeScript's document symbols apart from those documented differences.
 
 `tsparse --replace-body` replaces the complete body of a selected function, method,
 constructor, accessor, or arrow function, and `tsparse --insert-after` inserts statements
-after the statement a selected declaration designates. Selection is `--show`'s, in one file
+after the statement a selected declaration designates. Edits use unfiltered names or positions, in one file
 or, with `--project`, over the project's searched files:
 
 ```sh
@@ -243,15 +261,18 @@ or, with `--project`, over the project's searched files:
 ./target/release/tsparse --apply change.plan.json
 ```
 
-A request prints each selected site and a unified diff of the exact result and writes
-nothing; `--plan` saves the prepared batch, and `--apply` writes exactly its bytes after
-checking that every file still has its original bytes and identity, restoring every file if
-a later one cannot be replaced. Edits are prepared together against the original files and
-change only their bodies and insertion seams: the rest of each file stays byte for byte,
-inserted lines take the file's indentation and line breaks, and statement terminators are
-added where a line break would not separate statements. A prepared edit parses, keeps every
-preserved syntax node, and leaves every `@ts-ignore`/`@ts-expect-error` directive and JSDoc
-comment governing what it governed; it is not type-checked. The library exposes the same
+Use `--edit-batch` to change named imports, edit properties on an object or
+type, or replace a declaration including its signature. With `--project`, a
+single batch can also move an export or rename a lexical symbol. TSParse
+binds the proposed project to verify the forwarding import or the renamed
+references before offering a plan.
+
+A preview prints the selected sites and a unified diff. `--plan` saves the
+prepared batch. `--apply` checks the original bytes and identity of every
+target before writing and attempts to restore earlier replacements if a
+later write fails. Edits preserve syntax outside the selected regions,
+comment directives and JSDoc attachments. Run the project typecheck to
+check compatibility. The library exposes the same
 operations as `typescript_parser::editing`. See [editing](docs/editing.md) for the sites each
 operation supports, layout, plans, and the filesystem effects of applying, and the
 [CLI reference](docs/cli-reference.md#apply) for exit codes.

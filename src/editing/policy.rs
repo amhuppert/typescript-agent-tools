@@ -3,7 +3,6 @@
 //! already chosen the site exactly as `show` does; a policy never searches
 //! for a different site that would support the operation.
 
-use super::Operation;
 use super::compare::Slot;
 use super::seam::{self, Seam};
 use crate::navigation::{Kind, SiteSyntax as Site};
@@ -11,14 +10,42 @@ use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId, Span, syntax};
 
 /// The slot one edit opens in the original tree.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) enum Opening {
+    Identifier {
+        node: NodeId,
+        name: String,
+    },
+    Bridge {
+        owner: NodeId,
+        index: usize,
+    },
+    Declaration {
+        owner: NodeId,
+        index: usize,
+        kind: DeclarationKind,
+        name: String,
+    },
     /// A callable's `body`. Only an arrow function's body may be an
     /// expression.
-    Body { callable: NodeId, arrow: bool },
+    Body {
+        callable: NodeId,
+        arrow: bool,
+    },
     /// New statements in `owner`'s statement list before its item at
     /// `index`.
-    Statements { owner: NodeId, index: usize },
+    Statements {
+        owner: NodeId,
+        index: usize,
+    },
+    /// One list edit with a prescribed fill, or no fill for deletion.
+    Item {
+        owner: NodeId,
+        field: &'static str,
+        index: usize,
+        remove: bool,
+        expected: Option<SyntaxKind>,
+    },
 }
 
 /// A site that does not support an operation, and why.
@@ -54,40 +81,65 @@ const CALLABLES: [SyntaxKind; 7] = [
     SyntaxKind::SetAccessor,
 ];
 
-/// Plan `operation` with `fragment` at `site` of `ast`, for request `edit`.
-pub(super) fn plan(
-    operation: Operation,
+pub(super) fn replace_declaration(
     ast: &Ast<'_>,
     site: Site,
     fragment: &str,
     edit: usize,
 ) -> Result<(Opening, Seam), Unsupported> {
-    match operation {
-        Operation::ReplaceBody => {
-            let callable = callable(ast, site)?;
-            let node = ast.node(callable);
-            let Some(body) = syntax::id(node, "body") else {
-                return Err(Unsupported::new(format!(
-                    "this {} has no body to replace (an overload, abstract member, or signature)",
-                    describe(site)
-                )));
-            };
-            if node.flags & crate::compiler::node::AMBIENT != 0 {
-                return Err(Unsupported::new(format!(
-                    "this {} is ambient; ambient declarations have no bodies to replace",
-                    describe(site)
-                )));
-            }
-            let opening = Opening::Body {
-                callable,
-                arrow: node.syntax_kind == SyntaxKind::ArrowFunction,
-            };
-            Ok((opening, seam::body(ast, body, fragment, edit)))
-        }
-        Operation::InsertAfter => {
-            let statement = site.designation;
-            let Some((owner, index)) = statement_list(ast, statement) else {
-                let reason = match ast.node(statement).syntax_kind {
+    let statement = site.designation;
+    let (owner, index) = statement_list(ast, statement)
+        .ok_or_else(|| Unsupported::new("select one statement-list declaration"))?;
+    let name = declaration_name(ast, statement).ok_or_else(|| {
+        Unsupported::new("select one named declaration, with a single simple binding for variables")
+    })?;
+    Ok((
+        Opening::Declaration {
+            owner,
+            index,
+            kind: DeclarationKind::of(ast, statement),
+            name,
+        },
+        seam::body(ast, statement, fragment, edit),
+    ))
+}
+
+pub(super) fn replace_body(
+    ast: &Ast<'_>,
+    site: Site,
+    fragment: &str,
+    edit: usize,
+) -> Result<(Opening, Seam), Unsupported> {
+    let callable = callable(ast, site)?;
+    let node = ast.node(callable);
+    let Some(body) = syntax::id(node, "body") else {
+        return Err(Unsupported::new(format!(
+            "this {} has no body to replace (an overload, abstract member, or signature)",
+            describe(site)
+        )));
+    };
+    if node.flags & crate::compiler::node::AMBIENT != 0 {
+        return Err(Unsupported::new(format!(
+            "this {} is ambient; ambient declarations have no bodies to replace",
+            describe(site)
+        )));
+    }
+    let opening = Opening::Body {
+        callable,
+        arrow: node.syntax_kind == SyntaxKind::ArrowFunction,
+    };
+    Ok((opening, seam::body(ast, body, fragment, edit)))
+}
+
+pub(super) fn insert_after(
+    ast: &Ast<'_>,
+    site: Site,
+    fragment: &str,
+    edit: usize,
+) -> Result<(Opening, Seam), Unsupported> {
+    let statement = site.designation;
+    let Some((owner, index)) = statement_list(ast, statement) else {
+        let reason = match ast.node(statement).syntax_kind {
                     SyntaxKind::VariableDeclarationList => {
                         "this binding is declared in a loop header, which has no statement list to insert into".into()
                     }
@@ -99,42 +151,119 @@ pub(super) fn plan(
                         describe(site)
                     ),
                 };
-                // Only a function or arrow expression's refusal may name a
-                // remedy, and only its innermost statement (design, "The
-                // callback refusal's remedy").
-                let enclosing = matches!(
-                    ast.node(site.node).syntax_kind,
-                    SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction
-                )
-                .then(|| innermost_statement(ast, site.node))
-                .filter(|&statement| statement_list(ast, statement).is_some());
-                return Err(Unsupported { reason, enclosing });
-            };
-            Ok((
-                Opening::Statements {
-                    owner,
-                    index: index + 1,
-                },
-                seam::after(ast, statement, fragment, edit),
-            ))
+        // Only a function or arrow expression's refusal may name a
+        // remedy, and only its innermost statement (design, "The
+        // callback refusal's remedy").
+        let enclosing = matches!(
+            ast.node(site.node).syntax_kind,
+            SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction
+        )
+        .then(|| innermost_statement(ast, site.node))
+        .filter(|&statement| statement_list(ast, statement).is_some());
+        return Err(Unsupported { reason, enclosing });
+    };
+    Ok((
+        Opening::Statements {
+            owner,
+            index: index + 1,
+        },
+        seam::after(ast, statement, fragment, edit),
+    ))
+}
+
+pub(super) fn move_declaration(
+    ast: &Ast<'_>,
+    site: Site,
+    fragment: &str,
+    edit: usize,
+) -> Result<(Opening, Seam), Unsupported> {
+    super::transfer::send(ast, site.designation, fragment, edit).map_err(Unsupported::new)
+}
+
+/// The parser uses ModuleDeclaration for three distinct kinds of target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeclarationKind {
+    StringModule,
+    GlobalAugmentation,
+    Syntax(SyntaxKind),
+}
+
+impl DeclarationKind {
+    fn of(ast: &Ast<'_>, statement: NodeId) -> Self {
+        if syntax::is_module_with_string_literal_name(ast, statement) {
+            Self::StringModule
+        } else if syntax::is_ambient_module(ast, statement) {
+            Self::GlobalAugmentation
+        } else {
+            Self::Syntax(ast.node(statement).syntax_kind)
         }
     }
+}
+
+pub(super) fn declaration_name(ast: &Ast<'_>, statement: NodeId) -> Option<String> {
+    let node = ast.node(statement);
+    let declaration = match node.syntax_kind {
+        SyntaxKind::VariableStatement => {
+            let list = syntax::child(ast, node, "declarationList")?;
+            let [one] = syntax::ids(list, "declarations") else {
+                return None;
+            };
+            ast.node(*one)
+        }
+        SyntaxKind::FunctionDeclaration
+        | SyntaxKind::ClassDeclaration
+        | SyntaxKind::InterfaceDeclaration
+        | SyntaxKind::TypeAliasDeclaration
+        | SyntaxKind::EnumDeclaration => node,
+        SyntaxKind::ModuleDeclaration => {
+            let (names, _) = syntax::module_chain(ast, statement);
+            let parts = names
+                .into_iter()
+                .map(|id| crate::navigation::name_key(ast, id))
+                .collect::<Option<Vec<_>>>()?;
+            return (!parts.is_empty()).then(|| parts.join("."));
+        }
+        _ => return None,
+    };
+    crate::navigation::name_key(ast, syntax::id(declaration, "name")?)
 }
 
 impl Opening {
     /// The slot this opening gives the comparison, whose fill lies within
     /// `region` of the composed text.
-    pub(super) fn slot(self, region: Span) -> Slot {
-        match self {
+    pub(super) fn slot(&self, region: Span) -> Slot {
+        match *self {
+            Self::Identifier { node, .. } => Slot::Identifier { node, region },
+            Self::Bridge { owner, index } | Self::Declaration { owner, index, .. } => Slot::Gap {
+                node: owner,
+                field: "statements",
+                index,
+                remove: true,
+                region,
+            },
             Self::Body { callable, .. } => Slot::Field {
                 node: callable,
                 field: "body",
+                region,
+            },
+            Self::Item {
+                owner,
+                field,
+                index,
+                remove,
+                ..
+            } => Slot::Gap {
+                node: owner,
+                field,
+                index,
+                remove,
                 region,
             },
             Self::Statements { owner, index } => Slot::Gap {
                 node: owner,
                 field: "statements",
                 index,
+                remove: false,
                 region,
             },
         }
@@ -144,15 +273,44 @@ impl Opening {
     /// what the operation allows there: a callable's body is a block,
     /// except an arrow function's, which may be an expression; inserted
     /// statements are at least one statement.
-    pub(super) fn accepts(self, composed: &Ast<'_>, fill: &[NodeId]) -> Result<(), String> {
+    pub(super) fn accepts(&self, composed: &Ast<'_>, fill: &[NodeId]) -> Result<(), String> {
         match self {
+            Self::Identifier { name, .. } => match fill {
+                [one] if composed.identifier_name(*one) == Some(name.as_str()) => Ok(()),
+                _ => Err("the replacement must remain a single identifier".into()),
+            },
+            Self::Bridge { .. } => match fill {
+                [import, export]
+                    if composed.node(*import).syntax_kind == SyntaxKind::ImportDeclaration
+                        && composed.node(*export).syntax_kind == SyntaxKind::ExportDeclaration =>
+                {
+                    Ok(())
+                }
+                _ => Err("expected one import and one forwarding export".into()),
+            },
+            Self::Declaration { kind, name, .. } => match fill {
+                [one]
+                    if DeclarationKind::of(composed, *one) == *kind
+                        && declaration_name(composed, *one).as_ref() == Some(name) =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "give exactly one declaration of the same kind and name as {name}"
+                )),
+            },
             Self::Body { arrow, .. } => match fill {
-                [body] if arrow || composed.node(*body).syntax_kind == SyntaxKind::Block => Ok(()),
+                [body] if *arrow || composed.node(*body).syntax_kind == SyntaxKind::Block => Ok(()),
                 [body] => Err(format!(
                     "the new body is {}, but only an arrow function's body may be an expression; supply a block {{ ... }}",
                     composed.node(*body).kind
                 )),
                 _ => Err("the fragment does not form one body".into()),
+            },
+            Self::Item { expected, .. } => match (expected, fill) {
+                (None, []) => Ok(()),
+                (Some(kind), [one]) if composed.node(*one).syntax_kind == *kind => Ok(()),
+                _ => Err("the edit must form exactly the requested list item or deletion".into()),
             },
             Self::Statements { .. } if fill.is_empty() => {
                 Err("the fragment contains no statement".into())
@@ -187,7 +345,7 @@ fn callable(ast: &Ast<'_>, site: Site) -> Result<NodeId, Unsupported> {
         // "Refusal wording").
         let remedy = match site.kind {
             Kind::Class | Kind::Interface | Kind::Enum => {
-                "; member-list editing is not supported; select a declaration with a body"
+                "; body replacement does not edit a member list; select a declaration with a body"
             }
             Kind::Function
             | Kind::Variable

@@ -37,12 +37,50 @@ under the selected contract.
 | E1 | Replace the complete body syntax of one selected callable, including a function-valued variable or property with a direct callable initializer. |
 | E2 | Insert complete statements immediately after a selected declaration's statement in the same statement list. |
 
-E2 initially covers statement insertion, the ticket's motivating use. Inserting
-class members, interface members, object properties, or enum members needs
-different list and separator policies and is deferred. E1 does cover callable
-bodies in classes and object literals. Other exclusions are file creation,
-deletion, rename, import repair, semantic edits, type checking, incremental
-indexing, simultaneous multi-file visibility, and automatic crash recovery.
+### Structural edits and project refactorings
+
+A member or named import opens a position in an existing syntax list.
+The position can consume an original item. The comparison pairs every
+surviving sibling, and the operation checks which nodes fill the opening.
+Declaration replacement uses that same boundary with one additional
+constraint. The replacement must keep the original declaration kind and
+name. Rename opens individual identifier tokens, keeping their syntactic
+positions and protecting all other fields.
+
+A move or rename is one project request. The service selects a declaration
+and expands it into edits in the captured files. A move appends the export
+and forwards it from its old module to preserve consumers. A rename carries
+the expected reference locations after shifting UTF-16 columns for each
+replacement. The client prepares every file, then binds the proposed text
+in an isolated load. The loader keys replacement text by the same path
+identity as ordinary reads. Verification checks that each proposed file
+was present with exactly that text.
+
+The binder supplies file-level names for imports and moves. Outline entries
+also include nested properties and cannot answer whether a name is bound
+at file scope. A move checks the target declaration at its new anchor and
+compares reference counts by file, name and role, allowing for the two
+forwarding references. The syntax tree distinguishes `import.meta`, which
+depends on the source module, from `new.target`, which stays with its
+function. In an empty destination the first insertion uses the same
+layout rules as insertion after a statement, including protection for
+line breaks inside template literals.
+
+A rename follows only spellings coupled to the declaration. Default
+imports and explicit aliases keep their local names. A qualified access
+such as `ns.run` follows the export of `ns` even when the file has a local
+alias called `run`. Verification compares every expected lexical occurrence,
+including the unchanged aliases.
+
+A barrel can acquire an ambiguous star export before anyone imports
+that name. For both operations, compare the other symbols’ reference
+counts and the modules that resolve or fail to resolve that export
+using the linker's namespace tables. Match modules by path across loads.
+The live service never observes proposed files. The saved plan replays
+recorded edits without selecting new targets. See [editing](editing.md) for the supported cases.
+
+File creation and deletion, type checking, simultaneous multi-file visibility
+and automatic crash recovery remain outside the edit contract.
 
 Application initially targets local filesystems on macOS and Linux, matching
 the service's established platform envelope. Direct preparation can remain

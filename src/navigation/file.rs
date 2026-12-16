@@ -5,9 +5,9 @@
 //! is read; the file's project, if any, is irrelevant, and its failures
 //! cannot affect the answer.
 
-use super::catalog::{self, Catalog};
+use super::catalog::Catalog;
 use super::test_outline;
-use super::{FileShow, Outline, Selector, Show, ShowOutcome, TestOutline};
+use super::{FileShow, Outline, Selector, Show, TestOutline};
 use crate::Ast;
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use crate::input::{Case, InputKind};
@@ -19,12 +19,8 @@ use std::sync::Arc;
 
 /// The complete declaration outline of a TypeScript or JavaScript file.
 pub fn outline_file(path: &Path) -> Result<Outline, AnalysisError> {
-    navigate(path, |file, catalog| {
-        Ok(Outline {
-            project: None,
-            file: file.to_owned(),
-            entries: catalog.declarations(),
-        })
+    navigate(path, std::iter::empty(), |file, catalog| {
+        Ok(catalog.outline(None, file.to_owned()))
     })
 }
 
@@ -32,7 +28,9 @@ pub fn outline_file(path: &Path) -> Result<Outline, AnalysisError> {
 /// source, or every candidate when it is ambiguous; a name that selects
 /// nothing lists the file's specifiers that spell it.
 pub fn show_file(path: &Path, selector: &Selector) -> Result<Show, AnalysisError> {
-    navigate(path, |file, catalog| show(file, catalog, selector))
+    navigate(path, std::iter::once(selector), |file, catalog| {
+        catalog.show(file, Path::new(file), selector)
+    })
 }
 
 /// Answer in request order, reading and projecting each absolute path
@@ -51,9 +49,10 @@ pub fn show_files(selections: Vec<(PathBuf, Selector)>) -> Vec<FileShow> {
         }
     }
     for (path, indices) in groups {
-        let read = navigate(Path::new(&path), |file, catalog| {
+        let selectors = indices.iter().map(|&i| &selections[i].1);
+        let read = navigate(Path::new(&path), selectors, |file, catalog| {
             for &index in &indices {
-                answers[index] = Some(show(file, catalog, &selections[index].1));
+                answers[index] = Some(catalog.show(file, Path::new(file), &selections[index].1));
             }
             Ok(())
         });
@@ -72,24 +71,6 @@ pub fn show_files(selections: Vec<(PathBuf, Selector)>) -> Vec<FileShow> {
             result: result.expect("each selection belongs to one file or has a path error"),
         })
         .collect()
-}
-
-fn show(file: &str, catalog: &Catalog, selector: &Selector) -> Result<Show, AnalysisError> {
-    let selection = catalog
-        .select(selector)
-        .map_err(|error| super::invalid_position(error, Path::new(file), selector))?;
-    let outcome = match (catalog::outcome(file, catalog, &selection), selector) {
-        (ShowOutcome::NotFound { .. }, Selector::Name(name)) => ShowOutcome::NotFound {
-            specifiers: catalog.specifiers(name),
-        },
-        (outcome, _) => outcome,
-    };
-    Ok(Show {
-        project: None,
-        file: Some(file.to_owned()),
-        query: selector.clone(),
-        outcome,
-    })
 }
 
 /// The test calls of a TypeScript or JavaScript file, its test view, answered from its
@@ -115,12 +96,13 @@ fn failure(kind: InputErrorKind, message: impl Into<String>, path: &Path) -> Ana
 /// Read, classify, and parse `path`, then answer from its catalog, with the
 /// file's absolute name, on the parsing thread. The syntax tree is dropped
 /// before answering.
-fn navigate<T: Send>(
+fn navigate<'s, T: Send>(
     path: &Path,
+    selectors: impl Iterator<Item = &'s Selector> + Send,
     answer: impl FnOnce(&str, &Catalog) -> Result<T, AnalysisError> + Send,
 ) -> Result<T, AnalysisError> {
     parsed(path, |file, ast, source| {
-        let catalog = Catalog::new(&ast, Arc::clone(source));
+        let catalog = Catalog::for_reads(&ast, Arc::clone(source), selectors);
         drop(ast);
         answer(file, &catalog)
     })

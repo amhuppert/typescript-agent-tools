@@ -72,19 +72,13 @@ fn strings(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The arguments that ask for `operation`'s help, as its pointer prints
-/// them: the flag, its placeholder when it takes a value, and `--help`.
+/// Every operation advertises the same operand-free help form.
 fn help_args(operation: &Value) -> Vec<&str> {
-    let mut args: Vec<&str> = Vec::new();
-    if let Some(flag) = operation["flag"].as_str() {
-        args.push(flag);
-        let entry = flag_entry(operation, flag);
-        if let Some(value) = entry["value"].as_str() {
-            args.push(value);
-        }
-    }
-    args.push("--help");
-    args
+    operation["flag"]
+        .as_str()
+        .into_iter()
+        .chain(["--help"])
+        .collect()
 }
 
 /// The entry of `name` among `operation`'s flags.
@@ -125,6 +119,13 @@ fn link(path: &str) -> String {
     match path.strip_prefix("docs/") {
         Some(inside) => inside.to_string(),
         None => format!("../{path}"),
+    }
+}
+
+fn example_line(example: &Value) -> String {
+    match example["command"].as_str() {
+        Some(command) => command.to_owned(),
+        None => strings(&example["argv"]).join(" "),
     }
 }
 
@@ -245,7 +246,7 @@ fn reference(registry: &Value) -> String {
             writeln!(
                 out,
                 "- `{}`: {}",
-                strings(&example["argv"]).join(" "),
+                example_line(example),
                 prose(example["summary"].as_str().unwrap())
             )
             .unwrap();
@@ -566,7 +567,7 @@ fn the_index_lists_every_operation_and_each_leaf_exactly_its_flags() {
         let rules = operation["rules"].as_str().unwrap();
         assert!(leaf.lines().any(|line| line == rules), "{rules}:\n{leaf}");
         for example in operation["examples"].as_array().unwrap() {
-            let line = format!("  {}", strings(&example["argv"]).join(" "));
+            let line = format!("  {}", example_line(example));
             assert!(leaf.lines().any(|l| l == line), "{line}:\n{leaf}");
         }
         for exit in operation["exits"].as_array().unwrap() {
@@ -677,8 +678,50 @@ fn help_reads_nothing_and_starts_nothing() {
     assert!(!empty());
 }
 
-/// `--help` in any flag position wins over every usage error, and the one
-/// operation the flags choose selects its help; a value is no flag position.
+#[test]
+fn operation_help_needs_no_plan_or_batch_and_never_executes_one() {
+    let fixture = Fixture::new(&[("--help", "invalid"), ("-h", "invalid")]);
+    for flag in ["--apply", "--edit-batch", "--show-batch"] {
+        for alias in ["--help", "-h"] {
+            for format in [
+                &[][..],
+                &["--json"],
+                &["--json", "--pretty"],
+                &["--pretty", "--json"],
+            ] {
+                let request = |args: &[&str]| help(&fixture, &[args, format].concat());
+                let expected = request(&[flag, "input.json", "--help"]);
+                assert_eq!(request(&[flag, alias]), expected);
+                assert_eq!(request(&[alias, flag]), expected);
+                assert_eq!(
+                    help(&fixture, &[&[flag][..], format, &[alias]].concat()),
+                    expected
+                );
+                assert_eq!(help(&fixture, &[format, &[flag, alias]].concat()), expected);
+            }
+            for other in ["--show", "--apply", "--edit-batch"] {
+                if other != flag {
+                    assert_eq!(
+                        help(&fixture, &[flag, other, alias]),
+                        help(&fixture, &["--help"])
+                    );
+                }
+            }
+            let path = format!("./{alias}");
+            let explicit = tsparse(&fixture, &[flag, &path, "--json"]);
+            assert_eq!(explicit.status.code(), Some(2), "{explicit:?}");
+            assert!(explicit.stderr.is_empty());
+            let error: Value = serde_json::from_slice(&explicit.stdout).unwrap();
+            assert_eq!(
+                error["error"]["next"]["argv"],
+                serde_json::json!(["tsparse", flag, "--help"])
+            );
+        }
+    }
+    assert!(!fixture.path("services").exists());
+}
+
+/// Help in a flag position wins over every usage error.
 #[test]
 fn help_wins_over_every_usage_error() {
     let fixture = Fixture::new(&[]);
@@ -899,4 +942,34 @@ fn value_flow_help_supports_object_super_without_obsolete_deferrals() {
     ] {
         assert!(folded.contains(term), "missing collection guidance: {term}");
     }
+}
+
+#[test]
+fn show_teaches_the_exact_test_selector_as_a_shell_command() {
+    let fixture = Fixture::new(&[]);
+    let leaf = help(&fixture, &["--show", "--help"]);
+    let published: Value =
+        serde_json::from_str(&help(&fixture, &["--show", "--help", "--json"])).unwrap();
+    let sample = published["examples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|example| strings(&example["argv"]).contains(&"--test-path"))
+        .unwrap();
+    let command = sample["command"]
+        .as_str()
+        .expect("JSON array argument needs shell quoting");
+    assert!(leaf.contains(command));
+    assert!(leaf.contains("kind, anchor and range"));
+    let parsed = Command::new("sh")
+        .args(["-c", &format!("printf '%s\\0' {command}")])
+        .output()
+        .unwrap();
+    assert!(parsed.status.success());
+    assert_eq!(
+        text(&parsed.stdout)
+            .split_terminator('\0')
+            .collect::<Vec<_>>(),
+        strings(&sample["argv"])
+    );
 }

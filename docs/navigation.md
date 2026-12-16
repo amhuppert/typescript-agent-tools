@@ -18,8 +18,11 @@ implemented behavior and where it deliberately differs from TypeScript 7.0.2.
 ```sh
 tsparse --outline src/runs/host.ts
 tsparse --outline --depth all --json --pretty src/runs/host.ts
-tsparse --outline --depth all --limit all src/runs/host.ts
+tsparse --outline --depth all --limit all --literal-limit all src/runs/host.ts
 tsparse --show --name createRunHost.startEligible src/runs/host.ts
+tsparse --show --name launch --kind function --top-level --project tsconfig.json
+tsparse --show --test-path '["describe Widget.name","beforeEach"]' src/runs/host.test.ts
+tsparse --show --name createRunHost src/runs/host.ts --lines 1-3,8,20-25 --match deadline --context 2 --compact
 tsparse --show --at 42:10 src/runs/host.ts --json -o shown.json
 tsparse --show-batch reads.json --json
 tsparse --outline --project tsconfig.json src/runs/host.ts
@@ -32,9 +35,10 @@ tsparse --test-outline src/runs/host.test.ts
 
 | Operation | Project | File | Selector | Options |
 | --- | --- | --- | --- | --- |
-| `--outline` | optional | exactly one named file | none | `--depth N` or `--depth all` (default 2), `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
-| `--show` by name | optional | required without `--project`; optional with it, to narrow the search | `--name NAME` | `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
-| `--show` by position | optional | exactly one named file, as the operand or in `--at` | `--at LINE:COLUMN FILE` or `--at FILE:LINE:COLUMN` | `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
+| `--outline` | optional | exactly one named file | none | `--depth N` or `--depth all` (default 2), `--literal-limit N` or `--literal-limit all`, `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
+| `--show` by name | optional | required without `--project`; optional with it, to narrow the search | `--name NAME [--kind KIND] [--top-level]` | [excerpt options](#selected-lines), `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
+| `--show` by position | optional | exactly one named file, as the operand or in `--at` | `--at LINE:COLUMN FILE` or `--at FILE:LINE:COLUMN` | [excerpt options](#selected-lines), `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` |
+| `--show` by test path | none | exactly one named file | `--test-path JSON` from the [test view](#test-view) | [excerpt options](#selected-lines), `--limit`, `--json`, `--pretty` with `--json`, `-o` |
 | `--show-batch` | none | JSON file or `-` for stdin | [selections](#batch-reads) in the JSON request | `--limit N\|all` per selection, `--json`, `--pretty` with `--json`, `-o` |
 | `--references` | required | required for `--at`, as for show; optional for `--name`, to narrow the candidates | exactly one of `--name` (one identifier), `--at` | `--calls`, `--no-tests`, `--file FILE`, `--limit N` or `--limit all`, `--json`, `--pretty` (alone, the indented document), `-o` ([find references](references.md)) |
 | `--test-outline` | none | exactly one named file | none | `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` ([test view](#test-view)) |
@@ -45,11 +49,11 @@ One request parser
 decides validity before anything runs, and nothing starts or loads for an
 invalid request. Usage errors include stdin (`-`) for source files,
 `--direct` without `--project`, `--check`, `--tsx`, `--pretty` without `--json`, `--depth`
-with `--show`, `--at` or `--name` with `--outline`, both or neither of `--at`
-and `--name` with `--show`, a missing file, a FILE operand beside
+with `--show`, `--at` or `--name` with `--outline`, anything other than one of `--at`, `--name`
+and `--test-path` with `--show`, a missing file, a FILE operand beside
 `--at FILE:LINE:COLUMN`, more than one file, a `--limit` that is neither a
 positive number nor `all`, a value
-option (`--project`, `--name`, `--at`, `--depth`, `--limit`, `--output` or
+option (`--project`, `--name`, `--kind`, `--test-path`, `--at`, `--depth`, `--limit`, `--literal-limit`, `--lines`, `--match`, `--context`, `--output` or
 `-o`) given twice, a second operation such as `--references` or a service action, and a
 flag the operation does not accept, whose error lists every operation that
 does. Parse and reference requests keep their established rules, including
@@ -84,6 +88,50 @@ device, or socket that project loading selects is refused before it is opened,
 as `Io`, `PATH: not a regular file`, where TypeScript would read it. Parse
 mode is unchanged: it parses the bytes it is given, mark included.
 
+### Selected lines
+
+Use one `--show` request to compare parts of a large declaration.
+
+```sh
+tsparse --show --name createRunHost src/runs/host.ts --lines 1012-1015,1972,2452-2506 --match deadline --context 2 --compact
+```
+
+- `--lines` takes a comma-separated list of positive, one-based **file**
+  line numbers and inclusive ranges. The ends of each range must be in
+  ascending order or equal. Empty items, signs, whitespace and zero fail
+  with exit 2. Items may repeat or arrive out of order.
+- `--match TEXT` keeps each line containing TEXT literally, with exact case.
+  Spaces count. Empty text and text containing a line break are invalid.
+  `--context N` adds up to N lines on either side of each hit. It requires
+  `--match` and defaults to zero. Use unsigned decimal integers that fit the
+  platform's `usize` for line numbers and context.
+- Together the filters take the union. Overlaps and adjacent lines form
+  one span, in source order. Both filters stop at the declaration's first
+  and last tokens, even when another declaration shares a line. Line breaks
+  are CR, LF, CRLF, U+2028 and U+2029. Comments, indentation and blank lines
+  inside the selection remain intact.
+- Text keeps file line numbers. `--compact` prints `FILE:START-END` above
+  each span instead, with the original source between its endpoints.
+  It works alone for the whole declaration. Gaps before, between and after
+  spans appear as `… lines START-END omitted`. No hits or ranges entirely
+  outside the declaration give `no lines selected` and exit 0 when the
+  declaration was found. A missing or ambiguous declaration still exits 1.
+- With any excerpt option, JSON keeps `file` and the declaration's kind,
+  anchor and range, replacing the single `source` with `spans` and `omitted`.
+  Coordinates are inclusive. Each span keeps internal line breaks and
+  excludes the break after its last line. An empty selection has `spans: []`.
+  For example, these are the two arrays for a four-line declaration.
+
+```json
+{"spans":[{"start":42,"end":43,"source":"  // Check deadline\n  cancel()"}],
+ "omitted":[{"start":41,"end":41},{"start":44,"end":44}]}
+```
+
+`--limit` counts selected lines after merging. The omitted ranges include
+any withheld tail. Only a cap adds a replay command, which keeps the
+filters. Omit the excerpt options to read the ordinary declaration.
+These options apply only to single reads, including project reads.
+
 ### Batch reads
 
 Use `tsparse --show-batch reads.json` to read several declarations in one
@@ -92,7 +140,8 @@ invocation. Use `-` to supply the same document on stdin.
 ```sh
 tsparse --show-batch - <<'JSON'
 {"selections":[
-  {"file":"src/runs/host.ts","name":"createRunHost"},
+  {"file":"src/runs/host.ts","name":"createRunHost","kind":"function","top_level":true},
+  {"file":"src/runs/host.test.ts","test_path":["describe Widget.name","beforeEach"]},
   {"file":"src/runs/host.ts","name":"createRunHost.startEligible"},
   {"at":"src/runs/host.test.ts:12:1"},
   {"file":"src/runs/host.ts","at":"42:10"}
@@ -100,9 +149,12 @@ tsparse --show-batch - <<'JSON'
 JSON
 ```
 
-Supply a nonempty array. Each entry takes exactly one of `name` and
-`at`, plus `file` unless the position already includes it. As in edit
-batches, these fields are strings and `null` means absent. Unknown and
+Supply a nonempty array. Each entry takes exactly one of `name`, `at` or
+`test_path`, plus `file` unless the position already includes it. The
+`name`, `at` and `file` fields take strings and treat `null` as absent.
+With `name`, optionally give `kind` (an outline kind) and `top_level` (a
+boolean, default false). Copy `test_path` as a JSON array, including its
+ancestors. These three new fields reject `null`. Unknown and
 duplicate fields are errors. Invalid JSON or a malformed request fails
 the whole batch with `input.batch` (exit 2). Inspect `error.issues` in
 JSON for paths such as `selections[1].at`. Validation precedes source reads.
@@ -335,6 +387,32 @@ overloads, same-named locals in different blocks, merged declarations, and a
 renaming import or export beside a declaration of the same name all remain
 separate.
 
+### Narrowing and recovering a read
+
+For `--show --name launch`, add `--kind function` to exclude methods and
+variables, including variables initialized by arrows. Use the exact,
+case-sensitive [outline kind](#the-declaration-catalog). The kind
+`statement` is invalid here. Add `--top-level` to keep only catalog roots
+(depth 1). An anonymous callback has no key but its children are still
+nested. Syntax transparent to the outline remains transparent. The two
+filters intersect before counting matches, even in a project-wide search.
+A filtered miss stays a miss. References and edits accept neither filter.
+
+A valid `--at` miss still exits 1. When available, `suggestions` lists the
+innermost containing statement followed by the smallest enclosing
+declaration, or the nearest declaration anchor if none encloses the
+position. Ties favor the nearest anchor by UTF-8 byte distance, then the
+earlier anchor. A suggestion is omitted if its anchor would select a
+different site. An invalid position remains an error (exit 2).
+
+Each suggestion and each displayed ambiguity candidate includes an exact
+`--show --at` retry. Use the shell-quoted command in text or `next.argv` in
+JSON. The retry uses an absolute file and preserves the original `--project`
+spelling to reach the same service. Run it from the same working directory
+when that spelling is relative. It reads the whole site with ordinary
+display defaults. It omits output paths, excerpt filters and `--direct`. A cap's
+`display.next` separately expands the original request.
+
 ### Statement sites
 
 When no entry matches a position, `--at` selects the statement whose first
@@ -440,7 +518,7 @@ decorators and modifiers, through its last token; leading comments, including
 JSDoc, are excluded. A variable binding's range is its variable statement,
 which may include sibling bindings (a loop's declaration list, or the variable
 alone in a `catch` clause). An import or export specifier's range is its whole
-import or export declaration. Show never truncates the excerpt.
+import or export declaration. The library returns the exact excerpt. The CLI can [select lines](#selected-lines) and [cap output](#display-limits).
 
 A signature summarizes written syntax on one line, without inferred types:
 the header through the parameters and return type for callables, the
@@ -449,7 +527,7 @@ namespaces, and the whole declaration for other entries. Whitespace and
 comments between tokens collapse to one space; nested function and class bodies
 become `{ … }`; a string, template, or JSX text literal that spans lines becomes
 `…`; and a signature longer than 160 characters ends with `…` at a token
-boundary after the name. Literal and token contents are never altered: a
+boundary after the name. Before outline display limits, literal and token contents are never altered: a
 literal the signature keeps is kept whole, including trailing spaces, tabs, or
 NBSP in JSX text, and only the whitespace generated between tokens can end
 before the `…`.
@@ -503,8 +581,13 @@ the selection searched, absent when a project-wide name searched every file.
 {"operation":"show","outcome":"found","file":"/abs/src/host.ts","declaration":{…},"source":"run() {}"}
 {"operation":"show","outcome":"ambiguous","file":"/abs/src/host.ts","query":{"name":"overload"},
  "candidates":[{"file":"/abs/src/host.ts","label":"overload","kind":"function","key":"overload",
-   "selector":"overload","anchor":{"line":7,"column":10}}, …]}
-{"operation":"show","outcome":"not_found","file":"/abs/src/host.ts","query":{"at":{"line":3,"column":12}}}
+   "selector":"overload","anchor":{"line":7,"column":10},"next":{"argv":["tsparse","--show","--at","/abs/src/host.ts:7:10"]}}, …]}
+{"operation":"show","outcome":"not_found","file":"/abs/src/host.ts","query":{"at":{"line":3,"column":12}},
+ "suggestions":[{"file":"/abs/src/host.ts","kind":"statement","label":"return true","anchor":{"line":3,"column":5},
+   "next":{"argv":["tsparse","--show","--at","/abs/src/host.ts:3:5"]}},
+  {"file":"/abs/src/host.ts","kind":"function","label":"startEligible","key":"startEligible",
+   "selector":"createRunHost.startEligible","anchor":{"line":2,"column":12},
+   "next":{"argv":["tsparse","--show","--at","/abs/src/host.ts:2:12"]}}]}
 {"operation":"outline","outcome":"error","file":"/abs/src/broken.ts","error":{"kind":"Syntax",
  "message":"Expected a binding identifier","path":"/abs/src/broken.ts","position":{"line":1,"column":7}}}
 ```
@@ -521,9 +604,9 @@ canonical path and every `file` is relative to its directory with `/`
 separators (`../` for a searched file outside it). Text names files
 absolutely instead: the configuration's directory joined with the relative
 file, with `..` segments resolved, which is exact because that directory is
-canonical. Either way, the next request works from any working directory:
-join a JSON candidate's `file` to the directory of `project`, or pass a text
-candidate's `FILE:LINE:COLUMN` to `--at`. A text candidate line ends with its
+canonical. The location works from any working directory. Join a JSON
+candidate's `file` to the directory of `project`, or pass a text candidate's
+`FILE:LINE:COLUMN` to `--at`. A text candidate line includes its
 qualified `selector` in parentheses when it has one, so containment can choose
 between candidates without opening their files. A project-wide name names the
 configuration as the scope of its text diagnostics.
@@ -532,9 +615,9 @@ configuration as the scope of its text diagnostics.
 {"operation":"outline","outcome":"ok","project":"/abs/app/tsconfig.json","file":"src/host.ts","entries":[…]}
 {"operation":"show","outcome":"ambiguous","project":"/abs/app/tsconfig.json","query":{"name":"run"},
  "candidates":[{"file":"src/host.ts","label":"run","kind":"method","key":"run",
-   "selector":"createRunHost.run","anchor":{"line":5,"column":27}},
+   "selector":"createRunHost.run","anchor":{"line":5,"column":27},"next":{"argv":["tsparse","--show","--project","/abs/app/tsconfig.json","--at","/abs/app/src/host.ts:5:27"]}},
   {"file":"src/other.ts","label":"run","kind":"function","key":"run","selector":"run",
-   "anchor":{"line":1,"column":17}}]}
+   "anchor":{"line":1,"column":17},"next":{"argv":["tsparse","--show","--project","/abs/app/tsconfig.json","--at","/abs/app/src/other.ts:1:17"]}}]}
 {"operation":"show","outcome":"found","project":"/abs/app/tsconfig.json","file":"src/other.ts",
  "declaration":{…},"source":"export function run() {}"}
 {"operation":"outline","outcome":"error","project":"tsconfig.json","error":{"kind":"OutsideProject",
@@ -549,8 +632,8 @@ tsparse --show --project /abs/app/tsconfig.json --name createRunHost.run
 
 ```text
 /abs/app/tsconfig.json: `run` matches 2 declarations; select one with --at FILE:LINE:COLUMN
-/abs/app/src/host.ts:5:27 method run (createRunHost.run)
-/abs/app/src/other.ts:1:17 function run (run)
+/abs/app/src/host.ts:5:27 method run (createRunHost.run)  tsparse --show --project /abs/app/tsconfig.json --at /abs/app/src/host.ts:5:27
+/abs/app/src/other.ts:1:17 function run (run)  tsparse --show --project /abs/app/tsconfig.json --at /abs/app/src/other.ts:1:17
 ```
 
 A project `error` document names the configuration as the request spelled it,
@@ -578,23 +661,26 @@ undeclared `export { a };` matches too; what a specifier denotes is
 
 ```text
 /abs/src/app.ts: no declaration matches `formatTitle`
-`formatTitle` is imported at /abs/src/app.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at /abs/src/app.ts:1:10
+`formatTitle` is imported from "./index" at /abs/src/app.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at /abs/src/app.ts:1:10
 ```
 
-An `export` entry reads `re-exported`, and FILE is absolute in both places.
+An import or re-export shows its decoded module as a JSON string.
+A local `export { name }` reads `exported locally` and has no `module`,
+even beside an import. An unrepresentable module name fails the affected
+read as `Unsupported`. FILE is absolute in both places.
 In project mode the command is complete: it repeats the request's own
 `--project` spelling, quoted where a shell needs it, and names no `--direct`,
 so the service's and a direct answer are byte-identical. File mode knows no
 configuration, so the command names `--project`'s placeholder, `TSCONFIG`,
 for the caller to fill in. The `not_found` document gains `specifiers`, one
-object per line with `kind` and `anchor` (in the document's `file`), and
+object per line with `kind`, optional `module` and `anchor` (in the document's `file`), and
 `next` only where the command is complete:
 
 ```json
-{"file":"src/app.ts","operation":"show","outcome":"not_found","project":"/abs/tsconfig.json","query":{"name":"formatTitle"},"specifiers":[{"anchor":{"column":10,"line":1},"kind":"import","next":{"argv":["tsparse","--definition","--project","tsconfig.json","--at","/abs/src/app.ts:1:10"]}}]}
+{"file":"src/app.ts","operation":"show","outcome":"not_found","project":"/abs/tsconfig.json","query":{"name":"formatTitle"},"specifiers":[{"anchor":{"column":10,"line":1},"kind":"import","module":"./index","next":{"argv":["tsparse","--definition","--project","tsconfig.json","--at","/abs/src/app.ts:1:10"]}}]}
 ```
 
-A miss that matches no specifier, a missing `--at`, a project-wide `--name`
+A miss that matches no specifier, a project-wide `--name`
 without FILE, and an edit whose selection misses are unchanged. The facts
 come from FILE's complete catalog: in project mode one more projection of its
 captured text, only on a miss, as `--at` projects it, and a failure to
@@ -609,13 +695,28 @@ a default, which `tsparse --OP --help --json` publishes under `limits`:
 | List | Default | Counted |
 | --- | --- | --- |
 | Outline `entries` | 200 | after `--depth` chooses the levels, in source order |
+| Outline `literal_chars` | 120 | per literal in a signature or per written callback argument |
 | Test view `entries` | 200 | in source order, every level |
-| Show `lines` | 400 | from the declaration's first line |
+| Show `lines` | 400 | in file order after any line filters |
 | Show `candidates` | 50 | of an ambiguous selection, in the order they are listed |
+
+For `--outline`, `--literal-limit N` keeps the first N Unicode scalar
+values per literal (including delimiters and escapes as written) and
+marks cuts with `…`. Use a positive decimal integer or `all`. The budget
+applies to string, template, regular expression and JSX text tokens in
+signatures and each string or template argument in a callback label.
+Each entry keeps its own quoted name in full. Keys, selectors, anchors and ranges stay exact. This is independent
+of `--limit` and does not cap entire rows. `--literal-limit all` restores
+the ordinary one-line rendering, including its existing signature boundary
+and multiline elisions. Use `--show` for the full source. A cut reports
+the total and returned literal characters across displayed entries in
+`display.literal_chars`. The expansion command lifts only the caps that cut this result.
+For example, if only rows were omitted, the replay keeps the literal budget. Each budget defaults to unlimited with `-o`,
+unless its flag supplies an explicit number.
 
 `--limit N` (a positive number) shows at most N items of the list, in every
 channel; `--limit all` shows every item. `-o` is the spillover channel: with
-`-o` and no `--limit`, nothing is cut, so an excerpt or outline that reaches
+`-o` and neither limit specified, nothing is cut, so an excerpt or outline that reaches
 `-o` is complete. Without `-o`, `--json` is cut like text and says so. A cut
 keeps the first items and changes no outcome, field, or exit code: the
 outline's `omitted_children` and `… N more children` lines still count what
@@ -643,11 +744,11 @@ every text outline does, and the document lists one entry per name. Where
 the cut falls inside an import declaration, its line lists the names before
 the cut and counts the declaration's others, as it counts those past the
 eighth, so the line never reads as the whole import. A cut show
-prints the declaration's first N lines, numbered as the whole declaration is.
+prints the first N selected lines.
 For a single read, candidates go to stderr even with `-o`. Their last line
 suggests narrowing the selection. A cut document adds `display`, present
 only when something was withheld, so every document that shows all its items
-is unchanged; a cut show's `source` is the first N lines of the excerpt,
+is unchanged; an unfiltered cut show's `source` is the first N lines of the excerpt,
 ending before the line break after the last:
 
 ```json
@@ -683,6 +784,13 @@ project builds each searched file's index without rendering signatures or
 the labels of unnamed sites, which only outlines and shows use.
 
 ## Library
+
+File reads take `Selector::Name(NameSelector)` with an optional kind
+and a `top_level` flag in `NameFilter`. Use `.into()` on a name for the
+unfiltered case. `Selector::TestPath` takes a `TestPath` decoded from a
+JSON array or constructed with `TestPath::try_from(Vec<String>)`.
+Project reads take `ShowQuery<NameSelector>`. Edit targets keep plain
+string names and positions.
 
 `navigation::show_files` accepts a vector of `(PathBuf, Selector)` pairs
 and returns a `FileShow` per request, in order. Each carries the input file,
@@ -871,9 +979,26 @@ at the top level, even inside a helper function. Entries are ordered by
 position, which is a pre-order, and every level is shown; there is no
 `--depth`.
 
+**Stable paths.** Each entry gives a shell-quoted `--test-path` argument
+and a `test_path` array in JSON. Pass the entire array unchanged to
+`--show --test-path JSON FILE` or a read batch. These are file-only reads.
+Each segment is the decoded call above plus, if named, one space and the
+first argument exactly as written, including quotes, escapes and internal
+line breaks. Hooks and argumentless calls use the call alone. Dynamic
+expressions stay as source. No code runs. A path starts at the outermost
+test call and ends at the selected statement. Punctuation never splits a
+segment. A nonempty array of nonempty strings is required.
+
+Shifting lines above a test leaves the selector intact. Changing the call
+or argument spelling, including the choice of quotes, can change it.
+Repeated paths (including hooks and equal dynamic expressions) return
+ordered candidates and exit 1. Use a candidate's position for that
+occurrence. The selected source is the whole statement, just as at its
+listed position. Edits continue to require a name or position.
+
 **Output.** Text prints the file's absolute path, then one line per entry:
 two spaces per containment level, `LINE:COLUMN`, the call, and, when the
-entry has a name, a space and the name. For this file:
+entry has a name, a space and the name. The path follows. For this file:
 
 ```ts
  1 import { describe, it, test, beforeEach, expect } from "vitest";
@@ -899,17 +1024,17 @@ entry has a name, a space and the name. For this file:
 
 ```text
 /abs/edge-cases.test.ts
-3:1 describe Widget.name
-  4:3 beforeEach
-  5:3 it.each() "adds %i"
-  6:3 describe.each() "case %s"
-    7:5 it `handles ${"x"}`
-  9:3 it.todo "writes later"
-  10:3 it.skip "skipped one"
-  11:3 test "with options"
-  12:3 it.skipIf() "conditional"
-  13:3 test.concurrent "parallel"
-16:3 test "pw case"
+3:1 describe Widget.name  --test-path '["describe Widget.name"]'
+  4:3 beforeEach  --test-path '["describe Widget.name","beforeEach"]'
+  5:3 it.each() "adds %i"  --test-path '["describe Widget.name","it.each() \"adds %i\""]'
+  6:3 describe.each() "case %s"  --test-path '["describe Widget.name","describe.each() \"case %s\""]'
+    7:5 it `handles ${"x"}`  --test-path '["describe Widget.name","describe.each() \"case %s\"","it `handles ${\"x\"}`"]'
+  9:3 it.todo "writes later"  --test-path '["describe Widget.name","it.todo \"writes later\""]'
+  10:3 it.skip "skipped one"  --test-path '["describe Widget.name","it.skip \"skipped one\""]'
+  11:3 test "with options"  --test-path '["describe Widget.name","test \"with options\""]'
+  12:3 it.skipIf() "conditional"  --test-path '["describe Widget.name","it.skipIf() \"conditional\""]'
+  13:3 test.concurrent "parallel"  --test-path '["describe Widget.name","test.concurrent \"parallel\""]'
+16:3 test "pw case"  --test-path '["test \"pw case\""]'
 ```
 
 Line 16's `test` is at the top level, since `test.describe(…)` is not a test
@@ -918,15 +1043,15 @@ call, and `await test.step(…)` is not listed. `--show --at 10:3` prints line
 ([statement sites](#statement-sites)). The document is
 `{"operation":"test-outline","outcome":"ok","file":FILE,"entries":[…]}`, with
 the absolute FILE and each entry as
-`{"anchor":{"line","column"},"call","name","children":[…]}`: `name` is absent
+`{"anchor":{"line","column"},"call","name","test_path":[…],"children":[…]}`: `name` is absent
 when the entry has none, and `children`, always present, nests the entries
 the text indents.
 
 ```json
-{"entries":[{"anchor":{"column":1,"line":3},"call":"describe","children":[
-  {"anchor":{"column":3,"line":4},"call":"beforeEach","children":[]},
-  {"anchor":{"column":3,"line":5},"call":"it.each()","children":[],"name":"\"adds %i\""}, …],"name":"Widget.name"},
- {"anchor":{"column":3,"line":16},"call":"test","children":[],"name":"\"pw case\""}],
+{"entries":[{"anchor":{"column":1,"line":3},"call":"describe","test_path":["describe Widget.name"],"children":[
+  {"anchor":{"column":3,"line":4},"call":"beforeEach","children":[],"test_path":["describe Widget.name","beforeEach"]},
+  {"anchor":{"column":3,"line":5},"call":"it.each()","test_path":["describe Widget.name","it.each() \"adds %i\""],"children":[],"name":"\"adds %i\""}, …],"name":"Widget.name"},
+ {"anchor":{"column":3,"line":16},"call":"test","test_path":["test \"pw case\""],"children":[],"name":"\"pw case\""}],
  "file":"/abs/edge-cases.test.ts","operation":"test-outline","outcome":"ok"}
 ```
 
@@ -938,9 +1063,9 @@ and a cut document adds `display`, as an outline's does:
 
 ```text
 /abs/edge-cases.test.ts
-3:1 describe Widget.name
-  4:3 beforeEach
-  5:3 it.each() "adds %i"
+3:1 describe Widget.name  --test-path '["describe Widget.name"]'
+  4:3 beforeEach  --test-path '["describe Widget.name","beforeEach"]'
+  5:3 it.each() "adds %i"  --test-path '["describe Widget.name","it.each() \"adds %i\""]'
 … 8 more entries; see all with: tsparse --test-outline /abs/edge-cases.test.ts --limit all, or write them to a file with -o FILE
 ```
 
@@ -964,7 +1089,8 @@ TS1540 does not prevent this syntax-only listing.
 **Library.** `navigation::test_outline_file(path)` returns a `TestOutline`
 with the absolute `file` and flat `entries` in source order, each a
 `TestEntry` with `anchor`, `call`, `name` (`None` without one), and `depth`, as
-`Outline::entries` are; its failures are the outline's `AnalysisError`s. The
+`Outline::entries` are. `TestOutline::paths()` yields the full sequence of
+`segment` values for each entry. Its failures are the outline's `AnalysisError`s. The
 owner walks the final syntax tree with an explicit stack and walks a chain in
 a loop, so nothing recurses on input.
 
@@ -989,7 +1115,7 @@ to an entry's descendants:
 | `untraversed` | No entries from parameters, types, type parameters, decorators, or heritage clauses | They contribute to signatures. The compiler lists them inside initializers and class headers but not for function declarations; one rule is easier to predict. |
 | `expando` | No entries for `f.x = …` expando assignments; a function assigned there is an entry labelled by the assigned name where the assignment is | Assignments are not declaration syntax. The compiler moves the assignment's entry under `f`; the declarations inside the assigned function must still match, contained where the assignment is. |
 | `jsdoc` | No entries for JSDoc `@typedef` and `@callback` tags | In TypeScript files they declare nothing; in a JavaScript file they declare types, which project loading refuses ([references.md](references.md#refused-javascript)); the compiler lists them in every file kind (and a comment that mentions `@typedef` mid-sentence becomes one). The compiler entry's range must lie inside a JSDoc comment. |
-| `truncated` | Labels are never truncated | The compiler cuts names and callback text at 150 characters plus `...`; exact names are identities here. |
+| `truncated` | Catalog labels are never truncated. CLI callback previews expand with `--literal-limit all`. | The compiler cuts names and callback text at 150 characters plus `...`; exact names are identities here. |
 
 Kinds map to the compiler's `SymbolKind` as follows: `function` 12; `variable`,
 `import`, and `export` 13; `class` and `type` 5; `interface` 11; `enum` 10;
@@ -1053,6 +1179,12 @@ closing reports a server that exits with a nonzero status or a signal. After
 reads the end of its input. Its harness test pins each fixture's document
 symbols in `fixtures/navigation/<file>.symbols.json`, so a compiler change is
 detected; regenerate them with `--write-expectations`.
+
+Both the conformance runner and `tools/navigation-flows.mjs` request
+`--outline --json --depth all --limit all --literal-limit all` for catalog
+comparisons. This keeps every entry and the full callback labels needed to
+compare with TypeScript's 150-character prefixes and with `--show`. The flow
+runner passes explicit `--request` arguments through with their own limits.
 
 The conformance runner uses `TSPARSE` (default `target/debug/tsparse`), writes
 `.cache/navigation-conformance.json`, and exits 1 on any unexplained

@@ -50,7 +50,7 @@ pub(crate) fn run(query: Query) -> Result<(), Delivered> {
                 if matches!(
                     query.target,
                     Target::Project {
-                        request: ProjectRequest::ValueFlow(_),
+                        request: ProjectRequest::ValueFlow(_) | ProjectRequest::CallPaths(_),
                         ..
                     }
                 ) {
@@ -185,6 +185,7 @@ fn delivery<'a>(
         Ok(ProjectResponse::TestOutline(outline)) => {
             navigation::test_outline(outline, &query.display)
         }
+        Ok(ProjectResponse::CallPaths(answer)) => super::call_paths::answer(answer, &query.display),
         Ok(ProjectResponse::ValueFlow(answer)) => super::value_flow::answer(answer, &query.display),
         Ok(ProjectResponse::Type(answer)) => super::types::answer(answer, &query.display),
         Ok(ProjectResponse::Definition(answer)) => super::references::definition(
@@ -198,6 +199,9 @@ fn delivery<'a>(
             super::constructs::answer(answer, &query.display)
         }
         Ok(ProjectResponse::Edit(_)) => unreachable!("edit requests are delivered by cli::editing"),
+        Ok(ProjectResponse::CheckLoad(_)) => {
+            unreachable!("load checks are delivered by cli::doctor")
+        }
         Err(error) => {
             let base = match &query.target {
                 Target::File { file, .. } => Base::File(file),

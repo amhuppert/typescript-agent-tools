@@ -30,18 +30,23 @@ use crate::{Ast, NodeId, Span, Value};
 /// must lie within `region` of the composed text.
 #[derive(Debug, Clone)]
 pub(super) enum Slot {
+    Identifier {
+        node: NodeId,
+        region: Span,
+    },
     /// A node's single-node field, replaced whole.
     Field {
         node: NodeId,
         field: &'static str,
         region: Span,
     },
-    /// New items in a node's list field, before its item at `index` (its
-    /// length for the end).
+    /// A gap before list item `index`, optionally consuming that original
+    /// item. Compare every other item in order, even when the fill is empty.
     Gap {
         node: NodeId,
         field: &'static str,
         index: usize,
+        remove: bool,
         region: Span,
     },
 }
@@ -154,7 +159,14 @@ impl Comparison<'_, '_, '_> {
         }
         let start = self.original.token_span(o).start;
         let expected = self.composition.map(start, Side::After);
-        if expected != Some(self.composed.token_span(c).start) {
+        // A file has no opening token of its own. Its first statement
+        // may have been added or removed. The list checks each survivor.
+        let first_statement_changes = on.syntax_kind == SyntaxKind::SourceFile
+            && self
+                .slots
+                .iter()
+                .any(|slot| matches!(slot,Slot::Gap{node,index:0,..} if *node==o));
+        if !first_statement_changes && expected != Some(self.composed.token_span(c).start) {
             return Err(self.mismatch(o, c, format!("{} would start elsewhere", on.kind)));
         }
         // A list a gap opens contains what is inserted at its end, and a
@@ -177,6 +189,26 @@ impl Comparison<'_, '_, '_> {
             return Err(self.mismatch(o, c, format!("{} would end elsewhere", on.kind)));
         };
         self.ends.push((o, end, cn.span.end));
+        if on.syntax_kind == SyntaxKind::Identifier
+            && let Some((slot, region)) =
+                self.slots
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, slot)| match slot {
+                        Slot::Identifier { node, region } if *node == o => Some((i, *region)),
+                        _ => None,
+                    })
+        {
+            if self.composed.token_span(c) != region {
+                return Err(self.mismatch(
+                    o,
+                    c,
+                    "the identifier would absorb adjacent tokens".into(),
+                ));
+            }
+            self.fills[slot].push(c);
+            return Ok(());
+        }
         let (ofields, cfields): (Vec<_>, Vec<_>) = (
             self.original.logical_fields(o).collect(),
             self.composed.logical_fields(c).collect(),
@@ -231,7 +263,7 @@ impl Comparison<'_, '_, '_> {
             Slot::Field {
                 node: n, field: f, ..
             } => *n == node && *f == field,
-            Slot::Gap { .. } => false,
+            Slot::Gap { .. } | Slot::Identifier { .. } => false,
         })
     }
 
@@ -279,6 +311,14 @@ impl Comparison<'_, '_, '_> {
             .collect();
         let kind = self.original.node(o).kind;
         let mut next = 0;
+        let skip_removed = |mut next: usize| {
+            while gaps.iter().any(
+                |&slot| matches!(self.slots[slot], Slot::Gap{index,remove:true,..} if index==next),
+            ) {
+                next += 1;
+            }
+            next
+        };
         for &item in cs {
             let span = self.composed.token_span(item);
             let gap = gaps.iter().copied().find(|&slot| {
@@ -292,16 +332,18 @@ impl Comparison<'_, '_, '_> {
                     let Slot::Gap { index, .. } = self.slots[slot] else {
                         unreachable!("a gap slot");
                     };
-                    if index != next {
+                    if index < next || index > skip_removed(next) {
                         return Err(self.mismatch(
                             o,
                             item,
                             format!("new syntax would land elsewhere in {kind}'s {name}"),
                         ));
                     }
+                    next = index;
                     self.fills[slot].push(item);
                 }
                 None => {
+                    next = skip_removed(next);
                     let Some(&original) = os.get(next) else {
                         return Err(self.mismatch(
                             o,
@@ -314,6 +356,7 @@ impl Comparison<'_, '_, '_> {
                 }
             }
         }
+        next = skip_removed(next);
         if next != os.len() {
             return Err(self.mismatch(os[next], c, format!("{kind}'s {name} would lose an item")));
         }
@@ -330,10 +373,17 @@ impl Comparison<'_, '_, '_> {
                 .last()
                 .is_some_and(|(field, _)| field == name);
         if ends_with_list {
-            let end_fill = gaps.iter().find_map(|&slot| match &self.slots[slot] {
-                Slot::Gap { index, .. } if *index == os.len() => self.fills[slot].last(),
-                _ => None,
-            });
+            let end_fill = gaps
+                .iter()
+                .filter_map(|&slot| match &self.slots[slot] {
+                    Slot::Gap { index, remove, .. }
+                        if *index + usize::from(*remove) == os.len() =>
+                    {
+                        self.fills[slot].last()
+                    }
+                    _ => None,
+                })
+                .max_by_key(|&&node| self.composed.node(node).span.end);
             if let Some(&fill) = end_fill {
                 self.extended.push((o, self.composed.node(fill).span.end));
             }

@@ -82,8 +82,28 @@ fn outline_text_shows_two_levels_and_counts_what_depth_omits() {
         ),
         "{shown}"
     );
-    let all = tsparse(&fixture, &["--outline", "--depth", "all", "host.ts"]);
-    let two = tsparse(&fixture, &["--outline", "--depth", "2", "host.ts"]);
+    let all = tsparse(
+        &fixture,
+        &[
+            "--outline",
+            "--depth",
+            "all",
+            "--literal-limit",
+            "all",
+            "host.ts",
+        ],
+    );
+    let two = tsparse(
+        &fixture,
+        &[
+            "--outline",
+            "--depth",
+            "2",
+            "--literal-limit",
+            "all",
+            "host.ts",
+        ],
+    );
     assert_eq!(all.stdout, two.stdout);
 }
 
@@ -269,9 +289,9 @@ fn ambiguity_lists_candidates_whose_anchors_select_one_declaration() {
         text(&output.stderr),
         format!(
             "{0}: `overload` matches 3 declarations; select one with --at FILE:LINE:COLUMN\n\
-             {0}:7:10 function overload (overload)\n\
-             {0}:8:10 function overload (overload)\n\
-             {0}:9:10 function overload (overload)\n",
+             {0}:7:10 function overload (overload)  tsparse --show --at {0}:7:10\n\
+             {0}:8:10 function overload (overload)  tsparse --show --at {0}:8:10\n\
+             {0}:9:10 function overload (overload)  tsparse --show --at {0}:9:10\n",
             file.display()
         )
     );
@@ -303,6 +323,7 @@ fn ambiguity_lists_candidates_whose_anchors_select_one_declaration() {
             "key": "overload",
             "selector": "overload",
             "anchor": { "line": 8, "column": 10 },
+            "next": {"argv": ["tsparse", "--show", "--at", place]},
         })
     );
     // The returned file and anchor select exactly that candidate.
@@ -340,7 +361,7 @@ fn missing_targets_exit_1_with_the_selector() {
     assert_eq!(
         text(&output.stderr),
         format!(
-            "{}:3:12: no declaration is named or anchored at this position\n",
+            "{0}:3:12: no declaration is named or anchored at this position\n{0}:3:5 statement return true  tsparse --show --at {0}:3:5\n{0}:2:12 function startEligible (createRunHost.startEligible)  tsparse --show --at {0}:2:12\n",
             file.display()
         )
     );
@@ -355,6 +376,12 @@ fn missing_targets_exit_1_with_the_selector() {
             "outcome": "not_found",
             "file": file.to_str().unwrap(),
             "query": { "at": { "line": 3, "column": 12 } },
+            "suggestions": [
+                {"file": file, "anchor":{"line":3,"column":5}, "kind":"statement", "label":"return true",
+                 "next":{"argv":["tsparse","--show","--at",format!("{}:3:5",file.display())]}},
+                {"file": file, "anchor":{"line":2,"column":12}, "kind":"function", "label":"startEligible", "key":"startEligible", "selector":"createRunHost.startEligible",
+                 "next":{"argv":["tsparse","--show","--at",format!("{}:2:12",file.display())]}}
+            ],
         })
     );
     // Its `return` begins the statement, which it selects.
@@ -926,10 +953,11 @@ fn a_statement_s_first_token_selects_it_as_a_statement_site() {
     let output = tsparse(&fixture, &["--show", "--at", "10:5", "edge-cases.test.ts"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        text(&output.stderr),
-        format!("{name}:10:5: no declaration is named or anchored at this position\n")
-    );
+    let miss = text(&output.stderr);
+    assert!(miss.starts_with(&format!(
+        "{name}:10:5: no declaration is named or anchored at this position\n"
+    )));
+    assert!(miss.contains(&format!("tsparse --show --at {name}:10:3")));
     // The hook, whose excerpt is its whole statement.
     let output = tsparse(&fixture, &["--show", "--at", "4:3", "edge-cases.test.ts"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -1021,7 +1049,7 @@ fn an_import_keyword_selects_its_declaration_as_a_statement_site() {
 fn pinned_outlines_are_the_catalog_s_own_output() {
     // tools/navigation-conformance.test.mjs mutates these entries to prove
     // that the conformance comparison fails on regressions, so they must be
-    // what the tool outputs: every entry, which it asks for with --limit all.
+    // what the tool outputs with every entry and full literal labels.
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/navigation");
     let mut pinned = 0;
     for entry in std::fs::read_dir(&fixtures).unwrap() {
@@ -1040,6 +1068,8 @@ fn pinned_outlines_are_the_catalog_s_own_output() {
                 "all",
                 "--limit",
                 "all",
+                "--literal-limit",
+                "all",
                 source,
             ])
             .output()
@@ -1054,4 +1084,255 @@ fn pinned_outlines_are_the_catalog_s_own_output() {
         pinned += 1;
     }
     assert!(pinned >= 2, "{pinned} pinned outlines");
+}
+
+const RUN_HOST: &str = "\
+const before = 'deadline';
+export function createRunHost(clock: Clock) {
+  const queue = load();
+  function startEligible() {
+    launch(queue);
+  }
+  startEligible();
+  watch(startEligible);
+  const now = clock.now();
+  // délai 🕒\x20\x20
+\tconst deadline = now + 10;
+
+  if (clock.now() >= deadline) {
+    cancel();
+  }
+  return { startEligible };
+} const after = 'deadline';
+";
+
+#[test]
+fn show_combines_ranges_and_literal_context_once_in_file_order() {
+    let service = support::service::Service::new(&[("host.ts", RUN_HOST)]);
+    let fixture = &service.fixture;
+    let file = fixture.path("host.ts");
+    let args = [
+        "--show",
+        "--name",
+        "createRunHost",
+        "host.ts",
+        "--lines",
+        "7,2,5-6,6-7,1,18",
+        "--match",
+        "deadline",
+        "--context",
+        "1",
+    ];
+    let numbered = tsparse(fixture, &args);
+    assert_eq!(numbered.status.code(), Some(0), "{numbered:?}");
+    let body = " 2 | export function createRunHost(clock: Clock) {\n… lines 3-4 omitted\n 5 |     launch(queue);\n 6 |   }\n 7 |   startEligible();\n… lines 8-9 omitted\n10 |   // délai 🕒  \n11 | \tconst deadline = now + 10;\n12 |\n13 |   if (clock.now() >= deadline) {\n14 |     cancel();\n… lines 15-17 omitted\n";
+    assert_eq!(
+        text(&numbered.stdout),
+        format!("{}:2:17 function createRunHost\n{body}", file.display())
+    );
+    let compact_args = [&args[..], &["--compact"]].concat();
+    let compact = tsparse(fixture, &compact_args);
+    let path = file.display();
+    assert_eq!(
+        text(&compact.stdout),
+        format!(
+            "{path}:2-2\nexport function createRunHost(clock: Clock) {{\n… lines 3-4 omitted\n{path}:5-7\n    launch(queue);\n  }}\n  startEligible();\n… lines 8-9 omitted\n{path}:10-14\n  // délai 🕒  \n\tconst deadline = now + 10;\n\n  if (clock.now() >= deadline) {{\n    cancel();\n… lines 15-17 omitted\n"
+        )
+    );
+    assert_eq!(service.both(&compact_args).stdout, compact.stdout);
+    assert_eq!(service.both(&args).stdout, numbered.stdout);
+    let json_args = [&args[..], &["--json"]].concat();
+    let doc = json_output(&tsparse(fixture, &json_args), 0);
+    assert_eq!(doc["outcome"], "found");
+    assert!(doc.get("source").is_none());
+    assert_eq!(doc["file"], file.to_str().unwrap());
+    assert_eq!(
+        doc["spans"],
+        json!([
+            {"start":2,"end":2,"source":"export function createRunHost(clock: Clock) {"},
+            {"start":5,"end":7,"source":"    launch(queue);\n  }\n  startEligible();"},
+            {"start":10,"end":14,"source":"  // délai 🕒  \n\tconst deadline = now + 10;\n\n  if (clock.now() >= deadline) {\n    cancel();"}
+        ])
+    );
+    assert_eq!(
+        doc["omitted"],
+        json!([{"start":3,"end":4},{"start":8,"end":9},{"start":15,"end":17}])
+    );
+    let project = json_output(&service.both(&json_args), 0);
+    assert_eq!(project["spans"], doc["spans"]);
+    assert_eq!(project["file"], "host.ts");
+    assert_eq!(
+        json_output(
+            &tsparse(fixture, &[&json_args[..], &["--compact"]].concat()),
+            0
+        ),
+        doc
+    );
+}
+
+#[test]
+fn show_clips_to_tokens_and_preserves_each_ecmascript_line_break_in_spans() {
+    for br in ["\r", "\n", "\r\n", "\u{2028}", "\u{2029}"] {
+        let declaration = ["function f() {", "  // [.*] 🦀", "", "  return 0;", "}"].join(br);
+        let source = format!("\u{feff}const a = 1; {declaration} const b = 2;");
+        let fixture = Fixture::new(&[("a.ts", &source)]);
+        let args = ["--show", "--at", "a.ts:1:23", "--json"];
+        let show = |more: &[&str]| json_output(&tsparse(&fixture, &[&args[..], more].concat()), 0);
+        for doc in [
+            show(&["--compact"]),
+            show(&["--lines", "1-99"]),
+            show(&["--match", "🦀", "--context", &usize::MAX.to_string()]),
+        ] {
+            assert_eq!(
+                doc["spans"],
+                json!([{"start":1,"end":5,"source":declaration}])
+            );
+            assert_eq!(doc["omitted"], json!([]));
+        }
+        let hit = show(&["--match", "[.*]"]);
+        assert_eq!(
+            hit["spans"],
+            json!([{"start":2,"end":2,"source":"  // [.*] 🦀"}])
+        );
+        assert_eq!(hit, show(&["--match", "[.*]", "--context", "0"]));
+        for doc in [show(&["--lines", "6-9"]), show(&["--match", "const"])] {
+            assert_eq!(doc["outcome"], "found");
+            assert_eq!(doc["spans"], json!([]));
+            assert_eq!(doc["omitted"], json!([{"start":1,"end":5}]));
+        }
+    }
+}
+
+#[test]
+fn show_caps_only_selected_lines_and_replays_the_same_windows() {
+    let service = support::service::Service::new(&[("host.ts", RUN_HOST)]);
+    let args = [
+        "--show",
+        "--name",
+        "createRunHost",
+        "--lines",
+        "5-6,11,17",
+        "--match",
+        "délai 🕒",
+        "--compact",
+        "--json",
+        "--limit",
+        "3",
+    ];
+    let doc = json_output(&service.both(&args), 0);
+    assert_eq!(doc["display"]["lines"], json!({"total":5,"returned":3}));
+    assert_eq!(
+        doc["spans"][1],
+        json!({"start":10,"end":10,"source":"  // délai 🕒  "})
+    );
+    assert_eq!(doc["omitted"][0], json!({"start":2,"end":4}));
+    assert_eq!(doc["omitted"][2], json!({"start":11,"end":17}));
+    let argv = doc["display"]["next"]["argv"].as_array().unwrap();
+    let replay = service
+        .command()
+        .args(argv[1..].iter().map(|a| a.as_str().unwrap()))
+        .output()
+        .unwrap();
+    let all = json_output(&replay, 0);
+    assert!(all.get("display").is_none());
+    assert_eq!(all["spans"][2], json!({"start":17,"end":17,"source":"}"}));
+    assert_eq!(all["spans"][1]["end"], 11);
+    assert_eq!(all["spans"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn invalid_views_fail_before_loading_or_writing() {
+    let fixture = Fixture::new(&[]);
+    for (flag, bad) in [
+        (
+            "--lines",
+            &[
+                "",
+                "0",
+                "-1",
+                "1-",
+                "2-1",
+                "1, 2",
+                "3,,4",
+                "1-2-3",
+                "+1",
+                "18446744073709551616",
+            ][..],
+        ),
+        ("--match", &["", "a\nb", "a\rb", "a\u{2028}b", "a\u{2029}b"]),
+        ("--literal-limit", &["", "0", "ALL", "-2", "+1"]),
+        (
+            "--context",
+            &["", "-1", "+1", "all", "18446744073709551616"],
+        ),
+    ] {
+        for value in bad {
+            let mut args = if flag == "--literal-limit" {
+                vec!["--outline"]
+            } else {
+                vec!["--show", "--name", "f"]
+            };
+            if flag == "--context" {
+                args.extend(["--match", "x"]);
+            }
+            args.extend(["absent.ts", flag, value, "--json", "-o", "out"]);
+            let doc = json_output(&tsparse(&fixture, &args), 2);
+            assert_eq!(doc["error"]["code"], "usage.invalid_value", "{args:?}");
+        }
+    }
+    for args in [
+        &["--show", "--name", "f", "x.ts", "--context", "1"][..],
+        &["--show-batch", "absent.json", "--compact"],
+        &["--outline", "x.ts", "--lines", "1"],
+        &["--test-outline", "x.ts", "--literal-limit", "1"],
+    ] {
+        let doc = json_output(&tsparse(&fixture, &[args, &["--json"]].concat()), 2);
+        assert_eq!(doc["error"]["code"], "usage.flag_scope");
+    }
+    assert!(!fixture.path("out").exists());
+}
+
+#[test]
+fn filtered_line_default_counts_only_hits_and_spill_keeps_the_filter() {
+    for count in [399, 400, 401] {
+        let source = format!(
+            "function f() {{\n{}}}",
+            "  skip();\n  hit();\n".repeat(count)
+        );
+        let fixture = Fixture::new(&[("a.ts", &source)]);
+        let args = ["--show", "--name", "f", "a.ts", "--match", "hit", "--json"];
+        let doc = json_output(&tsparse(&fixture, &args), 0);
+        assert_eq!(doc["spans"].as_array().unwrap().len(), count.min(400));
+        assert_eq!(
+            doc["spans"][0],
+            json!({"start":3,"end":3,"source":"  hit();"})
+        );
+        assert_eq!(doc.get("display").is_some(), count > 400);
+        if count > 400 {
+            assert_eq!(doc["display"]["lines"], json!({"total":401,"returned":400}));
+            let output = tsparse(&fixture, &[&args[..], &["-o", "out.json"]].concat());
+            assert!(output.status.success());
+            let full: Value =
+                serde_json::from_slice(&std::fs::read(fixture.path("out.json")).unwrap()).unwrap();
+            assert_eq!(full["spans"].as_array().unwrap().len(), count);
+            assert_eq!(full["spans"][400]["start"], 803);
+            assert!(full.get("display").is_none());
+        }
+    }
+}
+
+#[test]
+fn statement_view_never_repeats_filtered_source_in_metadata() {
+    let fixture = Fixture::new(&[("a.ts", "run('excluded',\n  keep,\n  other);")]);
+    let args = ["--show", "--at", "a.ts:1:1", "--lines", "2"];
+    let shown = tsparse(&fixture, &args);
+    assert!(shown.status.success());
+    assert!(!text(&shown.stdout).contains("excluded"));
+    let doc = json_output(&tsparse(&fixture, &[&args[..], &["--json"]].concat()), 0);
+    assert_eq!(doc["declaration"]["kind"], "statement");
+    assert!(!doc.to_string().contains("excluded"));
+    assert_eq!(
+        doc["spans"],
+        json!([{"start":2,"end":2,"source":"  keep,"}])
+    );
 }

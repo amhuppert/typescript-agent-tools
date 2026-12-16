@@ -458,7 +458,7 @@ fn a_plan_that_is_not_a_plan_names_the_help_that_says_what_one_is() {
                 "kind": "Malformed",
                 "message": message,
                 "path": "edits.json",
-                "next": {"argv": ["tsparse", "--apply", "PLAN", "--help"]},
+                "next": {"argv": ["tsparse", "--apply", "--help"]},
             },
         })
     );
@@ -467,7 +467,7 @@ fn a_plan_that_is_not_a_plan_names_the_help_that_says_what_one_is() {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
         text(&output.stderr),
-        format!("edits.json: {message}\n  next: tsparse --apply PLAN --help\n")
+        format!("edits.json: {message}\n  next: tsparse --apply --help\n")
     );
     for format in [&[][..], &["--json"]] {
         let args = [&["--apply", "edits.json", "-o", "out.json"][..], format].concat();
@@ -477,14 +477,14 @@ fn a_plan_that_is_not_a_plan_names_the_help_that_says_what_one_is() {
         assert_eq!(
             text(&output.stderr),
             format!(
-                "edits.json: {message}\nthe result is not written to out.json: the plan's file names cannot be read, so it could be one of them\n  next: tsparse --apply PLAN --help\n"
+                "edits.json: {message}\nthe result is not written to out.json: the plan's file names cannot be read, so it could be one of them\n  next: tsparse --apply --help\n"
             ),
             "{args:?}"
         );
         assert!(!fixture.path("out.json").exists(), "{args:?}");
     }
     // Following it: the help says a plan is what --plan saved.
-    let output = tsparse(&fixture, &["--apply", "PLAN", "--help"]);
+    let output = tsparse(&fixture, &["--apply", "--help"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(
         text(&output.stdout).contains("Writes exactly the bytes --plan saved"),
@@ -531,7 +531,7 @@ fn a_batch_file_prepares_every_edit_against_the_originals() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(
         text(&output.stderr),
-        "input.batch: bad-batch.json: 1 edit is invalid\n  edits[0]: give exactly one of name and at\n  edits[0].at: LINE:COLUMN needs file, or give FILE:LINE:COLUMN\n  next: tsparse --edit-batch EDITS --help\n"
+        "input.batch: bad-batch.json: 1 edit is invalid\n  edits[0]: give exactly one of name and at\n  edits[0].at: LINE:COLUMN needs file, or give FILE:LINE:COLUMN\n  next: tsparse --edit-batch --help\n"
     );
 }
 
@@ -1250,12 +1250,15 @@ fn a_preview_whose_result_cannot_be_written_says_its_plan_was_saved() {
 /// Plan names a shell reads specially, each with the word that names it
 /// exactly: a space, a quote, an expansion, a command separator, a
 /// character outside ASCII, and a leading `-`, which reads as an option.
-const SHELL_NAMES: [(&str, &str); 6] = [
+const SHELL_NAMES: [(&str, &str); 9] = [
     ("my plan.json", "'my plan.json'"),
     ("it's.json", r"'it'\''s.json'"),
     ("$plan.json", "'$plan.json'"),
     ("a;b.json", "'a;b.json'"),
     ("é.json", "'é.json'"),
+    ("--help", "./--help"),
+    ("-h", "./-h"),
+    ("--json", "--json"),
     ("-plan.json", "'-plan.json'"),
 ];
 
@@ -1324,6 +1327,11 @@ fn follow_next(fixture: &Fixture, document: &Value) -> Output {
 #[test]
 fn every_printed_apply_command_applies_its_plan_as_printed() {
     for (plan, word) in SHELL_NAMES {
+        let operand = if matches!(plan, "--help" | "-h") {
+            word
+        } else {
+            plan
+        };
         let command = format!("tsparse --apply {word}");
         let prepare = |fixture: &Fixture, extra: &[&str]| {
             let mut args = vec![
@@ -1356,6 +1364,12 @@ fn every_printed_apply_command_applies_its_plan_as_printed() {
             };
             let printed =
                 printed_command(&result, &format!("plan: {plan}; apply it with: {command}"));
+            if operand != plan {
+                let help = tsparse(&preview, &["--apply", plan]);
+                assert!(help.status.success(), "{help:?}");
+                assert!(text(&help.stdout).contains("Writes exactly the bytes --plan saved"));
+                assert_eq!(host(&preview), HOST);
+            }
             applied(&preview, &shell(&preview, printed));
         }
 
@@ -1376,7 +1390,7 @@ fn every_printed_apply_command_applies_its_plan_as_printed() {
             assert_eq!(value["plan"], plan);
             assert_eq!(
                 value["next"],
-                json!({"argv": ["tsparse", "--apply", plan]}),
+                json!({"argv": ["tsparse", "--apply", operand]}),
                 "{value}"
             );
             applied(&document, &follow_next(&document, &value));

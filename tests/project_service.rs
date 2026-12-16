@@ -75,6 +75,8 @@ const QUERIES: &[&[&str]] = &[
         "all",
     ],
     &["--value-flow", "--name", "absent", "--sinks"],
+    &["--call-paths", "Tools.run", "--to", "Tools.run"],
+    &["--call-paths", "--json", "absent", "--to", "Tools.run"],
 ];
 
 fn run(service: &Service, directory: &Path, project: &str, args: &[&str]) -> Output {
@@ -315,7 +317,9 @@ fn a_removed_working_directory_fails_every_operand_alike_in_both_entries() {
         &["--references", "--at", "5:21", absolute],
         &["--references", "--json", "--name", "run", absolute],
     ] {
-        let expected = service.run(args);
+        // The retry preserves the project spelling, including for a
+        // client that cannot resolve a relative configuration.
+        let expected = run(&service, &service.fixture.root, config, args);
         // Overloaded --show names are Ambiguous (1); their answer must still
         // be identical, rather than becoming a cwd I/O failure (2).
         assert!(

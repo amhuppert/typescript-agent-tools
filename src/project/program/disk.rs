@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 /// the ordinary immutable-project API does not retain observations.
 #[derive(Default)]
 pub(in crate::project) struct Disk {
+    /// Proposed text for a throwaway load verifying a cross-file preview.
+    /// Service loads never install replacements or observe this disk.
+    proposed: HashMap<String, Arc<str>>,
     observations: RefCell<Option<Observations>>,
     /// Reads of one primitive resolver operation, only while a session is
     /// capturing reusable inputs. Ordinary project loads never open a trace.
@@ -214,11 +217,28 @@ fn first_decisive<T: Sync, R: Send>(
 }
 
 impl Disk {
+    pub(in crate::project) fn for_preview(
+        files: &[crate::editing::PreparedFile],
+    ) -> Result<Self, crate::analysis::InputError> {
+        let mut disk = Self::default();
+        let case = crate::input::Case::detect();
+        for file in files {
+            let key = case.key(crate::input::exact_path(file.path())?);
+            disk.proposed.insert(key, Arc::from(file.proposed_text()));
+        }
+        Ok(disk)
+    }
+
+    pub(super) fn proposed(&self, key: &str) -> Option<Arc<str>> {
+        self.proposed.get(key).cloned()
+    }
+
     pub(in crate::project) fn recording() -> Self {
         Self {
             observations: RefCell::new(Some(Observations::default())),
             receipt: RefCell::default(),
             real_paths: RefCell::default(),
+            proposed: HashMap::new(),
         }
     }
 
@@ -417,6 +437,13 @@ pub(super) struct TextRead {
 }
 
 impl TextRead {
+    pub(super) fn preview(path: &Path, text: Arc<str>) -> Self {
+        Self {
+            path: path.to_owned(),
+            text: Ok(text),
+        }
+    }
+
     /// The read of `path`'s text, as `source::read_text` reads it, of a
     /// regular file only (`read`).
     pub(super) fn new(path: &Path) -> Self {

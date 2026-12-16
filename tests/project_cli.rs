@@ -216,13 +216,29 @@ fn project_outline_matches_file_outline_with_the_project_as_path_base() {
             &project
                 .service
                 .command()
-                .args(["--outline", "--json", "--depth", "all", "src/host.ts"])
+                .args([
+                    "--outline",
+                    "--json",
+                    "--depth",
+                    "all",
+                    "--literal-limit",
+                    "all",
+                    "src/host.ts",
+                ])
                 .output()
                 .unwrap(),
             0,
         );
         let json = document(
-            &project.run(&["--outline", "--json", "--depth", "all", "src/host.ts"]),
+            &project.run(&[
+                "--outline",
+                "--json",
+                "--depth",
+                "all",
+                "--literal-limit",
+                "all",
+                "src/host.ts",
+            ]),
             0,
         );
         assert_eq!(json["operation"], "outline");
@@ -385,9 +401,9 @@ fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any
             text_outcome(&output, 1),
             format!(
                 "{}: `run` matches 3 declarations; select one with --at FILE:LINE:COLUMN\n\
-                 {}:5:27 method run (createRunHost.run)\n\
-                 {2}:1:17 function run (run)\n\
-                 {2}:3:19 function run (Tools.run)\n",
+                 {}:5:27 method run (createRunHost.run)  tsparse --show --project tsconfig.json --at {1}:5:27\n\
+                 {2}:1:17 function run (run)  tsparse --show --project tsconfig.json --at {2}:1:17\n\
+                 {2}:3:19 function run (Tools.run)  tsparse --show --project tsconfig.json --at {2}:3:19\n",
                 project.config(),
                 host.display(),
                 other.display()
@@ -405,11 +421,14 @@ fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any
                 "query": { "name": "run" },
                 "candidates": [
                     { "file": "src/host.ts", "label": "run", "kind": "method", "key": "run",
-                      "selector": "createRunHost.run", "anchor": { "line": 5, "column": 27 } },
+                      "selector": "createRunHost.run", "anchor": { "line": 5, "column": 27 },
+                      "next": {"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:5:27",host.display())]} },
                     { "file": "src/other.ts", "label": "run", "kind": "function", "key": "run",
-                      "selector": "run", "anchor": { "line": 1, "column": 17 } },
+                      "selector": "run", "anchor": { "line": 1, "column": 17 },
+                      "next": {"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:1:17",other.display())]} },
                     { "file": "src/other.ts", "label": "run", "kind": "function", "key": "run",
-                      "selector": "Tools.run", "anchor": { "line": 3, "column": 19 } },
+                      "selector": "Tools.run", "anchor": { "line": 3, "column": 19 },
+                      "next": {"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:3:19",other.display())]} },
                 ],
             }),
             "{entry:?}"
@@ -458,7 +477,7 @@ fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any
                 text_outcome(&shown, 0).starts_with(&format!("{place} ")),
                 "{entry:?} {place}"
             );
-            let selector = line.rsplit_once(" (").unwrap().1.strip_suffix(')').unwrap();
+            let selector = line.rsplit_once(" (").unwrap().1.split_once(')').unwrap().0;
             let named = project.run_in(
                 &elsewhere,
                 &["--show", "--project", &project.config(), "--name", selector],
@@ -518,7 +537,7 @@ fn missing_selections_exit_1_naming_what_was_searched() {
         assert_eq!(
             text_outcome(&output, 1),
             format!(
-                "{}:3:12: no declaration is named or anchored at this position\n",
+                "{0}:3:12: no declaration is named or anchored at this position\n{0}:3:5 statement return true  tsparse --show --project tsconfig.json --at {0}:3:5\n{0}:2:12 function startEligible (createRunHost.startEligible)  tsparse --show --project tsconfig.json --at {0}:2:12\n",
                 project.path("src/host.ts").display()
             )
         );
@@ -533,6 +552,12 @@ fn missing_selections_exit_1_naming_what_was_searched() {
                 "project": project.config(),
                 "file": "src/host.ts",
                 "query": { "at": { "line": 3, "column": 12 } },
+                "suggestions": [
+                    {"file":"src/host.ts", "anchor":{"line":3,"column":5}, "kind":"statement", "label":"return true",
+                     "next":{"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:3:5",project.path("src/host.ts").display())]}},
+                    {"file":"src/host.ts", "anchor":{"line":2,"column":12}, "kind":"function", "label":"startEligible", "key":"startEligible", "selector":"createRunHost.startEligible",
+                     "next":{"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:2:12",project.path("src/host.ts").display())]}}
+                ],
             })
         );
         // Its `return` begins the statement, which it selects.
@@ -1429,13 +1454,15 @@ fn a_statement_site_is_selected_in_a_project_as_in_its_file() {
     assert_eq!(in_file["source"], shown["source"]);
     // The token's end selects nothing, in a project too.
     let output = service.both(&["--show", "--at", "10:5", "src/edge-cases.test.ts"]);
-    assert_eq!(
-        text_outcome(&output, 1),
-        format!(
-            "{}:10:5: no declaration is named or anchored at this position\n",
-            file.display()
-        )
-    );
+    let miss = text_outcome(&output, 1);
+    assert!(miss.starts_with(&format!(
+        "{}:10:5: no declaration is named or anchored at this position\n",
+        file.display()
+    )));
+    assert!(miss.contains(&format!(
+        "tsparse --show --project tsconfig.json --at {}:10:3",
+        file.display()
+    )));
 }
 
 #[test]
@@ -1553,12 +1580,27 @@ fn statement_sites_leave_project_name_selection_and_the_outline_as_they_were() {
     assert_eq!(shown["source"], "export const later = 2;");
     // The outline lists the records alone, as file mode does.
     let outline = agreed(
-        &service.both(&["--outline", "--json", "--depth", "all", "src/many.ts"]),
+        &service.both(&[
+            "--outline",
+            "--json",
+            "--depth",
+            "all",
+            "--literal-limit",
+            "all",
+            "src/many.ts",
+        ]),
         0,
     );
     let output = service
         .command()
-        .args(["--outline", "--json", "--depth", "all"])
+        .args([
+            "--outline",
+            "--json",
+            "--depth",
+            "all",
+            "--literal-limit",
+            "all",
+        ])
         .arg(&file)
         .output()
         .unwrap();

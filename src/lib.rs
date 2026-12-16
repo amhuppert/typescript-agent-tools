@@ -220,4 +220,5 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Ast<'_>
     parser::Parser::new(source, options).parse()
 }
 
+pub mod call_paths;
 pub mod value_flow;

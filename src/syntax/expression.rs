@@ -478,6 +478,14 @@ pub(crate) fn is_part_of_type_node(
     }
 }
 
+/// The keyword test in TypeScript's `IsImportCall` and
+/// `checkMetaPropertyKeyword`. Both import.meta and import.defer
+/// carry the import keyword. new.target belongs to the function.
+pub(crate) fn is_import_meta_property(node: &crate::Node<'_>) -> bool {
+    node.syntax_kind == SyntaxKind::MetaProperty
+        && number(node, "keywordToken") == Some(SyntaxKind::ImportKeyword.number())
+}
+
 /// Port of TypeScript `IsImportCall`: both import(...) and import.defer(...).
 /// MetaProperty's IsExpressionNode question deliberately excludes the latter
 /// callee, while treating import.meta as an expression.
@@ -492,8 +500,7 @@ pub(crate) fn is_import_call(ast: &Ast<'_>, node: NodeId) -> bool {
     };
     let expression_node = ast.node(expression);
     expression_node.syntax_kind == ImportKeyword
-        || expression_node.syntax_kind == MetaProperty
-            && number(expression_node, "keywordToken") == Some(ImportKeyword.number())
+        || is_import_meta_property(expression_node)
             && id(expression_node, "name")
                 .is_some_and(|name| ast.identifier_name(name) == Some("defer"))
 }

@@ -30,7 +30,7 @@
 
 use super::Kind;
 use super::names::{self, Name};
-use super::signature::{self, Spec};
+use super::signature::{self, Rendered, Spec};
 use crate::hash::FastMap;
 use crate::lexer::Lexer;
 use crate::syntax::{self, has_modifier};
@@ -64,6 +64,8 @@ pub(super) struct Record {
     /// the token span of `designation`.
     pub(super) range: Span,
     pub(super) signature: Option<String>,
+    /// Literal ranges in the signature or, for a callback, its label.
+    pub(super) literals: Vec<std::ops::Range<usize>>,
     /// The site's own syntax, such as a variable declaration or method. An
     /// identity in the projected tree only: a record that outlives its tree
     /// holds it unread, and only `catalog::Syntax`, which holds the tree,
@@ -74,6 +76,38 @@ pub(super) struct Record {
     /// `catch` variable itself), a specifier's import or export declaration,
     /// and otherwise the site's own node. Held as `node` is.
     pub(super) designation: NodeId,
+}
+
+/// Keep one decoded specifier per import/export declaration, only in a
+/// complete catalog. Local exports have no source. A malformed specifier
+/// fails only a read that would report it as an exact identity.
+#[derive(Debug, Default)]
+pub(super) struct Modules(FastMap<NodeId, Result<String, ()>>);
+
+impl Modules {
+    pub(super) fn new(ast: &Ast<'_>, records: &[Record]) -> Self {
+        let mut modules = Self::default();
+        for record in records.iter().filter(|r| r.unkeyed_alias.is_some()) {
+            let declaration = record.designation;
+            if let Some(id) = syntax::id(ast.node(declaration), "moduleSpecifier") {
+                modules.0.entry(declaration).or_insert_with(|| {
+                    let node = ast.node(id);
+                    if node.syntax_kind != SyntaxKind::StringLiteral {
+                        return Err(());
+                    }
+                    let bytes = ast.cooked_literal(node).ok_or(())?;
+                    std::str::from_utf8(bytes)
+                        .map(str::to_owned)
+                        .map_err(|_| ())
+                });
+            }
+        }
+        modules
+    }
+
+    pub(super) fn get(&self, record: &Record) -> Result<Option<String>, ()> {
+        self.0.get(&record.designation).cloned().transpose()
+    }
 }
 
 /// One statement of the final tree, which `--at` on its first token selects
@@ -212,7 +246,7 @@ impl Enclosing {
 
 /// A site's naming: its label, key, anchor, and `--at` targets.
 struct Naming {
-    label: String,
+    label: Rendered,
     key: SmallVec<[String; 1]>,
     /// `Record::unkeyed_alias`.
     unkeyed_alias: Option<String>,
@@ -312,7 +346,7 @@ impl<'a, 'src> Projection<'a, 'src> {
                     first: ast.first_token_span(id),
                     range,
                     depth: enclosing.depth(range) + 1,
-                    label,
+                    label: label.text,
                     node: id,
                 });
             }
@@ -525,14 +559,7 @@ impl<'a, 'src> Projection<'a, 'src> {
     /// namespace is one site whose children are the innermost body's.
     fn module(&mut self, v: Visit) {
         let ast = self.ast;
-        let mut interior = v.node;
-        let mut names: Vec<NodeId> = syntax::id(ast.node(v.node), "name").into_iter().collect();
-        while let Some(body) = syntax::id(ast.node(interior), "body")
-            .filter(|&body| ast.node(body).syntax_kind == SyntaxKind::ModuleDeclaration)
-        {
-            names.extend(syntax::id(ast.node(body), "name"));
-            interior = body;
-        }
+        let (names, interior) = syntax::module_chain(ast, v.node);
         if names.is_empty() {
             return;
         }
@@ -625,7 +652,10 @@ impl<'a, 'src> Projection<'a, 'src> {
             _ => ast.first_token_span(v.node),
         };
         let naming = Naming {
-            label: "export=".into(),
+            label: Rendered {
+                text: "export=".into(),
+                ..Rendered::default()
+            },
             key: SmallVec::new(),
             unkeyed_alias: None,
             anchor: target.start,
@@ -711,16 +741,21 @@ impl<'a, 'src> Projection<'a, 'src> {
         kind: Kind,
         naming: Naming,
         designation: NodeId,
-        signature: Option<String>,
+        signature: Option<Rendered>,
     ) -> usize {
         let depth = v
             .container
             .map_or(1, |parent| self.records[parent].depth + 1);
+        let (signature, literals) = match signature {
+            Some(rendered) => (Some(rendered.text), rendered.literals),
+            None => (None, naming.label.literals),
+        };
         self.records.push(Record {
             parent: v.container,
             depth,
             kind,
-            label: naming.label,
+            label: naming.label.text,
+            literals,
             key: naming.key,
             unkeyed_alias: naming.unkeyed_alias,
             anchor: naming.anchor,
@@ -756,7 +791,7 @@ impl<'a, 'src> Projection<'a, 'src> {
             _ => self.unnamed_label(v)?,
         };
         let label = match self.detail {
-            Detail::Selection => String::new(),
+            Detail::Selection => Rendered::default(),
             Detail::Complete => label.render(self.ast),
         };
         let mut targets: SmallVec<[Span; 1]> = smallvec![anchor];
@@ -784,7 +819,10 @@ impl<'a, 'src> Projection<'a, 'src> {
         let Name { label, key } = names::declared(self.ast, name);
         let target = self.ast.token_span(name);
         Naming {
-            label,
+            label: Rendered {
+                text: label,
+                ..Rendered::default()
+            },
             key: key.into_iter().collect(),
             unkeyed_alias: None,
             anchor: target.start,
@@ -822,8 +860,8 @@ impl<'a, 'src> Projection<'a, 'src> {
         let mut naming = self.named(names[0]);
         for &name in &names[1..] {
             let segment = self.named(name);
-            naming.label.push('.');
-            naming.label.push_str(&segment.label);
+            naming.label.text.push('.');
+            naming.label.text.push_str(&segment.label.text);
             naming.key.extend(segment.key);
             naming.targets.extend(segment.targets);
             naming.name_end = segment.name_end;
@@ -909,7 +947,7 @@ impl<'a, 'src> Projection<'a, 'src> {
     /// (a body or member list), or else its whole source without a final
     /// separator. Product rule: anonymous function and class expressions
     /// have none, since their label identifies them better than `() =>`.
-    fn signature_of(&self, v: &Visit, naming: &Naming, header: Option<usize>) -> Option<String> {
+    fn signature_of(&self, v: &Visit, naming: &Naming, header: Option<usize>) -> Option<Rendered> {
         if self.detail == Detail::Selection {
             return None;
         }
@@ -935,7 +973,7 @@ impl<'a, 'src> Projection<'a, 'src> {
         Some(self.render(v.node, spec))
     }
 
-    fn render(&self, root: NodeId, spec: Spec) -> String {
+    fn render(&self, root: NodeId, spec: Spec) -> Rendered {
         debug_assert_eq!(self.detail, Detail::Complete, "a selection has no literals");
         let bounds = Span {
             start: spec.parts[0].start,
@@ -1019,13 +1057,18 @@ enum Unnamed {
 }
 
 impl Unnamed {
-    fn render(self, ast: &Ast<'_>) -> String {
-        match self {
+    fn render(self, ast: &Ast<'_>) -> Rendered {
+        let text = match self {
             Self::Fixed(label) => label.into(),
             Self::Assigned(name) => names::declared(ast, name).label,
-            Self::Callback(call) => {
-                names::callback(ast, call).unwrap_or_else(|| "<function>".into())
-            }
+            Self::Callback(call) => match names::callback(ast, call) {
+                Some(label) => return label,
+                None => "<function>".into(),
+            },
+        };
+        Rendered {
+            text,
+            ..Rendered::default()
         }
     }
 }

@@ -656,6 +656,7 @@ function default 15:1
             ShowOutcome::NotFound {
                 specifiers: vec![Specifier {
                     kind: Kind::Import,
+                    module: Some("./other".into()),
                     anchor,
                 }],
             },

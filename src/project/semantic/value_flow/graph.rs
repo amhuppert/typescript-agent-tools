@@ -1333,6 +1333,8 @@ pub(super) struct Graph {
     pub dispatched: FastSet<(usize, usize)>,
     pub authored_calls: usize,
     pub callback_calls: FastSet<usize>,
+    /// Calls whose empty callee slot is accounted for by a modeled operation.
+    pub summarized_calls: FastSet<usize>,
     /// Calls of the library global's `Array.from` with one to three
     /// ordinary arguments (`BuiltinMethods::new` summarizes them).
     pub array_from_calls: BTreeSet<usize>,
@@ -1558,6 +1560,10 @@ pub(super) enum ThrownExit {
 }
 
 impl Graph {
+    pub fn is_source_call(&self, call: usize) -> bool {
+        call < self.authored_calls || self.callback_calls.contains(&call)
+    }
+
     /// ECMA-262 ScriptEvaluation, ThrowStatement and HostPromiseRejectionTracker.
     /// External callers and the host can receive an abrupt completion here.
     /// A search needs one witness that it can leave. Storage escape is

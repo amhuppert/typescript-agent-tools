@@ -41,8 +41,14 @@ mod projection;
 mod signature;
 mod test_outline;
 
+/// Exact navigation identity for edits that bind an import or a property.
+pub(crate) fn name_key(ast: &crate::Ast<'_>, name: crate::NodeId) -> Option<String> {
+    names::declared(ast, name).key
+}
+
 pub(crate) use catalog::{Catalog, Index, SiteSyntax, Syntax, outcome};
 pub use file::{outline_file, show_file, show_files, test_outline_file};
+pub use test_outline::TestPath;
 
 use crate::analysis::{InputError, InputErrorKind, QueryError};
 use crate::input::InputKind;
@@ -182,6 +188,21 @@ pub struct Outline {
     /// Every declaration in source order; each entry's children follow it
     /// with greater `depth`. Display depth is a presentation choice.
     pub entries: Vec<Declaration>,
+    /// Sparse byte ranges in each entry's signature or callback label.
+    /// Carried only on outline replies, never in the project index or plans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    literals: Vec<(usize, Vec<std::ops::Range<usize>>)>,
+}
+
+impl Outline {
+    /// Literal byte ranges in this entry's signature, or in its label
+    /// when it has no signature. Declared labels are never previews.
+    pub fn literal_ranges(&self, index: usize) -> &[std::ops::Range<usize>] {
+        match self.literals.binary_search_by_key(&index, |row| row.0) {
+            Ok(at) => &self.literals[at].1,
+            Err(_) => &[],
+        }
+    }
 }
 
 /// A test file's test calls, the test view (`test_outline_file`).
@@ -203,6 +224,8 @@ pub struct TestEntry {
     /// The hook's name, or the chain's root and each modifier after a `.`,
     /// with `()` after a called modifier, in decoded names: `it.each()`.
     pub call: String,
+    /// One lossless step of the hierarchical selector.
+    pub segment: String,
     /// A test chain's first argument as written, without line breaks:
     /// `"adds %i"` or `Widget.name`. Absent for a hook and for a call
     /// without arguments.
@@ -213,14 +236,49 @@ pub struct TestEntry {
     pub depth: usize,
 }
 
+/// A read-only name selection. Edits still take a plain string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameSelector {
+    pub name: String,
+    #[serde(flatten)]
+    pub filter: NameFilter,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub top_level: bool,
+}
+
+impl From<&str> for NameSelector {
+    fn from(name: &str) -> Self {
+        name.to_owned().into()
+    }
+}
+
+impl From<String> for NameSelector {
+    fn from(name: String) -> Self {
+        Self {
+            name,
+            filter: NameFilter::default(),
+        }
+    }
+}
+
 /// What `show` selects: an exact name, optionally qualified by containment
 /// (`a.b.c`), or the anchor or name token at a position, or, where there is
-/// none, the statement whose first token is there.
+/// none, the statement whose first token is there. A file read also
+/// accepts the complete path of a test statement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Selector {
-    Name(String),
     At(SourcePosition),
+    /// A file-only selector from the test outline.
+    TestPath(TestPath),
+    #[serde(untagged)]
+    Name(NameSelector),
 }
 
 /// What `show` selects in a project: declarations matching a name in every
@@ -228,9 +286,9 @@ pub enum Selector {
 /// a position in one searched file. Relative paths use the current working
 /// directory and are matched lexically, as reference queries match them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ShowQuery {
+pub enum ShowQuery<N = String> {
     /// `Selector::Name` across the searched files, or only in `file`.
-    Name { name: String, file: Option<PathBuf> },
+    Name { name: N, file: Option<PathBuf> },
     /// `Selector::At` in `file`.
     At {
         file: PathBuf,
@@ -258,6 +316,9 @@ pub struct Show {
     pub file: Option<String>,
     pub query: Selector,
     pub outcome: ShowOutcome,
+    /// Exact alternative sites for a missed position. Never selected implicitly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<Candidate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +345,9 @@ pub enum ShowOutcome {
 pub struct Specifier {
     /// `Import` or `Export`, the entry's kind.
     pub kind: Kind,
+    /// The exact decoded module specifier, absent on a local export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     /// The start of the specifier's name token, in the searched file.
     pub anchor: SourcePosition,
 }
@@ -298,23 +362,20 @@ pub struct Found {
 }
 
 impl Found {
+    /// Original file numbers and byte ranges into this declaration's
+    /// source, excluding the line breaks.
+    pub fn line_ranges(&self) -> impl Iterator<Item = (usize, std::ops::Range<usize>)> {
+        let first = self.declaration.range.start.line;
+        crate::source::line_ranges(&self.source)
+            .enumerate()
+            .map(move |(index, range)| (first + index, range))
+    }
+
     /// The source split at ECMAScript line breaks, each part with its original
     /// one-based line number and without its line break.
     pub fn lines(&self) -> impl Iterator<Item = (usize, &str)> {
-        let text = self.source.as_str();
-        let breaks: Vec<_> = crate::source::line_breaks(text).collect();
-        let starts = std::iter::once(0).chain(breaks.iter().map(|line_break| line_break.end));
-        let ends = breaks
-            .iter()
-            .map(|line_break| line_break.start)
-            .chain(std::iter::once(text.len()));
-        let first = self.declaration.range.start.line;
-        let lines: Vec<(usize, &str)> = starts
-            .zip(ends)
-            .enumerate()
-            .map(|(index, (start, end))| (first + index, &text[start..end]))
-            .collect();
-        lines.into_iter()
+        self.line_ranges()
+            .map(|(line, range)| (line, &self.source[range]))
     }
 }
 
@@ -353,7 +414,7 @@ pub(crate) fn invalid_position(
 ) -> QueryError {
     let position = match selector {
         Selector::At(position) => Some(*position),
-        Selector::Name(_) => None,
+        Selector::Name(_) | Selector::TestPath(_) => None,
     };
     QueryError::invalid_position(error, file, position)
 }

@@ -5,6 +5,7 @@
 //! and occurrence resolution, then freezes the index served to queries.
 
 mod collect;
+pub(crate) use collect::top_level_names;
 pub(in crate::project) mod environments;
 pub(super) mod flow;
 mod ids;
@@ -69,6 +70,7 @@ pub(in crate::project) mod module_exports;
 pub(super) mod raw;
 mod reference_modules;
 mod reference_tokens;
+mod rename;
 mod resolution;
 mod retained;
 mod semantic;

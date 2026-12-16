@@ -32,6 +32,7 @@ const WORKERS: usize = 4;
 
 /// One input to capture, as the loader reserved it.
 pub(super) struct Job {
+    pub(super) proposed: Option<Arc<str>>,
     pub(super) id: FileId,
     /// The identity path, which names the input in every failure.
     pub(super) path: String,
@@ -115,7 +116,10 @@ pub(super) fn capture(parser: &Parser, job: &Job) -> Capture {
 }
 
 fn capture_reusing(parser: &Parser, job: &Job, previous: &Cache) -> Capture {
-    let mut read = TextRead::new(job.path.as_ref());
+    let mut read = match &job.proposed {
+        Some(text) => TextRead::preview(job.path.as_ref(), text.clone()),
+        None => TextRead::new(job.path.as_ref()),
+    };
     if let Some(cached) = previous.get(&job.path)
         && cached.library == job.library
         && cached.json == job.json
@@ -454,6 +458,7 @@ pub(super) mod tests {
                 std::fs::write(&path, text(index)).unwrap();
                 let id = sources.reserve();
                 captures.reserve(Job {
+                    proposed: None,
                     id,
                     path: path.to_str().unwrap().into(),
                     library: false,

@@ -99,45 +99,74 @@ pub(crate) enum Limit {
     All,
 }
 
+/// A requested span view. Ranges use inclusive file lines, sorted by start.
+#[derive(Clone)]
+pub(crate) struct ExcerptOptions {
+    pub(crate) ranges: Vec<(usize, usize)>,
+    pub(crate) needle: Option<String>,
+    pub(crate) context: usize,
+    pub(crate) compact: bool,
+}
+
 /// How a request displays the lists its outcome bounds: the one owner of
 /// display caps and of the `display` key, which every renderer applies
 /// through the [`Cap`] of each list it lays out.
 ///
-/// `-o` is the spillover channel: with `-o` and no `--limit` nothing is
-/// cut, and an explicit `--limit` applies wherever the outcome goes, `-o`
+/// `-o` is the spillover channel: it removes default caps. An explicit
+/// limit applies wherever the outcome goes, `-o`
 /// included (decisions.md, step 4). A cut withholds the end of a list and
 /// says so: in text as the last line, naming what it withheld and the
 /// command that shows it; in a document as `display`, present only when
 /// something was withheld, so an outcome that shows every item is written
-/// exactly as it always was. The command is the request as given with
-/// `--limit all` (the run owner's answer to question a61fe38c), which
-/// shows every item in the same form and channel.
+/// exactly as it always was. A replay expands only limits that withheld
+/// content, leaving independent budgets and unrelated values untouched.
+#[derive(Clone)]
 pub(crate) struct Display {
-    /// The operation requested, whose flags a cut's advice may name.
     operation: &'static Operation,
     limit: Limit,
-    /// The request names `-o`.
+    pub(crate) literal_limit: Limit,
+    pub(crate) excerpt: Option<Box<ExcerptOptions>>,
     spill: bool,
-    /// The command that shows every item, program name first.
-    reveal: Vec<String>,
+    /// Each word and the flag whose value it is, if any.
+    args: Vec<(String, Option<FlagId>)>,
 }
 
 impl Display {
-    /// The display of a request for `operation`: what `--limit` asked,
-    /// whether it names `-o`, and `reveal`, the request as given with
-    /// `--limit all`, which `cli::request` builds.
     pub(crate) fn new(
         operation: &'static Operation,
         limit: Limit,
         spill: bool,
-        reveal: Vec<String>,
+        argv: Vec<String>,
     ) -> Self {
         Self {
             operation,
             limit,
+            literal_limit: Limit::Default,
+            excerpt: None,
             spill,
-            reveal,
+            args: argv.into_iter().map(|word| (word, None)).collect(),
         }
+    }
+
+    pub(crate) fn argument(&mut self, word: &str, value_of: Option<FlagId>) {
+        self.args.push((word.into(), value_of));
+    }
+
+    fn reveal(&self, expand: &[FlagId]) -> Vec<String> {
+        let mut argv: Vec<_> = self.args.iter().map(|(word, _)| word.clone()).collect();
+        for &flag in expand {
+            let mut given = false;
+            for (index, (_, value_of)) in self.args.iter().enumerate() {
+                if *value_of == Some(flag) {
+                    argv[index] = "all".into();
+                    given = true;
+                }
+            }
+            if !given {
+                argv.extend([flag.to_string(), "all".into()]);
+            }
+        }
+        argv
     }
 
     /// The display of this request once it is known to read stdin, as an
@@ -154,12 +183,14 @@ impl Display {
                 ),
             )),
             Limit::Default | Limit::All => Ok(Display {
-                operation: self.operation,
                 limit: Limit::All,
-                spill: self.spill,
-                reveal: self.reveal.clone(),
+                ..self.clone()
             }),
         }
+    }
+
+    pub(crate) fn is_show(&self) -> bool {
+        self.operation.id == super::registry::OperationId::Show
     }
 
     /// Carry the batch's limits over to one selection. Revealing that
@@ -175,7 +206,11 @@ impl Display {
 
     /// The cap of `bounded`, one of the registry's bounded lists.
     pub(crate) fn cap(&self, bounded: &Bounded) -> Cap<'_> {
-        let bound = match self.limit {
+        let limit = match bounded.list {
+            List::LiteralChars => self.literal_limit,
+            _ => self.limit,
+        };
+        let bound = match limit {
             Limit::At(bound) => Some(bound),
             Limit::All => None,
             Limit::Default if self.spill => None,
@@ -183,6 +218,7 @@ impl Display {
         };
         Cap {
             list: bounded.list,
+            entries: None,
             bound,
             display: self,
         }
@@ -195,6 +231,8 @@ impl Display {
 #[derive(Clone, Copy)]
 pub(crate) struct Cap<'a> {
     list: List,
+    /// Entry counts when an outline cuts both rows and literal previews.
+    entries: Option<(usize, usize)>,
     /// At most this many items; `None` for every one.
     bound: Option<usize>,
     display: &'a Display,
@@ -207,14 +245,33 @@ impl Cap<'_> {
         self.bound.map_or(total, |bound| bound.min(total))
     }
 
+    /// A literal preview and the row list can both be cut. Report both
+    /// together so text and JSON always give the same expansion command.
+    pub(crate) fn with_entries(mut self, total: usize, returned: usize) -> Self {
+        debug_assert_eq!(self.list, List::LiteralChars);
+        self.entries = (returned < total).then_some((total, returned));
+        self
+    }
+
+    fn reveal(&self) -> Vec<String> {
+        self.display.reveal(match self.list {
+            List::LiteralChars if self.entries.is_some() => &[FlagId::Limit, FlagId::LiteralLimit],
+            List::LiteralChars => &[FlagId::LiteralLimit],
+            _ => &[FlagId::Limit],
+        })
+    }
+
     /// The `display` member of a document that shows `returned` of
     /// `total` items: `None` when it shows every one.
     pub(crate) fn display(&self, total: usize, returned: usize) -> Option<Value> {
         (returned < total).then(|| {
             let mut display = json!({
                 "truncated": true,
-                "next": { "argv": self.display.reveal },
+                "next": { "argv": self.reveal() },
             });
+            if let Some((total, returned)) = self.entries {
+                display[List::Entries.name()] = json!({ "total": total, "returned": returned });
+            }
             display[self.list.name()] = json!({ "total": total, "returned": returned });
             display
         })
@@ -243,6 +300,7 @@ impl Cap<'_> {
         let (one, many) = match self.list {
             List::Occurrences => ("occurrence", "occurrences"),
             List::Entries => ("entry", "entries"),
+            List::LiteralChars => ("literal character", "literal characters"),
             List::Candidates => ("candidate", "candidates"),
             List::Lines => ("line", "lines"),
             List::DiffLines => ("diff line", "diff lines"),
@@ -265,7 +323,12 @@ impl Cap<'_> {
             line.push_str("; ");
             line.push_str(note);
         }
-        let command = command_line::render(&self.display.reveal);
+        if let Some((total, returned)) = self.entries {
+            let n = total - returned;
+            let noun = if n == 1 { "entry" } else { "entries" };
+            line.push_str(&format!("; {n} more {noun}"));
+        }
+        let command = command_line::render(&self.reveal());
         let operation = self.display.operation;
         match self.list {
             List::Candidates if operation.accepts(FlagId::Name) && operation.accepts(FlagId::At) => {
@@ -275,11 +338,15 @@ impl Cap<'_> {
                     FlagId::At
                 ))
             }
+            List::Candidates if operation.accepts(FlagId::To) => line.push_str(&format!(
+                "; use a.b or FILE:LINE:COLUMN for that callable, or see all with: {command}"
+            )),
             List::Candidates => line.push_str(&format!(
                 "; narrow the edit's name to a.b or give its at as FILE:LINE:COLUMN, or see all with: {command}"
             )),
             List::Occurrences
             | List::Entries
+            | List::LiteralChars
             | List::Lines
             | List::DiffLines
             | List::Sites

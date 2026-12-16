@@ -4,12 +4,12 @@ description: Navigate, query, and edit TypeScript and TSX code with the `tsparse
   CLI. Use when working in a TypeScript project (.ts, .tsx, .mts, .cts,
   tsconfig.json, and ES module or single-`module.exports` JavaScript under allowJs) to list declarations in a file (`--outline`) or the
   describe/it/test tree of a test file (`--test-outline`), read a
-  declaration's exact source (`--show`) or several in order (`--show-batch`), find where an imported or used name
+  declaration's exact source or selected spans (`--show`) or several in order (`--show-batch`), find where an imported or used name
   is declared (`--definition`), find symbol or member references and call
   sites across a project (`--references`), inspect types (`--type`), list the
   object literals that construct a type and the properties each lacks
-  (`--constructs`), trace runtime value sources or sinks (`--value-flow`),
-  replace callable bodies or insert statements (`--replace-body`,
+  (`--constructs`), compare call paths (`--call-paths`), trace runtime value sources or sinks (`--value-flow`),
+  edit bodies, statements, imports, members and declarations or rename symbols (`--replace-body`,
   `--insert-after`, `--edit-batch`, `--apply`), or check TypeScript 7 syntax
   (`--check`).
 ---
@@ -18,7 +18,7 @@ description: Navigate, query, and edit TypeScript and TSX code with the `tsparse
 
 Use `tsparse` instead of text search or whole-file reads whenever the question or edit targets TypeScript declarations, symbols, members, or types. A text search cannot distinguish a symbol from its spelling, follow import/export aliases, separate shadowed bindings, or resolve receiver types on member accesses; reading an entire file wastes context when you only need its declaration catalog or one function's implementation.
 
-Assume `tsparse` is on `PATH`; it builds and runs on macOS and Linux only. For any flag scope or failure code not covered below, run `tsparse --OP --help` (for example, `tsparse --references --help` or `tsparse --edit-batch EDITS --help`), which prints the operation's exact contract in a few milliseconds without reading files or starting a service.
+Assume `tsparse` is on `PATH`; it builds and runs on macOS and Linux only. For any flag scope or failure code not covered below, run `tsparse --OP --help` (for example, `tsparse --edit-batch --help` or `tsparse --apply --help`), which prints the operation's exact contract in a few milliseconds without reading files or starting a service.
 
 ## Choose the Operation
 
@@ -33,12 +33,14 @@ Assume `tsparse` is on `PATH`; it builds and runs on macOS and Linux only. For a
 | Find uses or callers of a member | `tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests` | Matches members by resolved receiver type rather than property spelling, optionally restricted to call sites outside tests. |
 | Inspect a declaration or token type | `tsparse --type --project tsconfig.json --at src/host.ts:42:10` | Reports the resolved type summary (and a bounded structural graph with `--expand [--depth 0..32]`). |
 | Find every literal that builds a type, e.g. after adding a property | `tsparse --constructs --project tsconfig.json --name RunView --missing lane` | Lists each object literal TypeScript contextually types as the target (annotations, `satisfies`, returns, arguments, array elements, nested values; per union alternative; generic instantiations), with the properties it lacks, optional ones included, which the compiler never reports. By default it examines the literals naming one of the target's keys or none; `--all-literals` examines the rest, slowly. |
+| Compare routes and find other callers | `tsparse --call-paths --project tsconfig.json checkWorkflow launchWorkflow --to compileBind2` | Each selector takes an exact name, dotted name or FILE:LINE:COLUMN. Compare argument text on shared paths and side calls. Check uncertain sites and module gaps on exit 1. Same cost as value flow. |
 | Trace possible runtime identities | `tsparse --value-flow --project tsconfig.json --name value --sources` (or `--sinks`) | Follows lexical bindings, compound/update write-back, live imports, ordinary calls/returns, object methods and own accessors, receivers and lexical arrow `this`, class construction/inheritance and class/object super properties, exact callable members, plain-object fields, object patterns, rest and spread, and array and rest-parameter elements without guessing identity from types; deferred effects are located unknowns. |
 | Replace a callable body | `tsparse --replace-body --name RunHost.run src/host.ts --from body.ts --plan run.plan.json` | Replaces only the body, preserves all surrounding bytes, and validates syntax, AST boundaries, `@ts-ignore`/`@ts-expect-error` reach, and JSDoc attachment before writing. |
 | Insert statements after a statement or declaration | `tsparse --insert-after --name start src/host.ts --from stmts.ts --plan add.plan.json` | Inserts at the statement seam with matching indentation, line breaks, and automatic semicolon safety. |
 | Apply a prepared edit plan | `tsparse --apply run.plan.json` | Verifies every target file's original bytes and inode identity before replacing, rolling back all files if any replacement fails. Replaced files keep only their permission mode. |
 | Check if a file or snippet parses | `tsparse --check src/host.ts` | Validates TypeScript 7 syntax in milliseconds and prints a one-line verdict (`ok: ...`). Does not type-check, but rejects a namespace declared with `module` (`module X {}`, TS1540) as TypeScript 7 does. |
 | Diagnose a project query or service failure | `tsparse --doctor --project tsconfig.json` | Checks build capabilities, `TSPARSE_*` variables, runtime directory permissions, config readability, the installed TypeScript compiler and the dialect it selects (`compatibility` line), and service state without loading the project. |
+| Diagnose a repeated project load failure | `tsparse --doctor --project tsconfig.json --load` | Starts or reuses the service. A finding (exit `1`) gives the failing stage and coverage impact. For partial coverage, inspect the first dependency path, importer and specifier. |
 
 **When to use other tools instead:**
 - **Text search (`rg` / `grep`):** Searching comments, string literals, markdown/config files, JavaScript that a project refuses (CommonJS beyond one `module.exports = name`, `require`, JSDoc beyond a variable's `@type`; see Troubleshooting), files outside the `tsconfig.json` program, or finding an exact identifier spelling when you only know a substring.
@@ -51,7 +53,8 @@ Definitions and construction queries use the same selected compiler, `baseUrl`/`
 Every selector is exact so a typo or overloaded name never silently targets the wrong code:
 
 - **Exact names (`--name NAME`):** Case-sensitive, decoded identifier match with no fuzzy matching.
-  - **Containment (`--name Parent.child`):** In `--show`, `--type`, `--constructs`, `--replace-body`, `--insert-after`, and `--references`, dotted names walk declaration containment (e.g., `createRunHost.startEligible` selects `startEligible` inside `createRunHost`).
+  - **Containment (`--name Parent.child`):** In `--show`, `--type`, `--constructs`, `--value-flow`, `--replace-body`, `--insert-after`, and `--references`, dotted names walk declaration containment (e.g., `createRunHost.startEligible` selects `startEligible` inside `createRunHost`).
+  - For a read, try `tsparse --show --project tsconfig.json --name launch --kind function --top-level`. Either filter also works alone or with a file. Copy the exact kind from the outline. A variable initialized with an arrow is a `variable`. Top-level excludes all catalog children, even inside keyless callbacks. References and edits keep their existing selectors.
   - **Imports and exports:** An import or export specifier has a `--name` key only when it renames (`import { a as b }` has key `b`; `import { a }` has no key). Thus `--show --project tsconfig.json --name createThing` selects the original declaration of `createThing`, not every file that imports it, and `--show --name createThing src/app.ts` misses in a file that only imports it; that miss prints the `--definition` command to run ([below](#find-where-a-name-is-declared---definition)).
 - **Lexical vs. semantic member references (`--references`):**
   - A **bare name** (`--references --project tsconfig.json --name run`) performs a fast lexical search across declarations, imports, and export aliases, and ends with a hint listing any matching class/interface/object members it did not search (`N catalog members named run were not searched; search SELECTOR with --at FILE:LINE:COLUMN`).
@@ -61,9 +64,9 @@ Every selector is exact so a typo or overloaded name never silently targets the 
   - Pass either `--at FILE:LINE:COLUMN` (the exact handle printed by `--show`, `--references`, `--definition`, and candidate lists—paste it directly with no `FILE` operand) or `--at LINE:COLUMN FILE` (the `LINE:COLUMN` printed under a file header in `--outline` or `--test-outline`). Giving a `FILE` operand alongside `--at FILE:LINE:COLUMN` is a usage error.
   - For references/type queries on constructor parameter properties (`constructor(public readonly id: string)`), the identifier `id` selects the lexical parameter; the first modifier (`public`) anchors the semantic class property. In value-flow, the declaration name selects existing field storage; parameter uses stay lexical.
   - **Statements:** Where no declaration is named or anchored, `--at` on a statement's first token (the `it` of `it("adds", () => {...});`, the `expect` of an `expect(...)` line, the `import` of an import) selects that whole statement for `--show` and insertion, reported as kind `statement`. `--outline` does not list statements and they have no `--name`; take the line from `--show`'s line numbers and the column of the statement's first character (its indentation plus one).
-  - **Test files:** Start with `tsparse --test-outline FILE` instead of `--outline`. Each listed `LINE:COLUMN` is a test statement's first token, so `tsparse --show --at LINE:COLUMN FILE` prints that whole test and `tsparse --insert-after --at LINE:COLUMN FILE --from new-test.ts --plan PLAN` adds a test after it. It recognizes `describe`/`it`/`test` with Vitest's modifiers and the four `before`/`after` hooks by syntax alone; an `await`-wrapped call, Playwright's `test.describe`/`test.step`, and `suite` are not listed. It reads only FILE and takes no `--project`. JavaScript test files work too; their statements can be shown, but JavaScript editing is refused. File-only navigation ignores project diagnostic policies, including TS1540.
+  - **Test files:** Start with `tsparse --test-outline FILE` instead of `--outline`. After a line shift, reuse the printed `--test-path` with `tsparse --show FILE`. Each listed `LINE:COLUMN` is a test statement's first token, so `tsparse --show --at LINE:COLUMN FILE` prints that whole test and `tsparse --insert-after --at LINE:COLUMN FILE --from new-test.ts --plan PLAN` adds a test after it. It recognizes `describe`/`it`/`test` with Vitest's modifiers and the four `before`/`after` hooks by syntax alone; an `await`-wrapped call, Playwright's `test.describe`/`test.step`, and `suite` are not listed. It reads only FILE and takes no `--project`. JavaScript test files work too; their statements can be shown, but JavaScript editing is refused. File-only navigation ignores project diagnostic policies, including TS1540.
 - **Use-site types:** `--type --at` at a use site follows the compiler's control-flow narrowing; declaration selection (`--name` or a declaration anchor) asks the declaration's type. Member receivers and construction dependencies use the same narrowing behavior. Unsupported or invalid/recovery dependencies remain explicit; resource and internal failures remain whole-query failures. `--value-flow` provides the bounded runtime relationship query described below.
-- **Unresolved imports during a refactor** can leave both lexical and member `--references` results `partial` (exit `1`). Keep the confirmed hits on stdout. Inspect the import path in each gap (`coverage.gaps` in JSON) and repair it before concluding there are no callers. `--no-tests` isolates an unrelated broken test. A production import through that test still counts.
+- **Unresolved imports during a refactor** can leave both lexical and member `--references` results `partial` (exit `1`). Keep the confirmed hits on stdout. Inspect the import path in each gap (`coverage.gaps` in JSON) and repair it before concluding there are no callers. `--no-tests` isolates an unrelated broken test. A production import through that test still counts. For a project-wide diagnosis, `--doctor --project tsconfig.json --load --json` reports the unresolved count and a representative path in the `project load` check. Retry after fixing the input. Each service request checks the captured inputs, including missing paths, before reusing a failure.
 - **JSX dependencies and gaps:** Demanded JSX dependencies, including contextual JSX, use `jsx_typing_required`. Partial search gaps name excluded locations, not proven matches; other unsupported dependencies keep their distinct reasons. Resource and internal failures still end the whole query.
 - **Type summaries:** `--type` and `--constructs` use TypeScript's reduced spelling, including nested types. A graph node can keep its intersection kind and edges while its label is `never`; use graph structure and construction alternatives for identity. Display can encounter a missing or malformed global dependency even when an alias name would fit. Such recovery fails the query; shortening the display does not erase an encountered failure. Encountered unsupported child details in `--type` remain partial with located issues, even if their text is elided. Children excluded before a visit are unchecked; expand elided children when their details matter. Unrelated diagnostics alone do not invalidate a result.
 - **Construction sites (`--constructs`):** Select the interface, class, or type alias by `--name` or by `--at` on its declaration name (a type reference in an annotation is `UnsupportedTarget`). Each site line reads `FILE:LINE:COLUMN lacks "lane"?, "status" (unknown)`: keys are quoted, `?` marks an optional property, `(unknown)` a property a spread, index signature, or `any` may provide. Aliases of intersections (`type Props = Base<string> & Extra`) match the literals annotated with them, a type parameter's constraint (and a class's `this`) stands for it, and a literal passed through an inferred type parameter (`const p: Plain = id({...})`) has the inferred type, not the target. Presence is the compiler's type of the literal, not the runtime object. Bases, intersection parts, and `Partial<T>`-style mapped forms are separate types; query them by name. A literal spread into another literal (`{id, ...(c ? {lane} : {})}`) belongs to the outer site. `--missing KEY` keeps the sites lacking the string key `KEY` (exact; `''` is a key); a key the target does not declare as a string key fails with `UnknownProperty` and the nearest key.
@@ -75,12 +78,30 @@ Every selector is exact so a typo or overloaded name never silently targets the 
   - Member references find occurrences inside `typeof import("…")` qualifiers (`value.nested` in `typeof import("./lib").value.nested`); a candidate inside a failing import type is reported as a gap. Such a qualifier property name is not a selectable reference seed: select the member by its declaration or a dotted `--name`.
 - **Candidate narrowing (`FILE`) vs. occurrence filtering (`--file FILE`):**
   - The positional `FILE` operand narrows which file's candidate declarations `--name` selects.
+  - `--calls`, `--no-tests` and `--file FILE` filter reported references. The configured project still loads. Coverage starts in the files allowed by `--no-tests` and `--file` and follows dependencies, even through a test. Check any gaps before concluding that no callers remain.
   - In `--references`, `--file FILE` filters the reported occurrences to `FILE` without narrowing where the symbol is declared. Combine both when needed:
     ```sh
     tsparse --references --project tsconfig.json --name run src/app.ts --file src/api.ts
     ```
+- A valid `--show --at` miss still exits 1. Look for the containing statement and enclosing or nearby declaration. Choose a printed retry or use `suggestions[].next.argv` in JSON. Ambiguous reads give `candidates[].next.argv`. These commands read the exact anchor with ordinary display defaults. Recheck the outline for invalid positions (exit 2).
+- After lines move, paste the full `--test-path` from `--test-outline` into a file-only `--show`, for example `tsparse --show --test-path '["describe Widget.name","beforeEach"]' src/host.test.ts`. Each segment keeps the call plus the first argument as written, including quotes and escapes. Dynamic expressions stay as source. Hooks and calls without arguments use the call alone. Repeated paths stay ambiguous. For edits choose a current position.
 - **Ambiguity (`exit 1`):** Overloads, merged interfaces/namespaces, and same-named locals in separate blocks are distinct syntax sites. When `--name` matches more than one in `--show`, `--type`, an edit, or a dotted `--references` name, `tsparse` exits `1` and lists every candidate's `FILE:LINE:COLUMN` and qualified selector. Re-run with the desired candidate's `--at FILE:LINE:COLUMN` or narrower `--name`.
 - **Every symbol (`exit 0`):** When any symbol matches, a bare `--references` name and `--definition --name` select every symbol spelled NAME and print one group per symbol: same-named locals are separate groups, and an overload set or merged declaration is one group listing each declaration. Narrow with `FILE` or `--at` when you want one. With no match, a bare `--references` name exits `0` with no groups, while `--definition` exits `1` with `not_found`.
+
+## Read parts of a large declaration
+
+```sh
+tsparse --show --name createRunHost src/host.ts --lines 1-3,8,20-25 --match deadline --context 2 --compact
+```
+
+Use either filter or both. Lines are absolute, one-based and inclusive.
+Use a nonempty case-sensitive literal on one line. Context defaults to
+zero and requires a match filter. Touching ranges merge within the selected
+declaration. Keep the numbered gutter for individual locations or use
+`--compact` for one `FILE:START-END` header per span. Both mark gaps.
+With any excerpt option, JSON limits declaration metadata to kind, anchor and range. Read `spans` and `omitted`. Empty spans
+mean the filters selected no lines (exit 0). Remove the filters to see
+the whole declaration. These options apply to single reads only.
 
 ## Read Several Declarations (`--show-batch`)
 
@@ -89,14 +110,15 @@ Use one request when comparing declarations or tests. Pass a JSON file or use st
 ```sh
 tsparse --show-batch - --json <<'JSON'
 {"selections":[
-  {"file":"src/host.ts","name":"createRunHost"},
+  {"file":"src/host.ts","name":"createRunHost","kind":"function","top_level":true},
+  {"file":"src/host.test.ts","test_path":["describe Widget.name","beforeEach"]},
   {"file":"src/host.ts","name":"RunHost.run"},
   {"at":"src/host.test.ts:12:1"}
 ]}
 JSON
 ```
 
-Each entry uses `--show` rules. Use `file` with `name` or `at` (`LINE:COLUMN`), or paste `FILE:LINE:COLUMN` into `at` by itself. Paths start at the working directory. Each file is parsed once without loading a project. For tests, copy a position from `--test-outline`.
+Each entry uses `--show` rules. Use `file` with `name` or `at` (`LINE:COLUMN`), or paste `FILE:LINE:COLUMN` into `at` by itself. Paths start at the working directory. Each file is parsed once without loading a project. With `name`, optionally add a `kind` string and a `top_level` boolean. For tests, copy the `test_path` array from `--test-outline --json` with the file.
 
 Keep the result on exits `1` and `2`. The highest individual exit wins. Text includes all excerpts and diagnostics together. In JSON, inspect `results` in request order for `found`, `not_found`, `ambiguous` or `error`. Retry just the failed entries using candidate anchors or import hints. A malformed request gives `input.batch` and no results. Fix the fields in `error.issues` first.
 
@@ -109,9 +131,16 @@ Keep the result on exits `1` and `2`. The highest individual exit wins. Text inc
 - **From a name a file imports:** `tsparse --definition --project tsconfig.json --name useProjectFilesQuery src/features/Dialog.tsx`. FILE narrows the candidates to that file's declarations, imports, and exports; without FILE, every one spelled NAME in the project. NAME is one identifier.
 - **Members are refused:** on a property access (`page.title`), a member's name, a literal key, or a parameter property's modifier, it exits `1` and prints a complete `tsparse --references --project … --at FILE:LINE:COLUMN` command, repeating your `--project` spelling, whose group header names the member's declaration (`declared at FILE:LINE:COLUMN`); run it as printed.
 - **Nothing selected exits `1`:** a keyword, whitespace, a module specifier, or a name with no candidate is `not_found`, never an empty result.
-- **The `--show --name` hint:** when `--show --name NAME FILE` misses a name FILE imports or re-exports without renaming, it prints one line per such specifier: `` `NAME` is imported at FILE:LINE:COLUMN; find its declaration with: tsparse --definition --project TSCONFIG --at FILE:LINE:COLUMN `` (`re-exported` for an export). With `--project` the command is complete, so run it as printed (in `--json`, `specifiers[].next.argv`); without `--project` it names the `TSCONFIG` placeholder, so substitute the project's `tsconfig.json`.
+- **The `--show --name` hint:** when `--show --name NAME FILE` misses a name FILE imports or re-exports without renaming, it prints one line per such specifier: `` `NAME` is imported from "./lib" at FILE:LINE:COLUMN; find its declaration with: tsparse --definition --project TSCONFIG --at FILE:LINE:COLUMN `` (`re-exported from` for a re-export, `exported locally` without a source module). JSON includes `specifiers[].module` when present. With `--project` the command is complete, so run it as printed (in `--json`, `specifiers[].next.argv`); without `--project` it names the `TSCONFIG` placeholder, so substitute the project's `tsconfig.json`.
 
 ## Runtime Value Relationships (`--value-flow`)
+
+Trace the origins of a binding or follow a function's return value to its consumers.
+
+```sh
+tsparse --value-flow --project tsconfig.json --name value --sources
+tsparse --value-flow --project tsconfig.json --name createRunHost --returns --sinks
+```
 
 A path through a project function's local parameters, receiver and bindings returns to the call it entered by. For example, the sources of `a = wrap(x)` exclude `y` from a second call `wrap(y)` when `wrap` returns its argument. A field, element or captured binding can carry values between callers. Dispatch through a parameter or field also combines possible targets. A witness shows a possible flow. It does not prove that execution took that path.
 
@@ -612,6 +641,8 @@ boundaries; the rest of F is open.
 
 Project queries (`--references`, `--definition`, `--type`, `--constructs`, `--value-flow`, and `--outline`/`--show`/edits with `--project`) require an explicit `--project TSCONFIG`. `tsparse` never searches ancestor directories for `tsconfig.json`, and it rejects configs with project `references` rather than searching partially (pass the specific subproject's `tsconfig.json` instead).
 
+Run `tsparse --doctor` to see the installed build’s memory, timeout and idle settings. Add `--project tsconfig.json` to compare a running service’s limits.
+
 `--project` queries automatically start and reuse a per-project background service (keyed by the exact `--project` path spelling and build, expiring after 10 idle minutes). Before each request, the service verifies that no captured source, config, or package manifest changed, rebuilding the snapshot when any input changed.
 
 Typical costs on a ~4,000-file TypeScript project:
@@ -658,6 +689,11 @@ Follow these sequencing rules to keep queries fast:
      tsparse --replace-body --project tsconfig.json --name RunHost.start \
        --from /tmp/new-body.ts --plan /tmp/start.plan.json
      ```
+   - Use `add_import` or `remove_import` with `file` and one named import in `fragment` or `from`. Omit `name` and `at`. For example, `{"operation":"add_import","file":"app.ts","fragment":"import { run as start } from './lib';"}`. The module text, local alias and type markers must match exactly. An addition extends one matching named group or creates a new statement. An ambiguous group or duplicate local binding stops preparation. Removing the last named binding leaves the default binding if present, otherwise it removes that import statement. Check side effects in the diff.
+   - Use `insert_member`, `replace_member` or `delete_member` on a unique owner selected by `name` or `at`. For insert and replace the fragment is one named property, such as `enabled: z.boolean()` on a `z.object({...})` binding or `enabled?: boolean` on an interface. For deletion the fragment is the exact key, for example `enabled`. A binding can hold the object directly or pass a single object literal to a call. Interfaces and object type aliases also work. Duplicate keys, dynamic keys, spreads and ambiguous owners stop preparation. Check punctuation and comments in the preview.
+   - Use `replace_declaration` with `name` or `at` to replace the complete statement, including its signature, modifiers and body. Supply exactly one declaration with the same kind and name. Write any `export` again. A variable statement must have one simple binding.
+   - With `--project`, put one `move_declaration` in its own batch, for example `{"operation":"move_declaration","file":"old.ts","name":"run","to":"new.ts"}`. Choose an existing TypeScript module or empty project file. Move a self-contained named top-level export. Declaration files, namespaces and mutable bindings cannot move. The preview appends the export there and leaves an import and re-export in the original file so its callers keep working. Review both diffs and module initialization order. Preparation refuses possible captures of local names and checks the import against a fresh binding of the proposal. Use the project typecheck for compatibility.
+   - With `--project`, use one `rename_symbol` in its own batch, for example `{"operation":"rename_symbol","file":"lib.ts","name":"run","to":"launch"}`. Select the original lexical declaration. Give a non-keyword identifier valid in strict mode. TSParse renames exact lexical references across searched files, keeps distinct aliases and compares the proposed reference group against every expected site, including those aliases. Partial groups, shared bindings, parameter properties, captures and shorthand properties are refused. Both moves and renames check for conflicting re-exports even without an importer. Check dynamic access, namespace properties and external consumers separately. Plans check the identity of edited files at apply time. Prepare again after any other project changes.
    - For multiple edits across one or more files, use `--edit-batch EDITS` so all selections happen against the original files and are validated together:
      ```json
      {
@@ -666,11 +702,11 @@ Follow these sequencing rules to keep queries fast:
            "operation": "replace_body",
            "name": "RunHost.start",
            "file": "src/host.ts",
-           "fragment": "{\n  return this.launch();\n}"
+           "fragment": "{\n  Metrics.recordStart();\n  return this.launch();\n}"
          },
          {
-           "operation": "insert_after",
-           "at": "src/host.ts:1:1",
+           "operation": "add_import",
+           "file": "src/host.ts",
            "fragment": "import { Metrics } from \"./metrics\";"
          }
        ]
@@ -702,13 +738,13 @@ To protect context windows, stdout responses are capped by default (both in text
 - `--references`: `200` occurrences across groups
 - `--constructs`: `200` sites, `20` lacking properties per construction, and `50` gaps (one `--limit N` sets all three)
 - `--value-flow`: `200` results, `50` unknowns, and `16` steps per path shown (one `--limit N` sets all three); a cut never changes the outcome, counts, or exit code
-- `--outline`: `200` entries (after `--depth` filtering)
+- `--outline` shows `200` entries after depth filtering and previews `120` Unicode characters per literal in signatures and callback arguments. Use `--literal-limit N` or `--literal-limit all` independently of the entry budget. For exact source use `--show`.
 - `--test-outline`: `200` entries
-- `--show` and each `--show-batch` selection show up to `400` declaration lines. A cut in a batch gives a standalone `--show` command for that entry.
+- `--show` and each `--show-batch` selection show up to `400` declaration lines. Only standalone `--show` requests accept line filters, which run before this cap. A cut in a batch gives a standalone `--show` command for that entry.
 - Edit previews: `400` diff lines per changed file
 - Ambiguity diagnostics: `50` candidates
 
-When output is truncated, the last line of text (or the `display` object in `--json`) states how many items were withheld and gives the exact shell-safe command to view all items (`--limit all` or `-o FILE`, where `-o` without `--limit` writes the uncapped output to a file). The command names no transport: for a project query (one with `--project`) it runs through the project's service like any request without `--direct`, and to continue a `--direct` request (for example when the service directory is unusable), add `--direct` to the printed command. A single-file request without `--project` reads its file in the process again.
+When output is truncated, the last line of text (or the `display` object in `--json`) states how many items were withheld and gives the exact shell-safe command to view all items in the selected view. Writing to `-o FILE` removes default caps and respects explicit ones. The command names no transport: for a project query (one with `--project`) it runs through the project's service like any request without `--direct`, and to continue a `--direct` request (for example when the service directory is unusable), add `--direct` to the printed command. A single-file request without `--project` reads its file in the process again.
 
 ### Troubleshooting and Designed Constraints
 - **File outside project (`OutsideProject`, exit `2`):** The queried file is in `node_modules`, a declaration library, or excluded by `tsconfig.json`'s `files`/`include`/`exclude`. Use single-file `--outline FILE` or `--show ... FILE` (without `--project`) to inspect files outside the project's searched set.

@@ -1151,7 +1151,7 @@ impl Facts {
         selected_name: bool,
     ) -> Result<Self, AnalysisError> {
         let mut facts = Self::default();
-        facts.populate(project, source, control, selected, selected_name)?;
+        facts.populate(project, source, control, Some(selected), selected_name)?;
         Ok(facts)
     }
 
@@ -1160,7 +1160,7 @@ impl Facts {
         project: &Project,
         source: &mut Source<'_, '_>,
         control: &Control,
-        selected: (FileId, Span),
+        selected: Option<(FileId, Span)>,
         selected_name: bool,
     ) -> Result<(), AnalysisError> {
         #[cfg(test)]
@@ -1173,7 +1173,7 @@ impl Facts {
                 .map(|&(_, kind)| kind);
         }
         let facts = self;
-        if selected_name {
+        if let Some(selected) = selected.filter(|_| selected_name) {
             facts.selected_binding = project
                 .bindings
                 .value_denotation(selected.0, selected.1.start)
@@ -1228,7 +1228,7 @@ impl Facts {
                         (ast, parents, positions),
                         &intrinsics,
                         control,
-                        (selected.0 == file).then_some(selected.1),
+                        selected.filter(|s| s.0 == file).map(|s| s.1),
                     )?;
                 }
                 facts.properties(source, control)?;
@@ -1244,7 +1244,9 @@ impl Facts {
         // Only a selection of the name token itself reads what the name
         // denotes; an expression that starts with it (`En.Num`) is its own
         // value.
-        if selected_name && !facts.declared_members.contains_key(&selected) {
+        if let Some(selected) =
+            selected.filter(|s| selected_name && !facts.declared_members.contains_key(s))
+        {
             facts.select_denoted(project, selected)?;
         }
         // Row 21: once any `new.target` is read, every function has a slot,
@@ -2005,6 +2007,9 @@ impl Facts {
                 slot,
                 Some(step(StepName::Initialize, &export.location)),
             );
+            self.declared_exports
+                .entry((export.file, export.anchor.start, export.anchor.end))
+                .or_insert(slot);
             self.graph.exports.insert(slot);
             self.defined.insert(slot);
         }
@@ -2506,6 +2511,30 @@ impl Facts {
             .insert((declaration.file, span.start, span.end), slot);
         Ok(slot)
     }
+    /// A callable alias can have an emitted slot even without a lexical
+    /// reference. An unread anonymous default has only its export anchor.
+    pub(super) fn alias_roots(&self, project: &Project, selected: &super::Selected) -> Vec<Id> {
+        if let Some(ValueDenotation::Alias { file, span, .. }) = project
+            .bindings
+            .value_denotation(selected.file, selected.span.start)
+            && let Some(&slot) = self.alias_slots.get(&(*file, span.start, span.end))
+        {
+            return vec![slot];
+        }
+        let mut roots = Vec::new();
+        for &symbol in &selected.symbols {
+            for site in project.bindings.index.sites(symbol) {
+                if let Some(&slot) =
+                    self.declared_exports
+                        .get(&(site.file, site.span.start, site.span.end))
+                {
+                    roots.push(slot);
+                }
+            }
+        }
+        roots
+    }
+
     /// The variable an `import x = A.b` alias emits (`var x = A.b`), by the
     /// alias's `file` and name `span` (`ValueDenotation::Alias`). Its
     /// declaration defines it with the emit's read of `A.b`; one that value
@@ -5700,6 +5729,8 @@ impl Facts {
                                 invoked,
                                 location: loc(id),
                             };
+                            // Ordinary instanceof has no user-defined @@hasInstance call.
+                            self.graph.summarized_calls.insert(self.graph.calls.len());
                             self.graph.calls.push(emitted);
                         }
                         Some(K::InKeyword) => {
@@ -7146,7 +7177,7 @@ impl Facts {
                 }
                 K::MetaProperty => {
                     let current = slot!(id);
-                    if syntax::number(node, "keywordToken") == Some(K::ImportKeyword.number()) {
+                    if syntax::is_import_meta_property(node) {
                         import_meta_value!(id, current);
                     } else {
                         new_target_value!(id, current);
@@ -7978,13 +8009,12 @@ mod tests {
                 .join("tsconfig.json");
             let project = crate::project::Project::load(&config).unwrap();
             let observed = crate::project::semantic::worker(&project, None, |parser, control| {
-                let file = project.sources.ids().find(|&file| project.bindings.reference_file_is_searched(file)).unwrap();
                 let mut rows = Vec::new();
                 for eager in [true, false] {
                     let mut source = crate::project::semantic::Source::new(
                         crate::project::semantic::CheckerInputs::from_project(&project, Some(&control)), parser);
                     let mut facts = super::Facts { eager_syntax_slots: eager, ..Default::default() };
-                    facts.populate(&project, &mut source, &control, (file, crate::Span {start: 0, end: 0}), false)?;
+                    facts.populate(&project, &mut source, &control, None, false)?;
                     let graph = facts.graph.storage_counts();
                     // Reuse this bounded fixture accounting to include index
                     // growth from solver-created boundaries and late fallback.

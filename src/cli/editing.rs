@@ -72,6 +72,7 @@ pub(crate) fn documents(operation: OperationId) -> Option<Documents> {
         | OperationId::ShowBatch
         | OperationId::Type
         | OperationId::References
+        | OperationId::CallPaths
         | OperationId::ValueFlow
         | OperationId::Definition
         | OperationId::Constructs
@@ -187,7 +188,7 @@ fn prepare(
     } else {
         &command.display
     };
-    let named: Vec<PathBuf> = pending
+    let mut named: Vec<PathBuf> = pending
         .iter()
         .filter_map(|edit| match &edit.target {
             ShowQuery::Name { file, .. } => file.clone(),
@@ -195,6 +196,13 @@ fn prepare(
         })
         .collect();
     let base_file = named.first().cloned();
+    for edit in &pending {
+        if edit.operation == Operation::MoveDeclaration
+            && let Fragment::Inline(to) = &edit.fragment
+        {
+            named.push(to.into());
+        }
+    }
     // Every file the command reads or edits: each target, the project's
     // configuration, each fragment file, and the batch file, so that no
     // outcome, a failure to read one included, creates one of them.
@@ -277,7 +285,7 @@ fn plan_saved(failure: Failure, plan: &Path) -> Failure {
     let failure =
         failure.reworded(|message| format!("{message}; the plan was saved to {}", plan.display()));
     match apply_command(plan) {
-        Some(argv) => failure.with_next(argv.map(String::from).to_vec()),
+        Some(argv) => failure.with_next(argv),
         None => failure,
     }
 }
@@ -373,9 +381,14 @@ fn unreserved<'a>(
 
 /// The command that applies the plan saved at `plan`, or `None` when its
 /// path is not Unicode and so cannot be named exactly.
-fn apply_command(plan: &Path) -> Option<[&str; 3]> {
-    plan.to_str()
-        .map(|plan| ["tsparse", FlagId::Apply.flag().name, plan])
+fn apply_command(plan: &Path) -> Option<Vec<String>> {
+    let plan = plan.to_str()?;
+    let operand = if super::registry::is_help(plan) {
+        format!("./{plan}")
+    } else {
+        plan.to_owned()
+    };
+    Some(vec!["tsparse".into(), FlagId::Apply.to_string(), operand])
 }
 
 /// A saved plan's path and, where it can be named exactly, the command
@@ -437,6 +450,12 @@ fn preview<'a>(
     display: &'a Display,
 ) -> Delivery<'a> {
     let cap = display.cap(&DIFF_LINES);
+    let renamed = batch
+        .files()
+        .iter()
+        .flat_map(|f| f.edits())
+        .filter(|e| e.operation == Operation::RenameSymbol)
+        .count();
     Delivery {
         code: 0,
         text_is_result: true,
@@ -464,6 +483,10 @@ fn preview<'a>(
                 "files": files,
                 "plan": plan.and_then(Path::to_str),
             });
+            if renamed > 0 {
+                document["verification"] =
+                    json!({"renamed":renamed,"remaining":0,"scope":"lexical_references"});
+            }
             if let Some(project) = batch.project() {
                 document["project"] = json!(project.to_str());
             }
@@ -478,6 +501,9 @@ fn preview<'a>(
         text: Some(Box::new(move || {
             let diffs = Diffs::new(batch, cap);
             let mut text = String::new();
+            if renamed > 0 {
+                text.push_str(&format!("Verified {renamed} renamed lexical references, 0 remaining in the selected group\n"));
+            }
             for file in batch.files() {
                 let place = navigation::place(batch.project(), file.display());
                 for edit in file.edits() {
@@ -506,6 +532,13 @@ fn preview<'a>(
                                 ));
                             }
                         }
+                        Operation::InsertMember
+                        | Operation::ReplaceMember
+                        | Operation::DeleteMember => {}
+                        Operation::ReplaceDeclaration => {}
+                        Operation::MoveDeclaration | Operation::ReceiveDeclaration => {}
+                        Operation::RenameSymbol => {}
+                        Operation::AddImport | Operation::RemoveImport => {}
                         Operation::InsertAfter => {
                             text.push_str(&format!(
                                 ": after the statement at {}:{}-{}:{}",
@@ -571,6 +604,7 @@ fn unselected_delivery<'a>(
         file: unselected.file.clone(),
         query: unselected.query.clone(),
         outcome: unselected.outcome.clone(),
+        suggestions: Vec::new(),
     };
     let edit = unselected.edit;
     let document = {

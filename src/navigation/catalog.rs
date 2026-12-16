@@ -7,8 +7,11 @@
 //! caller can pair it with other text, such as another generation's.
 
 use super::projection::{self, Detail, Record, StatementSite};
-use super::{Candidate, Declaration, Found, Kind, Selector, ShowOutcome, SourceRange, Specifier};
-use crate::analysis::Parser;
+use super::{
+    Candidate, Declaration, Found, Kind, NameFilter, Selector, Show, ShowOutcome, SourceRange,
+    Specifier, TestEntry,
+};
+use crate::analysis::{AnalysisError, Parser};
 use crate::source::{PositionError, SourceText};
 use crate::{Ast, Diagnostic, NodeId};
 use smallvec::SmallVec;
@@ -26,11 +29,23 @@ pub(crate) struct Catalog {
     /// key, selector, and candidate of each keyed record, as it does for a
     /// snapshot's captured index; it holds the text `records` describe.
     index: Index,
+    modules: projection::Modules,
+    tests: Option<Vec<TestEntry>>,
 }
 
 impl Catalog {
     /// The catalog of `ast`, which was parsed from `source`.
     pub(crate) fn new(ast: &Ast<'_>, source: Arc<SourceText>) -> Self {
+        Self::for_reads(ast, source, std::iter::empty())
+    }
+
+    /// Project tests once when a file read needs them. Edits, outlines
+    /// and project queries never pay for a test walk.
+    pub(super) fn for_reads<'s>(
+        ast: &Ast<'_>,
+        source: Arc<SourceText>,
+        mut selectors: impl Iterator<Item = &'s Selector>,
+    ) -> Self {
         debug_assert!(
             std::ptr::eq(ast.source(), source.as_str()),
             "a catalog describes the text its syntax tree was parsed from"
@@ -38,48 +53,139 @@ impl Catalog {
         let (records, statements) = projection::complete(ast);
         let index = Index::of(&records, source);
         Self {
+            modules: projection::Modules::new(ast, &records),
+            tests: selectors
+                .any(|selector| matches!(selector, Selector::TestPath(_)))
+                .then(|| super::test_outline::entries(ast, &index.source)),
             records,
             statements,
             index,
         }
     }
 
-    /// What a name or position selects. A name selects records only. A
-    /// position selects the records anchored at it or with a target that
+    /// Project position reads and file reads have identical recovery rules.
+    /// Edits call select directly.
+    pub(crate) fn show(
+        &self,
+        file: &str,
+        path: &std::path::Path,
+        selector: &Selector,
+    ) -> Result<Show, AnalysisError> {
+        let selection = self
+            .select(selector)
+            .map_err(|error| super::invalid_position(error, path, selector))?;
+        let mut suggestions = Vec::new();
+        let outcome = match (outcome(file, self, &selection), selector) {
+            (ShowOutcome::NotFound { .. }, Selector::Name(name)) => ShowOutcome::NotFound {
+                specifiers: self.specifiers(&name.name, path)?,
+            },
+            (miss @ ShowOutcome::NotFound { .. }, Selector::At(at)) => {
+                suggestions = self.suggestions(file, *at);
+                miss
+            }
+            (outcome, _) => outcome,
+        };
+        Ok(Show {
+            project: None,
+            file: Some(file.to_owned()),
+            query: selector.clone(),
+            outcome,
+            suggestions,
+        })
+    }
+
+    /// A test path selects matching expression statements in outline order.
+    /// A name selects records only. A position selects the records
+    /// anchored at it or with a target that
     /// contains it, in source order; only when there are none, the
     /// statement whose first token contains it, from the token's first
     /// character up to but not including its end. A position outside the
     /// text is an error; one that names no site selects no record.
     pub(crate) fn select(&self, selector: &Selector) -> Result<Selection, PositionError> {
         Ok(match selector {
-            Selector::Name(name) => Selection::Records(
+            Selector::Name(name) => Selection(
                 self.index
-                    .select_name(name)
+                    .select_name(&name.name, name.filter)
                     .into_iter()
-                    .map(|site| self.index.record(site))
+                    .map(|site| SelectedSite::Record(self.index.record(site)))
                     .collect(),
             ),
-            Selector::At(position) => {
-                let offset = self.index.source.offset(*position)?;
-                let records: Vec<usize> = (0..self.records.len())
-                    .filter(|&index| {
-                        let record = &self.records[index];
-                        record.anchor == offset
-                            || record
-                                .targets
-                                .iter()
-                                .any(|target| target.start <= offset && offset < target.end)
-                    })
-                    .collect();
-                if records.is_empty()
-                    && let Some(statement) = self.statement_at(offset)
-                {
-                    Selection::Statement(statement)
-                } else {
-                    Selection::Records(records)
-                }
+            Selector::At(position) => self.at(self.index.source.offset(*position)?),
+            Selector::TestPath(path) => {
+                let tests = self
+                    .tests
+                    .as_deref()
+                    .expect("test path in file read selectors");
+                Selection(
+                    super::test_outline::matching(tests, path)
+                        .map(|entry| {
+                            let offset = self.index.source.offset(entry.anchor)?;
+                            Ok(SelectedSite::Statement(
+                                self.statement_at(offset)
+                                    .expect("a test is an expression statement"),
+                            ))
+                        })
+                        .collect::<Result<_, PositionError>>()?,
+                )
             }
         })
+    }
+
+    fn at(&self, offset: usize) -> Selection {
+        let mut sites: Vec<_> = self
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                record.anchor == offset
+                    || record
+                        .targets
+                        .iter()
+                        .any(|target| target.start <= offset && offset < target.end)
+            })
+            .map(|(index, _)| SelectedSite::Record(index))
+            .collect();
+        if sites.is_empty()
+            && let Some(statement) = self.statement_at(offset)
+        {
+            sites.push(SelectedSite::Statement(statement));
+        }
+        Selection(sites)
+    }
+
+    /// On a valid miss only, suggest the innermost containing statement
+    /// and the smallest enclosing declaration (otherwise the nearest anchor).
+    /// Omit a site whose anchor would select something else, e.g. an arrow.
+    fn suggestions(&self, file: &str, position: crate::source::SourcePosition) -> Vec<Candidate> {
+        let offset = self.index.source.offset(position).expect("valid miss");
+        let mut suggestions = Vec::new();
+        if let Some((i, statement)) = self
+            .statements
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, s)| s.range.start <= offset && offset < s.range.end)
+            && self.at(statement.first.start).single() == Some(SelectedSite::Statement(i))
+        {
+            suggestions.push(self.site_candidate(SelectedSite::Statement(i), file));
+        }
+        if let Some((i, record)) = self.records.iter().enumerate().min_by_key(|(_, r)| {
+            let encloses = r.range.start <= offset && offset < r.range.end;
+            (
+                !encloses,
+                if encloses {
+                    r.range.end - r.range.start
+                } else {
+                    0
+                },
+                r.anchor.abs_diff(offset),
+                r.anchor,
+            )
+        }) && self.at(record.anchor).single() == Some(SelectedSite::Record(i))
+        {
+            suggestions.push(self.candidate(i, file));
+        }
+        suggestions
     }
 
     /// The statement site whose first token contains `offset`. First tokens
@@ -98,22 +204,58 @@ impl Catalog {
     /// The import and export specifiers that spell `name` without
     /// declaring it, in source order: the records whose `unkeyed_alias`,
     /// which the projection gives only such specifiers, is exactly `name`.
-    pub(crate) fn specifiers(&self, name: &str) -> Vec<Specifier> {
+    pub(crate) fn specifiers(
+        &self,
+        name: &str,
+        path: &std::path::Path,
+    ) -> Result<Vec<Specifier>, crate::analysis::InputError> {
         self.records
             .iter()
             .filter(|record| record.unkeyed_alias.as_deref() == Some(name))
-            .map(|record| Specifier {
-                kind: record.kind,
-                anchor: self.index.source.position(record.anchor),
+            .map(|record| {
+                let anchor = self.index.source.position(record.anchor);
+                let module =
+                    self.modules
+                        .get(record)
+                        .map_err(|()| crate::analysis::InputError {
+                            kind: crate::analysis::InputErrorKind::Unsupported,
+                            message: "module specifier is not a Unicode string literal".into(),
+                            path: Some(path.to_owned()),
+                            position: Some(anchor),
+                        })?;
+                Ok(Specifier {
+                    kind: record.kind,
+                    anchor,
+                    module,
+                })
             })
             .collect()
     }
 
     /// Every declaration, in source order.
-    pub(crate) fn declarations(&self) -> Vec<Declaration> {
-        (0..self.records.len())
-            .map(|index| self.declaration(index))
-            .collect()
+    pub(crate) fn outline(
+        &self,
+        project: Option<std::path::PathBuf>,
+        file: String,
+    ) -> super::Outline {
+        let mut literals = Vec::new();
+        let entries = self
+            .records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                if !record.literals.is_empty() {
+                    literals.push((index, record.literals.clone()));
+                }
+                self.declaration(index)
+            })
+            .collect();
+        super::Outline {
+            project,
+            file,
+            entries,
+            literals,
+        }
     }
 
     /// The selected site with its exact source, in `file`.
@@ -179,6 +321,23 @@ impl Catalog {
         }
     }
 
+    fn site_candidate(&self, site: SelectedSite, file: &str) -> Candidate {
+        match site {
+            SelectedSite::Record(index) => self.candidate(index, file),
+            SelectedSite::Statement(index) => {
+                let statement = &self.statements[index];
+                Candidate {
+                    file: file.to_owned(),
+                    label: statement.label.clone(),
+                    kind: Kind::Statement,
+                    key: None,
+                    selector: None,
+                    anchor: self.index.source.position(statement.first.start),
+                }
+            }
+        }
+    }
+
     /// One of several matches, in `file`: a keyed record as its index
     /// describes it, which is also how a project-wide name search gives it.
     pub(crate) fn candidate(&self, index: usize, file: &str) -> Candidate {
@@ -210,24 +369,14 @@ pub(crate) struct Syntax<'t, 'src> {
 
 /// What a selector selects in one catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Selection {
-    /// Records, by ordinal, in source order: one is found, several are
-    /// candidates, and none is a missing selection.
-    Records(Vec<usize>),
-    /// A statement site, by its place among the catalog's statement sites,
-    /// which is selected only alone.
-    Statement(usize),
-}
+pub(crate) struct Selection(Vec<SelectedSite>);
 
 impl Selection {
     /// The one site selected, if exactly one is.
     pub(crate) fn single(&self) -> Option<SelectedSite> {
-        match self {
-            Self::Records(records) => match records[..] {
-                [record] => Some(SelectedSite::Record(record)),
-                _ => None,
-            },
-            Self::Statement(statement) => Some(SelectedSite::Statement(*statement)),
+        match self.0.as_slice() {
+            [site] => Some(*site),
+            _ => None,
         }
     }
 }
@@ -324,6 +473,8 @@ struct Site {
     /// Whether `key` joins several segments with `.`, as a dotted
     /// namespace's does; other keys are one segment that may hold a `.`.
     dotted: bool,
+    /// Unlike `parent`, count even a keyless enclosing declaration.
+    top_level: bool,
     key: Box<str>,
 }
 
@@ -366,6 +517,7 @@ impl Index {
                 anchor: narrow(record.anchor),
                 kind: record.kind,
                 dotted: record.key.len() > 1,
+                top_level: record.parent.is_none(),
                 key: key.into_boxed_str(),
             });
             keyed.push(Some(site));
@@ -398,13 +550,18 @@ impl Index {
     /// the name, and whose nearest keyed ancestors' keys are the name's
     /// earlier segments, in order. Ancestors without a key are skipped;
     /// ancestors beyond the name are unconstrained.
-    pub(crate) fn select_name(&self, name: &str) -> Vec<usize> {
+    pub(crate) fn select_name(&self, name: &str, filter: NameFilter) -> Vec<usize> {
         let segments: Vec<&str> = name.split('.').collect();
         if !segments.iter().all(|segment| spellable(segment)) {
             return Vec::new();
         }
         (0..self.sites.len())
-            .filter(|&site| self.matches(site, &segments))
+            .filter(|&site| {
+                let entry = &self.sites[site];
+                (!filter.top_level || entry.top_level)
+                    && filter.kind.is_none_or(|kind| kind == entry.kind)
+                    && self.matches(site, &segments)
+            })
             .collect()
     }
 
@@ -541,23 +698,21 @@ fn narrow(value: usize) -> u32 {
 
 /// The outcome of a selection in `catalog`, whose file results name
 /// `file`: one site, a record or a statement site, is found, several
-/// records are candidates, and none is not found, listing no specifier: a
+/// sites are candidates, and none is not found, listing no specifier: a
 /// show that misses a name fills them (`Catalog::specifiers`), and an
 /// edit's selection lists none.
 pub(crate) fn outcome(file: &str, catalog: &Catalog, selection: &Selection) -> ShowOutcome {
-    match selection {
-        Selection::Records(records) if records.len() > 1 => ShowOutcome::Ambiguous(
-            records
+    match selection.0.as_slice() {
+        [] => ShowOutcome::NotFound {
+            specifiers: Vec::new(),
+        },
+        [site] => ShowOutcome::Found(catalog.selected(*site, file)),
+        sites => ShowOutcome::Ambiguous(
+            sites
                 .iter()
-                .map(|&index| catalog.candidate(index, file))
+                .map(|&site| catalog.site_candidate(site, file))
                 .collect(),
         ),
-        selection => match selection.single() {
-            Some(site) => ShowOutcome::Found(catalog.selected(site, file)),
-            None => ShowOutcome::NotFound {
-                specifiers: Vec::new(),
-            },
-        },
     }
 }
 

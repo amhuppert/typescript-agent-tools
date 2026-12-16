@@ -258,7 +258,8 @@ fn a_member_list_body_is_refused_with_the_remedy() {
     let fixture = fixture();
     let host = fixture.path("host.ts");
     let host = host.to_str().unwrap();
-    const REMEDY: &str = "; member-list editing is not supported; select a declaration with a body";
+    const REMEDY: &str =
+        "; body replacement does not edit a member list; select a declaration with a body";
     for (name, position, kind, remedy) in [
         ("Shape", "1:18", "interface", REMEDY),
         ("Box", "4:14", "class", REMEDY),

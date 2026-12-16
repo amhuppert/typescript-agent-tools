@@ -2,8 +2,8 @@
 //! `--doctor` reports, one line per check, what project queries depend on:
 //! the build, the environment, the runtime directory, and with `--project`
 //! the configuration, the compiler it is read for, the project's service,
-//! and the limits that service inherited. It loads nothing and starts nothing, exits 1 when a check
-//! finds something, and each finding's printed `next` clears it.
+//! and the limits that service inherited. Only `--load` can start the service
+//! and load a project. The doctor exits 1 when a check finds something.
 //! `--references-status` reports a running service's identity, idle time,
 //! and limits in text and JSON; `--version` names the build a service
 //! reports; and every transport failure ends by naming the doctor.
@@ -90,6 +90,136 @@ fn report(output: &Output, code: i32) -> String {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     text(&output.stdout)
+}
+
+fn load_check(service: &Service, code: i32) -> Value {
+    let output = project_doctor(service, &["--load", "--json"], &[]);
+    let result: Value = serde_json::from_str(&report(&output, code)).unwrap();
+    result["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "project load")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn load_is_opt_in_and_reports_the_blocked_path_until_the_module_appears() {
+    let service = Service::new(&[
+        (
+            "main.ts",
+            "import {ready} from './bridge'; export const v = ready;",
+        ),
+        ("bridge.ts", "export * from './draft';"),
+    ]);
+    let passive = report(&project_doctor(&service, &[], &[]), 0);
+    assert!(!passive.contains("project load"));
+    assert!(!service.runtime.exists());
+
+    let finding = load_check(&service, 1);
+    assert_eq!(finding["status"], "finding");
+    assert_eq!(finding["stage"], "resolution");
+    assert_eq!(finding["coverage"], "partial");
+    assert_eq!(finding["importer"], "bridge.ts");
+    assert_eq!(finding["position"], json!({"line": 1, "column": 15}));
+    assert_eq!(finding["specifier"], "./draft");
+    assert_eq!(finding["path"], json!(["main.ts", "bridge.ts"]));
+    assert_eq!(finding["unresolved"], 1);
+    assert_eq!(service.generation(), 1);
+    let text = report(&project_doctor(&service, &["--load"], &[]), 1);
+    for expected in [
+        "resolution",
+        "bridge.ts:1:15",
+        "main.ts -> bridge.ts -> \"./draft\"",
+        "partial",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert_eq!(load_check(&service, 1), finding);
+    assert_eq!(service.generation(), 1);
+    std::fs::write(service.fixture.path("draft.ts"), "export const ready = 1;").unwrap();
+    assert_eq!(load_check(&service, 0)["status"], "pass");
+    assert_eq!(service.generation(), 2);
+}
+
+#[test]
+fn load_reports_a_parse_failure_without_publishing_a_generation() {
+    let service = Service::new(&[("bad.ts", "export const n = ;")]);
+    let first = load_check(&service, 1);
+    assert_eq!(first["stage"], "syntax");
+    assert_eq!(first["coverage"], "unavailable");
+    assert!(first["detail"].as_str().unwrap().contains("bad.ts"));
+    assert_eq!(load_check(&service, 1), first);
+    assert_eq!(service.generation(), 0);
+    std::fs::write(service.fixture.path("bad.ts"), "export const n =1;").unwrap();
+    assert_eq!(load_check(&service, 0)["status"], "pass");
+    assert_eq!(service.generation(), 1);
+}
+
+#[test]
+fn load_requires_an_explicit_project() {
+    let service = service();
+    let output = doctor(&service, &["--load"], &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(text(&output.stderr).contains("--project"), "{output:?}");
+    assert!(!service.runtime.exists());
+}
+
+#[test]
+fn a_first_load_reports_the_runtime_directory_and_service_it_created() {
+    let service = service();
+    let output = report(&project_doctor(&service, &["--load"], &[]), 0);
+    assert!(output.contains(&private_line(&service.runtime)), "{output}");
+    assert!(output.contains("service: running:"), "{output}");
+    assert!(output.contains("generation 1,"), "{output}");
+}
+
+#[test]
+fn load_distinguishes_strict_failures_from_usable_navigation() {
+    let service = Service::new(&[
+        ("main.ts", "export const stable = 1;"),
+        (
+            "extra.test.ts",
+            "export * from './draft'; export * from './other';",
+        ),
+    ]);
+    let strict = ["--outline", "main.ts", "--json"];
+    let before = service.both(&strict);
+    assert_eq!(before.status.code(), Some(1), "{before:?}");
+    assert_eq!(service.generation(), 0);
+    let finding = load_check(&service, 1);
+    assert_eq!(finding["unresolved"], 2);
+    assert_eq!(finding["importer"], "extra.test.ts");
+    assert_eq!(finding["path"], json!(["extra.test.ts"]));
+    assert_eq!(service.both(&strict).stdout, before.stdout);
+    let answer =
+        document(service.run(&["--references", "--name", "stable", "--no-tests", "--json"]));
+    assert_eq!(answer["outcome"], "complete");
+    assert_eq!(service.generation(), 1);
+}
+
+#[test]
+fn a_suppressed_peer_only_affects_load_coverage_when_a_name_depends_on_it() {
+    let service = Service::new(&[
+        (
+            "main.ts",
+            "import {ok} from './provider'; export const v = ok;",
+        ),
+        (
+            "provider.ts",
+            "// @ts-ignore\nexport * from './absent';\nexport const ok = true;",
+        ),
+    ]);
+    assert_eq!(load_check(&service, 0)["status"], "pass");
+    std::fs::write(
+        service.fixture.path("provider.ts"),
+        "// @ts-ignore\nimport {ok} from './absent';\nexport {ok};",
+    )
+    .unwrap();
+    let finding = load_check(&service, 1);
+    assert_eq!(finding["specifier"], "./absent");
+    assert_eq!(finding["coverage"], "partial");
 }
 
 fn build_line() -> String {
@@ -761,7 +891,7 @@ fn a_service_with_this_environments_limits_passes() {
 }
 
 #[test]
-fn the_doctor_never_loads_a_project_or_starts_a_service() {
+fn the_default_doctor_never_loads_a_project_or_starts_a_service() {
     // A configuration that is not JSON and a source that does not parse:
     // loading either would fail.
     let service = Service::new(&[("value.ts", "export const = ;\n")]);

@@ -22,6 +22,15 @@ pub(super) struct Spec {
     pub(super) name_end: usize,
 }
 
+/// The complete one-line rendering and the literal byte ranges within it.
+/// Only outline presentation uses the ranges. A callback label records its
+/// written arguments instead of signature tokens.
+#[derive(Debug, Default)]
+pub(super) struct Rendered {
+    pub(super) text: String,
+    pub(super) literals: Vec<std::ops::Range<usize>>,
+}
+
 /// Render `spec` from `source`, whose literal token spans (sorted) are
 /// `literals`. `elided(at)` gives the nested body that starts at `at`, if
 /// the signature elides one there; it is asked at increasing positions,
@@ -31,7 +40,7 @@ pub(super) fn render(
     literals: &[Span],
     spec: &Spec,
     mut elided: impl FnMut(usize) -> Option<Span>,
-) -> String {
+) -> Rendered {
     let mut out = Output::default();
     let mut literal = 0;
     for (index, part) in spec.parts.iter().enumerate() {
@@ -53,6 +62,12 @@ pub(super) fn render(
                     out.token("…", true);
                 } else {
                     out.token(text, true);
+                    // A quoted name is the handle in its own text row.
+                    // In a containing signature it is ordinary literal text.
+                    if span.end != spec.name_end {
+                        let end = out.text.len();
+                        out.literals.push(end - text.len()..end);
+                    }
                 }
                 at = span.end.min(part.end);
             } else {
@@ -70,16 +85,18 @@ pub(super) fn render(
                 }
             }
             if out.chars > LIMIT && at >= spec.name_end {
-                return out.abbreviated();
+                out.abbreviate();
+                return out.finish();
             }
         }
     }
-    out.text
+    out.finish()
 }
 
 #[derive(Default)]
 struct Output {
     text: String,
+    literals: Vec<std::ops::Range<usize>>,
     chars: usize,
     /// A pending space from trivia, written before the next token.
     space: bool,
@@ -119,11 +136,18 @@ impl Output {
     /// pending space is written only before the next token, after the
     /// boundary that precedes it), so nothing is trimmed: whitespace at the
     /// cut belongs to a retained literal, such as JSX text, and stays.
-    fn abbreviated(mut self) -> String {
+    fn abbreviate(&mut self) {
         let floor = self.name_len.unwrap_or(self.text.len());
         let cut = self.last_boundary.max(floor);
         self.text.truncate(cut);
         self.text.push(ELLIPSIS);
-        self.text
+    }
+
+    fn finish(self) -> Rendered {
+        // A whole literal always establishes a boundary after itself.
+        Rendered {
+            text: self.text,
+            literals: self.literals,
+        }
     }
 }

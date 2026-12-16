@@ -42,10 +42,15 @@ mod compare;
 mod compose;
 mod diff;
 mod file;
+mod imports;
+mod members;
 mod plan;
 mod policy;
 mod prepare;
+mod rename;
+pub(crate) use rename::valid_name as valid_rename;
 mod seam;
+mod transfer;
 
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use crate::navigation::{Declaration, Selector, ShowOutcome, ShowQuery};
@@ -66,13 +71,40 @@ pub enum Operation {
     /// E2: insert one or more complete statements after the statement the
     /// site designates.
     InsertAfter,
+    /// A named import statement selects its module and exact specifier.
+    AddImport,
+    RemoveImport,
+    RenameSymbol,
+    MoveDeclaration,
+    /// Destination half of a planned move. Only the project produces it.
+    ReceiveDeclaration,
+    ReplaceDeclaration,
+    InsertMember,
+    ReplaceMember,
+    DeleteMember,
 }
 
 impl Operation {
+    pub(crate) fn project_only(self) -> bool {
+        matches!(
+            self,
+            Self::MoveDeclaration | Self::ReceiveDeclaration | Self::RenameSymbol
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ReplaceBody => "replace_body",
             Self::InsertAfter => "insert_after",
+            Self::AddImport => "add_import",
+            Self::RemoveImport => "remove_import",
+            Self::RenameSymbol => "rename_symbol",
+            Self::MoveDeclaration => "move_declaration",
+            Self::ReceiveDeclaration => "receive_declaration",
+            Self::ReplaceDeclaration => "replace_declaration",
+            Self::InsertMember => "insert_member",
+            Self::ReplaceMember => "replace_member",
+            Self::DeleteMember => "delete_member",
         }
     }
 }
@@ -83,7 +115,7 @@ impl Operation {
 pub struct Edit {
     pub operation: Operation,
     pub target: ShowQuery,
-    /// The new source, exactly as supplied.
+    /// The supplied source or, for project refactorings, the destination.
     pub fragment: String,
 }
 
@@ -142,6 +174,31 @@ pub struct Selection {
     /// The project's configuration.
     pub project: PathBuf,
     pub files: Vec<SelectedFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) check: Option<ReferenceCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ReferenceCheck {
+    Rename {
+        file: PathBuf,
+        position: SourcePosition,
+        expected: Vec<crate::references::Occurrence>,
+        others: OtherBindings,
+    },
+    Move {
+        expected: Vec<(String, String, Vec<crate::references::Role>)>,
+        others: OtherBindings,
+    },
+}
+
+/// Other bindings of the proposed spelling. Module paths survive a
+/// preview reload, while file and symbol IDs belong to one generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OtherBindings {
+    pub references: usize,
+    pub resolved_exports: Vec<String>,
+    pub external_exports: Vec<String>,
 }
 
 /// One file of a selection.
@@ -162,8 +219,26 @@ pub struct SelectedEdit {
     /// The edit's position in its request.
     pub index: usize,
     pub operation: Operation,
-    pub selector: Selector,
+    pub selector: EditSelector,
     pub fragment: String,
+}
+
+/// The service can return only the original edit targets for binding.
+/// Read filters and test paths cannot disambiguate a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditSelector {
+    Name(String),
+    At(SourcePosition),
+}
+
+impl From<EditSelector> for Selector {
+    fn from(value: EditSelector) -> Self {
+        match value {
+            EditSelector::Name(name) => Self::Name(name.into()),
+            EditSelector::At(at) => Self::At(at),
+        }
+    }
 }
 
 /// An edit whose selection matched no site or several.
@@ -458,13 +533,28 @@ pub fn would_create<'a>(output: &Path, names: &[&'a Path]) -> std::io::Result<Op
 /// names its file, which is read once however many edits name it, and
 /// parsed with the shared analysis policy.
 pub fn prepare(request: &EditRequest) -> Result<Prepared, AnalysisError> {
+    if request
+        .edits
+        .iter()
+        .any(|edit| edit.operation.project_only())
+    {
+        return Ok(Outcome::Rejected(Rejection {
+            kind: RejectionKind::UnsupportedSite,
+            message: "this refactoring requires --project".into(),
+            edit: None,
+            file: None,
+            position: None,
+            proposed: None,
+        }));
+    }
+
     let mut files: Vec<Target<'_>> = Vec::new();
     for (index, edit) in request.edits.iter().enumerate() {
         let (path, selector) = match &edit.target {
             ShowQuery::Name {
                 name,
                 file: Some(file),
-            } => (file, Selector::Name(name.clone())),
+            } => (file, Selector::Name(name.clone().into())),
             ShowQuery::At { file, position } => (file, Selector::At(*position)),
             ShowQuery::Name { file: None, .. } => {
                 return Err(InputError {
@@ -529,14 +619,20 @@ pub fn bind(selection: &Selection) -> Result<Prepared, AnalysisError> {
                 .map(|edit| prepare::Request {
                     edit: edit.index,
                     operation: edit.operation,
-                    selector: edit.selector.clone(),
+                    selector: edit.selector.clone().into(),
                     fragment: &edit.fragment,
                 })
                 .collect(),
             expected: None,
         });
     }
-    construct(Some(selection.project.clone()), targets)
+    let prepared = construct(Some(selection.project.clone()), targets)?;
+    if let Outcome::Ready(batch) = &prepared
+        && let Some(rejection) = crate::project::verify_refactoring(selection, batch)?
+    {
+        return Ok(Outcome::Rejected(rejection));
+    }
+    Ok(prepared)
 }
 
 /// The edits to one captured file, with the text they must give when they

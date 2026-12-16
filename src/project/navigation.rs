@@ -13,7 +13,9 @@ use super::sources::FileId;
 use crate::Ast;
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use crate::input::InputKind;
-use crate::navigation::{self, Catalog, Index, Outline, Selector, Show, ShowOutcome, ShowQuery};
+use crate::navigation::{
+    self, Catalog, Index, NameFilter, NameSelector, Outline, Selector, Show, ShowOutcome, ShowQuery,
+};
 use crate::references::{MemberSuggestion, ReferenceAnchor, UnsearchedMembers};
 use crate::source::SourceText;
 use std::path::Path;
@@ -125,11 +127,11 @@ impl Project {
     /// that is not Unicode names no file (`FileLookup::find`).
     pub fn outline(&self, file: &Path) -> Result<Outline, AnalysisError> {
         let id = self.searched_file(file)?;
-        let entries = self.project_file(id, |catalog| catalog.declarations())?;
-        Ok(Outline {
-            project: Some(self.config.clone()),
-            file: self.sources.get(id).display.clone(),
-            entries,
+        self.project_file(id, |catalog| {
+            catalog.outline(
+                Some(self.config.clone()),
+                self.sources.get(id).display.clone(),
+            )
         })
     }
 
@@ -138,36 +140,31 @@ impl Project {
     /// and then position. Relative paths use the current working directory
     /// and are matched lexically; a path that is not Unicode names no file
     /// (`FileLookup::find`).
-    pub fn show(&self, query: ShowQuery) -> Result<Show, AnalysisError> {
-        let (selector, scope, outcome) = match query {
+    pub fn show(&self, query: ShowQuery<NameSelector>) -> Result<Show, AnalysisError> {
+        let mut show = match query {
             ShowQuery::Name { name, file } => {
                 let only = file
                     .as_deref()
                     .map(|file| self.searched_file(file))
                     .transpose()?;
-                let outcome = self.show_name(&name, only)?;
-                let scope = only.map(|id| self.sources.get(id).display.clone());
-                (Selector::Name(name), scope, outcome)
+                Show {
+                    project: None,
+                    file: only.map(|id| self.sources.get(id).display.clone()),
+                    outcome: self.show_name(&name, only)?,
+                    query: Selector::Name(name),
+                    suggestions: Vec::new(),
+                }
             }
             ShowQuery::At { file, position } => {
                 let id = self.searched_file(&file)?;
-                let display = self.sources.get(id).display.as_str();
-                let selector = Selector::At(position);
-                let outcome = self.project_file(id, |catalog| {
-                    let selection = catalog
-                        .select(&selector)
-                        .map_err(|error| navigation::invalid_position(error, &file, &selector))?;
-                    Ok::<_, AnalysisError>(navigation::outcome(display, catalog, &selection))
-                })??;
-                (selector, Some(display.to_owned()), outcome)
+                let display = &self.sources.get(id).display;
+                self.project_file(id, |catalog| {
+                    catalog.show(display, &file, &Selector::At(position))
+                })??
             }
         };
-        Ok(Show {
-            project: Some(self.config.clone()),
-            file: scope,
-            query: selector,
-            outcome,
-        })
+        show.project = Some(self.config.clone());
+        Ok(show)
     }
 
     /// A name's matches in the searched files, or only in `only`: found by
@@ -177,11 +174,17 @@ impl Project {
     /// A name that misses `only` lists the specifiers of its complete
     /// catalog that spell it, which only projecting it again gives, as for
     /// a position; a failure to project it fails the request.
-    fn show_name(&self, name: &str, only: Option<FileId>) -> Result<ShowOutcome, AnalysisError> {
-        Ok(match self.name_sites(name, only)? {
+    fn show_name(
+        &self,
+        name: &NameSelector,
+        only: Option<FileId>,
+    ) -> Result<ShowOutcome, AnalysisError> {
+        Ok(match self.name_sites(&name.name, only, name.filter)? {
             Named::Other(ShowOutcome::NotFound { .. }) if let Some(file) = only => {
                 ShowOutcome::NotFound {
-                    specifiers: self.project_file(file, |catalog| catalog.specifiers(name))?,
+                    specifiers: self.project_file(file, |catalog| {
+                        catalog.specifiers(&name.name, &self.sources.get(file).path)
+                    })??,
                 }
             }
             Named::One(NameSite {
@@ -210,8 +213,9 @@ impl Project {
         &self,
         name: &str,
         only: Option<FileId>,
+        filter: NameFilter,
     ) -> Result<Named<'_>, AnalysisError> {
-        let mut matches = self.declaration_name_sites(name, only)?;
+        let mut matches = self.filtered_name_sites(name, only, filter)?;
         Ok(match matches.len() {
             0 => Named::Other(ShowOutcome::NotFound {
                 specifiers: Vec::new(),
@@ -231,6 +235,15 @@ impl Project {
         name: &str,
         only: Option<FileId>,
     ) -> Result<Vec<NameSite<'_>>, AnalysisError> {
+        self.filtered_name_sites(name, only, NameFilter::default())
+    }
+
+    fn filtered_name_sites(
+        &self,
+        name: &str,
+        only: Option<FileId>,
+        filter: NameFilter,
+    ) -> Result<Vec<NameSite<'_>>, AnalysisError> {
         let files: Vec<(FileId, &Index)> = match only {
             Some(id) => vec![(id, self.index(id)?)],
             None => self
@@ -246,7 +259,7 @@ impl Project {
         let mut matches = Vec::new();
         for (id, index) in files {
             let display = self.sources.get(id).display.as_str();
-            let sites = index.select_name(name);
+            let sites = index.select_name(name, filter);
             matches.extend(sites.into_iter().map(|site| NameSite {
                 display,
                 file: id,
@@ -354,7 +367,7 @@ mod tests {
         let app = directory.join("app.ts");
         std::fs::write(&app, "import { a } from \"./lib\";\nexport const b = a;\n").unwrap();
         let mut project = Project::load(&directory.join("tsconfig.json")).unwrap();
-        let show = |project: &Project, query: ShowQuery| match project
+        let show = |project: &Project, query: ShowQuery<super::NameSelector>| match project
             .execute(ProjectRequest::Show(query))
         {
             Ok(ProjectResponse::Show(show)) => Ok(show.outcome),
@@ -374,6 +387,7 @@ mod tests {
             ShowOutcome::NotFound {
                 specifiers: vec![Specifier {
                     kind: Kind::Import,
+                    module: Some("./lib".into()),
                     anchor: at,
                 }],
             }

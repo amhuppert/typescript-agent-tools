@@ -644,6 +644,7 @@ impl Solver {
             }
             return Ok(());
         }
+        graph.summarized_calls.insert(call);
         let (iterable, yielded) = (from.iterable, from.yielded);
         let made = std::mem::replace(&mut from.made, true);
         let items = graph.calls[call].arguments[0].value;
@@ -696,6 +697,7 @@ impl Solver {
         let Some(summary) = summary(kind, name).filter(|s| s.fits(&graph.calls[call])) else {
             return Ok(false);
         };
+        graph.summarized_calls.insert(call);
         // The read still yields the built-in member; only the call skips it.
         let terminus = self.terminus_of(graph, property, super::BUILTIN_MEMBER);
         graph.edge(terminus, builtin, None);

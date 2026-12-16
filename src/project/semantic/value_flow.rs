@@ -4,6 +4,7 @@
 // each `for` over a hash container is allowed in place with the reason its order
 // cannot reach created nodes, edges, effects, queued work or the answer.
 #![deny(clippy::iter_over_hash_type, clippy::disallowed_methods)]
+pub(super) mod call_paths;
 mod edges;
 mod facts;
 mod graph;
@@ -148,25 +149,8 @@ pub(super) fn search(
         }
         Returns::Function { .. } | Returns::Class { .. } | Returns::Deferred => {}
     }
-    // Selection borrows only captured syntax. Facts own their data and release
-    // each file; no semantic state is published or retained across requests.
     source.release_syntax(selected.file);
-    let State { solver, facts } = state.insert(Box::default()).as_mut();
-    facts.populate(
-        project,
-        source,
-        control,
-        (selected.file, selected.span),
-        // Ambient syntax emits nothing: its name keeps the external
-        // fallback below in both directions.
-        selected.name && !selected.ambient,
-    )?;
-    // Memory other threads' arenas hold free goes back before solving grows
-    // the graph on this thread (`crate::allocator`).
-    crate::allocator::release_free_memory();
-    solve::solve(&mut facts.graph, control, solver)?;
-    #[cfg(feature = "solution-digest")]
-    graph::digest::report(&facts.graph, project, "after solve")?;
+    let (facts, _) = solve_project(project, source, control, state, Some(&selected))?;
     let location = super::location(
         CheckerInputs::from_project(project, Some(control)),
         selected.file,
@@ -177,28 +161,7 @@ pub(super) fn search(
         // The selected callable's own return slot; a binding's other values
         // are not this declaration's returns.
         Returns::Function { file, span } if request.returns => {
-            let mut functions: Vec<_> = facts
-                .expressions
-                .get(&(file, span))
-                .and_then(|&node| facts.graph.functions.iter().position(|f| f.origin == node))
-                .iter()
-                .copied()
-                .collect();
-            if functions.is_empty() {
-                // An overload signature: TS type erasure binds its calls to
-                // the implementation its symbol declares.
-                for symbol in &selected.symbols {
-                    if let Some(declared) = facts
-                        .bindings
-                        .get(symbol)
-                        .and_then(|slot| facts.declared.get(slot))
-                    {
-                        functions.extend_from_slice(declared);
-                    }
-                }
-                functions.sort_unstable();
-                functions.dedup();
-            }
+            let functions = declared_functions(facts, &selected, file, span);
             // Row 16: a generator's returns escape at their own `return`;
             // its return slot's `--sinks` reach those exits.
             if request.direction == Direction::Sinks {
@@ -235,131 +198,87 @@ pub(super) fn search(
             ("return", roots)
         }
         _ if request.returns => ("return", Vec::new()),
-        _ if matches!(selected.slot, Slot::Class { .. }) => {
-            let Slot::Class { file, span } = selected.slot else {
-                unreachable!()
-            };
-            (
-                "class",
-                facts
-                    .expressions
-                    .get(&(file, span))
-                    .copied()
-                    .iter()
-                    .copied()
-                    .collect(),
-            )
-        }
-        // The member's own field, never its initializer or the lexical value
-        // a shorthand reads: both would miss the field's other stores. A
-        // member that defines no field stays a located deferred selection.
-        _ if selected.slot == Slot::Field => {
-            match facts.members.get(&(selected.file, selected.span)) {
-                Some(property) => {
-                    let (root, site) = facts.graph.property_root(
-                        property,
-                        control,
-                        request.direction == Direction::Sinks,
-                    )?;
-                    root_site = Some(site);
-                    ("field", vec![root])
-                }
-                None => ("expression", Vec::new()),
-            }
-        }
-        _ if selected.slot == Slot::Deferred => ("expression", Vec::new()),
-        // A member declaration's name (an enum member in any name form, a
-        // namespace's exported declaration or `import =` alias) selects the
-        // field the emit stores (`E["A"] = …`, `N.x = …`) on its enum or
-        // namespace object, as an object-literal member's name does: what is
-        // stored there, and the solver's edges out of it (owner ruling 5).
-        _ if selected.name
-            && let Some(property) = facts.declared_members.get(&(selected.file, selected.span)) =>
-        {
-            let (root, site) = facts.graph.property_root(
-                property,
+        _ => {
+            let (kind, mut roots, site) = runtime_roots(
+                facts,
+                &selected,
                 control,
                 request.direction == Direction::Sinks,
             )?;
-            root_site = Some(site);
-            ("field", vec![root])
-        }
-        _ => {
-            let mut roots: Vec<_> = selected
-                .symbols
-                .iter()
-                .filter_map(|s| facts.bindings.get(s).copied())
-                .collect();
-            // A binding with no slot of its own (an import or `import =`
-            // alias of an enum member, a namespace field or a JSON value)
-            // answers as a read of it (`Facts::select_denoted`, the read every
-            // use of the name makes): sources at that read, sinks from its
-            // uses' reads, and an unknown at the name in both directions. A
-            // selected token with neither is refused below, never answered
-            // from an unconnected slot.
-            if roots.is_empty()
-                && let Some(selected_read) = facts.selected_denoted.clone()
-            {
-                let root = match request.direction {
-                    Direction::Sources => selected_read.read,
-                    Direction::Sinks => {
-                        let root = facts.graph.view(graph::site(
-                            "variable",
-                            Some("binding"),
-                            None,
-                            location.clone(),
-                        ));
-                        // Where its reads go: the read nodes of the
-                        // binding's uses, which hold what the solver
-                        // computed for each (owner ruling 6, point 2).
-                        for read in selected_read.reads {
-                            for origin in facts.graph.values[read].clone() {
-                                facts.graph.include(root, origin);
+            root_site = site;
+            if kind == "variable" {
+                // A binding with no slot of its own (an import or `import =`
+                // alias of an enum member, a namespace field or a JSON value)
+                // answers as a read of it (`Facts::select_denoted`, the read every
+                // use of the name makes): sources at that read, sinks from its
+                // uses' reads, and an unknown at the name in both directions. A
+                // selected token with neither is refused below, never answered
+                // from an unconnected slot.
+                if roots.is_empty()
+                    && let Some(selected_read) = facts.selected_denoted.clone()
+                {
+                    let root = match request.direction {
+                        Direction::Sources => selected_read.read,
+                        Direction::Sinks => {
+                            let root = facts.graph.view(graph::site(
+                                "variable",
+                                Some("binding"),
+                                None,
+                                location.clone(),
+                            ));
+                            // Where its reads go: the read nodes of the
+                            // binding's uses, which hold what the solver
+                            // computed for each (owner ruling 6, point 2).
+                            for read in selected_read.reads {
+                                for origin in facts.graph.values[read].clone() {
+                                    facts.graph.include(root, origin);
+                                }
+                                facts.graph.copy_outgoing(read, root);
                             }
-                            facts.graph.copy_outgoing(read, root);
-                        }
-                        // An unknown its read reports at the name (an
-                        // external owner's read, a listed deferral) is this
-                        // answer's unknown too (owner rulings 5 and 6, point
-                        // 1): the root reaches a located copy, since a
-                        // boundary is a hub the search expands.
-                        let (_, unknowns) = search::search(
-                            &facts.graph,
-                            selected_read.read,
-                            Direction::Sources,
-                            control,
-                        )?;
-                        for unknown in unknowns {
-                            if unknown.location == location {
-                                let copy = facts.graph.unknown(
-                                    unknown.location,
-                                    &unknown.reason,
-                                    &unknown.message,
-                                );
-                                facts.graph.edge(root, copy, None);
+                            // An unknown its read reports at the name (an
+                            // external owner's read, a listed deferral) is this
+                            // answer's unknown too (owner rulings 5 and 6, point
+                            // 1): the root reaches a located copy, since a
+                            // boundary is a hub the search expands.
+                            let (_, unknowns) = search::search(
+                                &facts.graph,
+                                selected_read.read,
+                                Direction::Sources,
+                                control,
+                            )?;
+                            for unknown in unknowns {
+                                if unknown.location == location {
+                                    let copy = facts.graph.unknown(
+                                        unknown.location,
+                                        &unknown.reason,
+                                        &unknown.message,
+                                    );
+                                    facts.graph.edge(root, copy, None);
+                                }
                             }
+                            root
                         }
-                        root
-                    }
-                };
-                roots.push(root);
-            }
-            if roots.is_empty()
-                && let Some(&root) = facts.expressions.get(&(selected.file, selected.span))
-            {
-                // A name no fact connects is refused (owner ruling 3, point
-                // 3); an expression keeps its pre-V4d row, even an
-                // unconnected one such as a deleted access (owner ruling 6).
-                if selected.name && selected.symbols.is_empty() && !facts.graph.connected(root) {
-                    return Err(refused(
-                        project,
-                        &selected,
-                        "this name has no runtime value of its own to select; select a read of it",
-                    ));
+                    };
+                    roots.push(root);
                 }
-                roots.push(root);
+                if roots.is_empty()
+                    && let Some(&root) = facts.expressions.get(&(selected.file, selected.span))
+                {
+                    // A name no fact connects is refused (owner ruling 3, point
+                    // 3); an expression keeps its pre-V4d row, even an
+                    // unconnected one such as a deleted access (owner ruling 6).
+                    if selected.name && selected.symbols.is_empty() && !facts.graph.connected(root)
+                    {
+                        return Err(refused(
+                            project,
+                            &selected,
+                            "this name has no runtime value of its own to select; select a read of it",
+                        ));
+                    }
+                    roots.push(root);
+                }
             }
-            ("variable", roots)
+            (kind, roots)
         }
     };
     let root = match roots.as_slice() {
@@ -894,7 +813,15 @@ fn at(
             .map(|o| o.target)
         {
             Some(OccurrenceTarget::Symbols(symbols)) => symbols.to_vec(),
-            _ => Vec::new(),
+            Some(OccurrenceTarget::Missing(import)) => {
+                return Err(references::missing_target(project, file, offset, import));
+            }
+            Some(
+                OccurrenceTarget::Unsearched
+                | OccurrenceTarget::NotReference(_)
+                | OccurrenceTarget::Unresolved(_),
+            )
+            | None => Vec::new(),
         }
     } else {
         Vec::new()
@@ -939,4 +866,114 @@ fn at(
         returns,
         name,
     }))
+}
+
+/// A single request owns one graph, regardless of how many paths it asks for.
+fn solve_project<'a>(
+    project: &Project,
+    source: &mut Source<'_, '_>,
+    control: &Control,
+    state: &'a mut Option<Box<State>>,
+    selected: Option<&Selected>,
+) -> Result<(&'a mut facts::Facts, &'a solve::Solver), AnalysisError> {
+    // Selection borrows only captured syntax. Facts own their data and release
+    // each file; no semantic state is published or retained across requests.
+    let State { solver, facts } = state.insert(Box::default()).as_mut();
+    facts.populate(
+        project,
+        source,
+        control,
+        selected.map(|s| (s.file, s.span)),
+        // Ambient syntax emits nothing: its name keeps the external
+        // fallback below in both directions.
+        selected.is_some_and(|s| s.name && !s.ambient),
+    )?;
+    // Memory other threads' arenas hold free goes back before solving grows
+    // the graph on this thread (`crate::allocator`).
+    crate::allocator::release_free_memory();
+    solve::solve(&mut facts.graph, control, solver)?;
+    #[cfg(feature = "solution-digest")]
+    graph::digest::report(&facts.graph, project, "after solve")?;
+
+    Ok((facts, solver.as_ref().expect("solved graph")))
+}
+
+/// A declaration names its stored value. In particular, a shorthand names
+/// the field, independent of the lexical binding read by its initializer.
+/// Namespace and enum exports name the field the emit stores on the owner.
+fn runtime_roots(
+    facts: &mut facts::Facts,
+    selected: &Selected,
+    control: &Control,
+    sinks: bool,
+) -> Result<(&'static str, Vec<graph::Id>, Option<Site>), AnalysisError> {
+    let key = &(selected.file, selected.span);
+    let property = match selected.slot {
+        Slot::Class { file, span } => {
+            return Ok((
+                "class",
+                facts
+                    .expressions
+                    .get(&(file, span))
+                    .iter()
+                    .map(|&&id| id)
+                    .collect(),
+                None,
+            ));
+        }
+        Slot::Deferred => None,
+        Slot::Field => facts.members.get(key),
+        Slot::Value if selected.name && facts.declared_members.contains_key(key) => {
+            facts.declared_members.get(key)
+        }
+        Slot::Value => {
+            return Ok((
+                "variable",
+                selected
+                    .symbols
+                    .iter()
+                    .filter_map(|s| facts.bindings.get(s).copied())
+                    .collect(),
+                None,
+            ));
+        }
+    };
+    if let Some(property) = property {
+        let (root, site) = facts.graph.property_root(property, control, sinks)?;
+        Ok(("field", vec![root], Some(site)))
+    } else {
+        Ok(("expression", Vec::new(), None))
+    }
+}
+
+fn declared_functions(
+    facts: &facts::Facts,
+    selected: &Selected,
+    file: FileId,
+    span: Span,
+) -> Vec<usize> {
+    let mut functions: Vec<_> = facts
+        .expressions
+        .get(&(file, span))
+        .and_then(|&node| facts.graph.functions.iter().position(|f| f.origin == node))
+        .iter()
+        .copied()
+        .collect();
+    if functions.is_empty() {
+        // An overload signature: TS type erasure binds its calls to
+        // the implementation its symbol declares.
+        for symbol in &selected.symbols {
+            if let Some(declared) = facts
+                .bindings
+                .get(symbol)
+                .and_then(|slot| facts.declared.get(slot))
+            {
+                functions.extend_from_slice(declared);
+            }
+        }
+        functions.sort_unstable();
+        functions.dedup();
+    }
+
+    functions
 }

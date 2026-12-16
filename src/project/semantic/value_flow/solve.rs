@@ -408,6 +408,19 @@ struct FinishCounts {
     reference_examined: usize,
 }
 impl Solver {
+    pub(super) fn function_for(&self, origin: Id) -> Option<usize> {
+        self.functions.get(&origin).copied()
+    }
+
+    /// Use dispatch's actual external edges. A nullish optional call or
+    /// a known nonconstructor can have no targets without being unknown.
+    pub(super) fn open_dispatch(&self, graph: &Graph, call: usize) -> bool {
+        self.external.contains_key(&call)
+            || self.relay_calls.contains_key(&call)
+            || (graph.values[graph.calls[call].callee].is_empty()
+                && !graph.summarized_calls.contains(&call))
+    }
+
     #[cfg(test)]
     fn new(graph: &mut Graph, control: &Control) -> Result<Self, AnalysisError> {
         let mut solver = Self::allocate(graph);

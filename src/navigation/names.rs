@@ -2,6 +2,7 @@
 //! name node, and the labels TypeScript gives unnamed sites. Labels are
 //! presentation; only `Name::key` is an identity.
 
+use super::signature::Rendered;
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId, Value};
 use crate::{printer::quoted, syntax};
@@ -113,25 +114,31 @@ pub(super) fn written(ast: &Ast<'_>, id: NodeId) -> String {
 /// arguments as written (`written`), as `name(args) callback`. The callee
 /// must be a name or property-access chain (`getCallExpressionName`), whose
 /// decoded names hold no line break; other callees give `None`.
-pub(super) fn callback(ast: &Ast<'_>, call: NodeId) -> Option<String> {
+pub(super) fn callback(ast: &Ast<'_>, call: NodeId) -> Option<Rendered> {
     let node = ast.node(call);
     let name = call_expression_name(ast, syntax::id(node, "expression")?);
     if name.is_empty() {
         return None;
     }
-    let arguments: Vec<String> = syntax::ids(node, "arguments")
-        .iter()
-        .filter(|&&argument| {
-            matches!(
-                ast.node(argument).syntax_kind,
-                SyntaxKind::StringLiteral
-                    | SyntaxKind::NoSubstitutionTemplateLiteral
-                    | SyntaxKind::TemplateExpression
-            )
-        })
-        .map(|&argument| written(ast, argument))
-        .collect();
-    Some(format!("{name}({}) callback", arguments.join(", ")))
+    let mut text = format!("{name}(");
+    let mut literals = Vec::new();
+    for &argument in syntax::ids(node, "arguments") {
+        if matches!(
+            ast.node(argument).syntax_kind,
+            SyntaxKind::StringLiteral
+                | SyntaxKind::NoSubstitutionTemplateLiteral
+                | SyntaxKind::TemplateExpression
+        ) {
+            if !literals.is_empty() {
+                text.push_str(", ");
+            }
+            let start = text.len();
+            text.push_str(&written(ast, argument));
+            literals.push(start..text.len());
+        }
+    }
+    text.push_str(") callback");
+    Some(Rendered { text, literals })
 }
 
 /// TypeScript's `getCallExpressionName`: an identifier or private name, or

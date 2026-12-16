@@ -15,7 +15,7 @@ use std::fmt;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use typescript_parser::editing::Operation;
-use typescript_parser::navigation::{Selector, ShowQuery};
+use typescript_parser::navigation::{NameFilter, NameSelector, Selector, ShowQuery, TestPath};
 
 /// Read a selection list or fragment from a file, or stdin for `-`, exactly.
 pub(super) fn read_input(path: &Path) -> Result<String, Failure> {
@@ -115,7 +115,7 @@ fn decode<T>(path: &Path, text: &str, schema: Schema<T>) -> Result<Vec<T>, Failu
 /// the validator can refuse it as decoding into a struct did.
 enum Node {
     Null,
-    /// A boolean or a number, which no member of a batch takes.
+    Bool(bool),
     Scalar,
     String(String),
     Array(Vec<Node>),
@@ -141,8 +141,8 @@ impl<'de> Visitor<'de> for NodeVisitor {
         Ok(Node::Null)
     }
 
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Node, E> {
-        Ok(Node::Scalar)
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Node, E> {
+        Ok(Node::Bool(value))
     }
 
     fn visit_i64<E: de::Error>(self, _: i64) -> Result<Node, E> {
@@ -280,7 +280,7 @@ impl<'a> Given<'a> {
         match value {
             Node::Null => Given::Absent,
             Node::String(text) => Given::Text(text),
-            Node::Scalar | Node::Array(_) | Node::Object(_) => {
+            Node::Bool(_) | Node::Scalar | Node::Array(_) | Node::Object(_) => {
                 found.item(index, path, "expected a string");
                 Given::Invalid
             }
@@ -292,62 +292,46 @@ impl<'a> Given<'a> {
     }
 }
 
-/// Read the known string fields in source order. Only an edit has
-/// an operation, validated where it appears to keep issue order.
+/// Decode known fields in source order, including non-string fields
+/// specific to a read or edit. A duplicate never overwrites a value.
 fn fields<'a, const N: usize>(
     index: usize,
     path: &str,
     node: &'a Node,
     found: &mut Found,
     keys: [&str; N],
-    mut operation: Option<&mut Option<Operation>>,
-) -> Option<[Given<'a>; N]> {
+    mut visit: impl FnMut(&mut Found, &str, String, &'a Node),
+) -> Option<[bool; N]> {
     let Node::Object(members) = node else {
         found.item(index, path, "expected an object");
         return None;
     };
-    let mut seen_operation = false;
-    let mut strings = [None; N];
+    let mut seen = [false; N];
     for (key, value) in members {
         let field = member(path, key);
-        if key == "operation"
-            && let Some(slot) = operation.as_deref_mut()
-        {
-            if seen_operation {
-                found.item(index, field, "given more than once");
-            } else {
-                seen_operation = true;
-                *slot = self::operation(found, index, field, value);
-            }
-        } else {
-            match keys.iter().position(|name| name == key) {
-                None => found.item(index, field, "unknown field"),
-                Some(i) if strings[i].is_some() => found.item(index, field, "given more than once"),
-                Some(i) => strings[i] = Some(Given::of(found, index, field, value)),
+        match keys.iter().position(|name| name == key) {
+            None => found.item(index, field, "unknown field"),
+            Some(i) if seen[i] => found.item(index, field, "given more than once"),
+            Some(i) => {
+                seen[i] = true;
+                visit(found, key, field, value);
             }
         }
     }
-    if operation.is_some() && !seen_operation {
-        found.item(index, member(path, "operation"), "missing field");
-    }
-    Some(strings.map(|given| given.unwrap_or(Given::Absent)))
+    Some(seen)
 }
 
-fn target(
+fn located(
     index: usize,
     path: &str,
     found: &mut Found,
-    name: Given,
     at: Given,
     file: Given,
-) -> Option<ShowQuery> {
+) -> Option<(PathBuf, typescript_parser::source::SourcePosition)> {
     let field = |key| member(path, key);
-    if name.is_given() == at.is_given() {
-        found.item(index, path, "give exactly one of name and at");
-    }
     // An at is checked whatever else is wrong, beside the file given for
     // it: one of another type is given too, though it names no path.
-    let located = match at {
+    match at {
         Given::Text(at) => {
             let file = match file {
                 Given::Absent => None,
@@ -383,8 +367,21 @@ fn target(
             }
         }
         Given::Absent | Given::Invalid => None,
-    };
-    match (name, located, file) {
+    }
+}
+
+fn target(
+    index: usize,
+    path: &str,
+    found: &mut Found,
+    name: Given,
+    at: Given,
+    file: Given,
+) -> Option<ShowQuery> {
+    if name.is_given() == at.is_given() {
+        found.item(index, path, "give exactly one of name and at");
+    }
+    match (name, located(index, path, found, at, file), file) {
         (Given::Text(name), None, Given::Absent) => Some(ShowQuery::Name {
             name: name.to_owned(),
             file: None,
@@ -404,17 +401,67 @@ fn selection(
     node: &Node,
     found: &mut Found,
 ) -> Option<(PathBuf, Selector)> {
-    let [name, at, file] = fields(index, path, node, found, ["name", "at", "file"], None)?;
-    let (file, selector) = match target(index, path, found, name, at, file)? {
-        ShowQuery::Name {
-            name,
-            file: Some(file),
-        } => (file, Selector::Name(name)),
-        ShowQuery::Name { file: None, .. } => {
-            found.item(index, member(path, "file"), "name needs file");
+    let (mut name, mut at, mut file) = (Given::Absent, Given::Absent, Given::Absent);
+    let mut filter = NameFilter::default();
+    let mut test = None;
+    let seen = fields(
+        index,
+        path,
+        node,
+        found,
+        ["name", "at", "file", "kind", "top_level", "test_path"],
+        |found, key, field, value| match key {
+            "name" => name = Given::of(found, index, field, value),
+            "at" => at = Given::of(found, index, field, value),
+            "file" => file = Given::of(found, index, field, value),
+            "kind" => match value {
+                Node::String(kind) => match request::name_kind(kind) {
+                    Ok(kind) => filter.kind = Some(kind),
+                    Err(message) => found.item(index, field, message),
+                },
+                _ => found.item(index, field, "expected an outline kind"),
+            },
+            "top_level" => match value {
+                Node::Bool(flag) => filter.top_level = *flag,
+                _ => found.item(index, field, "expected a boolean"),
+            },
+            "test_path" => match test_path(value) {
+                Ok(path) => test = Some(path),
+                Err(message) => found.item(index, field, message),
+            },
+            _ => unreachable!(),
+        },
+    )?;
+    let [_, _, _, kind, top_level, test_given] = seen;
+    if usize::from(name.is_given()) + usize::from(at.is_given()) + usize::from(test_given) != 1 {
+        found.item(index, path, "give exactly one of name, at and test_path");
+    }
+    if (kind || top_level) && !name.is_given() {
+        found.item(index, path, "kind and top_level require name");
+    }
+    let (file, selector) = if at.is_given() {
+        let (file, position) = located(index, path, found, at, file)?;
+        (file, Selector::At(position))
+    } else {
+        let selector = match (name, test) {
+            (Given::Text(name), _) => Selector::Name(NameSelector {
+                name: name.into(),
+                filter,
+            }),
+            (_, Some(path)) => Selector::TestPath(path),
+            _ => return None,
+        };
+        let Given::Text(file) = file else {
+            if !file.is_given() {
+                found.item(
+                    index,
+                    member(path, "file"),
+                    "give a file for name or test_path",
+                );
+            }
             return None;
-        }
-        ShowQuery::At { file, position } => (file, Selector::At(position)),
+        };
+        (PathBuf::from(file), selector)
     };
     if file.as_os_str().is_empty() || file == Path::new("-") {
         found.item(index, path, "give a named source file");
@@ -423,20 +470,96 @@ fn selection(
     Some((file, selector))
 }
 
+fn test_path(value: &Node) -> Result<TestPath, &'static str> {
+    let Node::Array(items) = value else {
+        return Err("expected an array of strings");
+    };
+    let segments = items
+        .iter()
+        .map(|value| match value {
+            Node::String(segment) => Ok(segment.clone()),
+            _ => Err("expected an array of strings"),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    TestPath::try_from(segments)
+}
+
 fn edit(index: usize, path: &str, node: &Node, found: &mut Found) -> Option<Pending> {
     let issues = found.issues.len();
-    let mut operation = None;
-    let [name, at, file, fragment, from] = fields(
+    let mut action = None;
+    let mut to = Given::Absent;
+    let [mut name, mut at, mut file, mut fragment, mut from] = [Given::Absent; 5];
+    let seen = fields(
         index,
         path,
         node,
         found,
-        ["name", "at", "file", "fragment", "from"],
-        Some(&mut operation),
+        ["operation", "name", "at", "file", "fragment", "from", "to"],
+        |found, key, field, value| match key {
+            "to" => to = Given::of(found, index, field, value),
+            "operation" => action = operation(found, index, field, value),
+            "name" => name = Given::of(found, index, field, value),
+            "at" => at = Given::of(found, index, field, value),
+            "file" => file = Given::of(found, index, field, value),
+            "fragment" => fragment = Given::of(found, index, field, value),
+            "from" => from = Given::of(found, index, field, value),
+            _ => unreachable!(),
+        },
     )?;
-    let target = target(index, path, found, name, at, file);
-    if fragment.is_given() == from.is_given() {
-        found.item(index, path, "give exactly one of fragment and from");
+    if !seen[0] {
+        found.item(index, member(path, "operation"), "missing field");
+    }
+    let target = if matches!(action, Some(Operation::AddImport | Operation::RemoveImport)) {
+        if name.is_given() || at.is_given() {
+            found.item(
+                index,
+                path,
+                "an import selects its binding from the fragment, give only file",
+            );
+        }
+        match file {
+            Given::Text(file) if !file.is_empty() && file != "-" => Some(ShowQuery::At {
+                file: file.into(),
+                position: typescript_parser::source::SourcePosition { line: 1, column: 1 },
+            }),
+            Given::Invalid => None,
+            Given::Text(_) | Given::Absent => {
+                found.item(
+                    index,
+                    member(path, "file"),
+                    "an import needs a named source file",
+                );
+                None
+            }
+        }
+    } else {
+        target(index, path, found, name, at, file)
+    };
+    if matches!(
+        action,
+        Some(Operation::MoveDeclaration | Operation::RenameSymbol)
+    ) {
+        if fragment.is_given() || from.is_given() {
+            found.item(index, path, "give to instead of fragment or from");
+        }
+        match to {
+            Given::Invalid => {}
+            Given::Absent | Given::Text("") => {
+                found.item(index, member(path, "to"), "give a nonempty destination")
+            }
+            Given::Text("-") if action == Some(Operation::MoveDeclaration) => {
+                found.item(index, member(path, "to"), "give a named destination file")
+            }
+            Given::Text(_) => {}
+        }
+        fragment = to;
+    } else {
+        if to.is_given() && action.is_some() {
+            found.item(index, path, "to requires a project refactoring");
+        }
+        if fragment.is_given() == from.is_given() && (action.is_some() || fragment.is_given()) {
+            found.item(index, path, "give exactly one of fragment and from");
+        }
     }
     if found.issues.len() > issues {
         return None;
@@ -450,7 +573,7 @@ fn edit(index: usize, path: &str, node: &Node, found: &mut Found) -> Option<Pend
         }
     };
     Some(Pending {
-        operation: operation.expect("an edit with no issue has an operation"),
+        operation: action.expect("an edit with no issue has an operation"),
         target,
         fragment,
     })
@@ -462,15 +585,21 @@ fn edit(index: usize, path: &str, node: &Node, found: &mut Found) -> Option<Pend
 fn operation(found: &mut Found, index: usize, path: String, value: &Node) -> Option<Operation> {
     let name = match value {
         Node::String(name) => name,
-        Node::Null | Node::Scalar | Node::Array(_) | Node::Object(_) => {
+        Node::Null | Node::Bool(_) | Node::Scalar | Node::Array(_) | Node::Object(_) => {
             found.item(index, path, "expected a string");
             return None;
         }
     };
     match serde_json::from_value(Value::String(name.clone())) {
+        Ok(Operation::ReceiveDeclaration) => {
+            found.item(index, path, "use move_declaration to move an export");
+            None
+        }
         Ok(operation) => Some(operation),
-        Err(error) => {
-            found.item(index, path, error.to_string());
+        Err(_) => {
+            // The persisted plan also knows the receiving half of a move.
+            // It is never an operation a user can request in a batch.
+            found.item(index, path, format!("unknown edit operation {name:?}"));
             None
         }
     }

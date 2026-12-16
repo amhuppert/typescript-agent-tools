@@ -677,6 +677,33 @@ struct Declared {
 
 type Result<T> = std::result::Result<T, InputError>;
 
+/// TypeScript bindSourceFile's local declarations, including aliases and
+/// hoisted vars. An edit always proposes a TS module. Stop after scope
+/// collection, before building flow graphs or resolving any dependencies.
+pub(crate) fn top_level_names(ast: &Ast<'_>) -> Result<Vec<String>> {
+    let source = SourceText::new(ast.source().to_owned());
+    let mut collector = Collector::new(ast, &source, true, None);
+    let root = collector.collect_scopes()?;
+    let facts = collector.facts;
+    let declarations = facts
+        .decls
+        .into_iter()
+        .filter(|decl| decl.lexical == Some(root))
+        .map(|decl| decl.name.to_string());
+    let aliases = facts
+        .aliases
+        .into_iter()
+        .filter_map(|alias| match alias.bind {
+            AliasBind::Lexical { scope, name } | AliasBind::Both { scope, name, .. }
+                if scope == root =>
+            {
+                Some(name)
+            }
+            _ => None,
+        });
+    Ok(declarations.chain(aliases).collect())
+}
+
 impl<'a, 's> Collector<'a, 's> {
     pub(super) fn new(
         ast: &'a Ast<'s>,
@@ -710,7 +737,7 @@ impl<'a, 's> Collector<'a, 's> {
         }
     }
 
-    pub(super) fn run(mut self) -> Result<(Facts, Vec<ModuleRequest>)> {
+    fn collect_scopes(&mut self) -> Result<ScopeId> {
         let root = self.ast.root();
         let scope = self.native_scope(ScopeKind::Root, None, root);
         let statements = ids(root, "statements");
@@ -749,6 +776,11 @@ impl<'a, 's> Collector<'a, 's> {
                 .push(BindingEntry::CommonJsTypeExports(None));
         }
         self.check_coverage()?;
+        Ok(scope)
+    }
+
+    pub(super) fn run(mut self) -> Result<(Facts, Vec<ModuleRequest>)> {
+        self.collect_scopes()?;
         self.capture_reference_tokens();
         self.facts.mixed_exports = self.mixed_exports();
         let capture = super::flow::Graph::capture(self.ast)?;

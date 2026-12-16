@@ -44,7 +44,8 @@ pub(crate) fn is_var_const_flags(flags: u32) -> bool {
 pub(crate) use expression::{
     DottedNameStep, dotted_name_step, is_dotted_name, is_entity_name_expression,
     is_entity_name_expression_ex, is_expression, is_expression_node, is_false_expression,
-    is_import_call, is_late_bindable_ast, is_left_hand_side_expression, is_part_of_type_node,
+    is_import_call, is_import_meta_property, is_late_bindable_ast, is_left_hand_side_expression,
+    is_part_of_type_node,
 };
 pub(crate) use optional::{
     is_expression_of_optional_chain_root, is_optional_chain, is_optional_chain_root,
@@ -139,6 +140,29 @@ pub(crate) fn heritage_elements<'a>(
                 .then(|| ids(ast.node(clause), "types"))
         })
         .unwrap_or(&[])
+}
+
+/// TypeScript getModuleName. A dotted namespace forms one declaration
+/// with an identifier per segment and a body on its innermost node.
+pub(crate) fn module_chain(ast: &Ast<'_>, module: NodeId) -> (Vec<NodeId>, NodeId) {
+    let mut interior = module;
+    let mut names: Vec<NodeId> = id(ast.node(module), "name").into_iter().collect();
+    while let Some(body) = id(ast.node(interior), "body")
+        .filter(|&body| ast.node(body).syntax_kind == SyntaxKind::ModuleDeclaration)
+    {
+        names.extend(id(ast.node(body), "name"));
+        interior = body;
+    }
+    (names, interior)
+}
+
+/// TypeScript isPrologueDirective. Only an initial run of such statements
+/// constitutes the file's directive prologue.
+pub(crate) fn is_prologue_directive(ast: &Ast<'_>, statement: NodeId) -> bool {
+    let node = ast.node(statement);
+    node.syntax_kind == SyntaxKind::ExpressionStatement
+        && id(node, "expression")
+            .is_some_and(|e| ast.node(e).syntax_kind == SyntaxKind::StringLiteral)
 }
 
 /// TypeScript `IsAmbientModule`: string-named modules and global augmentations,

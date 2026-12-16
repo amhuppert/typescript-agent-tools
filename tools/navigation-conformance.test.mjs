@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { Syntax, compareOutline, compilerKind, outlineExpectation, outlinePath } from './navigation-conformance.mjs';
-import { expectationPath, sourceText } from './navigation-oracle.mjs';
+import { Syntax, compareOutline, compilerKind, outlineExpectation, outlinePath, runConformance, toolOutline } from './navigation-conformance.mjs';
+import { expectationPath, sourceText, withServer } from './navigation-oracle.mjs';
 import { loadCompilerApi } from './reference-oracle.mjs';
 
 // Real-syntax tests are skipped, with this reason, unless the syntax API is configured.
 const apiUnavailable = !process.env.TYPE_SCRIPT_API && 'TYPE_SCRIPT_API is not set';
 const fixtures = fileURLToPath(new URL('../fixtures/navigation/', import.meta.url));
+const tsparse = process.env.TSPARSE ?? fileURLToPath(new URL('../target/debug/tsparse', import.meta.url));
+const unbuilt = !fs.existsSync(tsparse) && `no tsparse at ${tsparse}; build it or set TSPARSE`;
 
 const at = (line, column) => ({ line, column });
 const range = (line, column) => ({ start: at(line, column), end: at(line, column + 1) });
@@ -85,6 +88,24 @@ test('allowances explain only the entries their own syntax classifies', () => {
   });
   assert.deepEqual(result.allowances, { truncated: 1 });
   assert.deepEqual(result.differences, []);
+});
+
+test('conformance compares the full callback label beyond both outline caps', {
+  skip: unbuilt || apiUnavailable || (!process.env.TYPE_SCRIPT_NATIVE && 'TYPE_SCRIPT_NATIVE is not set'),
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tsparse-conformance-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'callbacks.ts');
+  const label = 'x'.repeat(180);
+  const prefix = Array.from({ length: 200 }, (_, i) => `const item${i} = ${i};\n`).join('');
+  fs.writeFileSync(file, `${prefix}register('${label}', () => {});\n`);
+  const outline = toolOutline(tsparse, file);
+  assert.equal(outline.entries[200].label, `register('${label}') callback`);
+  assert.equal(outline.display, undefined);
+  const report = await withServer({}, server => runConformance([file], { tsparse, server }));
+  assert.deepEqual(report.files[0].differences, []);
+  assert.equal(report.summary.matched, 201);
+  assert.deepEqual(report.summary.allowances, { truncated: 1 });
 });
 
 test('pinned outlines are written one entry per line', () => {

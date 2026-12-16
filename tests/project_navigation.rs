@@ -74,13 +74,13 @@ fn outline(project: &Project, file: &Path) -> Outline {
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn show(project: &Project, query: ShowQuery) -> Show {
+fn show(project: &Project, query: ShowQuery<navigation::NameSelector>) -> Show {
     project
         .show(query.clone())
         .unwrap_or_else(|error| panic!("{query:?}: {error}"))
 }
 
-fn name(name: &str, file: Option<&Path>) -> ShowQuery {
+fn name(name: &str, file: Option<&Path>) -> ShowQuery<navigation::NameSelector> {
     ShowQuery::Name {
         name: name.into(),
         file: file.map(Path::to_path_buf),
@@ -175,7 +175,7 @@ fn project_navigation_answers_as_file_navigation_for_every_searched_file() {
             }
             if let Some(selector) = &entry.selector {
                 let in_file =
-                    navigation::show_file(&file, &Selector::Name(selector.clone())).unwrap();
+                    navigation::show_file(&file, &Selector::Name(selector.clone().into())).unwrap();
                 let narrowed = show(&project, name(selector, Some(&file)));
                 assert_eq!(
                     without_files(narrowed.outcome.clone()),
@@ -889,7 +889,10 @@ fn session_outline(session: &mut ProjectSession, file: &Path) -> Result<Outline,
         })
 }
 
-fn session_show(session: &mut ProjectSession, query: ShowQuery) -> Result<Show, AnalysisError> {
+fn session_show(
+    session: &mut ProjectSession,
+    query: ShowQuery<navigation::NameSelector>,
+) -> Result<Show, AnalysisError> {
     session
         .execute(ProjectRequest::Show(query))
         .map(|response| match response {

@@ -43,7 +43,7 @@ const ENTRIES: [&[&str]; 3] = [
 ];
 
 /// The command every batch failure names, which prints the batch format.
-const HELP: [&str; 4] = ["tsparse", "--edit-batch", "EDITS", "--help"];
+const HELP: [&str; 3] = ["tsparse", "--edit-batch", "--help"];
 
 /// The failure of the batch in `edits.json` holding `batch`, whose message
 /// after the file name is `summary` and whose issues are `issues`: in text
@@ -59,7 +59,7 @@ fn refused(batch: &str, summary: &str, issues: &[(&str, &str)]) {
     for (path, issue) in issues {
         lines.push_str(&format!("  {path}: {issue}\n"));
     }
-    let next = "  next: tsparse --edit-batch EDITS --help\n";
+    let next = "  next: tsparse --edit-batch --help\n";
     let expected = json!({
         "operation": "edit",
         "outcome": "error",
@@ -267,10 +267,7 @@ const ISSUES: &[Refusal] = &[
     (
         r#"{"edits": [{"operation": "rename", "name": "start", "fragment": "{}"}]}"#,
         "1 edit is invalid",
-        &[(
-            "edits[0].operation",
-            "unknown variant `rename`, expected `replace_body` or `insert_after`",
-        )],
+        &[("edits[0].operation", r#"unknown edit operation "rename""#)],
     ),
     (
         r#"{"edits": [{"operation": "replace_body", "name": 1, "file": true, "fragment": ["{}"]}, {"operation": "replace_body", "at": {}, "from": 2}]}"#,
@@ -281,6 +278,21 @@ const ISSUES: &[Refusal] = &[
             ("edits[0].fragment", "expected a string"),
             ("edits[1].at", "expected a string"),
             ("edits[1].from", "expected a string"),
+        ],
+    ),
+    (
+        r#"{"edits":[{"operation":"add_import","file":123,"fragment":"..."},{"operation":"remove_import","file":"","fragment":"..."},{"operation":"move_declaration","name":"f","to":123},{"operation":"move_declaration","name":"f","to":"-"},{"operation":"receive_declaration","name":"f","to":"a.ts"},{"operation":"rename","name":"f","to":"g"}]}"#,
+        "6 edits are invalid",
+        &[
+            ("edits[0].file", "expected a string"),
+            ("edits[1].file", "an import needs a named source file"),
+            ("edits[2].to", "expected a string"),
+            ("edits[3].to", "give a named destination file"),
+            (
+                "edits[4].operation",
+                "use move_declaration to move an export",
+            ),
+            ("edits[5].operation", r#"unknown edit operation "rename""#),
         ],
     ),
     // Exactly one of name and at, and of fragment and from; null is absent.
@@ -347,7 +359,7 @@ fn every_issue_is_named_by_its_path() {
         for (path, message) in *issues {
             expected.push_str(&format!("  {path}: {message}\n"));
         }
-        expected.push_str("  next: tsparse --edit-batch EDITS --help\n");
+        expected.push_str("  next: tsparse --edit-batch --help\n");
         assert_eq!(text(&output.stderr), expected, "{batch}");
     }
 }
@@ -359,10 +371,23 @@ fn the_named_help_describes_the_batch_format() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let help = text(&output.stdout);
-    assert!(
-        help.contains(r#"EDITS is {"edits": [{"operation": "replace_body" or "insert_after", "name" or "at", "file", "fragment" or "from"}]}"#),
-        "{help}"
-    );
+    for term in [
+        r#"EDITS is {"edits": [...]}"#,
+        "replace_body",
+        "insert_after",
+        "insert_member",
+        "replace_member",
+        "delete_member",
+        "replace_declaration",
+        "add_import",
+        "remove_import",
+        "move_declaration",
+        "rename_symbol",
+        "to instead of fragment or from",
+    ] {
+        assert!(help.contains(term), "{term} absent from {help}");
+    }
+    assert!(!help.contains("receive_declaration"));
 }
 
 /// The forms the batch's former derived decoding took, which help never

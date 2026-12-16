@@ -22,6 +22,7 @@ operation; a text match cannot tell a symbol from its spelling.
 | Every use or call of a member | `--references` with a dotted `--name`, and `--calls` for calls | member identity follows resolved receiver types, not spelling |
 | A type | `--type` | it reports the type of the declaration or token, and a bounded graph with `--expand` |
 | To replace a body or insert statements | `--replace-body`, `--insert-after`, or `--edit-batch`, then `--apply` | the preview is the exact diff; the rest of each file stays byte for byte, the result must parse and keep comment directives and JSDoc governing what they did, and no project file is written until you apply (`--plan` and `-o` only create new files); it is not type-checked |
+| Which entries can reach a function | `--call-paths` with entry names and `--to TARGET` | Compare shared calls, branches and outside callers in one value-flow request. Check uncertain dispatch before drawing conclusions. |
 | Where a value comes from or goes at run time | `--value-flow` with `--sources` or `--sinks` | it follows bindings, calls, fields and array elements, including `push`, `map`, `filter`, `find`, `forEach`, `some`, `every`, `flatMap`, `slice`, `flat()`, `includes`, `indexOf`, `join`, `sort`, `reverse`, `at`, `shift`, `pop`, `findLast`, `findIndex`, `findLastIndex`, `unshift`, `splice`, `reduce` and `entries` (an `array_iterator`) on arrays the project created, and `Array.from` of a project array, Map, Set or iterator (removal is not modeled). Direct library-global `new Map` and `new Set` create `map` and `set` origins. `Map.set/get` and `Set.add` carry stored values, with destinations `map_keys`, `map_values` and `set_elements`. Map `keys/values/entries` return a `map_iterator`. Iteration yields keys, values or an `entry_pair` from a Map, and elements from a Set. Both collections summarize `has/delete/clear` and `size`. Other built-in calls keep their external boundary. These include `forEach` on either collection and `Set.keys()`, `Set.values()` and `Set.entries()`. |
 | Whether a file parses | `--check` | it parses as TypeScript 7 does; it does not type-check, but rejects a namespace declared with `module` (TS1540) as TypeScript 7 does |
 
@@ -44,6 +45,10 @@ Keep text search for:
 | Learn what a file declares | `tsparse --outline src/host.ts` |
 | Learn a test file's tests, or where to add one | `tsparse --test-outline src/host.test.ts` |
 | Read one declaration | `tsparse --show --project tsconfig.json --name RunHost.run` |
+| [Read selected lines](navigation.md#selected-lines) in a large function | `tsparse --show --name createRunHost src/host.ts --lines 1-3,8,20-25 --match deadline --context 2 --compact` |
+| Compare check and launch routes | `tsparse --call-paths --project tsconfig.json checkWorkflow launchWorkflow --to compileBind2` |
+| Trace the sources of a binding | `tsparse --value-flow --project tsconfig.json --name value --sources` |
+| Trace uses of a function’s result | `tsparse --value-flow --project tsconfig.json --name createRunHost --returns --sinks` |
 | Compare declarations in named files | `tsparse --show-batch reads.json --json` |
 | Find every use of a function, variable, class, or import | `tsparse --references --project tsconfig.json --name start` |
 | Find a method's calls outside tests | `tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests` |
@@ -54,6 +59,7 @@ Keep text search for:
 | Write a previewed edit | `tsparse --apply run.plan.json` |
 | Check syntax | `tsparse --check src/host.ts` |
 | A project query fails to start or answer | `tsparse --doctor --project tsconfig.json` |
+| Prerequisites pass but project queries fail or report missing imports | `tsparse --doctor --project tsconfig.json --load` |
 | Learn which compiler's rules read a project (TypeScript 5.x or 7) | `tsparse --doctor --project tsconfig.json` (its `compatibility` line) |
 
 Then:
@@ -62,7 +68,12 @@ Then:
   occurrences, and candidate lists print it, or with `--at LINE:COLUMN FILE`,
   as an outline or a test view prints `LINE:COLUMN` under its file.
 - `--name` is exact. A dotted `--name RunHost.run` selects `run` inside
-  `RunHost`.
+  `RunHost`. Narrow a read with `--show --name launch --kind function --top-level`.
+  A valid position miss offers nearby exact retries when available. Both
+  `suggestions` and ambiguity `candidates` include `next.argv` in JSON.
+- Copy the full `--test-path` from `--test-outline` into a file-only
+  `--show` to read a test after lines move. In a batch copy the
+  `test_path` array with its `file`. Repeated paths stay ambiguous.
 - With `--references`, a bare name searches lexical declarations, local
   imports, and exported aliases, not members: one line of its answer names
   the members it did not search and the `--at` that searches one.
@@ -74,8 +85,9 @@ Then:
   what was withheld and names the command that shows it; a cut JSON document
   has no such line but a `display` entry with the counts, `"truncated": true`,
   and `next.argv`. Run that command as printed: it repeats the request
-  without the cut. `-o FILE` without `--limit` writes the complete result, but an
-  explicit `--limit N` applies to `-o` as well; `--limit all` removes it.
+  without the cut. Use `--limit all` for every selected item or line and
+  `--literal-limit all` to expand outline literals. Writing to `-o FILE`
+  removes default caps and respects explicit ones.
 
 ## Read the outcome
 
@@ -124,13 +136,18 @@ So:
 - Ask related questions in a row: warm queries are cheap.
 - Group reads before edits: the first project query after any file change
   reloads the project.
-- Expect a member search to take seconds.
+- Expect a member search to take seconds. Reference filters such as `--no-tests`
+  and `--file` narrow the reported occurrences. The configured project still
+  loads, including dependencies needed to establish coverage.
 - When one file answers the question, use `--outline FILE` or
   `--show … FILE` without `--project`: no project loads.
 - When reading several known sites, pass a [selection list](navigation.md#batch-reads)
   to `--show-batch`. It runs without a project. Inspect the ordered results
   even on a nonzero exit, then retry only the entries that failed.
-- `--references-status` and `--doctor` load nothing and start nothing.
+- `--references-status` and the default `--doctor` are passive. Opt in to
+  `--doctor --project tsconfig.json --load` to start or reuse the service.
+  Check the failing stage and import path, fix the input, and retry the
+  original query. The service notices a newly created module on the next request.
 
 ## Friction
 

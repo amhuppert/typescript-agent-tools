@@ -6,7 +6,7 @@
 //! accepted flags form a valid request.
 
 use super::Failure;
-use super::delivery::{Display, Format, Limit, Route};
+use super::delivery::{Display, ExcerptOptions, Format, Limit, Route};
 use super::editing;
 use super::failure::Code;
 use super::navigation::Depth;
@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use typescript_parser::constructs::{ConstructsFilters, ConstructsRequest};
 use typescript_parser::editing::Operation as EditOperation;
-use typescript_parser::navigation::{Selector, ShowQuery};
+use typescript_parser::navigation::{self, NameFilter, NameSelector, Selector, ShowQuery};
 use typescript_parser::project::ProjectRequest;
 use typescript_parser::references::{ReferenceFilters, ReferenceQuery, ReferenceRequest};
 use typescript_parser::source::SourcePosition;
@@ -107,6 +107,7 @@ pub(crate) struct Service {
 /// service when `project` names it.
 pub(crate) struct Doctor {
     pub(crate) project: Option<String>,
+    pub(crate) load: bool,
     pub(crate) format: Format,
     /// Indent the document of `--json`.
     pub(crate) pretty: bool,
@@ -116,6 +117,14 @@ pub(crate) enum ServiceAction {
     Status,
     Stop,
     Serve,
+}
+
+/// No signs, whitespace or values beyond the platform's integer range.
+fn decimal(text: &str) -> Result<usize, ()> {
+    if !text.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(());
+    }
+    text.parse().map_err(|_| ())
 }
 
 /// An analysis query and how its outcomes are delivered.
@@ -220,6 +229,14 @@ impl Target {
                 request: ProjectRequest::Constructs(_),
                 ..
             } => "constructs",
+            Self::Project {
+                request: ProjectRequest::CheckLoad,
+                ..
+            } => "doctor",
+            Self::Project {
+                request: ProjectRequest::CallPaths(_),
+                ..
+            } => "call-paths",
             Self::Project {
                 request: ProjectRequest::ValueFlow(_),
                 ..
@@ -363,67 +380,104 @@ impl Flags {
         }
     }
 
-    /// What the request displays of the lists it bounds: `--limit`, a
-    /// positive number or `all`, and the command that shows every item,
-    /// which repeats the request's arguments as given with `--limit all`
-    /// in place of any `--limit` value, or added (the run owner's answer to
-    /// question a61fe38c). A command that edits leaves out `--plan` and
-    /// `-o`, both of which now exist; a query keeps `-o`, so following it
-    /// writes every item where the request asked. The command names no
-    /// transport: the service and a direct load give the same answer byte
-    /// for byte, so it leaves out `--direct`, and the answer that prints it
-    /// is the same whichever entry gave it (charter, `parity`). The
-    /// command keeps the request's form, so an outline's text stays text,
-    /// whose import lines list eight names and count the rest, as every
-    /// text outline does (the run owner's resolution of this step's
-    /// review).
-    fn display(&self, operation: &'static Operation, edits: bool) -> Result<Display, Failure> {
-        let limit = match self.value(FlagId::Limit).as_deref() {
-            None => Limit::Default,
-            Some("all") => Limit::All,
-            Some(text) => match text.parse::<usize>() {
-                Ok(bound) if bound > 0 && text.bytes().all(|c| c.is_ascii_digit()) => {
-                    Limit::At(bound)
-                }
-                // Zero, a sign, or text that is not a number in range.
-                Ok(_) | Err(_) => {
-                    return Err(Failure::new(
-                        Code::InvalidValue,
-                        format!(
-                            "{} expects a positive number or all, got {text}",
-                            FlagId::Limit
-                        ),
-                    ));
-                }
+    fn limit(&self, flag: FlagId) -> Result<Limit, Failure> {
+        match self.value(flag).as_deref() {
+            None => Ok(Limit::Default),
+            Some("all") => Ok(Limit::All),
+            Some(text) => match decimal(text) {
+                Ok(bound) if bound > 0 => Ok(Limit::At(bound)),
+                Ok(_) | Err(()) => Err(Failure::new(
+                    Code::InvalidValue,
+                    format!("{flag} expects a positive number or all, got {text}"),
+                )),
             },
+        }
+    }
+
+    fn excerpt(&self) -> Result<Option<Box<ExcerptOptions>>, Failure> {
+        let compact = self.has(FlagId::Compact);
+        let needle = self.value(FlagId::Match);
+        let lines = self.value(FlagId::Lines);
+        let context = self.value(FlagId::Context);
+        if context.is_some() && needle.is_none() {
+            return Err(Failure::new(Code::FlagScope, "--context requires --match"));
+        }
+        if !compact && needle.is_none() && lines.is_none() {
+            return Ok(None);
+        }
+        if needle.as_ref().is_some_and(|text| {
+            text.is_empty()
+                || typescript_parser::source::line_breaks(text)
+                    .next()
+                    .is_some()
+        }) {
+            return Err(Failure::new(
+                Code::InvalidValue,
+                "--match expects a nonempty single-line literal",
+            ));
+        }
+        let context = match context {
+            None => 0,
+            Some(text) => decimal(&text).map_err(|()| {
+                Failure::new(
+                    Code::InvalidValue,
+                    "--context expects a nonnegative integer",
+                )
+            })?,
         };
+        let mut ranges = Vec::new();
+        if let Some(lines) = lines {
+            for part in lines.split(',') {
+                let (start, end) = part.split_once('-').unwrap_or((part, part));
+                match (decimal(start), decimal(end)) {
+                    (Ok(a), Ok(b)) if a > 0 && a <= b => ranges.push((a, b)),
+                    _ => {
+                        return Err(Failure::new(
+                            Code::InvalidValue,
+                            "--lines expects positive file lines or ascending ranges, e.g. 1-3,8,20-25",
+                        ));
+                    }
+                }
+            }
+            ranges.sort_unstable();
+        }
+        Ok(Some(Box::new(ExcerptOptions {
+            ranges,
+            needle,
+            context,
+            compact,
+        })))
+    }
+
+    /// Keep the original arguments and their parsed roles so a cut can
+    /// expand just the affected limits. Omit the transport for direct/service
+    /// parity, and never ask an edit to recreate its plan or output file.
+    fn display(&self, operation: &'static Operation, edits: bool) -> Result<Display, Failure> {
+        let limit = self.limit(FlagId::Limit)?;
         let dropped: &[FlagId] = if edits {
             &[FlagId::Direct, FlagId::Plan, FlagId::Output]
         } else {
             &[FlagId::Direct]
         };
-        let mut reveal = vec!["tsparse".to_string()];
-        let mut limited = false;
-        for (arg, read) in &self.args {
-            match *read {
-                Read::Flag(flag) | Read::Value(flag) if dropped.contains(&flag) => {}
-                Read::Value(FlagId::Limit) => reveal.push("all".into()),
-                Read::Flag(flag) => {
-                    limited |= flag == FlagId::Limit;
-                    reveal.push(arg.clone());
-                }
-                Read::Operand | Read::Value(_) => reveal.push(arg.clone()),
-            }
-        }
-        if !limited {
-            reveal.extend([FlagId::Limit.to_string(), "all".into()]);
-        }
-        Ok(Display::new(
+        let mut display = Display::new(
             operation,
             limit,
             self.has(FlagId::Output),
-            reveal,
-        ))
+            vec!["tsparse".into()],
+        );
+        for (arg, read) in &self.args {
+            match *read {
+                Read::Flag(flag) | Read::Value(flag) if dropped.contains(&flag) => {}
+                Read::Value(flag) => display.argument(arg, Some(flag)),
+                Read::Operand | Read::Flag(_) => display.argument(arg, None),
+            }
+        }
+        match operation.id {
+            OperationId::Outline => display.literal_limit = self.limit(FlagId::LiteralLimit)?,
+            OperationId::Show => display.excerpt = self.excerpt()?,
+            _ => {}
+        }
+        Ok(display)
     }
 
     /// A flag given again: a switch stays on, a value follows the
@@ -466,12 +520,16 @@ fn list(items: impl IntoIterator<Item = impl std::fmt::Display>) -> String {
 
 /// The request `args` (without the program name) describe, or a usage error.
 ///
-/// `--help` in any flag position (an argument a value-taking flag consumes
-/// is none) wins over every usage error, and the operation the other flags
+/// Help in a flag position or in place of an operation's own operand
+/// wins over every usage error. The operation the other flags
 /// name selects its help, so the whole list is read before any error is
 /// reported. An argument that is not Unicode refuses every other request,
 /// always as text. `--version` wins over every other error after it.
 pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Request, Invalid> {
+    // For ordinary requests, even a flag spelling can name the plan or
+    // batch. For help, operations take no input, so keep any flag that
+    // would occupy that position. Ordinary option values stay values.
+    let mut help_flags = Vec::new();
     let mut flags = Flags::default();
     // Requests name files exactly, so the first argument that is not
     // Unicode is a usage error wherever it stands; only the message shows
@@ -514,6 +572,12 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Request,
                     Kind::Boolean => None,
                     Kind::Value(_) => match args.next().map(OsString::into_string) {
                         Some(Ok(value)) => {
+                            if registry::selected_by(flag.id).is_some()
+                                && let Some(option) = registry::flag(&value)
+                            {
+                                help |= option.id == FlagId::Help;
+                                help_flags.push((option.id, None));
+                            }
                             flags.args.push((value.clone(), Read::Value(flag.id)));
                             Some(value)
                         }
@@ -534,6 +598,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Request,
         }
     }
     if help {
+        flags.given.extend(help_flags);
         return Ok(Request::Help(Help {
             operation: flags.help(),
             format: flags.format(),
@@ -581,7 +646,7 @@ impl From<Failure> for Refusal {
 /// The request the flags read from the arguments form, or its usage
 /// failure.
 fn validate(flags: Flags) -> Result<Request, Refusal> {
-    if flags.files.len() > 1 {
+    if flags.files.len() > 1 && !flags.has(FlagId::CallPaths) {
         return Err(Failure::new(Code::Operands, "Expected one input file").into());
     }
     let operation = flags.operation()?;
@@ -611,6 +676,7 @@ fn validate(flags: Flags) -> Result<Request, Refusal> {
         OperationId::References => references(operation, flags),
         OperationId::Definition => definition(operation, flags),
         OperationId::Constructs => constructs(operation, flags),
+        OperationId::CallPaths => call_paths(operation, flags),
         OperationId::ValueFlow => value_flow(operation, flags),
         OperationId::ReplaceBody => edit(operation, EditOperation::ReplaceBody, flags),
         OperationId::InsertAfter => edit(operation, EditOperation::InsertAfter, flags),
@@ -787,8 +853,17 @@ fn doctor(operation: &Operation, flags: Flags) -> Result<Request, Failure> {
             format!("{operation} takes no FILE; name a project with --project TSCONFIG"),
         ));
     }
+    let project = flags.value(FlagId::Project);
+    let load = flags.has(FlagId::Load);
+    if load && project.is_none() {
+        return Err(Failure::new(
+            Code::MissingFlag,
+            format!("{operation} --load requires --project TSCONFIG"),
+        ));
+    }
     Ok(Request::Doctor(Doctor {
-        project: flags.value(FlagId::Project),
+        project,
+        load,
         format: flags.format(),
         pretty: flags.has(FlagId::Pretty),
     }))
@@ -832,6 +907,61 @@ fn references(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
         // Answers are text unless `--json`, which also delivers analysis
         // failures as documents, or `--pretty`, which keeps the indented
         // document with failures as diagnostics (`super::references`).
+        format: flags.format(),
+        pretty: flags.has(FlagId::Pretty),
+        depth: Depth::default(),
+        output: flags.value(FlagId::Output),
+        display: flags.display(operation, false)?,
+    }))
+}
+
+fn call_paths(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
+    use typescript_parser::call_paths::CallPathsRequest;
+    let config = required_project(operation, &flags)?;
+    let select = |arg: &str| {
+        if arg.contains(':') {
+            let (file, position) = locate(arg, None).map_err(|_| {
+                Failure::new(
+                    Code::InvalidValue,
+                    format!("--call-paths expects NAME or FILE:LINE:COLUMN, got {arg}"),
+                )
+            })?;
+            Ok(TypeQuery::At { file, position })
+        } else if arg.is_empty() {
+            Err(Failure::new(
+                Code::InvalidValue,
+                "--call-paths requires nonempty selectors",
+            ))
+        } else {
+            Ok(TypeQuery::Name {
+                name: arg.to_owned(),
+                file: None,
+            })
+        }
+    };
+    let target = flags
+        .value(FlagId::To)
+        .ok_or_else(|| Failure::new(Code::Selection, "--call-paths requires --to TARGET"))?;
+    if flags.files.is_empty() {
+        return Err(Failure::new(
+            Code::Operands,
+            "--call-paths requires at least one entry point",
+        ));
+    }
+    let request = CallPathsRequest {
+        target: select(&target)?,
+        entries: flags
+            .files
+            .iter()
+            .map(|entry| select(entry))
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(Request::Query(Query {
+        target: Target::Project {
+            config,
+            request: ProjectRequest::CallPaths(request),
+            direct: flags.has(FlagId::Direct),
+        },
         format: flags.format(),
         pretty: flags.has(FlagId::Pretty),
         depth: Depth::default(),
@@ -998,6 +1128,16 @@ fn constructs(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
     }))
 }
 
+/// Use the same kind vocabulary the outline serializes.
+pub(super) fn name_kind(text: &str) -> Result<navigation::Kind, String> {
+    match serde_json::from_value(serde_json::Value::String(text.to_owned())) {
+        Ok(navigation::Kind::Statement) | Err(_) => {
+            Err(format!("expects an outline kind, got {text}"))
+        }
+        Ok(kind) => Ok(kind),
+    }
+}
+
 /// Outline and show: file navigation, or a project request with
 /// `--project`, whose files then narrow or locate the selection.
 fn navigation(
@@ -1055,7 +1195,62 @@ fn navigation(
         };
         return query(target, depth);
     }
-    let target = match (flags.value(FlagId::At), flags.value(FlagId::Name), project) {
+    let name = flags.value(FlagId::Name);
+    let at = flags.value(FlagId::At);
+    let test = flags.value(FlagId::TestPath);
+    if [name.is_some(), at.is_some(), test.is_some()]
+        .into_iter()
+        .filter(|given| *given)
+        .count()
+        != 1
+    {
+        return Err(Failure::new(
+            Code::Selection,
+            "--show requires exactly one of --at, --name or --test-path",
+        ));
+    }
+    if name.is_none() && (flags.has(FlagId::Kind) || flags.has(FlagId::TopLevel)) {
+        return Err(Failure::new(
+            Code::FlagScope,
+            "--kind and --top-level require --show --name",
+        ));
+    }
+    let kind = flags
+        .value(FlagId::Kind)
+        .map(|value| {
+            name_kind(&value)
+                .map_err(|message| Failure::new(Code::InvalidValue, format!("--kind {message}")))
+        })
+        .transpose()?;
+    let filter = NameFilter {
+        kind,
+        top_level: flags.has(FlagId::TopLevel),
+    };
+    if let Some(test) = test {
+        if project.is_some() {
+            return Err(Failure::new(
+                Code::FlagScope,
+                "--test-path reads one file without --project",
+            ));
+        }
+        let path = serde_json::from_str(&test).map_err(|error| {
+            Failure::new(
+                Code::InvalidValue,
+                format!("--test-path expects a JSON array of test path segments: {error}"),
+            )
+        })?;
+        let file =
+            file.ok_or_else(|| Failure::new(Code::Operands, "--test-path requires a FILE"))?;
+        return query(
+            Target::File {
+                file: file.into(),
+                operation: FileOperation::Show(Selector::TestPath(path)),
+            },
+            Depth::default(),
+        );
+    }
+    let name = name.map(|name| NameSelector { name, filter });
+    let target = match (at, name, project) {
         (Some(at), None, project) => {
             let (file, position) = location(&at, file, &format!("{operation} {}", FlagId::At))?;
             match project {
@@ -1347,6 +1542,7 @@ mod tests {
                 "references" => OperationId::References,
                 "definition" => OperationId::Definition,
                 "constructs" => OperationId::Constructs,
+                "call-paths" => OperationId::CallPaths,
                 "value-flow" => OperationId::ValueFlow,
                 other => panic!("a query for {other}"),
             },
@@ -1362,6 +1558,7 @@ mod tests {
                 } => match operation {
                     EditOperation::ReplaceBody => OperationId::ReplaceBody,
                     EditOperation::InsertAfter => OperationId::InsertAfter,
+                    _ => unreachable!("batch operation in single edit"),
                 },
             },
         })

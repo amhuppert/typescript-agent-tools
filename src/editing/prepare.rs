@@ -81,6 +81,13 @@ struct Planned<'r> {
     seam: Seam,
 }
 
+type DeclarationPolicy = fn(
+    &Ast<'_>,
+    navigation::SiteSyntax,
+    &str,
+    usize,
+) -> Result<(Opening, Seam), policy::Unsupported>;
+
 /// Prepare `requests`, every edit to the file analysis names `name`, whose
 /// captured text is `source`; results name the file `display`.
 pub(super) fn prepare(
@@ -104,58 +111,121 @@ pub(super) fn prepare(
             proposed: None,
         }))
     };
+    let mut rename_tokens = None;
     let mut planned = Vec::with_capacity(requests.len());
     for request in requests {
-        let catalog = syntax.catalog();
-        let selection = catalog
-            .select(&request.selector)
-            .map_err(|error| Failure::Position(error, request.selector.clone()))?;
-        let Some(selected) = selection.single() else {
-            return Err(Failure::Unselected {
-                edit: request.edit,
-                query: request.selector.clone(),
-                outcome: Box::new(navigation::outcome(display, catalog, &selection)),
-            });
-        };
-        let site = catalog.selected(selected, display).declaration;
-        // A batch is prepared again from each site's anchor, which must
-        // select the site alone, whether a record or a statement site.
-        if catalog
-            .select(&Selector::At(site.anchor))
-            .map(|selection| selection.single())
-            != Ok(Some(selected))
-        {
-            return Err(reject(
-                RejectionKind::UnsupportedSite,
-                "this site's anchor also selects another declaration, so the edit could not be prepared again from it".into(),
-                Some(request.edit),
-                source.offset(site.anchor).ok(),
-            ));
-        }
-        let (opening, seam) = policy::plan(
-            request.operation,
-            syntax.ast(),
-            syntax.site(selected),
-            request.fragment,
-            request.edit,
-        )
-        .map_err(|unsupported| {
+        let unsupported = |message: String| {
             reject(
                 RejectionKind::UnsupportedSite,
-                format!(
-                    "{} cannot {}: {}{}",
-                    site.label,
-                    match request.operation {
-                        Operation::ReplaceBody => "have its body replaced",
-                        Operation::InsertAfter => "have statements inserted after it",
-                    },
-                    unsupported.reason,
-                    remedy(&syntax, source, unsupported.enclosing)
-                ),
+                message,
                 Some(request.edit),
-                source.offset(site.anchor).ok(),
+                None,
             )
-        })?;
+        };
+        let parse_fragment = |what: &str| {
+            parser.parse(request.fragment, name).map_err(|error| {
+                reject(
+                    if crate::parser::exhaustion(&error) {
+                        RejectionKind::ResourceLimit
+                    } else {
+                        RejectionKind::Syntax
+                    },
+                    format!("invalid {what}: {error}"),
+                    Some(request.edit),
+                    None,
+                )
+            })
+        };
+        let select = || {
+            let catalog = syntax.catalog();
+            let selection = catalog
+                .select(&request.selector)
+                .map_err(|error| Failure::Position(error, request.selector.clone()))?;
+            let Some(selected) = selection.single() else {
+                return Err(Failure::Unselected {
+                    edit: request.edit,
+                    query: request.selector.clone(),
+                    outcome: Box::new(navigation::outcome(display, catalog, &selection)),
+                });
+            };
+            let site = catalog.selected(selected, display).declaration;
+            // A batch is prepared again from each site's anchor, which must
+            // select the site alone, whether a record or a statement site.
+            if catalog
+                .select(&Selector::At(site.anchor))
+                .map(|selection| selection.single())
+                != Ok(Some(selected))
+            {
+                return Err(reject(
+                    RejectionKind::UnsupportedSite,
+                    "this site's anchor also selects another declaration, so the edit could not be prepared again from it".into(),
+                    Some(request.edit),
+                    Some(source.offset(site.anchor).expect("a site anchor belongs to its source")),
+                ));
+            }
+            Ok((site, syntax.site(selected)))
+        };
+        // The declaration policies share selection, replay checks and the
+        // enclosing-statement remedy. File operations and reference tokens
+        // deliberately have no dependency on the declaration catalog.
+        let declaration = |verb: &str, plan: DeclarationPolicy| {
+            let (site, selected) = select()?;
+            let (opening, seam) =
+                plan(&ast, selected, request.fragment, request.edit).map_err(|error| {
+                    reject(
+                        RejectionKind::UnsupportedSite,
+                        format!(
+                            "{} cannot {verb}: {}{}",
+                            site.label,
+                            error.reason,
+                            remedy(&syntax, source, error.enclosing)
+                        ),
+                        Some(request.edit),
+                        Some(
+                            source
+                                .offset(site.anchor)
+                                .expect("a site anchor belongs to its source"),
+                        ),
+                    )
+                })?;
+            Ok::<_, Failure>((site, opening, seam))
+        };
+        let (site, opening, seam) = match request.operation {
+            Operation::ReplaceBody => declaration("have its body replaced", policy::replace_body)?,
+            Operation::InsertAfter => {
+                declaration("have statements inserted after it", policy::insert_after)?
+            }
+            Operation::ReplaceDeclaration => {
+                declaration("be replaced as a declaration", policy::replace_declaration)?
+            }
+            Operation::MoveDeclaration => declaration("be moved", policy::move_declaration)?,
+            Operation::AddImport | Operation::RemoveImport => {
+                let fragment = parse_fragment("import fragment")?;
+                super::imports::plan(&syntax, source, request, &fragment).map_err(unsupported)?
+            }
+            Operation::ReceiveDeclaration => {
+                let fragment = parse_fragment("moved declaration")?;
+                super::transfer::receive(&ast, source, &fragment, request.edit)
+                    .map_err(unsupported)?
+            }
+            Operation::RenameSymbol => rename_tokens
+                .get_or_insert_with(|| super::rename::Tokens::collect(&ast))
+                .plan(&ast, source, request)
+                .map_err(unsupported)?,
+            Operation::InsertMember | Operation::DeleteMember | Operation::ReplaceMember => {
+                let (site, selected) = select()?;
+                let (opening, seam) = super::members::plan(parser, &ast, selected, name, request)
+                    .map_err(|(kind, message)| {
+                    reject(
+                        kind,
+                        message,
+                        Some(request.edit),
+                        Some(ast.token_span(selected.node).start),
+                    )
+                })?;
+                (site, opening, seam)
+            }
+        };
         planned.push(Planned {
             request,
             site,
@@ -173,7 +243,7 @@ pub(super) fn prepare(
         reject(
             RejectionKind::Conflict,
             format!(
-                "edits {} and {} conflict: {}; combine them into one fragment",
+                "edits {} and {} conflict: {}; prepare the edits separately or replace their enclosing declaration",
                 conflict.first + 1,
                 conflict.second + 1,
                 conflict.reason
@@ -257,6 +327,17 @@ fn validate(
         .iter()
         .filter_map(|planned| planned.seam.extension(composition))
         .collect();
+    // The inserted separator extends a protected item. Replacing that
+    // item as well would give two edits ownership of its terminator.
+    for extension in &extensions {
+        if let Some(edit) = planned.iter().find(|p| {
+            matches!(p.opening,Opening::Item{owner,field,index,remove:true,..}
+            if crate::syntax::ids(ast.node(owner),field)[index]==extension.node)
+        }) {
+            return Err((RejectionKind::Conflict,"the insertion needs a separator on a member changed by another edit, prepare them separately".into(),
+                Some(edit.request.edit),ast.token_span(extension.node).start));
+        }
+    }
     let fills =
         compare::compare(ast, tree, composition, &slots, &extensions).map_err(|mismatch| {
             // Preserved syntax right after a change usually means the
@@ -297,6 +378,20 @@ fn validate(
                     .expect("an anchor is a position in its file"),
             )
         })?;
+    }
+    if planned
+        .iter()
+        .any(|p| p.request.operation == Operation::AddImport)
+    {
+        super::imports::check_bindings(
+            tree,
+            planned
+                .iter()
+                .zip(&fills)
+                .filter(|(p, _)| p.request.operation == Operation::AddImport)
+                .flat_map(|(_, fill)| fill.iter().copied()),
+        )
+        .map_err(|message| (RejectionKind::Boundary, message, None, 0))?;
     }
     attachments
         .verify(ast, source, composition, tree)

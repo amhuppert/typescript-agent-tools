@@ -301,7 +301,7 @@ impl Boundaries {
             let Some(place) = graph.nodes.find_place(&c.location) else {
                 continue;
             };
-            let eligible = (call < graph.authored_calls || graph.callback_calls.contains(&call))
+            let eligible = graph.is_source_call(call)
                 && !graph.super_calls.contains_key(&call)
                 && place == graph.nodes.node_place(c.value);
             index

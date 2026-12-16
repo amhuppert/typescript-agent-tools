@@ -37,4 +37,5 @@ pub(crate) fn version() -> String {
     )
 }
 
+mod call_paths;
 mod value_flow;

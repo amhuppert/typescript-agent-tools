@@ -501,9 +501,11 @@ TSPARSE=target/release/tsparse node tools/navigation-flows.mjs \
   '--request=--show --name createMemoryService' … FILE …
 ```
 
-(`--limit all`, added with display caps after this run, keeps every
-occurrence in the recorded counts, which a reference answer now cuts at
-200 by default.)
+`--limit all` keeps every occurrence in the recorded counts, which a
+reference answer now cuts at 200 by default. For its own project and file
+outline comparisons, the flow runner also requests `--literal-limit all`
+so long callback labels match `--show`. Explicit requests keep their own
+display settings.
 
 **Program inputs:** the fixed build's listing still equals the compiler's
 7,639 inputs in set, order, and provenance. **Name selection**
@@ -546,7 +548,7 @@ files again have 0 unexplained differences, with step 6's totals.
 
 ## Navigation
 
-File navigation is checked against TypeScript 7.0.2's document symbols, which only its language server provides. `tools/navigation-oracle.mjs` speaks the language-server protocol to `tsc --lsp --stdio` (the native compiler, which must report `Version 7.0.2`), and `tools/navigation-conformance.mjs` compares `tsparse --outline --json --depth all` with its symbols, classifying entries by the TypeScript 6.0.3 syntax tree (`TYPE_SCRIPT_API`):
+File navigation is checked against TypeScript 7.0.2's document symbols, which only its language server provides. `tools/navigation-oracle.mjs` speaks the language-server protocol to `tsc --lsp --stdio` (the native compiler, which must report `Version 7.0.2`), and `tools/navigation-conformance.mjs` compares `tsparse --outline --json --depth all --limit all --literal-limit all` with its symbols, classifying entries by the TypeScript 6.0.3 syntax tree (`TYPE_SCRIPT_API`).
 
 ```sh
 node tools/navigation-conformance.mjs [--report=PATH] fixtures/navigation [PATH ...]

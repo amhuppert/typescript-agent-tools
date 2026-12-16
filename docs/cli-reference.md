@@ -69,12 +69,13 @@ own documents, described in each operation's document.
 | [parse](#parse) | none | With no operation flag: parse one TypeScript file, or stdin, into a compiler-style JSON AST, or with --check only validate it. |
 | [outline](#outline) | `--outline` | List the declarations of one file in source order, one per line, indented by containment. |
 | [test-outline](#test-outline) | `--test-outline` | List the test calls of one test file in source order, one per line, indented by containment, with each test's name. |
-| [show](#show) | `--show` | Print one declaration's exact source with its original line numbers. |
+| [show](#show) | `--show` | Read a declaration or selected lines with their original coordinates. |
 | [show-batch](#show-batch) | `--show-batch` | Read several declarations across files and report every selection in order. |
 | [type](#type) | `--type` | Inspect the type of the selected declaration or token in one explicit project. |
 | [references](#references) | `--references` | Group the declarations and occurrences of the selected symbol in one explicit project. |
 | [definition](#definition) | `--definition` | Find the declarations the selected name denotes, following import and export aliases, in one explicit project. |
 | [constructs](#constructs) | `--constructs` | List the object literals that construct the selected interface, class, or type alias in one explicit project, and the properties each does not certainly provide. |
+| [call-paths](#call-paths) | `--call-paths` | Compare possible calls from entry points to one target and list its other callers. |
 | [value-flow](#value-flow) | `--value-flow` | Trace possible runtime identities through bindings, ordinary calls, function/class construction, object/function/class/instance fields, prototype lookup and array elements in one project. |
 | [replace-body](#replace-body) | `--replace-body` | Preview replacing the complete body of the selected function, method, constructor, accessor, or arrow function. |
 | [insert-after](#insert-after) | `--insert-after` | Preview inserting complete statements after the statement the selected declaration designates. |
@@ -83,7 +84,7 @@ own documents, described in each operation's document.
 | [references-status](#references-status) | `--references-status` | Report the state of the project's service; it loads nothing, does not check freshness, and does not extend the service's idle time. |
 | [references-stop](#references-stop) | `--references-stop` | Stop the project's service and release its cache. |
 | [references-serve](#references-serve) | `--references-serve` | Run the project's service in the foreground, for a supervisor, until it is idle. |
-| [doctor](#doctor) | `--doctor` | Check what project queries depend on, one line per check; it loads nothing and starts nothing. |
+| [doctor](#doctor) | `--doctor` | Check project prerequisites without starting a service. Add --load to test project loading. |
 
 The output flags `--json`, `--pretty`, `--output` apply where an operation lists them; `--help` and `--version` apply to every operation.
 
@@ -103,7 +104,7 @@ Reads stdin when FILE is omitted or is -. A .tsx, .jsx, .js, .mjs, or .cjs file 
 | `--check` | Validate syntax, printing one verdict line instead of the AST. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag given more than once takes its last value. --pretty is valid without --json.
@@ -127,11 +128,11 @@ Related: [outline](#outline), [show](#show). Document: [docs/ast-json.md](ast-js
 List the declarations of one file in source order, one per line, indented by containment.
 
 ```text
-tsparse --outline FILE [--depth N|all] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
-tsparse --outline --project TSCONFIG FILE [--direct] [--depth N|all] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
+tsparse --outline FILE [--depth N|all] [--literal-limit N|all] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
+tsparse --outline --project TSCONFIG FILE [--direct] [--depth N|all] [--literal-limit N|all] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
 ```
 
-Each line is LINE:COLUMN, kind, and signature or label; an import declaration takes one line, at its first name, listing the names it imports. --depth shows N levels (default 2; all shows every level) and counts what it hides. Without --project only FILE is read. With --project, FILE must be one of the files --references searches, the project's service answers (this process with --direct), and a project that fails to load answers nothing, never falling back to FILE alone. Text names files absolutely; project JSON names them relative to the configuration's directory.
+Long literal previews end with …, leaving declaration names and selectors intact. --literal-limit all restores the ordinary one-line signatures and callback labels. Each line is LINE:COLUMN, kind, and signature or label; an import declaration takes one line, at its first name, listing the names it imports. --depth shows N levels (default 2; all shows every level) and counts what it hides. Without --project only FILE is read. With --project, FILE must be one of the files --references searches, the project's service answers (this process with --direct), and a project that fails to load answers nothing, never falling back to FILE alone. Text names files absolutely; project JSON names them relative to the configuration's directory.
 
 | Flag | Summary |
 | --- | --- |
@@ -139,17 +140,19 @@ Each line is LINE:COLUMN, kind, and signature or label; an import declaration ta
 | `--project TSCONFIG` | The project's configuration file, as spelled; no ancestor directory is searched. |
 | `--direct` | Load a fresh project in this process instead of asking the project's service. |
 | `--depth DEPTH` | Outline levels to show (N or all, default 2), or type edges to expand (0 through 32, default 3). |
+| `--literal-limit N|all` | Keep a positive number of Unicode characters per literal, including delimiters, or all. Independent of --limit. |
 | `--limit N|all` | Show at most N items of each list the operation bounds, or all of them; without it each list has a default, which -o removes. |
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
-A value flag may be given once. --pretty is valid only with --json. Display limits: at most 200 entries of the levels --depth shows; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
+A value flag may be given once. --pretty is valid only with --json. Display limits: at most 200 entries of the levels --depth shows; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest. Independently, the default is 120 characters per literal in signatures and callback arguments (--literal-limit). -o removes this default too.
 
 Examples:
 
+- `tsparse --outline src/app.ts --literal-limit all`: Expand literals while keeping the entry limit.
 - `tsparse --outline src/app.ts`: Two levels of declarations, counting what is hidden.
 - `tsparse --outline --project tsconfig.json src/app.ts --depth all --json --output outline.json`: Every level of a project file, as one document in a file.
 - `tsparse --outline src/app.ts --limit all`: Every entry of the two levels, however many; the default shows 200.
@@ -170,7 +173,7 @@ List the test calls of one test file in source order, one per line, indented by 
 tsparse --test-outline FILE [--limit N|all] [--json [--pretty]] [--output OUTPUT]
 ```
 
-A test call is an expression statement that calls a hook (beforeAll, beforeEach, afterAll, or afterEach) or describe, it, or test with Vitest's modifiers: only, skip, todo, concurrent, sequential, shuffle, and fails, and each(...), for(...), skipIf(...), and runIf(...) called before the test. Syntax alone decides it, with no import check and no project, so Vitest globals count; a call wrapped in await, parentheses, or another operator is not one, and nothing inside a computed property name is listed. Each line is LINE:COLUMN, the call, such as it.each(), and the test's name, its first argument as written without line breaks; every level is shown. Each position is the test statement's first token, so --show --at prints the whole test and --insert-after --at inserts after it. Only FILE is read, and text and JSON name it absolutely. TypeScript and JavaScript files are accepted as by --outline; JavaScript statements can be shown, but editing them is refused. File-only navigation reads no configuration and does not apply project diagnostics such as TS1540.
+A test call is an expression statement that calls a hook (beforeAll, beforeEach, afterAll, or afterEach) or describe, it, or test with Vitest's modifiers: only, skip, todo, concurrent, sequential, shuffle, and fails, and each(...), for(...), skipIf(...), and runIf(...) called before the test. Syntax alone decides it, with no import check and no project, so Vitest globals count; a call wrapped in await, parentheses, or another operator is not one, and nothing inside a computed property name is listed. Each line is LINE:COLUMN, the call, such as it.each(), and the test's name, its first argument as written without line breaks; every level is shown. Each row gives a shell-quoted --test-path (test_path in JSON). Its array runs from the outermost test to this statement. Each segment contains the call and, if named, a space and the exact first argument including quotes and line breaks. Dynamic names use source without evaluation. Hooks and argumentless calls use the call alone. Copy the path into --show or --show-batch after lines move. Repeated paths remain ambiguous. Each position is the test statement's first token, so --show --at prints the whole test and --insert-after --at inserts after it. Only FILE is read, and text and JSON name it absolutely. TypeScript and JavaScript files are accepted as by --outline; JavaScript statements can be shown, but editing them is refused. File-only navigation reads no configuration and does not apply project diagnostics such as TS1540.
 
 | Flag | Summary |
 | --- | --- |
@@ -179,7 +182,7 @@ A test call is an expression statement that calls a hook (beforeAll, beforeEach,
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json. Display limits: at most 200 entries, in source order; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -199,33 +202,43 @@ Related: [outline](#outline), [show](#show), [insert-after](#insert-after). Docu
 
 ## show
 
-Print one declaration's exact source with its original line numbers.
+Read a declaration or selected lines with their original coordinates.
 
 ```text
-tsparse --show (--name NAME FILE | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN) [--limit N|all] [--json [--pretty]] [--output OUTPUT]
-tsparse --show --project TSCONFIG (--name NAME [FILE] | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN) [--direct] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
+tsparse --show (--name NAME [--kind KIND] [--top-level] FILE | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --test-path JSON FILE) [--lines RANGES] [--match TEXT [--context N]] [--compact] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
+tsparse --show --project TSCONFIG (--name NAME [--kind KIND] [--top-level] [FILE] | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN) [--direct] [--lines RANGES] [--match TEXT [--context N]] [--compact] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
 ```
 
---name selects an exact declared name, and a.b.c selects c inside declarations named b and then a; an import or export specifier has a name only where it renames, and a default import never does. So --name NAME FILE misses a name FILE imports or re-exports without renaming: the miss names each such specifier and the --definition --at command that finds its declaration, complete with --project and with the TSCONFIG placeholder without it; --json lists them in specifiers, with the command as next only when it is complete. --at selects the declaration whose name or anchor is at the position; where there is none, --at on a statement's first token selects that statement, such as an it(...) test or an expect(...) line. Overloads, merged declarations, and same-named locals are separate declarations: an ambiguous or missing selection exits 1 and lists each candidate's FILE:LINE:COLUMN and selector, on stderr or, with --json, in the document. With --project, FILE must be one of the files --references searches, --name without FILE searches all of them, and a printed FILE:LINE:COLUMN selects its declaration from any directory. Text names files absolutely; project JSON names them relative to the configuration's directory.
+Combine --lines and --match to take their union. Touching windows merge and stop at declaration boundaries. An empty selection of lines still succeeds when the declaration was found. With any excerpt flag, JSON limits declaration metadata to kind, anchor and range and returns spans (start, end, source) and omitted ranges instead of source. --name selects an exact declared name, and a.b.c selects c inside declarations named b and then a; an import or export specifier has a name only where it renames, and a default import never does. So --name NAME FILE misses a name FILE imports or re-exports without renaming: the miss names each such specifier, its module when present and the --definition --at command that finds its declaration, complete with --project and with the TSCONFIG placeholder without it; --json lists them in specifiers, with the command as next only when it is complete. --at selects the declaration whose name or anchor is at the position; where there is none, --at on a statement's first token selects that statement, such as an it(...) test or an expect(...) line. Use --kind and --top-level together or separately with --name. A valid position miss suggests the containing statement and enclosing or nearest declaration when selectable. Ambiguities list candidates in file and source order. Both exit 1 with exact --show retries on stderr or next.argv under suggestions or candidates in JSON. For tests copy --test-path from --test-outline, including all enclosing calls. It reads one file and repeated paths stay ambiguous. With --project, FILE must be one of the files --references searches, --name without FILE searches all of them, and a printed FILE:LINE:COLUMN selects its declaration from any directory. Text names files absolutely; project JSON names them relative to the configuration's directory.
 
 | Flag | Summary |
 | --- | --- |
-| `--show` | Print one declaration's exact source with its line numbers. |
+| `--show` | Read one declaration or selected spans of its source. |
 | `--project TSCONFIG` | The project's configuration file, as spelled; no ancestor directory is searched. |
 | `--direct` | Load a fresh project in this process instead of asking the project's service. |
 | `--at [FILE:]LINE:COLUMN` | Select by position: a one-based line and UTF-16 column, in FILE or the FILE operand. |
 | `--name NAME` | Select by exact declared name; a dotted name such as RunHost.run selects by containment. |
+| `--kind KIND` | Narrow --name to an exact outline kind, such as function, method, property or variable. |
+| `--top-level` | Narrow --name to declarations without a catalog parent, excluding children of anonymous callbacks too. |
+| `--test-path JSON` | Select a test statement in FILE by the full JSON string array from --test-outline. File only. |
+| `--lines RANGES` | Include absolute one-based file lines, e.g. 1-3,8,20-25. Use positive numbers and inclusive ascending ranges without spaces. |
+| `--match TEXT` | Include lines containing this nonempty, case-sensitive, single-line literal inside the declaration. |
+| `--context N` | Include N lines before and after each --match hit (nonnegative, default 0). |
+| `--compact` | Print FILE:START-END once per span instead of numbering each line. |
 | `--limit N|all` | Show at most N items of each list the operation bounds, or all of them; without it each list has a default, which -o removes. |
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
-A value flag may be given once. --pretty is valid only with --json. Display limits: at most 400 lines of the declaration from its first line and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
+A value flag may be given once. --pretty is valid only with --json. Display limits: at most 400 source lines in file order after selection and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
 
 Examples:
 
+- `tsparse --show --name createRunHost src/host.ts --lines 1-3,8,20-25 --match deadline --context 2 --compact`: Read selected lines and the code around each deadline.
+- `tsparse --show --name launch --kind function --top-level src/host.ts`: Exclude mocks and nested functions when looking for launch.
+- `tsparse --show --test-path '["describe Widget.name","beforeEach"]' src/app.test.ts`: Read a hook after a line shift. In a shell, single-quote the JSON as --test-outline prints it.
 - `tsparse --show --name run src/host.ts`: A bare name: an ambiguous one lists its candidates.
 - `tsparse --show --project tsconfig.json --name RunHost.run`: A dotted name: run inside RunHost, in any searched file.
 - `tsparse --show --project tsconfig.json --at src/host.ts:12:3`: The FILE:LINE:COLUMN form results print.
@@ -237,7 +250,7 @@ Examples:
 | 1 | An ambiguous or missing selection, a syntax error, unsupported input, or a project analysis failure. |
 | 2 | A usage error, a file that cannot be read, an invalid position, a file outside the project, a service that cannot be started or reached, or a result that cannot be written. |
 
-Related: [outline](#outline), [show-batch](#show-batch), [definition](#definition), [type](#type), [replace-body](#replace-body). Document: [docs/navigation.md](navigation.md).
+Related: [outline](#outline), [show-batch](#show-batch), [test-outline](#test-outline), [definition](#definition), [type](#type), [replace-body](#replace-body). Document: [docs/navigation.md](navigation.md).
 
 ## show-batch
 
@@ -247,7 +260,7 @@ Read several declarations across files and report every selection in order.
 tsparse --show-batch (FILE | -) [--limit N|all] [--json [--pretty]] [--output OUTPUT]
 ```
 
-Give a JSON file or - for stdin. For example, {"selections":[{"file":"host.ts","name":"Host.run"},{"at":"app.ts:4:8"}]}. Each selection uses --show rules. Give a file and an exact or dotted name, a file and at LINE:COLUMN, or just at FILE:LINE:COLUMN. Lines and UTF-16 columns start at one. Paths start at the working directory. The nonempty list is validated before reading any source. Each file is parsed once without a project. The result includes numbered excerpts, candidates, misses and errors in request order, even on a nonzero exit. With --json, the results array holds one --show document per selection with its query. The outcome is ok when every selection succeeds and partial otherwise. Limits apply to each selection independently.
+Give a JSON file or - for stdin. For example, {"selections":[{"file":"host.ts","name":"Host.run"},{"at":"app.ts:4:8"}]}. Each selection uses --show rules. Give a file with an exact or dotted name (optional kind string and top_level boolean), a test_path array copied from --test-outline, or at LINE:COLUMN. Use at FILE:LINE:COLUMN by itself. Lines and UTF-16 columns start at one. Paths start at the working directory. The nonempty list is validated before reading any source. Each file is parsed once without a project. The result includes numbered excerpts, candidates, misses and errors in request order, even on a nonzero exit. With --json, the results array holds one --show document per selection with its query. The outcome is ok when every selection succeeds and partial otherwise. Limits apply to each selection independently.
 
 | Flag | Summary |
 | --- | --- |
@@ -256,10 +269,10 @@ Give a JSON file or - for stdin. For example, {"selections":[{"file":"host.ts","
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
-A value flag may be given once. --pretty is valid only with --json. Display limits: at most 400 lines of the declaration from its first line and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
+A value flag may be given once. --pretty is valid only with --json. Display limits: at most 400 source lines in file order after selection and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
 
 Examples:
 
@@ -297,7 +310,7 @@ tsparse --type --project TSCONFIG (--at LINE:COLUMN FILE | --at FILE:LINE:COLUMN
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json. Display limits: at most 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -339,7 +352,7 @@ tsparse --references --project TSCONFIG (--at LINE:COLUMN FILE | --at FILE:LINE:
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag given more than once takes its last value. --pretty is valid without --json. Display limits: at most 200 occurrences counted across groups; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -380,7 +393,7 @@ tsparse --definition --project TSCONFIG (--at LINE:COLUMN FILE | --at FILE:LINE:
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json.
@@ -423,7 +436,7 @@ tsparse --constructs --project TSCONFIG (--at LINE:COLUMN FILE | --at FILE:LINE:
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json. Display limits: at most 200 construction sites, 20 properties each construction lacks, 50 gaps of a partial answer and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -442,6 +455,43 @@ Examples:
 | 2 | A usage error, a file that cannot be read or another I/O failure, an invalid position, a file outside the project, an internal failure, a service that cannot be started or reached, or a result that cannot be written. |
 
 Related: [type](#type), [references](#references). Document: [docs/constructs.md](constructs.md).
+
+## call-paths
+
+Compare possible calls from entry points to one target and list its other callers.
+
+```text
+tsparse --call-paths --project TSCONFIG ENTRY [ENTRY ...] --to TARGET [--direct] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
+```
+
+Select each callable by exact or dotted name or FILE:LINE:COLUMN. Shared edges appear once. Branches show other calls made in functions along the paths. Evidence comes from authored calls in one value-flow solve over the searched project. Dispatch can combine callers and does not prove execution. Uncertain sites and missing modules make the answer partial, even when no path was found.
+
+| Flag | Summary |
+| --- | --- |
+| `--call-paths` | Compare entry points and list other calls to a target. |
+| `--project TSCONFIG` | The project's configuration file, as spelled; no ancestor directory is searched. |
+| `--direct` | Load a fresh project in this process instead of asking the project's service. |
+| `--to TARGET` | Target callable by exact name, dotted selector or FILE:LINE:COLUMN. |
+| `--limit N|all` | Show at most N items of each list the operation bounds, or all of them; without it each list has a default, which -o removes. |
+| `--json` | Write one result document, also for a failure the analysis reports. |
+| `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
+| `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
+| `-V, --version` | Print the version and exit. |
+
+A value flag may be given once. --pretty is valid only with --json. Display limits: at most 200 call edges across paths, other callers and branches, 50 unknowns of a partial answer, 50 gaps of a partial answer and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
+
+Examples:
+
+- `tsparse --call-paths --project tsconfig.json checkWorkflow launchWorkflow --to compileBind2`: Trace two workflow routes to their compiler and find other callers.
+
+| Exit | Reports |
+| --- | --- |
+| 0 | Complete comparison, possibly with no paths. |
+| 1 | Partial coverage, missing or ambiguous selection, refused target, or analysis failure. |
+| 2 | Usage, transport, internal, unreadable input, invalid position, or output failure. |
+
+Related: [references](#references), [value-flow](#value-flow). Document: [docs/call-paths.md](call-paths.md).
 
 ## value-flow
 
@@ -467,7 +517,7 @@ A path through a project function's locals returns to the call it entered by. Sh
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json. Display limits: at most 200 results (origins or destinations), 50 unknowns of a partial answer, 16 steps of each path shown and 50 candidates of an ambiguous selection; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -512,7 +562,7 @@ FRAGMENT is the complete new body: a block { ... }, or an expression for an arro
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json. Display limits: at most 50 candidates of an ambiguous selection and 400 diff lines per changed file; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -553,7 +603,7 @@ FRAGMENT holds complete statements, inserted after the statement the selected de
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json. Display limits: at most 50 candidates of an ambiguous selection and 400 diff lines per changed file; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -579,7 +629,7 @@ Preview several edits from a JSON file, all selected in the original files.
 tsparse --edit-batch EDITS [--project TSCONFIG [--direct]] [--plan PLAN] [--limit N|all] [--json [--pretty]] [--output OUTPUT]
 ```
 
-EDITS is {"edits": [{"operation": "replace_body" or "insert_after", "name" or "at", "file", "fragment" or "from"}]}: at is LINE:COLUMN with file, or FILE:LINE:COLUMN, paths are relative to the working directory, a member that is null is absent, and unknown fields are errors. An invalid batch reports every issue by its JSON path, such as edits[1].extra, before anything is read or prepared. at selects as --show --at does: where no declaration is named or anchored, a statement's first token selects that statement, and insert_after inserts after it when it is in a statement list, such as an it(...) test or an expect(...) line. Every edit is selected in the original files and the edits are prepared together. The preview prints each selected site and a unified diff of the exact result, validated for syntax and edit boundaries (preserved syntax, comment directives, and JSDoc keep their meaning), not type-checked. Nothing is written unless --plan saves the edits to PLAN for --apply; --plan and --output are written only as new files, never as a file the command names. A fragment read from stdin cannot be read again by a command that shows what a cut withholds, so such a preview is never cut and refuses --limit N.
+EDITS is {"edits": [...]}. Each edit has an operation and the fields below. Paths are relative to the working directory. A null field is absent. Unknown fields are errors. Invalid batches report every issue by JSON path (such as edits[1].extra) before reading fragments or preparing edits. For replace_body, insert_after, replace_declaration, insert_member, replace_member or delete_member, give name or at and fragment or from. Include file unless --project selects by name or at includes the file. Use LINE:COLUMN with file or FILE:LINE:COLUMN. As in --show, at can select a statement at its first token when no declaration matches. Use insert_after there to add statements after a test or assertion. For replace_declaration give the complete declaration with the same kind and name. For insert_member or replace_member give one property of the selected object or type. For delete_member give its exact key. For add_import or remove_import give file and a fragment or from containing one named import, e.g. import { run as start } from './lib'. Omit name and at. Match the module, alias and type markers exactly. Ambiguous groups and duplicate local bindings are refused. With --project, put move_declaration or rename_symbol alone in a batch. Select the original declaration by name or at and give to instead of fragment or from. Move a self-contained named export to an existing project module or empty file. Review the forwarding import and re-export. Rename a lexical binding to a non-keyword identifier valid in strict mode. Both operations rebind the proposal, verify references and check for conflicting re-exports. Every edit is selected in the original files and the edits are prepared together. The preview prints each selected site and a unified diff of the exact result, validated for syntax and edit boundaries (preserved syntax, comment directives, and JSDoc keep their meaning), not type-checked. Nothing is written unless --plan saves the edits to PLAN for --apply; --plan and --output are written only as new files, never as a file the command names. A fragment read from stdin cannot be read again by a command that shows what a cut withholds, so such a preview is never cut and refuses --limit N.
 
 | Flag | Summary |
 | --- | --- |
@@ -591,7 +641,7 @@ EDITS is {"edits": [{"operation": "replace_body" or "insert_after", "name" or "a
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json. Display limits: at most 50 candidates of an ambiguous selection and 400 diff lines per changed file; --limit N|all sets them, -o without --limit removes them, and a cut's last line names the command that shows the rest.
@@ -624,7 +674,7 @@ Writes exactly the bytes --plan saved, restoring every file if a later one canno
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json.
@@ -659,7 +709,7 @@ tsparse --references-status --project TSCONFIG [--json] [--pretty] [--output OUT
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
 | `-o, --output OUTPUT` | Write the result to OUTPUT instead of stdout; editing writes it only as a new file. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag given more than once takes its last value. --pretty is valid without --json.
@@ -690,7 +740,7 @@ tsparse --references-stop --project TSCONFIG
 | --- | --- |
 | `--references-stop` | Stop the project's service. |
 | `--project TSCONFIG` | The project's configuration file, as spelled; no ancestor directory is searched. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag given more than once takes its last value.
@@ -720,7 +770,7 @@ tsparse --references-serve --project TSCONFIG
 | --- | --- |
 | `--references-serve` | Run the project's service in the foreground. |
 | `--project TSCONFIG` | The project's configuration file, as spelled; no ancestor directory is searched. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag given more than once takes its last value.
@@ -739,21 +789,22 @@ Related: [references-status](#references-status), [references-stop](#references-
 
 ## doctor
 
-Check what project queries depend on, one line per check; it loads nothing and starts nothing.
+Check project prerequisites without starting a service. Add --load to test project loading.
 
 ```text
-tsparse --doctor [--project TSCONFIG] [--json [--pretty]]
+tsparse --doctor [--project TSCONFIG [--load]] [--json [--pretty]]
 ```
 
-Checks, in order: build (the version, build stamp, platform, and whether the project service, --apply, and memory monitoring work here, and on Linux with glibc what /proc shows of this process's transparent huge pages (THP allowed, heap advised, kB on huge pages), where a THP-disable flag that could not be cleared or a state that cannot be read is a finding, and what a service it starts is given: GLIBC_TUNABLES=glibc.malloc.hugetlb=1 unless the environment sets GLIBC_TUNABLES); environment (each TSPARSE_* variable, its value or default, and each invalid value); runtime directory (its path and the rule that chose it, which a finding also names before its failure unless no directory could be chosen, as for a configuration whose service cannot be named or a TSPARSE_SERVICE_DIR that cannot be made absolute: TSPARSE_SERVICE_DIR, TMPDIR/tsparse-UID, or /tmp/tsparse-UID with why TMPDIR was not used; that it is a private directory of this user's with mode 0700 or does not exist yet; and the length of its socket paths beside the longest a socket address holds). With --project: configuration (the spelling as given, its absolute form, and that it can be read; another spelling of the same file has its own service); compatibility (the TypeScript package installed nearest the configuration, by its manifest and version, or none; the dialect it selects, TypeScript 5.6 for any 5.x and TypeScript 7 otherwise, with validated for 5.6.3 only for a 5.x other than 5.6.3; TypeScript 7.0.2 as the semantic authority; and the standard library's source; a manifest that is unreadable or names no version is a finding, as loading would fail); service (no service, with any startup diagnostic an earlier start left, which the next start removes; or its pid, generation, build, idle timeout and the time it has left, and when it started); and service limits (the TSPARSE_MAX_MEMORY_MB and TSPARSE_QUERY_TIMEOUT_MS it started with beside this environment's, since a service keeps the environment it started with; and on Linux with glibc, for a running service, service huge pages (what /proc shows of it: THP allowed, heap advised, kB on huge pages; THP still disabled means the service could not clear its flag, a finding whose remedy is a foreground --references-serve, which prints why). Each check is one line, CHECK: detail; a finding adds its why and next lines, and a last line says ok: N checks pass or findings: and the checks with one. A check that cannot be performed is a finding. --json prints one document with an entry per check: name, status (pass or finding), detail, and a finding's why, next.argv, or remedy. Every transport failure of a project query ends with the doctor's command for its configuration. Directory creation/inspection and lock failures also name writable TMPDIR/TSPARSE_SERVICE_DIR remedies, including why TMPDIR was skipped; privacy failures instead name a permission or ownership remedy such as chmod 700. A passing runtime metadata check does not prove lock writability.
+Checks, in order: build (the version, build stamp, platform, and whether the project service, --apply, and memory monitoring work here, and on Linux with glibc what /proc shows of this process's transparent huge pages (THP allowed, heap advised, kB on huge pages), where a THP-disable flag that could not be cleared or a state that cannot be read is a finding, and what a service it starts is given: GLIBC_TUNABLES=glibc.malloc.hugetlb=1 unless the environment sets GLIBC_TUNABLES); environment (each TSPARSE_* variable, its value or default, and each invalid value); runtime directory (its path and the rule that chose it, which a finding also names before its failure unless no directory could be chosen, as for a configuration whose service cannot be named or a TSPARSE_SERVICE_DIR that cannot be made absolute: TSPARSE_SERVICE_DIR, TMPDIR/tsparse-UID, or /tmp/tsparse-UID with why TMPDIR was not used; that it is a private directory of this user's with mode 0700 or does not exist yet; and the length of its socket paths beside the longest a socket address holds). With --project: configuration (the spelling as given, its absolute form, and that it can be read; another spelling of the same file has its own service); compatibility (the TypeScript package installed nearest the configuration, by its manifest and version, or none; the dialect it selects, TypeScript 5.6 for any 5.x and TypeScript 7 otherwise, with validated for 5.6.3 only for a 5.x other than 5.6.3; TypeScript 7.0.2 as the semantic authority; and the standard library's source; a manifest that is unreadable or names no version is a finding, as loading would fail); service (no service, with any startup diagnostic an earlier start left, which the next start removes; or its pid, generation, build, idle timeout and the time it has left, and when it started); and service limits (the TSPARSE_MAX_MEMORY_MB and TSPARSE_QUERY_TIMEOUT_MS it started with beside this environment's, since a service keeps the environment it started with; and on Linux with glibc, for a running service, service huge pages (what /proc shows of it: THP allowed, heap advised, kB on huge pages; THP still disabled means the service could not clear its flag, a finding whose remedy is a foreground --references-serve, which prints why). Use --load with --project to load and bind through the service, starting it if needed. The project load check reports the failing stage and whether coverage is partial or unavailable. A partial finding gives the unresolved count and one dependency path with its importer, position and specifier. The service checks for changed inputs, including newly created modules, before reusing a failure. Each check is one line, CHECK: detail; a finding adds its why and next lines, and a last line says ok: N checks pass or findings: and the checks with one. A check that cannot be performed is a finding. --json prints one document with an entry per check: name, status (pass or finding), detail, and a finding's why, next.argv, or remedy. A project load finding adds stage and coverage, plus unresolved, importer, position, specifier and path for partial coverage. Every transport failure of a project query ends with the doctor's command for its configuration. Directory creation/inspection and lock failures also name writable TMPDIR/TSPARSE_SERVICE_DIR remedies, including why TMPDIR was skipped; privacy failures instead name a permission or ownership remedy such as chmod 700. A passing runtime metadata check does not prove lock writability.
 
 | Flag | Summary |
 | --- | --- |
 | `--doctor` | Check what project queries depend on, one line per check. |
 | `--project TSCONFIG` | The project's configuration file, as spelled; no ancestor directory is searched. |
+| `--load` | Check the actual project load through its service, starting it if needed. Requires --project. |
 | `--json` | Write one result document, also for a failure the analysis reports. |
 | `--pretty` | Indent JSON output: alone where the output is JSON, and with --json elsewhere. |
-| `-h, --help` | Print help and exit. |
+| `-h, --help` | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | Print the version and exit. |
 
 A value flag may be given once. --pretty is valid only with --json.
@@ -761,7 +812,8 @@ A value flag may be given once. --pretty is valid only with --json.
 Examples:
 
 - `tsparse --doctor`: The build, the environment, and the runtime directory.
-- `tsparse --doctor --project tsconfig.json --json`: Every check for one project, its service included, as one document.
+- `tsparse --doctor --project tsconfig.json --json`: Check prerequisites and service status without loading the project.
+- `tsparse --doctor --project tsconfig.json --load`: Load the project and diagnose a blocked dependency path and its effect on coverage.
 
 | Exit | Reports |
 | --- | --- |
@@ -775,16 +827,18 @@ Related: [references-status](#references-status), [references-stop](#references-
 
 | Flag | Repeated | Summary |
 | --- | --- | --- |
-| `-h, --help` | stays on | Print help and exit. |
+| `-h, --help` | stays on | Print help without reading inputs. Use ./--help or ./-h for files with those names. |
 | `-V, --version` | stays on | Print the version and exit. |
 | `--outline` | stays on | List one file's declarations, indented by containment. |
 | `--test-outline` | stays on | List one test file's describe, it, and test calls and hooks, indented by containment. |
-| `--show` | stays on | Print one declaration's exact source with its line numbers. |
+| `--show` | stays on | Read one declaration or selected spans of its source. |
 | `--show-batch` | stays on | Read several declarations from a JSON file or stdin. |
 | `--type` | stays on | Inspect the type of a declaration or token in one project. |
 | `--references` | stays on | Group a symbol's declarations and occurrences in one project. |
 | `--definition` | stays on | Find the declarations a name denotes, following import and export aliases, in one project. |
 | `--constructs` | stays on | List the object literals that construct a type in one project, and the properties each lacks. |
+| `--call-paths` | stays on | Compare entry points and list other calls to a target. |
+| `--to TARGET` | as the operation says | Target callable by exact name, dotted selector or FILE:LINE:COLUMN. |
 | `--value-flow` | stays on | Trace possible runtime value sources or destinations. |
 | `--sources` | stays on | Find origins whose values may reach the selected slot. |
 | `--sinks` | stays on | Find destinations the selected slot's values may reach. |
@@ -798,10 +852,19 @@ Related: [references-status](#references-status), [references-stop](#references-
 | `--references-serve` | refused | Run the project's service in the foreground. |
 | `--doctor` | refused | Check what project queries depend on, one line per check. |
 | `--project TSCONFIG` | as the operation says | The project's configuration file, as spelled; no ancestor directory is searched. |
+| `--load` | stays on | Check the actual project load through its service, starting it if needed. Requires --project. |
 | `--direct` | stays on | Load a fresh project in this process instead of asking the project's service. |
 | `--at [FILE:]LINE:COLUMN` | as the operation says | Select by position: a one-based line and UTF-16 column, in FILE or the FILE operand. |
 | `--name NAME` | as the operation says | Select by exact declared name; a dotted name such as RunHost.run selects by containment. |
+| `--kind KIND` | as the operation says | Narrow --name to an exact outline kind, such as function, method, property or variable. |
+| `--top-level` | stays on | Narrow --name to declarations without a catalog parent, excluding children of anonymous callbacks too. |
+| `--test-path JSON` | as the operation says | Select a test statement in FILE by the full JSON string array from --test-outline. File only. |
 | `--depth DEPTH` | as the operation says | Outline levels to show (N or all, default 2), or type edges to expand (0 through 32, default 3). |
+| `--lines RANGES` | as the operation says | Include absolute one-based file lines, e.g. 1-3,8,20-25. Use positive numbers and inclusive ascending ranges without spaces. |
+| `--match TEXT` | as the operation says | Include lines containing this nonempty, case-sensitive, single-line literal inside the declaration. |
+| `--context N` | as the operation says | Include N lines before and after each --match hit (nonnegative, default 0). |
+| `--compact` | stays on | Print FILE:START-END once per span instead of numbering each line. |
+| `--literal-limit N|all` | as the operation says | Keep a positive number of Unicode characters per literal, including delimiters, or all. Independent of --limit. |
 | `--limit N|all` | as the operation says | Show at most N items of each list the operation bounds, or all of them; without it each list has a default, which -o removes. |
 | `--expand` | stays on | Add a bounded structural graph of the type. |
 | `--calls` | stays on | Keep only direct call, new, and tagged-template targets. |

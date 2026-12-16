@@ -183,32 +183,167 @@ fn ends_open(ast: &Ast<'_>, statement: NodeId) -> bool {
     }
 }
 
+/// Keep file pragmas ahead of any statement, but do not let the
+/// insertion take a directive or JSDoc from the first declaration.
+pub(super) fn first(ast: &Ast<'_>, fragment: &str, edit: usize) -> Seam {
+    let text = ast.source();
+    let first = crate::syntax::ids(ast.root(), "statements")
+        .first()
+        .map_or(text.len(), |&id| ast.token_span(id).start);
+    let doc = jsdoc(ast, first)
+        .and_then(|docs| docs.first().map(|span| span.start))
+        .unwrap_or(first);
+    let directive = pragmas::comment_directives(&text[..first], Vec::new())
+        .first()
+        .copied()
+        .unwrap_or(first);
+    let at = pragmas::leading_comments(text)
+        .map(|comment| comment.start + comment.text.len())
+        .take_while(|&end| end <= doc.min(directive))
+        .last()
+        .unwrap_or_else(|| lexer::shebang_end(text));
+    let end = eol(text, at);
+    let before = if at == 0 { "" } else { end };
+    let after = if text[at..].starts_with(lexer::line_break) {
+        ""
+    } else {
+        end
+    };
+    one_change(
+        Change {
+            span: Span { start: at, end: at },
+            text: format!("{before}{fragment}{after}"),
+            edit,
+        },
+        Some(Layout {
+            fragment: Span {
+                start: before.len(),
+                end: before.len() + fragment.len(),
+            },
+            indent: String::new(),
+            first_line: FirstLine::AtLineStart,
+            eol: end,
+        }),
+    )
+}
+
+/// Object commas belong to the containing list. Type separators belong
+/// to the member. Insert punctuation at the parsed end, before comments,
+/// and never let a trailing line comment swallow following syntax.
+pub(super) fn member_text(
+    source: &str,
+    at: usize,
+    fragment: &str,
+    end: usize,
+    object: bool,
+    replace: bool,
+) -> Result<String, String> {
+    let mut text = fragment.to_owned();
+    if object {
+        let next = Lexer::new(&text, end).next();
+        if text[next.start..].starts_with(',') {
+            text.remove(next.start);
+        }
+    }
+    let token = Lexer::new(&text, end).next();
+    if token.start != text.len() {
+        return Err("unexpected tokens after the member".into());
+    }
+    let line_comment = lexer::comments(&text, end).last().is_some_and(|comment| {
+        comment.text.starts_with("//") && comment.start + comment.text.len() == text.len()
+    });
+    if !object && replace && !text[..end].ends_with([';', ',']) {
+        text.insert(end, ';');
+    }
+    if line_comment {
+        text.push_str(eol(source, at));
+    }
+    Ok(text)
+}
+
+/// A separator semicolon becomes part of the preceding type member,
+/// exactly like the terminator protecting a statement insertion.
+pub(super) fn append_item(
+    last: Option<NodeId>,
+    at: usize,
+    separator: &str,
+    fragment: &str,
+    edit: usize,
+) -> Seam {
+    let mut seam = splice(
+        Span { start: at, end: at },
+        format!("{separator}{fragment}"),
+        edit,
+    );
+    if separator.starts_with(TERMINATOR) {
+        seam.terminated = last.map(|node| (node, at));
+    }
+    seam
+}
+
+/// Remove one item from a comma list. A separator belongs to the change
+/// only when no comments lie between it and the item.
+pub(super) fn remove_item(
+    ast: &Ast<'_>,
+    items: &[NodeId],
+    index: usize,
+    edit: usize,
+) -> Result<Seam, String> {
+    let mut span = ast.token_span(items[index]);
+    let text = ast.source();
+    let (start, end) = if index + 1 < items.len() {
+        (span.end, ast.token_span(items[index + 1]).start)
+    } else if index > 0 {
+        (ast.node(items[index - 1]).span.end, span.start)
+    } else {
+        return Ok(splice(span, String::new(), edit));
+    };
+    if text[start..end].trim_matches(lexer::whitespace) != "," {
+        return Err("cannot safely separate this item from its neighbor's comments".into());
+    }
+    span.start = span.start.min(start);
+    span.end = span.end.max(end);
+    Ok(splice(span, String::new(), edit))
+}
+
+/// An exact token range. The caller owns any separators inside the range.
+pub(super) fn splice(span: Span, text: String, edit: usize) -> Seam {
+    one_change(Change { span, text, edit }, None)
+}
+
+fn one_change(change: Change, layout: Option<Layout>) -> Seam {
+    Seam {
+        changes: vec![Placed {
+            change,
+            layout,
+            probe: None,
+        }],
+        terminated: None,
+    }
+}
+
 /// The body of a callable, replaced by `fragment`, laid out after the
 /// header that precedes it on its line.
 pub(super) fn body(ast: &Ast<'_>, body: NodeId, fragment: &str, edit: usize) -> Seam {
     let text = ast.source();
     let span = ast.token_span(body);
     let fragment = trim(fragment, FirstLine::Inline);
-    Seam {
-        changes: vec![Placed {
-            change: Change {
-                span,
-                text: fragment.to_owned(),
-                edit,
+    one_change(
+        Change {
+            span,
+            text: fragment.to_owned(),
+            edit,
+        },
+        Some(Layout {
+            fragment: Span {
+                start: 0,
+                end: fragment.len(),
             },
-            layout: Some(Layout {
-                fragment: Span {
-                    start: 0,
-                    end: fragment.len(),
-                },
-                indent: indentation(text, span.start).to_owned(),
-                first_line: FirstLine::Inline,
-                eol: eol(text, span.start),
-            }),
-            probe: None,
-        }],
-        terminated: None,
-    }
+            indent: indentation(text, span.start).to_owned(),
+            first_line: FirstLine::Inline,
+            eol: eol(text, span.start),
+        }),
+    )
 }
 
 /// Statements inserted after `statement`, a member of a statement list:
@@ -586,6 +721,26 @@ impl Attachments {
         composition: &Composition,
         composed: &Ast<'_>,
     ) -> Result<(), Violation> {
+        // Removing the first statement can activate a formerly inert
+        // directive just as inserting one can hide a leading pragma.
+        fn references(text: &str) -> impl Iterator<Item = &str> {
+            pragmas::references(text).map(move |r| {
+                let span = r.span();
+                &text[span.start..span.end]
+            })
+        }
+        let before = source.as_str();
+        let after = composition.text();
+        if pragmas::checks(before) != pragmas::checks(after)
+            || pragmas::jsx_pragmas(before) != pragmas::jsx_pragmas(after)
+            || !references(before).eq(references(after))
+        {
+            return Err(Violation {
+                message: "the edit would change the file's leading pragmas or references".into(),
+                original: 0,
+                edit: composition.regions().first().map(|r| r.change.edit),
+            });
+        }
         let composed_source = SourceText::new(composition.text().to_owned());
         let composed_coverage = coverage(composed, &composed_source);
         let text = source.as_str();

@@ -266,7 +266,10 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
     };
     let list = |name: &str, default: u64| json!({"list": name, "default": default});
     for (selector, expected) in [
-        (&["--outline"][..], json!([list("entries", 200)])),
+        (
+            &["--outline"][..],
+            json!([list("entries", 200), list("literal_chars", 120)]),
+        ),
         (&["--test-outline"], json!([list("entries", 200)])),
         (
             &["--show"],
@@ -298,6 +301,15 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
         (
             &["--edit-batch", "EDITS"],
             json!([list("candidates", 50), list("diff_lines", 400)]),
+        ),
+        (
+            &["--call-paths"],
+            json!([
+                list("results", 200),
+                list("unknowns", 50),
+                list("gaps", 50),
+                list("candidates", 50)
+            ]),
         ),
         (
             &["--value-flow"],
@@ -344,7 +356,7 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
     let output = run(&service, &["--apply", "plan.json", "--limit", "all"]);
     assert_eq!(
         stderr(&output, 2),
-        "usage.flag_scope: --limit applies to: --outline, --test-outline, --show, --show-batch, --type, --references, --constructs, --value-flow, --replace-body, --insert-after, --edit-batch\n"
+        "usage.flag_scope: --limit applies to: --outline, --test-outline, --show, --show-batch, --type, --references, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch\n"
     );
     for value in ["0", "-1", "two", "", "ALL", "1.5"] {
         let output = run(&service, &["--outline", "app.ts", "--limit", value]);
@@ -2235,4 +2247,212 @@ fn preview_diff_lines_in_every_channel_and_entry() {
             }
         }
     }
+}
+
+#[test]
+fn outline_previews_bound_each_literal_independently_of_the_entry_cap() {
+    for size in [119, 120, 121, 3057] {
+        let literal = format!("'{}'", "🕒".repeat(size - 2));
+        let source = format!("export const spec = {literal};\nexport const other = 1;");
+        let service = Service::new(&[("app.ts", &source)]);
+        let args = ["--outline", "app.ts", "--limit", "all"];
+        let shown = stdout(&run(&service, &args), 0);
+        let doc = document(&service.both(&[&args[..], &["--json"]].concat()), 0);
+        let signature = format!(
+            "export const spec = {literal}{}",
+            if size > 160 { "…" } else { "" }
+        );
+        assert_eq!(doc["entries"].as_array().unwrap().len(), 2);
+        if size <= 120 {
+            assert_eq!(doc["entries"][0]["signature"], signature);
+            assert!(shown.contains(&signature));
+            assert_eq!(doc.get("display"), None);
+        } else {
+            let preview = format!("export const spec = '{}", "🕒".repeat(119));
+            assert!(shown.contains(&preview));
+            assert!(!shown.contains(&literal));
+            assert_eq!(
+                doc["display"]["literal_chars"],
+                json!({"total":size,"returned":120})
+            );
+            assert_eq!(doc["entries"][0]["signature"], format!("{preview}…"));
+            let next = follow_argv(&service, &doc["display"]["next"]["argv"], "", None);
+            assert_eq!(document(&next, 0)["entries"][0]["signature"], signature);
+            let expanded = follow(&service, printed_command(last_line(&shown).1), "", None);
+            assert!(stdout(&expanded, 0).contains(&signature));
+            let write = run(&service, &["--outline", "app.ts", "-o", "all.txt"]);
+            assert!(stdout(&write, 0).is_empty());
+            assert_eq!(
+                std::fs::read(service.fixture.path("all.txt")).unwrap(),
+                expanded.stdout
+            );
+        }
+    }
+}
+
+#[test]
+fn outline_replay_expands_only_the_budgets_that_cut() {
+    let source = format!("const a = 'ok';\nconst b = '{}';", "x".repeat(200));
+    let service = Service::new(&[("app.ts", &source)]);
+    for (flags, replay) in [
+        (&[][..], "--literal-limit all"),
+        (
+            &["--limit", "1", "--literal-limit", "50"],
+            "--limit all --literal-limit 50",
+        ),
+        (
+            &["--literal-limit", "2", "--limit", "1"],
+            "--literal-limit all --limit all",
+        ),
+    ] {
+        let args = [&["--outline", "app.ts"][..], flags].concat();
+        let shown = stdout(&run(&service, &args), 0);
+        let command = format!("tsparse --outline app.ts {replay}");
+        assert_eq!(printed_command(last_line(&shown).1), command);
+        let doc = document(&run(&service, &[&["--json"][..], &args].concat()), 0);
+        let expected = format!("tsparse --json --outline app.ts {replay}");
+        assert_eq!(
+            doc["display"]["next"]["argv"],
+            json!(expected.split(' ').collect::<Vec<_>>())
+        );
+        let expanded = document(
+            &follow_argv(&service, &doc["display"]["next"]["argv"], "", None),
+            0,
+        );
+        assert_eq!(expanded["entries"].as_array().unwrap().len(), 2);
+        if replay.ends_with("50") {
+            assert_eq!(expanded["display"]["literal_chars"]["returned"], 54);
+        } else {
+            assert!(expanded.get("display").is_none());
+        }
+    }
+}
+
+#[test]
+fn literal_previews_use_real_tokens_and_leave_names_and_selection_exact() {
+    let source = "const settings = { 'long-key': 'abc🕒def' };\nregister(`abc🕒def`, () => {});\nconst pattern = /abc🕒def/;\nconst view = <p>abc🕒def</p>;";
+    let service = Service::new(&[("app.tsx", source)]);
+    let args = ["--outline", "app.tsx", "--literal-limit", "4"];
+    let shown = stdout(&service.both(&args), 0);
+    for expected in [
+        "'abc…",
+        "register(`abc…) callback",
+        "/abc…",
+        "<p>abc🕒…</p>",
+    ] {
+        assert!(shown.contains(expected), "{shown}");
+    }
+    assert!(!shown.contains("def"));
+    assert!(shown.contains("property 'long-key': 'abc…"), "{shown}");
+    let doc = document(&service.both(&[&args[..], &["--json"]].concat()), 0);
+    let property = &doc["entries"][0]["children"][0];
+    assert_eq!(property["key"], "long-key");
+    assert_eq!(property["selector"], "settings.long-key");
+    assert_eq!(property["label"], "\"long-key\"");
+    assert!(
+        doc["entries"][1]["label"]
+            .as_str()
+            .unwrap()
+            .contains("`abc…")
+    );
+    let found = service.both(&["--show", "app.tsx", "--name", "settings.long-key", "--json"]);
+    assert_eq!(document(&found, 0)["source"], "'long-key': 'abc🕒def'");
+    let both = document(
+        &service.both(&[&args[..], &["--json", "--limit", "1"]].concat()),
+        0,
+    );
+    assert_eq!(both["display"]["entries"], json!({"total":5,"returned":1}));
+    assert!(both["display"]["literal_chars"].is_object());
+    let all = document(
+        &follow_argv(&service, &both["display"]["next"]["argv"], "", None),
+        0,
+    );
+    assert!(all.get("display").is_none());
+    assert!(
+        all["entries"][1]["label"]
+            .as_str()
+            .unwrap()
+            .contains("`abc🕒def`")
+    );
+    let rows = document(
+        &service.both(&[
+            "--outline",
+            "app.tsx",
+            "--json",
+            "--limit",
+            "1",
+            "--literal-limit",
+            "all",
+        ]),
+        0,
+    );
+    assert_eq!(rows["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["display"].get("literal_chars"), None);
+}
+
+#[test]
+fn filtered_text_replay_retains_quoted_matches_and_counts_only_kept_lines() {
+    let service = Service::new(&[(
+        "app.ts",
+        "function f() {\n  // skip\n  note('x');\n  skip();\n  note('x');\n  skip();\n}",
+    )]);
+    let args = [
+        "--show",
+        "--name",
+        "f",
+        "app.ts",
+        "--compact",
+        "--match",
+        "note('x')",
+        "--limit",
+        "1",
+    ];
+    let output = stdout(&run(&service, &args), 0);
+    let (kept, cut) = last_line(&output);
+    assert!(kept.starts_with("… lines 1-2 omitted\n"));
+    assert!(kept.ends_with(":3-3\n  note('x');\n… lines 4-7 omitted"));
+    assert!(cut.starts_with("… 1 more line;"));
+    let replay = stdout(&follow(&service, printed_command(cut), "", None), 0);
+    assert!(replay.contains(":5-5\n  note('x');\n… lines 6-7 omitted"));
+    assert!(!replay.contains("skip"));
+    let no_hits = stdout(
+        &run(
+            &service,
+            &["--show", "--name", "f", "app.ts", "--match", "NOTE"],
+        ),
+        0,
+    );
+    assert!(no_hits.ends_with("no lines selected\n… lines 1-7 omitted\n"));
+}
+
+#[test]
+fn outline_explicit_literal_limit_applies_to_output_without_cutting_rows() {
+    let service = Service::new(&[("app.ts", "const a = ['abcd','efgh']; const b = 2;")]);
+    let args = [
+        "--outline",
+        "app.ts",
+        "--literal-limit",
+        "5",
+        "--json",
+        "-o",
+        "out.json",
+    ];
+    assert!(stdout(&run(&service, &args), 0).is_empty());
+    let read = || -> Value {
+        serde_json::from_slice(&std::fs::read(service.fixture.path("out.json")).unwrap()).unwrap()
+    };
+    let doc = read();
+    assert_eq!(doc["entries"][0]["signature"], "const a = ['abcd…,'efgh…]");
+    assert_eq!(doc["entries"].as_array().unwrap().len(), 2);
+    let replay = follow_argv(
+        &service,
+        &doc["display"]["next"]["argv"],
+        "",
+        Some("out.json"),
+    );
+    assert!(stdout(&replay, 0).is_empty());
+    assert_eq!(
+        read()["entries"][0]["signature"],
+        "const a = ['abcd','efgh']"
+    );
 }

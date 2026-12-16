@@ -1616,7 +1616,8 @@ impl Answered {
     fn after(request: &ProjectRequest) -> impl FnOnce(bool) -> Self + use<> {
         let freed_much = matches!(
             request,
-            ProjectRequest::ValueFlow(_)
+            ProjectRequest::CallPaths(_)
+                | ProjectRequest::ValueFlow(_)
                 | ProjectRequest::Constructs(_)
                 | ProjectRequest::References(_)
                 | ProjectRequest::ReferenceSearch(_)

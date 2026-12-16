@@ -95,16 +95,8 @@ fn leaf(operation: &Operation) -> String {
     );
     writeln!(text, "{}\n\nExamples:", rules(operation)).unwrap();
     for example in operation.examples {
-        let argv: Vec<&str> = std::iter::once("tsparse")
-            .chain(example.args.iter().copied())
-            .collect();
-        writeln!(
-            text,
-            "  {}\n      {}",
-            command_line::render(&argv),
-            example.summary
-        )
-        .unwrap();
+        let sample = ExampleDocument::of(example);
+        writeln!(text, "  {}\n      {}", sample.render(), sample.summary).unwrap();
     }
     exits(&mut text, operation.exits);
     let related: Vec<String> = operation
@@ -146,6 +138,7 @@ fn rules(operation: &Operation) -> String {
     let bounds: Vec<String> = operation
         .limits
         .iter()
+        .filter(|bounded| bounded.list != super::registry::List::LiteralChars)
         .map(|bounded| format!("{} {}", bounded.default, bounded.summary))
         .collect();
     if let Some((last, first)) = bounds.split_last() {
@@ -159,6 +152,15 @@ fn rules(operation: &Operation) -> String {
             FlagId::Limit,
             FlagId::Output.flag().aliases[0],
             FlagId::Limit
+        )
+        .unwrap();
+    }
+    if operation.accepts(FlagId::LiteralLimit) {
+        let literals = super::registry::LITERAL_CHARS;
+        write!(
+            rules,
+            " Independently, the default is {} {}. -o removes this default too.",
+            literals.default, literals.summary
         )
         .unwrap();
     }
@@ -211,17 +213,12 @@ fn selector(operation: &Operation) -> String {
     }
 }
 
-/// The command that prints `operation`'s help, as an argument list: its
-/// flag, with its value's placeholder as the value (a value is never a flag
-/// position), then `--help`; parse mode's is the index's. A failure that
-/// help explains names it as `next`.
+/// The same operand-free help command for related operations and failures.
+/// Parse mode uses the index.
 pub(crate) fn help_argv(operation: &Operation) -> Vec<String> {
     let mut argv = vec!["tsparse"];
     if let Some(flag) = operation.flag {
         argv.push(flag.flag().name);
-        if let Kind::Value(placeholder) = flag.flag().kind {
-            argv.push(placeholder);
-        }
     }
     argv.push(FlagId::Help.flag().name);
     argv.into_iter().map(String::from).collect()
@@ -345,16 +342,7 @@ impl OperationDocument {
                 })
                 .collect(),
             rules: rules(operation),
-            examples: operation
-                .examples
-                .iter()
-                .map(|example| ExampleDocument {
-                    argv: std::iter::once("tsparse")
-                        .chain(example.args.iter().copied())
-                        .collect(),
-                    summary: example.summary,
-                })
-                .collect(),
+            examples: operation.examples.iter().map(ExampleDocument::of).collect(),
             exits: operation.exits.iter().map(ExitDocument::of).collect(),
             related: operation
                 .related
@@ -379,7 +367,30 @@ struct LimitDocument {
 struct ExampleDocument {
     /// The command, program name first, as `next` commands carry theirs.
     argv: Vec<&'static str>,
+    /// Preserve shell quoting in generated examples when joining argv
+    /// with spaces would lose an argument boundary or part of a value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
     summary: &'static str,
+}
+
+impl ExampleDocument {
+    fn of(example: &super::registry::Example) -> Self {
+        let argv: Vec<_> = std::iter::once("tsparse")
+            .chain(example.args.iter().copied())
+            .collect();
+        let rendered = command_line::render(&argv);
+        let command = (rendered != argv.join(" ")).then_some(rendered);
+        Self {
+            argv,
+            command,
+            summary: example.summary,
+        }
+    }
+
+    fn render(&self) -> String {
+        self.command.clone().unwrap_or_else(|| self.argv.join(" "))
+    }
 }
 
 #[derive(Serialize)]

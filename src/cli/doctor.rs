@@ -1,13 +1,12 @@
-//! The doctor (`--doctor`): a read-only report of what project queries
+//! The doctor (`--doctor`): a report of what project queries
 //! depend on, one line per check, in the design's order (design, step 5):
 //! the build, the environment, and the runtime directory, and with
 //! `--project` the configuration, its service, and the limits that service
 //! inherited. It decides nothing itself: each check asks the owner of its
 //! answer (`super::version`, `process_limits::Environment`, and the
 //! service's endpoint, identity, and status) and reports a failure that
-//! owner gives as a finding, with its remedy. It never loads a project,
-//! starts a service, or creates a file, and a check it cannot perform is a
-//! finding (design, "Failure contract").
+//! owner gives as a finding, with its remedy. Only an explicit `--load`
+//! can start the service and ask it to load the project.
 
 use super::Failure;
 use super::command_line;
@@ -20,6 +19,8 @@ use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
 use typescript_parser::allocator::{HugePages, Observed};
+use typescript_parser::analysis::{AnalysisError, InputErrorKind};
+use typescript_parser::project::{ProjectRequest, ProjectResponse, UnresolvedImports};
 
 /// The command that stops the project's service, whose replacement reads
 /// the environment of the request that starts it.
@@ -45,6 +46,12 @@ struct Finding {
     why: Option<&'static str>,
     next: Option<Vec<String>>,
     remedy: Option<String>,
+    load: Option<LoadFinding>,
+}
+
+enum LoadFinding {
+    Unavailable(&'static str),
+    Partial(Box<UnresolvedImports>),
 }
 
 impl Finding {
@@ -54,6 +61,7 @@ impl Finding {
             why: None,
             next: None,
             remedy: None,
+            load: None,
         }
     }
 }
@@ -66,6 +74,7 @@ impl From<&Failure> for Finding {
             why: failure.why(),
             next: failure.next().map(<[String]>::to_vec),
             remedy: failure.remedy().map(str::to_string),
+            load: None,
         }
     }
 }
@@ -74,7 +83,7 @@ impl From<&Failure> for Finding {
 /// document, on stdout, exiting with `FINDINGS` when a check found
 /// something.
 pub(crate) fn run(request: &Doctor) -> Result<(), Delivered> {
-    let checks = checks(request.project.as_deref());
+    let checks = checks(request.project.as_deref(), request.load);
     let found: Vec<&str> = checks
         .iter()
         .filter(|check| check.outcome.is_err())
@@ -107,7 +116,10 @@ pub(crate) fn run(request: &Doctor) -> Result<(), Delivered> {
 }
 
 /// Every check, in order.
-fn checks(project: Option<&str>) -> Vec<Check> {
+fn checks(project: Option<&str>, load: bool) -> Vec<Check> {
+    // A real query can create the runtime directory and start the service.
+    // Report both as they stand after that request, even if loading failed.
+    let loaded = project.filter(|_| load).map(project_load);
     let mut checks = vec![build(), environment(), runtime_directory(project)];
     if let Some(config) = project {
         checks.push(configuration(config));
@@ -120,8 +132,73 @@ fn checks(project: Option<&str>) -> Vec<Check> {
         {
             checks.push(service_huge_pages(config, observed));
         }
+        if let Some(outcome) = loaded {
+            checks.push(Check {
+                name: "project load",
+                outcome,
+            });
+        }
     }
     checks
+}
+
+fn unavailable(stage: &'static str, mut finding: Finding) -> Finding {
+    finding.detail = format!(
+        "{stage} failed, project coverage unavailable. {}",
+        finding.detail
+    );
+    finding.load = Some(LoadFinding::Unavailable(stage));
+    finding
+}
+
+/// Use the same service, snapshot and missing-import policy as navigation.
+/// A bound project can still have paths on which navigation is incomplete.
+fn project_load(config: &str) -> Result<String, Finding> {
+    match super::query::project(config, ProjectRequest::CheckLoad, false) {
+        Err(failure) => {
+            let stage = if failure.code() == super::failure::Code::Environment {
+                "environment"
+            } else {
+                "service"
+            };
+            Err(unavailable(stage, (&failure).into()))
+        }
+        Ok(Err(error)) => {
+            let stage = match &error {
+                AnalysisError::Input(input) => match input.kind {
+                    InputErrorKind::Io => "I/O",
+                    InputErrorKind::Config => "configuration",
+                    InputErrorKind::Syntax => "syntax",
+                    InputErrorKind::ResourceLimit => "resource limit",
+                    InputErrorKind::Unsupported => "unsupported input",
+                    InputErrorKind::Binding => "binding",
+                    InputErrorKind::UnresolvedImport => "resolution",
+                },
+                AnalysisError::Query(_) => "query",
+                AnalysisError::Semantic(_) => "semantic analysis",
+            };
+            Err(unavailable(stage, Finding::new(error.to_string())))
+        }
+        Ok(Ok(ProjectResponse::CheckLoad(None))) => Ok("project loaded and bound".into()),
+        Ok(Ok(ProjectResponse::CheckLoad(Some(issue)))) => {
+            let site = &issue.location;
+            let detail = format!(
+                "resolution failed at {}:{}:{} ({} unresolved). {} -> {:?}. Known definitions remain available. Reference coverage may be partial.",
+                site.file,
+                site.start.line,
+                site.start.column,
+                issue.count,
+                issue.path.join(" -> "),
+                issue.specifier,
+            );
+            Err(Finding {
+                load: Some(LoadFinding::Partial(issue)),
+                remedy: Some("repair the import or supply the missing module, then retry".into()),
+                ..Finding::new(detail)
+            })
+        }
+        Ok(Ok(_)) => unreachable!("a load check returns a load report"),
+    }
 }
 
 /// What `/proc` shows of a running service's huge pages, on Linux with
@@ -525,6 +602,22 @@ fn document(checks: &[Check], project: Option<&str>, found: &[&str]) -> Value {
                 }
                 if let Some(remedy) = &finding.remedy {
                     entry["remedy"] = json!(remedy);
+                }
+                match &finding.load {
+                    Some(LoadFinding::Partial(issue)) => {
+                        entry["stage"] = json!("resolution");
+                        entry["coverage"] = json!("partial");
+                        entry["unresolved"] = json!(issue.count);
+                        entry["importer"] = json!(issue.location.file);
+                        entry["position"] = json!(issue.location.start);
+                        entry["specifier"] = json!(issue.specifier);
+                        entry["path"] = json!(issue.path);
+                    }
+                    Some(LoadFinding::Unavailable(stage)) => {
+                        entry["stage"] = json!(stage);
+                        entry["coverage"] = json!("unavailable");
+                    }
+                    None => {}
                 }
                 entry
             }

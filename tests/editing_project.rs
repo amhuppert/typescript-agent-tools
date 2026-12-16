@@ -278,3 +278,25 @@ fn a_project_plan_names_its_configuration_whether_or_not_it_loads() {
     let error = typescript_parser::editing::PreparedBatch::load(&path).unwrap_err();
     assert_eq!(error.names.unwrap(), names);
 }
+
+#[test]
+fn project_edit_selections_cannot_carry_read_only_selectors_into_bind() {
+    let fixture = fixture();
+    let Outcome::Ready(selection) =
+        select(&fixture, vec![replace("start", None, &fixture, "{}")]).unwrap()
+    else {
+        panic!("expected a selection");
+    };
+    let mut sent = serde_json::to_value(selection).unwrap();
+    for selector in [
+        serde_json::json!({"name":"start","top_level":true}),
+        serde_json::json!({"name":"start","kind":"function"}),
+        serde_json::json!({"test_path":["it title"]}),
+    ] {
+        sent["files"][0]["edits"][0]["selector"] = selector;
+        assert!(
+            serde_json::from_value::<editing::Selection>(sent.clone()).is_err(),
+            "{sent}"
+        );
+    }
+}

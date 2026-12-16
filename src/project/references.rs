@@ -14,6 +14,19 @@ use crate::references::{
     ReferenceQuery, ReferenceResult, Role, UnsearchedMembers,
 };
 use imports::Blocked;
+pub(super) fn missing_target(
+    project: &Project,
+    file: FileId,
+    offset: usize,
+    import: binding::MissingImportId,
+) -> AnalysisError {
+    Blocked {
+        file,
+        offset,
+        import,
+    }
+    .error(project)
+}
 use std::path::PathBuf;
 
 /// Actual symbols from the existing lexical operation, used for canonical
@@ -203,6 +216,13 @@ pub(super) fn lexical(
         coverage,
         unsearched_members,
     })
+}
+
+/// Missing module paths for a project-wide runtime search.
+pub(super) fn module_gaps(project: &Project) -> Vec<ReferenceGap> {
+    let mut gaps = Vec::new();
+    imports::add_gaps(project, Filters::default(), &[], &mut gaps);
+    gaps
 }
 
 /// Both search baselines include the same module gaps. The display limit

@@ -573,3 +573,15 @@ pub(super) fn value_flow(
         value_flow::search(project, request, &mut source, &control, state)
     })
 }
+
+pub(super) fn call_paths(
+    project: &Project,
+    request: crate::call_paths::CallPathsRequest,
+    superseded: Option<&Superseded>,
+    state: &mut Option<Box<FlowState>>,
+) -> Result<crate::call_paths::CallPathsAnswer, AnalysisError> {
+    worker(project, superseded, |parser, control| {
+        let mut source = Source::new(CheckerInputs::from_project(project, Some(&control)), parser);
+        value_flow::call_paths::compare(project, request, &mut source, &control, state)
+    })
+}

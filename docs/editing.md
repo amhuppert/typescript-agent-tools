@@ -14,6 +14,10 @@ library exposes the same operations as `typescript_parser::editing` (see
 implemented behavior. Historical implementation plans and reviews are available
 in Git history.
 
+Use `tsparse --edit-batch --help` or `tsparse --apply --help` without a file.
+To use a file named `--help` or `-h`, pass `./--help` or `./-h`. A preview
+that saves a plan with either name prints the explicit path for applying it.
+
 Validation is syntax and edit-boundary validation. A prepared edit parses and
 keeps every protected relationship; it is not type-checked.
 
@@ -41,10 +45,22 @@ tsparse --apply .cc/temp/change.plan.json
 | `--edit-batch EDITS` | in the batch file | the batch file and the fragments it names | as `--replace-body` |
 | `--apply PLAN` | none: the plan records its files and sites | the plan | `--json [--pretty]`, `-o` |
 
-A batch file is `{"edits": [...]}`, each edit
-`{"operation": "replace_body" | "insert_after", "name": NAME | "at": AT, "file": FILE, "fragment": TEXT | "from": PATH}`
-with exactly one of `name` and `at` and exactly one of `fragment` and `from`;
-`at` is `LINE:COLUMN` with `file`, or `FILE:LINE:COLUMN`. A member that is
+A batch file is `{"edits": [...]}`. Each edit has an `operation` and
+the fields in the corresponding row. To select by position, use `at`
+with `LINE:COLUMN` and `file`, or use `FILE:LINE:COLUMN` alone.
+A selection by `name` needs `file` unless you supply `--project`.
+
+| Operation | Target | Input |
+| --- | --- | --- |
+| `replace_body`, `insert_after` | `name` or `at` | `fragment` or `from` with the body or statements |
+| `add_import`, `remove_import` | `file` | `fragment` or `from` with one named import |
+| `insert_member`, `replace_member` | Owner by `name` or `at` | `fragment` or `from` with one member |
+| `delete_member` | Owner by `name` or `at` | `fragment` or `from` with the exact key |
+| `replace_declaration` | `name` or `at` | `fragment` or `from` with the complete declaration |
+| `move_declaration` | `name` or `at`, alone with `--project` | `to` with an existing destination file |
+| `rename_symbol` | `name` or `at`, alone with `--project` | `to` with the new identifier |
+
+A member that is
 `null` is absent; an unknown member, one given twice, and a value of another
 type are errors, as are a document or an edit that is not an object, an
 operation that is not a string, and a batch that has no edits. A batch is
@@ -52,6 +68,58 @@ checked whole before any fragment is read or anything is prepared, and every
 problem is reported at once (see [Output](#output)).
 Paths in arguments and batch files are relative to the working
 directory; plans record absolute paths, so a plan applies from anywhere.
+
+Use `add_import` or `remove_import` with `file` and one named import in
+`fragment` or `from`. Omit `name` and `at`. For example,
+`{"operation":"add_import","file":"app.ts","fragment":"import { run as start } from './lib';"}`.
+The module text, local alias and type markers must match exactly. An
+addition extends one matching named group or creates a new statement.
+An ambiguous group or duplicate local binding stops preparation.
+Removing the last named binding leaves the default binding if present,
+otherwise it removes that import statement. Check side effects in the diff.
+
+Use `insert_member`, `replace_member` or `delete_member` on a unique
+owner selected by `name` or `at`. For insert and replace the fragment is
+one named property, such as `enabled: z.boolean()` on a `z.object({...})`
+binding or `enabled?: boolean` on an interface. For deletion the fragment is
+the exact key, for example `enabled`. A binding can hold the object directly
+or pass a single object literal to a call. Interfaces and object type aliases
+also work. Duplicate keys, dynamic keys, spreads and ambiguous owners stop
+preparation. Check punctuation and comments in the preview.
+
+Use `replace_declaration` with `name` or `at` to replace the complete
+statement, including its signature, modifiers and body. Supply exactly
+one declaration with the same kind and name. Write any `export` again.
+A variable statement must have one simple binding.
+
+With `--project`, put one `move_declaration` in its own batch, for example
+`{"operation":"move_declaration","file":"old.ts","name":"run","to":"new.ts"}`.
+Choose an existing TypeScript module or an empty project file. Use a
+self-contained, named, non-default export. Declaration files, namespaces
+and mutable variables cannot move. The preview appends the top-level
+export there and leaves an import and re-export in the original file so
+its callers keep working. Review both diffs and module initialization
+order. Preparation refuses possible captures of local names and module-relative
+expressions such as dynamic imports. It binds the proposal again and checks
+the moved symbol's reference counts by file, spelling and role, including
+the new import and re-export. Check the placement of leading comments and
+run the project typecheck for compatibility.
+
+With `--project`, use one `rename_symbol` in its own batch, for example
+`{"operation":"rename_symbol","file":"lib.ts","name":"run","to":"launch"}`.
+Select the original lexical declaration. Give a non-keyword identifier
+valid in strict mode. TSParse renames exact lexical references across
+searched files, keeps distinct aliases and compares the proposed
+reference group against every expected site, including those aliases.
+Partial groups, merged declarations,
+parameter properties, shared imports of separate type and value symbols,
+captures and shorthand properties are refused. Check dynamic access,
+namespace property access and external consumers separately.
+
+Moves and renames also check for conflicting re-exports, including
+ambiguous `export *` names with no current importer. Plans check the
+identity of edited files at apply time. Prepare again after any other
+project changes.
 
 Editing targets TypeScript files: `.ts`, `.tsx`, `.mts`, and `.cts`. A
 JavaScript file (`.js`, `.jsx`, `.mjs`, or `.cjs`), which a project with
@@ -92,7 +160,7 @@ as a plan, names files no one can know, so with `-o` its load failure goes to
 stderr, exit 2, and nothing is written; so does the failure of a batch file
 that cannot be read or is not a valid batch, which says the result is not
 written to `-o` and why. A plan that does not decode as one ends with
-`  next: tsparse --apply PLAN --help` (`error.next` in a document), whose help
+`  next: tsparse --apply --help` (`error.next` in a document), whose help
 says a plan is what `--plan` saved. Every other input is read only after these checks: a fragment that
 cannot be read is an
 `input.read` failure delivered as the command's other outcomes are, with
@@ -115,7 +183,7 @@ callable without a body (an overload, abstract member, or signature), an
 ambient one, and every other kind of site, such as a class, are
 `UnsupportedSite`. A class, interface, or enum, whose content is a member
 list, adds the remedy: `Shape cannot have its body replaced: this interface
-has no body to replace; member-list editing is not supported; select a
+has no body to replace; body replacement does not edit a member list; select a
 declaration with a body`, such as one of a class's methods. A
 [statement site](navigation.md#statement-sites) designates its statement,
 not a callable in it, so it is `UnsupportedSite` too, also when the statement
@@ -235,7 +303,9 @@ such as `if (x)`, is rejected.
 
 Bytes outside the replaced spans and insertion seams stay identical,
 including a byte order mark, a `#!` line, comments, line breaks, and the final
-newline. Inserted lines take the seam's indentation and line-break style (the
+newline. Inline import and member edits retain the fragment's internal
+layout. For body and declaration replacements and statement insertion,
+new lines take the seam's indentation and line-break style (the
 line break that ends the seam's line, else the file's first, else LF): every
 line of the fragment moves from the fragment's common indentation to the
 seam's, and blank lines lose their spaces. A line that begins inside a string,
@@ -263,7 +333,10 @@ and rejects it unless:
   directive governed (TypeScript would report the old `@ts-expect-error` as
   unused). The first preserved syntax after each change collects the same
   JSDoc comments as before, under `GetJSDocCommentRanges` (`Attachment`).
-  An ordinary trailing comment is harmless.
+  Leading file references and TypeScript and JSX pragmas must keep their
+  effect. A new import goes after the file header and directive prologue,
+  ahead of the first declaration's JSDoc. If those attachments cannot be
+  preserved together, preparation stops.
 
 ## Batches
 
@@ -274,9 +347,11 @@ as through a symbolic link, is one file; names that would parse it differently
 (`.ts` and `.tsx`) are refused. Edits conflict (`Conflict`) when their changes
 overlap or nest, repeat, insert at the same place, or insert at the boundary
 at the start of a body another edit replaces, since each would need an
-ordering rule; combine such edits into one fragment. An insertion after a
-statement whose body another edit replaces follows that body. A batch is prepared completely or
-rejected; no subset is ever offered. A batch that changes nothing is
+ordering rule. A type member cannot be replaced while another edit needs
+to add a separator to that same member. Prepare conflicting edits separately
+or replace the enclosing declaration. An insertion after a statement whose
+body another edit replaces follows that body. A batch succeeds or fails
+as a whole. A batch that changes nothing is
 `no_change`.
 
 ## Plans and applying
@@ -326,7 +401,7 @@ files replaced before others; a crash may leave temporary or backup files
 | A replaced file could not be restored | `recovery_required`, with each file's state and where its original is kept |
 
 The [CLI reference](cli-reference.md#apply) gives the exit code of each, as
-`tsparse --apply PLAN --help` does.
+`tsparse --apply --help` does.
 
 When an apply's result cannot be written, stderr gives the write failure,
 `write.output: the result could not be written: …`, and, for every effect but
@@ -349,8 +424,17 @@ ambiguous or missing outcome `--show` gives. It returns each edited file's
 captured text and parses nothing. This process then reads each file, requires
 the text the project selected in, which refuses a file changed since then
 (`Stale`), and prepares the edits once, as for named files. Only this process
-writes, so a lost service reply never leaves an unknown write. Applying does
-not reload the project; the next project query refreshes as usual.
+writes, so a lost service reply never leaves an unknown write.
+
+For a move or rename the client also loads a fresh project with the proposed
+text in memory. This verifies the import or checks that the new declaration
+has exactly the expected references, including unchanged aliases. A rename
+preview reports `verification.renamed`, the number of changed identifier
+tokens, and `verification.remaining`, the number of missed references in
+the selected lexical group. The JSON field `verification.scope` is
+`"lexical_references"`. The text preview reports the renamed and remaining
+counts above the diff. A nonzero remainder prevents a plan. Apply checks
+the recorded files. The next project query refreshes as usual.
 
 ## Output
 
@@ -372,7 +456,7 @@ zero-based indexes, then the command that prints the batch format:
 input.batch: edits.json: 2 edits are invalid
   edits[0]: give exactly one of name and at
   edits[1].extra: unknown field
-  next: tsparse --edit-batch EDITS --help
+  next: tsparse --edit-batch --help
 ```
 
 The summary counts the invalid edits, or says `not an edit batch` when the
@@ -480,6 +564,7 @@ batches, and limits; `tests/editing_apply.rs` the filesystem effects, with
 failures injected at each step of applying; `tests/editing_plans.rs` plans;
 `tests/editing_project.rs` project selection and binding; and
 `tests/editing_cli.rs` the command contract, including service and direct
-agreement. `tools/editing-flows.mjs` runs preview, plan, apply, and follow-up
+agreement. `tests/structural_edits.rs` covers import, member and declaration
+edits, cross-file moves, lexical rename and plan replay. `tools/editing-flows.mjs` runs preview, plan, apply, and follow-up
 queries on a disposable project copy; see
 [validation](validation.md#editing-on-command-center).

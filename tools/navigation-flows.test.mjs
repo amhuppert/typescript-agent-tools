@@ -73,6 +73,21 @@ test('built tsparse: navigation flows and name selection hold on a small project
   assert.deepEqual(selection.summary, { measured: 3, found: 3, ambiguous: 0, sampled: 3, sampledFound: 3, failures: 0 });
 });
 
+test('built tsparse: whole outlines round-trip long callback labels while explicit requests keep previews', { skip: unbuilt || unixOnly }, t => {
+  const { config } = project(t, {
+    'tsconfig.json': FILES['tsconfig.json'],
+    'src/callback.ts': `register('${'x'.repeat(180)}', () => {});\n`,
+  });
+  const report = runFlows({
+    tsparse, config, files: ['src/callback.ts'], directSample: 1,
+    requests: ['--outline src/callback.ts --json --limit all'],
+  });
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.summary.positionOnly, 1);
+  assert.equal(report.summary.shows, 1);
+  assert.deepEqual(report.requests[0].display.literal_chars, { total: 182, returned: 120 });
+});
+
 test('built tsparse: a direct answer that differs from the service\'s fails the flows', { skip: unbuilt || unixOnly }, t => {
   const { root, config } = project(t);
   // A stand-in that alters every direct answer.

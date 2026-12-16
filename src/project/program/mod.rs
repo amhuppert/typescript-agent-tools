@@ -1111,6 +1111,7 @@ impl Loader<'_> {
             Some(&id) => (id, true),
             None => {
                 let id = self.sources.reserve();
+                let proposed = self.disk.proposed(&key);
                 self.ids.insert(key, id);
                 // A guess, corrected once the program is known: a searched
                 // route reaches a searched input, and other routes into a
@@ -1119,6 +1120,7 @@ impl Loader<'_> {
                 let navigation =
                     library.is_none() && (searched_route || !paths::has_node_modules(&identity));
                 self.captures.reserve(capture::Job {
+                    proposed,
                     id,
                     path: identity.clone(),
                     library: library.is_some(),

@@ -1,6 +1,6 @@
 //! Refreshable project ownership for long-lived callers.
 
-use super::{Project, ProjectRequest, ProjectResponse, program::disk};
+use super::{ImportPolicy, Project, ProjectRequest, ProjectResponse, program::disk};
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,10 +12,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct ProjectSession {
     config: PathBuf,
     generation: u64,
-    current: Option<(Project, disk::Observations)>,
+    current: Option<(Load, disk::Observations)>,
     reuse: Option<super::program::Reuse>,
     #[cfg(test)]
     tests: tests::Hooks,
+}
+
+/// Only a bound project publishes a generation. A failure depends on
+/// both the observed inputs and whether the caller tolerates missing imports.
+enum Load {
+    Bound(Box<Project>),
+    Failed {
+        imports: ImportPolicy,
+        error: InputError,
+    },
+}
+
+impl Load {
+    /// I/O and resource failures can clear even with identical inputs.
+    fn failure(imports: ImportPolicy, error: &AnalysisError) -> Option<Self> {
+        let AnalysisError::Input(input) = error else {
+            return None;
+        };
+        match input.kind {
+            InputErrorKind::Io | InputErrorKind::ResourceLimit => None,
+            InputErrorKind::Syntax
+            | InputErrorKind::Config
+            | InputErrorKind::Binding
+            | InputErrorKind::Unsupported
+            | InputErrorKind::UnresolvedImport => Some(Self::Failed {
+                imports,
+                error: input.clone(),
+            }),
+        }
+    }
 }
 
 type Answer = Result<ProjectResponse, AnalysisError>;
@@ -123,10 +153,9 @@ impl ProjectSession {
                 state: None,
             };
         }
-        let (project, _) = self
-            .current
-            .as_ref()
-            .expect("reloading publishes a complete generation");
+        let Some((Load::Bound(project), _)) = &self.current else {
+            unreachable!("successful reload publishes a complete generation");
+        };
         std::thread::scope(|scope| {
             answered(
                 self.answering(scope, project, &request, None),
@@ -173,7 +202,18 @@ impl ProjectSession {
     /// answer from a generation that validation does not confirm is stopped
     /// as soon as some input differs, and discarded, never delivered.
     fn answer_if_current(&self, request: &ProjectRequest) -> Option<Prepared> {
-        let (project, observations) = self.current.as_ref()?;
+        let (load, observations) = self.current.as_ref()?;
+        let project = match load {
+            Load::Bound(project) => project,
+            Load::Failed { imports, error } => {
+                return (*imports == request.import_policy()
+                    && matches!(observations.unchanged(), Ok(true)))
+                .then(|| Prepared {
+                    answer: Err(error.clone().into()),
+                    state: None,
+                });
+            }
+        };
         let superseded = Arc::new(AtomicBool::new(false));
         std::thread::scope(|scope| {
             let speculative = self.answering(scope, project, request, Some(&superseded));
@@ -213,34 +253,45 @@ impl ProjectSession {
         })
     }
 
-    fn reload(&mut self, imports: super::ImportPolicy) -> Result<(), AnalysisError> {
+    fn reload(&mut self, imports: ImportPolicy) -> Result<(), AnalysisError> {
         // Release the obsolete project before loading. Reusable file products
         // survive capture; load_reusing releases the unused ones before binding.
         self.current = None;
+        #[cfg(test)]
+        {
+            self.tests.load_attempts += 1;
+        }
         let (project, observations, reuse) = Project::on_loading_thread(&self.config, |parser| {
             let disk = disk::Disk::recording();
-            let (project, reuse) = match self.reuse.as_mut() {
-                Some(previous) => {
-                    let (project, reuse) = Project::load_reusing(
-                        &self.config,
-                        &disk,
-                        parser,
-                        previous,
-                        super::Release::Background,
-                        imports,
-                    )?;
-                    (project, Some(reuse))
+            let loaded = match self.reuse.as_mut() {
+                Some(previous) => Project::load_reusing(
+                    &self.config,
+                    &disk,
+                    parser,
+                    previous,
+                    super::Release::Background,
+                    imports,
+                )
+                .map(|(project, reuse)| (project, Some(reuse))),
+                None => Project::load_here(
+                    &self.config,
+                    &disk,
+                    parser,
+                    super::Release::Background,
+                    imports,
+                )
+                .map(|project| (project, None)),
+            };
+            let (project, reuse) = match loaded {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    if self.reuse.is_some()
+                        && let Some(failure) = Load::failure(imports, &error)
+                    {
+                        self.current = Some((failure, disk.finish()));
+                    }
+                    return Err(error);
                 }
-                None => (
-                    Project::load_here(
-                        &self.config,
-                        &disk,
-                        parser,
-                        super::Release::Background,
-                        imports,
-                    )?,
-                    None,
-                ),
             };
             #[cfg(test)]
             if let Some(while_loading) = &self.tests.while_loading {
@@ -260,7 +311,7 @@ impl ProjectSession {
             }
             Ok((project, observations, reuse))
         })?;
-        self.current = Some((project, observations));
+        self.current = Some((Load::Bound(Box::new(project)), observations));
         self.reuse = reuse;
         self.generation += 1;
         Ok(())
@@ -276,6 +327,7 @@ mod tests {
     /// Faults a test makes a session commit.
     #[derive(Default)]
     pub(super) struct Hooks {
+        pub(super) load_attempts: usize,
         /// The generation whose answers, prepared while validating, panic.
         pub(super) panic_answering: Option<u64>,
         /// Answers prepared while validating begin only once stopped, for at

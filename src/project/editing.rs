@@ -5,14 +5,16 @@
 //! against the files on disk is the caller's (`crate::editing::bind`), which
 //! selects each site in its file exactly as `show` does.
 
+mod refactor;
 use super::Project;
 use super::navigation::Named;
 use super::sources::FileId;
 use crate::analysis::{AnalysisError, QueryError};
 use crate::editing::{
-    EditRequest, Outcome, Selected, SelectedEdit, SelectedFile, Selection, Unselected,
+    EditRequest, EditSelector, Outcome, Selected, SelectedEdit, SelectedFile, Selection, Unselected,
 };
 use crate::navigation::{Selector, ShowQuery};
+pub(crate) use refactor::verify_refactoring;
 
 impl Project {
     /// Select `request`'s edits in the searched files. A name without a file
@@ -20,13 +22,20 @@ impl Project {
     /// ambiguous name is the outcome. Relative paths use the current working
     /// directory and are matched lexically; a position must lie in its file.
     pub fn edit(&self, request: EditRequest) -> Result<Selected, AnalysisError> {
+        if request
+            .edits
+            .iter()
+            .any(|edit| edit.operation.project_only())
+        {
+            return self.refactor(request);
+        }
         let mut files: Vec<(FileId, Vec<SelectedEdit>)> = Vec::new();
         for (index, edit) in request.edits.into_iter().enumerate() {
             let (id, selector) = match edit.target {
                 ShowQuery::Name {
                     name,
                     file: Some(file),
-                } => (self.searched_file(&file)?, Selector::Name(name)),
+                } => (self.searched_file(&file)?, EditSelector::Name(name)),
                 ShowQuery::At { file, position } => {
                     let id = self.searched_file(&file)?;
                     self.sources
@@ -36,19 +45,21 @@ impl Project {
                         .map_err(|error| {
                             QueryError::invalid_position(error, &file, Some(position))
                         })?;
-                    (id, Selector::At(position))
+                    (id, EditSelector::At(position))
                 }
-                ShowQuery::Name { name, file: None } => match self.name_sites(&name, None)? {
-                    Named::One(site) => (site.file, Selector::Name(name)),
-                    Named::Other(outcome) => {
-                        return Ok(Outcome::Unselected(Unselected {
-                            edit: index,
-                            file: None,
-                            query: Selector::Name(name),
-                            outcome,
-                        }));
+                ShowQuery::Name { name, file: None } => {
+                    match self.name_sites(&name, None, Default::default())? {
+                        Named::One(site) => (site.file, EditSelector::Name(name)),
+                        Named::Other(outcome) => {
+                            return Ok(Outcome::Unselected(Unselected {
+                                edit: index,
+                                file: None,
+                                query: Selector::Name(name.into()),
+                                outcome,
+                            }));
+                        }
                     }
-                },
+                }
             };
             let selected = SelectedEdit {
                 index,
@@ -61,7 +72,15 @@ impl Project {
                 None => files.push((id, vec![selected])),
             }
         }
-        Ok(Outcome::Ready(Selection {
+        Ok(Outcome::Ready(self.selected(files, None)))
+    }
+    fn selected(
+        &self,
+        files: Vec<(FileId, Vec<SelectedEdit>)>,
+        check: Option<crate::editing::ReferenceCheck>,
+    ) -> Selection {
+        Selection {
+            check,
             project: self.config.clone(),
             files: files
                 .into_iter()
@@ -75,6 +94,6 @@ impl Project {
                     }
                 })
                 .collect(),
-        }))
+        }
     }
 }

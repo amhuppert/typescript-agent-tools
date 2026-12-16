@@ -36,12 +36,61 @@
 //! walked in a loop, as a member chain may be as long as the file; nothing
 //! recurses natively.
 
-use super::TestEntry;
 use super::names;
+use super::{TestEntry, TestOutline};
 use crate::source::SourceText;
 use crate::syntax;
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId};
+use serde::{Deserialize, Serialize};
+
+/// An exact root-to-statement path. Each step keeps the decoded call
+/// spelling and, when present, a space and the original argument source.
+/// Compare whole steps, never split titles or evaluate expressions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<String>")]
+pub struct TestPath(Vec<String>);
+
+impl TryFrom<Vec<String>> for TestPath {
+    type Error = &'static str;
+    fn try_from(segments: Vec<String>) -> Result<Self, Self::Error> {
+        if segments.is_empty() || segments.iter().any(String::is_empty) {
+            return Err("expected a nonempty array of nonempty strings");
+        }
+        Ok(Self(segments))
+    }
+}
+
+impl TestOutline {
+    /// Paths in outline order. Share ancestor text even for large suites
+    /// and materialize only the paths the caller displays.
+    pub fn paths(&self) -> impl Iterator<Item = Vec<&str>> {
+        let mut path = Vec::new();
+        self.entries.iter().map(move |entry| {
+            path.truncate(entry.depth - 1);
+            path.push(entry.segment.as_str());
+            path.clone()
+        })
+    }
+}
+
+/// In preorder the matched ancestor prefix survives until we leave its
+/// subtree. Compare each segment once, even under a long dynamic suite
+/// name with thousands of children. Keep all duplicate paths.
+pub(super) fn matching<'a>(
+    entries: &'a [TestEntry],
+    path: &'a TestPath,
+) -> impl Iterator<Item = &'a TestEntry> {
+    let mut matched = 0;
+    entries.iter().filter(move |entry| {
+        let parent_depth = entry.depth - 1;
+        matched = matched.min(parent_depth);
+        if matched == parent_depth && path.0.get(matched) == Some(&entry.segment) {
+            matched += 1;
+        }
+        matched == entry.depth && matched == path.0.len()
+    })
+}
 
 /// The roots of a test chain.
 const ROOTS: &[&str] = &["describe", "it", "test"];
@@ -85,13 +134,18 @@ pub(super) fn entries(ast: &Ast<'_>, source: &SourceText) -> Vec<TestEntry> {
         if let Some((call, name)) = test_call(ast, id) {
             let start = ast.first_token_span(id).start;
             let depth = enclosing.map_or(1, |parent| found[parent].1.depth + 1);
+            let segment = match name {
+                Some(name) => format!("{call} {}", names::source_text(ast, name)),
+                None => call.clone(),
+            };
             inner = Some(found.len());
             found.push((
                 start,
                 TestEntry {
                     anchor: source.position(start),
                     call,
-                    name,
+                    segment,
+                    name: name.map(|id| names::written(ast, id)),
                     depth,
                 },
             ));
@@ -105,7 +159,7 @@ pub(super) fn entries(ast: &Ast<'_>, source: &SourceText) -> Vec<TestEntry> {
 /// The call spelling and name of `statement`, when it is a test call. A
 /// test chain's name is its call's first argument as written; a hook and a
 /// call without arguments have none.
-fn test_call(ast: &Ast<'_>, statement: NodeId) -> Option<(String, Option<String>)> {
+fn test_call(ast: &Ast<'_>, statement: NodeId) -> Option<(String, Option<NodeId>)> {
     let node = ast.node(statement);
     if node.syntax_kind != SyntaxKind::ExpressionStatement {
         return None;
@@ -119,9 +173,7 @@ fn test_call(ast: &Ast<'_>, statement: NodeId) -> Option<(String, Option<String>
         return Some((hook.to_owned(), None));
     }
     let spelling = chain(ast, callee)?;
-    let name = syntax::ids(call, "arguments")
-        .first()
-        .map(|&argument| names::written(ast, argument));
+    let name = syntax::ids(call, "arguments").first().copied();
     Some((spelling, name))
 }
 

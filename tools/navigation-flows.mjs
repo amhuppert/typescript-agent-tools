@@ -8,9 +8,9 @@
 //       [--direct-sample=N] [--request=ARGS ...] [FILE ...]
 //
 // Each FILE is a searched file, relative to the configuration's directory.
-// Every check below that reads a whole list asks for it with `--limit all`,
-// which display caps otherwise bound (docs/navigation.md, "Output"). For
-// each file:
+// Whole lists use `--limit all`. Both outlines also use `--literal-limit all`
+// so callback labels agree with `--show` (docs/navigation.md, "Output").
+// For each file:
 //   - its project outline (`--json --depth all`, through the service) has
 //     the entries of its file-mode outline;
 //   - for sampled entries (the first, the last, the deepest, those without
@@ -21,10 +21,9 @@
 //     in the file;
 //   - for a sampled entry with a selector, a project-wide `--show --name`
 //     finds the entry, or is ambiguous with it among the candidates. Then up
-//     to four JSON candidates, their file joined to the configuration's
-//     directory, select their declaration again; the text form must list
-//     the first two as `FILE:LINE:COLUMN kind label (selector)` lines, and
-//     each of those locations, whole, selects its declaration with `--at`.
+//     to four JSON retries select their declaration again. The text form
+//     lists the first two candidates with a retry on each line. Each
+//     printed location selects its declaration with `--at`.
 // `--direct-sample=N` repeats the first N `--show --at` requests with
 // `--direct`, which must give the service's exit status and bytes.
 // `--request=ARGS` adds one request, its arguments split at spaces and
@@ -33,7 +32,8 @@
 // records each one's exit status, output size, times, and answer: a reference result document, which `--json` asks for,
 // as its groups' declaration and occurrence counts, and other output as
 // abbreviated text, each with the `display` of a cut. A request is answered
-// as given, so add `--limit all` to count every occurrence.
+// as given, so add `--limit all` to count every occurrence and
+// `--literal-limit all` for full outline literals.
 //
 // The service runs in a private directory under /tmp, created for the run,
 // and is stopped at the end. The report (default
@@ -115,10 +115,11 @@ export function runFlows({ tsparse, config, files = [], requests = [], directSam
   let directBudget = directSample;
   try {
     for (const file of files) {
-      const outlined = service(['--outline', ...project, '--json', '--depth', 'all', '--limit', 'all', file]);
+      const catalog = ['--outline', '--json', '--depth', 'all', '--limit', 'all', '--literal-limit', 'all', file];
+      const outlined = service([...catalog, ...project]);
       if (outlined.status !== 0) { fail(file, 'outline failed', outlined.stdout.slice(0, 300) || outlined.stderr); continue; }
       const outline = JSON.parse(outlined.stdout);
-      const fileMode = exec(['--outline', '--json', '--depth', 'all', '--limit', 'all', file]);
+      const fileMode = exec(catalog);
       if (fileMode.status !== 0 || !same(outline.entries, JSON.parse(fileMode.stdout).entries))
         fail(file, 'project outline differs from the file outline');
       const entries = flatten(outline.entries);
@@ -174,18 +175,21 @@ export function runFlows({ tsparse, config, files = [], requests = [], directSam
         const base = path.dirname(result.project);
         for (const candidate of result.candidates.slice(0, 4)) {
           const target = path.join(base, candidate.file);
-          const again = service(['--show', ...project, '--at', `${candidate.anchor.line}:${candidate.anchor.column}`, target, '--json']);
+          const place = `${target}:${candidate.anchor.line}:${candidate.anchor.column}`;
+          const retry = candidate.next?.argv;
+          if (!same(retry, ['tsparse', '--show', ...project, '--at', place])) {
+            fail(file, `retry for ${place}`, retry);
+            continue;
+          }
+          const again = service([...retry.slice(1), '--json']);
           record.roundTrips++;
           const found = JSON.parse(again.stdout);
           if (again.status !== 0 || found.outcome !== 'found' || found.file !== candidate.file
             || !same(found.declaration.anchor, candidate.anchor) || found.declaration.selector !== candidate.selector)
             fail(file, `round trip ${candidate.file}:${candidate.anchor.line}:${candidate.anchor.column}`, again.stdout.slice(0, 200));
         }
-        // The text form lists the same candidates on stderr, each line
-        // `FILE:LINE:COLUMN kind label (selector)`. Its locations are taken
-        // from the JSON candidates, not parsed out of the text, so a file
-        // name with spaces or colons stays whole; the text must contain each
-        // one, and each, given whole to `--at`, selects its declaration.
+        // Keep paths with spaces or colons whole. Check the printed location
+        // and retry prefix without interpreting shell text from the project.
         const textual = service(['--show', ...project, '--name', entry.selector]);
         const listed = textual.stderr.split('\n');
         const printed = result.candidates.slice(0, 2).map(candidate => ({
@@ -193,7 +197,7 @@ export function runFlows({ tsparse, config, files = [], requests = [], directSam
           line: `${path.join(base, candidate.file)}:${candidate.anchor.line}:${candidate.anchor.column} ${candidate.kind} ${candidate.label}`
             + (candidate.selector ? ` (${candidate.selector})` : ''),
         }));
-        const missing = printed.filter(({ line }) => !listed.includes(line));
+        const missing = printed.filter(({ line }) => !listed.some(row => row.startsWith(`${line}  tsparse --show --project `)));
         if (textual.status !== 1 || textual.stdout || missing.length)
           fail(file, `text candidates for --name ${entry.selector}`, { status: textual.status, missing: missing.map(({ line }) => line) });
         for (const { place } of printed) {

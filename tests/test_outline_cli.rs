@@ -44,17 +44,17 @@ fn edge_cases() -> Fixture {
 fn sample_listing(file: &str) -> String {
     format!(
         "{file}\n\
-         3:1 describe Widget.name\n\
-         \x20 4:3 beforeEach\n\
-         \x20 5:3 it.each() \"adds %i\"\n\
-         \x20 6:3 describe.each() \"case %s\"\n\
-         \x20   7:5 it `handles ${{\"x\"}}`\n\
-         \x20 9:3 it.todo \"writes later\"\n\
-         \x20 10:3 it.skip \"skipped one\"\n\
-         \x20 11:3 test \"with options\"\n\
-         \x20 12:3 it.skipIf() \"conditional\"\n\
-         \x20 13:3 test.concurrent \"parallel\"\n\
-         16:3 test \"pw case\"\n"
+         3:1 describe Widget.name  --test-path '[\"describe Widget.name\"]'\n\
+         \x20 4:3 beforeEach  --test-path '[\"describe Widget.name\",\"beforeEach\"]'\n\
+         \x20 5:3 it.each() \"adds %i\"  --test-path '[\"describe Widget.name\",\"it.each() \\\"adds %i\\\"\"]'\n\
+         \x20 6:3 describe.each() \"case %s\"  --test-path '[\"describe Widget.name\",\"describe.each() \\\"case %s\\\"\"]'\n\
+         \x20   7:5 it `handles ${{\"x\"}}`  --test-path '[\"describe Widget.name\",\"describe.each() \\\"case %s\\\"\",\"it `handles ${{\\\"x\\\"}}`\"]'\n\
+         \x20 9:3 it.todo \"writes later\"  --test-path '[\"describe Widget.name\",\"it.todo \\\"writes later\\\"\"]'\n\
+         \x20 10:3 it.skip \"skipped one\"  --test-path '[\"describe Widget.name\",\"it.skip \\\"skipped one\\\"\"]'\n\
+         \x20 11:3 test \"with options\"  --test-path '[\"describe Widget.name\",\"test \\\"with options\\\"\"]'\n\
+         \x20 12:3 it.skipIf() \"conditional\"  --test-path '[\"describe Widget.name\",\"it.skipIf() \\\"conditional\\\"\"]'\n\
+         \x20 13:3 test.concurrent \"parallel\"  --test-path '[\"describe Widget.name\",\"test.concurrent \\\"parallel\\\"\"]'\n\
+         16:3 test \"pw case\"  --test-path '[\"test \\\"pw case\\\"\"]'\n"
     )
 }
 
@@ -90,7 +90,7 @@ fn the_sample_document_is_the_examples_document() {
     let fixture = edge_cases();
     let file = fixture.path("edge-cases.test.ts");
     let name = file.to_str().unwrap();
-    let expected = r#"{"entries":[{"anchor":{"column":1,"line":3},"call":"describe","children":[{"anchor":{"column":3,"line":4},"call":"beforeEach","children":[]},{"anchor":{"column":3,"line":5},"call":"it.each()","children":[],"name":"\"adds %i\""},{"anchor":{"column":3,"line":6},"call":"describe.each()","children":[{"anchor":{"column":5,"line":7},"call":"it","children":[],"name":"`handles ${\"x\"}`"}],"name":"\"case %s\""},{"anchor":{"column":3,"line":9},"call":"it.todo","children":[],"name":"\"writes later\""},{"anchor":{"column":3,"line":10},"call":"it.skip","children":[],"name":"\"skipped one\""},{"anchor":{"column":3,"line":11},"call":"test","children":[],"name":"\"with options\""},{"anchor":{"column":3,"line":12},"call":"it.skipIf()","children":[],"name":"\"conditional\""},{"anchor":{"column":3,"line":13},"call":"test.concurrent","children":[],"name":"\"parallel\""}],"name":"Widget.name"},{"anchor":{"column":3,"line":16},"call":"test","children":[],"name":"\"pw case\""}],"file":"/abs/edge-cases.test.ts","operation":"test-outline","outcome":"ok"}"#
+    let expected = r#"{"entries":[{"anchor":{"column":1,"line":3},"call":"describe","children":[{"anchor":{"column":3,"line":4},"call":"beforeEach","children":[],"test_path":["describe Widget.name","beforeEach"]},{"anchor":{"column":3,"line":5},"call":"it.each()","children":[],"name":"\"adds %i\"","test_path":["describe Widget.name","it.each() \"adds %i\""]},{"anchor":{"column":3,"line":6},"call":"describe.each()","children":[{"anchor":{"column":5,"line":7},"call":"it","children":[],"name":"`handles ${\"x\"}`","test_path":["describe Widget.name","describe.each() \"case %s\"","it `handles ${\"x\"}`"]}],"name":"\"case %s\"","test_path":["describe Widget.name","describe.each() \"case %s\""]},{"anchor":{"column":3,"line":9},"call":"it.todo","children":[],"name":"\"writes later\"","test_path":["describe Widget.name","it.todo \"writes later\""]},{"anchor":{"column":3,"line":10},"call":"it.skip","children":[],"name":"\"skipped one\"","test_path":["describe Widget.name","it.skip \"skipped one\""]},{"anchor":{"column":3,"line":11},"call":"test","children":[],"name":"\"with options\"","test_path":["describe Widget.name","test \"with options\""]},{"anchor":{"column":3,"line":12},"call":"it.skipIf()","children":[],"name":"\"conditional\"","test_path":["describe Widget.name","it.skipIf() \"conditional\""]},{"anchor":{"column":3,"line":13},"call":"test.concurrent","children":[],"name":"\"parallel\"","test_path":["describe Widget.name","test.concurrent \"parallel\""]}],"name":"Widget.name","test_path":["describe Widget.name"]},{"anchor":{"column":3,"line":16},"call":"test","children":[],"name":"\"pw case\"","test_path":["test \"pw case\""]}],"file":"/abs/edge-cases.test.ts","operation":"test-outline","outcome":"ok"}"#
         .replace("/abs/edge-cases.test.ts", name);
     let output = tsparse(
         &fixture,
@@ -148,7 +148,7 @@ fn the_library_gives_flat_entries_in_source_order_with_depths() {
     // An entry without a name serializes without one.
     assert_eq!(
         serde_json::to_value(&outline.entries[1]).unwrap(),
-        json!({ "anchor": { "line": 4, "column": 3 }, "call": "beforeEach", "depth": 2 })
+        json!({ "anchor": { "line": 4, "column": 3 }, "call": "beforeEach", "segment": "beforeEach", "depth": 2 })
     );
 }
 
@@ -163,9 +163,9 @@ fn a_limit_keeps_a_prefix_and_names_the_command_that_shows_every_entry() {
         listing,
         format!(
             "{name}\n\
-             3:1 describe Widget.name\n\
-             \x20 4:3 beforeEach\n\
-             \x20 5:3 it.each() \"adds %i\"\n\
+             3:1 describe Widget.name  --test-path '[\"describe Widget.name\"]'\n\
+             \x20 4:3 beforeEach  --test-path '[\"describe Widget.name\",\"beforeEach\"]'\n\
+             \x20 5:3 it.each() \"adds %i\"  --test-path '[\"describe Widget.name\",\"it.each() \\\"adds %i\\\"\"]'\n\
              … 8 more entries; see all with: tsparse --test-outline {name} --limit all, or write them to a file with -o FILE\n"
         )
     );
@@ -191,11 +191,13 @@ fn a_limit_keeps_a_prefix_and_names_the_command_that_shows_every_entry() {
             "entries": [{
                 "anchor": { "column": 1, "line": 3 },
                 "call": "describe",
+                "test_path": ["describe Widget.name"],
                 "children": [
-                    { "anchor": { "column": 3, "line": 4 }, "call": "beforeEach", "children": [] },
+                    { "anchor": { "column": 3, "line": 4 }, "call": "beforeEach", "children": [], "test_path": ["describe Widget.name", "beforeEach"] },
                     {
                         "anchor": { "column": 3, "line": 5 },
                         "call": "it.each()",
+                        "test_path": ["describe Widget.name", "it.each() \"adds %i\""],
                         "children": [],
                         "name": "\"adds %i\"",
                     },
@@ -229,7 +231,12 @@ fn tests(count: usize) -> String {
 fn tests_listing(file: &str, shown: usize) -> String {
     let mut listing = file.to_owned();
     for index in 0..shown {
-        listing.push_str(&format!("\n{}:1 it \"t{index}\"", index + 1));
+        let step = format!("it \"t{index}\"");
+        listing.push_str(&format!(
+            "\n{}:1 {step}  --test-path '{}'",
+            index + 1,
+            json!([step])
+        ));
     }
     listing
 }
@@ -243,6 +250,7 @@ fn tests_entries(shown: usize) -> Value {
                 "call": "it",
                 "children": [],
                 "name": format!("\"t{index}\""),
+                "test_path": [format!("it \"t{index}\"")],
             })
         })
         .collect()
@@ -515,7 +523,13 @@ fn recognition() -> (String, String) {
         .iter()
         .enumerate()
         .filter_map(|(index, (_, listed))| {
-            listed.map(|listed| format!("{}:1 {listed}\n", index + 1))
+            listed.map(|listed| {
+                format!(
+                    "{}:1 {listed}  --test-path '{}'\n",
+                    index + 1,
+                    json!([listed])
+                )
+            })
         })
         .collect();
     (source, listing)
@@ -567,16 +581,16 @@ fn containment_is_syntax_tree_ancestry_and_order_is_position() {
         printed(&output),
         format!(
             "{}\n\
-             2:3 it \"inside a transparent call\"\n\
-             5:3 it \"in a top-level helper\"\n\
-             7:1 describe \"suite\"\n\
-             \x20 9:5 it \"in a helper inside a suite\"\n\
-             \x20 11:13 it \"in an unbraced body\"\n\
-             \x20 13:5 test \"in a loop\"\n\
-             \x20 15:3 describe \"inner\"\n\
-             \x20   16:20 beforeEach\n\
-             19:19 it \"in a decorator\"\n\
-             21:14 it \"in a method\"\n",
+             2:3 it \"inside a transparent call\"  --test-path '[\"it \\\"inside a transparent call\\\"\"]'\n\
+             5:3 it \"in a top-level helper\"  --test-path '[\"it \\\"in a top-level helper\\\"\"]'\n\
+             7:1 describe \"suite\"  --test-path '[\"describe \\\"suite\\\"\"]'\n\
+             \x20 9:5 it \"in a helper inside a suite\"  --test-path '[\"describe \\\"suite\\\"\",\"it \\\"in a helper inside a suite\\\"\"]'\n\
+             \x20 11:13 it \"in an unbraced body\"  --test-path '[\"describe \\\"suite\\\"\",\"it \\\"in an unbraced body\\\"\"]'\n\
+             \x20 13:5 test \"in a loop\"  --test-path '[\"describe \\\"suite\\\"\",\"test \\\"in a loop\\\"\"]'\n\
+             \x20 15:3 describe \"inner\"  --test-path '[\"describe \\\"suite\\\"\",\"describe \\\"inner\\\"\"]'\n\
+             \x20   16:20 beforeEach  --test-path '[\"describe \\\"suite\\\"\",\"describe \\\"inner\\\"\",\"beforeEach\"]'\n\
+             19:19 it \"in a decorator\"  --test-path '[\"it \\\"in a decorator\\\"\"]'\n\
+             21:14 it \"in a method\"  --test-path '[\"it \\\"in a method\\\"\"]'\n",
             file.display()
         )
     );
@@ -592,7 +606,7 @@ fn containment_is_syntax_tree_ancestry_and_order_is_position() {
     assert_eq!(suite["children"].as_array().unwrap().len(), 4);
     assert_eq!(
         suite["children"][3]["children"],
-        json!([{ "anchor": { "column": 20, "line": 16 }, "call": "beforeEach", "children": [] }])
+        json!([{ "anchor": { "column": 20, "line": 16 }, "call": "beforeEach", "children": [], "test_path":["describe \"suite\"", "describe \"inner\"", "beforeEach"] }])
     );
 }
 
@@ -620,15 +634,15 @@ fn names_are_written_without_line_breaks_and_columns_count_utf16() {
         printed(&output),
         format!(
             "{}\n\
-             1:1 it `lfname`\n\
-             3:1 it \"continued\\string\"\n\
-             5:1 it `crlfname`\n\
-             7:1 it `crname`\n\
-             9:1 it \"lsname\"\n\
-             11:1 it `psname`\n\
-             13:1 describe Widget.name\n\
-             15:1 it `handles ${{\"x\"}}`\n\
-             16:17 it \"after an astral character\"\n",
+             1:1 it `lfname`  --test-path '[\"it `lf\\nname`\"]'\n\
+             3:1 it \"continued\\string\"  --test-path '[\"it \\\"continued\\\\\\nstring\\\"\"]'\n\
+             5:1 it `crlfname`  --test-path '[\"it `crlf\\r\\nname`\"]'\n\
+             7:1 it `crname`  --test-path '[\"it `cr\\rname`\"]'\n\
+             9:1 it \"lsname\"  --test-path '[\"it \\\"ls\\u2028name\\\"\"]'\n\
+             11:1 it `psname`  --test-path '[\"it `ps\\u2029name`\"]'\n\
+             13:1 describe Widget.name  --test-path '[\"describe Widget.\\nname\"]'\n\
+             15:1 it `handles ${{\"x\"}}`  --test-path '[\"it `handles ${{\\\"x\\\"}}`\"]'\n\
+             16:17 it \"after an astral character\"  --test-path '[\"it \\\"after an astral character\\\"\"]'\n",
             file.display()
         )
     );
@@ -652,7 +666,7 @@ fn a_test_call_in_a_computed_property_name_is_not_listed() {
     assert_eq!(
         printed(&output),
         format!(
-            "{}\n1:1 describe \"outer\"\n  6:3 it \"visible\"\n",
+            "{}\n1:1 describe \"outer\"  --test-path '[\"describe \\\"outer\\\"\"]'\n  6:3 it \"visible\"  --test-path '[\"describe \\\"outer\\\"\",\"it \\\"visible\\\"\"]'\n",
             file.display()
         )
     );
@@ -771,7 +785,15 @@ fn deep_suites_nest_to_the_parser_s_budget() {
     }
     let listing = printed(&tsparse(&fixture, &["--test-outline", "at.test.ts"]));
     let last = listing.lines().last().unwrap();
-    assert_eq!(last, format!("{}1:1765 describe \"d\"", "  ".repeat(84)));
+    let paths = vec!["describe \"d\""; 85];
+    assert_eq!(
+        last,
+        format!(
+            "{}1:1765 describe \"d\"  --test-path '{}'",
+            "  ".repeat(84),
+            json!(paths)
+        )
+    );
     // The document nests every level; it is deeper than a test's JSON parser
     // reads, so its text is checked.
     let document = printed(&tsparse(

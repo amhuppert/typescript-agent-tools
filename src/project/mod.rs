@@ -19,6 +19,8 @@
 //! ```
 
 mod binding;
+pub(crate) use binding::top_level_names;
+pub(crate) use editing::verify_refactoring;
 mod editing;
 mod navigation;
 mod pattern;
@@ -44,6 +46,7 @@ pub fn before_flow_drop(wait: impl FnOnce() + 'static) {
 }
 
 use crate::analysis::{AnalysisError, InputError, InputErrorKind, QueryError, QueryErrorKind};
+use crate::call_paths::{CallPathsAnswer, CallPathsRequest};
 use crate::constructs::{ConstructsAnswer, ConstructsRequest};
 use crate::navigation::{Outline, Show, ShowQuery};
 use crate::references::{
@@ -73,13 +76,14 @@ pub struct Project {
     sources: sources::Sources,
     files: program::FileLookup,
     bindings: binding::Bindings,
+    load_check: std::sync::OnceLock<Option<Box<UnresolvedImports>>>,
     navigation: navigation::Navigation,
     semantic: program::SemanticOptions,
     specifier_environment: Result<program::specifier_environment::SpecifierEnvironment, InputError>,
 }
 
-/// Only definitions and references have a contract for a missing import.
-/// A session may reuse such a generation for either, in any request order.
+/// Definitions, references and load diagnostics can use a generation
+/// with unresolved imports. Other requests still see the strict error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ImportPolicy {
     Strict,
@@ -231,6 +235,23 @@ impl Project {
         })
     }
 
+    /// Parse and bind a proposal in isolation. This never changes a
+    /// service generation, its observations, or the files on disk.
+    pub(crate) fn preview(
+        config: &Path,
+        files: &[crate::editing::PreparedFile],
+    ) -> Result<Self, AnalysisError> {
+        Self::on_loading_thread(config, |parser| {
+            Self::load_here(
+                config,
+                &program::disk::Disk::for_preview(files)?,
+                parser,
+                Release::Inline,
+                ImportPolicy::Strict,
+            )
+        })
+    }
+
     /// Loading parses with the shared analysis policy, on its thread.
     fn on_loading_thread<T: Send>(
         config: &Path,
@@ -301,6 +322,7 @@ impl Project {
             sources: program.sources,
             files,
             bindings,
+            load_check: Default::default(),
             navigation,
         };
         release.free(load_only);
@@ -333,6 +355,11 @@ impl Project {
             return Err(error.clone().into());
         }
         Ok(match request {
+            ProjectRequest::CheckLoad => ProjectResponse::CheckLoad(
+                self.load_check
+                    .get_or_init(|| self.unresolved_imports())
+                    .clone(),
+            ),
             ProjectRequest::References(query) => {
                 ProjectResponse::References(self.find_references(query)?)
             }
@@ -342,6 +369,9 @@ impl Project {
             ProjectRequest::Outline { file } => ProjectResponse::Outline(self.outline(&file)?),
             ProjectRequest::Show(query) => ProjectResponse::Show(Box::new(self.show(query)?)),
             ProjectRequest::Edit(request) => ProjectResponse::Edit(Box::new(self.edit(request)?)),
+            ProjectRequest::CallPaths(request) => ProjectResponse::CallPaths(Box::new(
+                semantic::call_paths(self, request, superseded, state)?,
+            )),
             ProjectRequest::ValueFlow(request) => ProjectResponse::ValueFlow(Box::new(
                 semantic::value_flow(self, request, superseded, state)?,
             )),
@@ -483,9 +513,12 @@ pub fn compatibility(config: &Path) -> Result<String, InputError> {
 /// `ProjectSession::execute` take it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectRequest {
+    /// Load and bind without selecting a symbol, retaining blocked paths.
+    CheckLoad,
     References(ReferenceQuery),
     ReferenceSearch(ReferenceRequest),
     Type(TypeRequest),
+    CallPaths(CallPathsRequest),
     ValueFlow(ValueFlowRequest),
     /// The declarations a selection denotes (`Project::definition`).
     Definition(ReferenceQuery),
@@ -494,7 +527,7 @@ pub enum ProjectRequest {
     Outline {
         file: PathBuf,
     },
-    Show(ShowQuery),
+    Show(ShowQuery<crate::navigation::NameSelector>),
     /// Select edits in the searched files (`Project::edit`), which
     /// `crate::editing::bind` prepares. Selecting reads and writes no file.
     Edit(crate::editing::EditRequest),
@@ -503,9 +536,11 @@ pub enum ProjectRequest {
 impl ProjectRequest {
     fn import_policy(&self) -> ImportPolicy {
         match self {
-            Self::References(_) | Self::ReferenceSearch(_) | Self::Definition(_) => {
-                ImportPolicy::Navigation
-            }
+            Self::CheckLoad
+            | Self::References(_)
+            | Self::ReferenceSearch(_)
+            | Self::CallPaths(_)
+            | Self::Definition(_) => ImportPolicy::Navigation,
             _ => ImportPolicy::Strict,
         }
     }
@@ -518,6 +553,16 @@ impl ProjectRequest {
     /// operation's rule, for direct and service answers alike.
     pub fn make_absolute(&mut self) -> Result<SpelledOperand, AnalysisError> {
         let mut spelled = Vec::new();
+        if let Self::Edit(request) = self {
+            for edit in &mut request.edits {
+                if edit.operation == crate::editing::Operation::MoveDeclaration {
+                    let to = PathBuf::from(&edit.fragment);
+                    let absolute = program::FileLookup::absolute(&to)?;
+                    edit.fragment = crate::input::exact_path(&absolute)?.to_owned();
+                    spelled.push((absolute, to));
+                }
+            }
+        }
         for file in self.operands() {
             let absolute = program::FileLookup::absolute(file)?;
             spelled.push((absolute.clone(), std::mem::replace(file, absolute)));
@@ -527,7 +572,7 @@ impl ProjectRequest {
 
     /// The files a request names.
     fn operands(&mut self) -> Vec<&mut PathBuf> {
-        fn show(query: &mut ShowQuery) -> Option<&mut PathBuf> {
+        fn show<N>(query: &mut ShowQuery<N>) -> Option<&mut PathBuf> {
             match query {
                 ShowQuery::At { file, .. }
                 | ShowQuery::Name {
@@ -550,7 +595,8 @@ impl ProjectRequest {
                 },
             )
             | Self::Outline { file } => vec![file],
-            Self::References(ReferenceQuery::Name { file: None, .. })
+            Self::CheckLoad
+            | Self::References(ReferenceQuery::Name { file: None, .. })
             | Self::Definition(ReferenceQuery::Name { file: None, .. }) => vec![],
             Self::ReferenceSearch(request) => match &mut request.query {
                 ReferenceQuery::At { file, .. }
@@ -562,6 +608,18 @@ impl ProjectRequest {
             .into_iter()
             .chain(request.filters.file.as_mut())
             .collect(),
+            Self::CallPaths(request) => request
+                .entries
+                .iter_mut()
+                .chain(std::iter::once(&mut request.target))
+                .filter_map(|query| match query {
+                    TypeQuery::At { file, .. }
+                    | TypeQuery::Name {
+                        file: Some(file), ..
+                    } => Some(file),
+                    TypeQuery::Name { file: None, .. } => None,
+                })
+                .collect(),
             Self::ValueFlow(ValueFlowRequest { query, .. })
             | Self::Type(TypeRequest { query, .. }) => match query {
                 TypeQuery::At { file, .. }
@@ -615,13 +673,26 @@ impl SpelledOperand {
     }
 }
 
+/// Number of unresolved requests affecting the project and a path to the
+/// first one. The last file on the path contains the module specifier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnresolvedImports {
+    pub count: usize,
+    pub location: crate::references::Location,
+    pub path: Vec<String>,
+    pub specifier: String,
+}
+
 /// The result of a `ProjectRequest`, of the same operation, or of a file
 /// operation no project answers (`TestOutline`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectResponse {
+    /// None when no import blocks loading or navigation.
+    CheckLoad(Option<Box<UnresolvedImports>>),
     References(ReferenceResult),
     ReferenceSearch(Box<ReferenceAnswer>),
     Type(Box<TypeAnswer>),
+    CallPaths(Box<CallPathsAnswer>),
     ValueFlow(Box<ValueFlowAnswer>),
     Definition(Box<DefinitionAnswer>),
     Constructs(Box<ConstructsAnswer>),

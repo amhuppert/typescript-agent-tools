@@ -3,6 +3,7 @@
 //! and describe a path using the captured files, without resolving again.
 use super::{Filters, Project, binding, location};
 use crate::analysis::{AnalysisError, QueryError, QueryErrorKind};
+use crate::project::UnresolvedImports;
 use crate::project::sources::FileId;
 use crate::references::{ReferenceGap, ReferenceGapReason};
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
@@ -78,7 +79,11 @@ impl Paths {
         Self { parent }
     }
 
-    fn message(&self, project: &Project, missing: &binding::MissingImport) -> String {
+    fn chain<'a>(
+        &self,
+        project: &'a Project,
+        missing: &binding::MissingImport,
+    ) -> (Vec<&'a str>, &'a str) {
         let mut file = missing.site.file();
         let mut path = vec![project.sources.get(file).display.as_str()];
         while let Some(&parent) = self.parent.get(&file) {
@@ -90,11 +95,43 @@ impl Paths {
         }
         path.reverse();
         let files = binding::inputs::BindingFiles::Retained(&project.bindings);
-        let specifier = files.reference_module_specifier(missing.site);
+        (path, files.reference_module_specifier(missing.site))
+    }
+
+    fn message(&self, project: &Project, missing: &binding::MissingImport) -> String {
+        let (path, specifier) = self.chain(project, missing);
         format!(
             "cannot resolve module on path {} -> {specifier:?}",
             path.join(" -> ")
         )
+    }
+}
+
+fn affects_project(missing: &binding::MissingImport) -> bool {
+    missing.diagnostic.is_some() || !missing.consumers.is_empty()
+}
+
+impl Project {
+    /// A project-wide check has no occurrence filters. Include strict
+    /// diagnostics even in dependencies, but a suppressed one matters only
+    /// when a searched name actually depends on that import.
+    pub(in crate::project) fn unresolved_imports(&self) -> Option<Box<UnresolvedImports>> {
+        let mut unresolved = self.bindings.missing.iter().filter(|m| affects_project(m));
+        let first = unresolved.next()?;
+        let starts = self
+            .sources
+            .ids()
+            .filter(|&file| self.bindings.reference_file_is_searched(file));
+        let paths = Paths::from_files(self, starts);
+        let (path, specifier) = paths.chain(self, first);
+        let files = binding::inputs::BindingFiles::Retained(&self.bindings);
+        let span = files.reference_module_site(first.site).span;
+        Some(Box::new(UnresolvedImports {
+            count: 1 + unresolved.count(),
+            location: location(self, first.site.file(), span),
+            path: path.into_iter().map(str::to_owned).collect(),
+            specifier: specifier.to_owned(),
+        }))
     }
 }
 
@@ -108,12 +145,7 @@ pub(super) fn add_gaps(
     blocked: &[Blocked],
     gaps: &mut Vec<ReferenceGap>,
 ) {
-    if !project
-        .bindings
-        .missing
-        .iter()
-        .any(|m| m.diagnostic.is_some() || !m.consumers.is_empty())
-    {
+    if !project.bindings.missing.iter().any(affects_project) {
         return;
     }
     let starts = project.sources.ids().filter(|&file| {
