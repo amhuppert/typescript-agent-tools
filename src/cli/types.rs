@@ -4,6 +4,7 @@
 //! (`super::delivery::Cap`).
 
 use super::delivery::{self, Delivery, Display, write_displayed, write_document};
+use super::paths;
 use super::registry::{CANDIDATES, FlagId};
 use std::{collections::HashMap, fmt::Write};
 use typescript_parser::types::{
@@ -40,18 +41,23 @@ pub(crate) fn answer<'a>(answer: &'a TypeAnswer, display: &'a Display) -> Delive
             },
             TypeAnswer::Selected(_) => write_document(writer, answer, pretty),
         }),
-        text: Some(Box::new(move || match answer {
-            TypeAnswer::Selected(result) => text(result),
+        text: delivery::text(move || match answer {
+            TypeAnswer::Selected(result) => {
+                if result.description.is_truncated() {
+                    display.mark_cut();
+                }
+                text(result)
+            }
             TypeAnswer::Unselected(selection) => match &selection.outcome {
                 SelectionFailure::NotFound { .. } => format!(
                     "{}: no type target matches the selection",
-                    selection.project.display()
+                    paths::shown(&selection.project)
                 ),
                 SelectionFailure::Ambiguous { candidates } => {
                     let returned = cap.shown(candidates.len());
                     let mut text = format!(
                         "{}: selection matches {} type targets; select one with {} FILE:LINE:COLUMN",
-                        selection.project.display(),
+                        paths::shown(&selection.project),
                         candidates.len(),
                         FlagId::At
                     );
@@ -60,7 +66,7 @@ pub(crate) fn answer<'a>(answer: &'a TypeAnswer, display: &'a Display) -> Delive
                         write!(
                             text,
                             "\n  {}:{}:{} {}",
-                            super::navigation::place(Some(&selection.project), &anchor.file),
+                            paths::place(Some(&selection.project), &anchor.file),
                             anchor.line,
                             anchor.column,
                             candidate.selector.as_deref().unwrap_or("(position only)")
@@ -71,7 +77,7 @@ pub(crate) fn answer<'a>(answer: &'a TypeAnswer, display: &'a Display) -> Delive
                     text
                 }
             },
-        })),
+        }),
     }
 }
 
@@ -86,7 +92,7 @@ fn text(result: &TypeResult) -> String {
     let location = &result.target.location;
     let mut text = format!(
         "{header}\n{}:{}:{}\n{}",
-        super::navigation::place(Some(&result.project), &location.file),
+        paths::place(Some(&result.project), &location.file),
         location.start.line,
         location.start.column,
         result.description.summary
@@ -96,7 +102,7 @@ fn text(result: &TypeResult) -> String {
         write!(
             text,
             "\nUnsupported at {}:{}:{}: {}",
-            super::navigation::place(Some(&result.project), &issue.location.file),
+            paths::place(Some(&result.project), &issue.location.file),
             issue.location.start.line,
             issue.location.start.column,
             issue.message

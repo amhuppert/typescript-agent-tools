@@ -2,10 +2,13 @@
 //! (`docs/definition-and-import-hints-design.md`, "The import hint"): each
 //! import or export specifier of FILE that spells NAME without declaring it
 //! is named, in source order, with the `--definition --at` command that
-//! finds its declaration: complete in project mode, with the request's
-//! `--project` spelling and no `--direct`, and with the `TSCONFIG`
-//! placeholder in file mode. Outputs are the design's, with `/work` for the
-//! project's directory; project answers are compared between the service
+//! finds its declaration: in project mode with the request's `--project`
+//! spelling and no `--direct`, and in file mode with the nearest
+//! `tsconfig.json` above FILE. The names close to NAME come before these
+//! lines and a search of the project after them, which
+//! `tests/failed_reads.rs` covers. Outputs are the design's, with `/work` for the
+//! project's directory in documents, and with files named from that
+//! directory in text; project answers are compared between the service
 //! and `--direct`, byte for byte, and every printed project command is
 //! followed as printed. Followed definitions are TypeScript 7.0.2's answers
 //! from the design's Cases (rows 2, 4 and 10).
@@ -139,7 +142,7 @@ fn forms() -> Service {
     ]))
 }
 
-/// `/work` in the design's outputs: the project's canonical directory.
+/// `/work` in the design's documents: the project's canonical directory.
 fn work(service: &Service, text: &str) -> String {
     text.replace("/work", service.fixture.root.to_str().unwrap())
 }
@@ -177,6 +180,33 @@ fn project_mode(service: &Service, args: &[&str]) -> Output {
     service.both(&[&["--show"], args].concat())
 }
 
+/// `name` as a shell command spells it.
+fn spelled(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    if name.chars().all(plain) {
+        name.to_owned()
+    } else {
+        format!("'{name}'")
+    }
+}
+
+/// The last line of a miss in project mode, which searches the project.
+fn search(config: &str, name: &str) -> String {
+    let name = spelled(name);
+    format!(
+        "search the whole project for it with: tsparse --show --project {config} --name {name}\n"
+    )
+}
+
+/// The last line of a miss in file mode, where the fixture's configuration
+/// is the nearest.
+fn search_nearest(name: &str) -> String {
+    let name = spelled(name);
+    format!(
+        "search the nearest project for it with: tsparse --show --project tsconfig.json --name {name}\n"
+    )
+}
+
 /// The command a hint line prints.
 fn printed(line: &str) -> &str {
     line.split_once("; find its declaration with: ")
@@ -206,14 +236,17 @@ fn follow(service: &Service, line: &str) -> Output {
 /// with one declaration.
 fn one_declaration(at: &str, name: &str, declaration: &str) -> String {
     format!(
-        "/work/tsconfig.json: at /work/src/{at}: 1 group, 1 declaration\ngroup 1: {name}\n  /work/src/{declaration}\n"
+        "tsconfig.json: at src/{at}: 1 group, 1 declaration\ngroup 1: {name}\n  src/{declaration}\n"
     )
 }
 
 /// Follow each project-mode hint line of `diagnostic` and expect `answers`,
 /// the definitions TypeScript gives at each specifier, in order.
 fn follow_each(service: &Service, diagnostic: &str, answers: &[String]) {
-    let hints: Vec<&str> = diagnostic.lines().skip(1).collect();
+    let hints: Vec<&str> = diagnostic
+        .lines()
+        .filter(|line| line.contains("; find its declaration with: "))
+        .collect();
     assert_eq!(hints.len(), answers.len(), "{diagnostic}");
     for (hint, answer) in hints.iter().zip(answers) {
         let command = printed(hint);
@@ -221,7 +254,7 @@ fn follow_each(service: &Service, diagnostic: &str, answers: &[String]) {
         let followed = follow(service, command);
         assert_eq!(followed.status.code(), Some(0), "{command}: {followed:?}");
         assert_eq!(stderr(&followed), "", "{command}");
-        assert_eq!(stdout(&followed), work(service, answer), "{command}");
+        assert_eq!(&stdout(&followed), answer, "{command}");
     }
 }
 
@@ -232,16 +265,17 @@ fn follow_each(service: &Service, diagnostic: &str, answers: &[String]) {
 fn a_project_miss_names_the_import_and_the_command_that_finds_its_declaration() {
     let service = examples(&[]);
     let output = project_mode(&service, &["--name", "formatTitle", "src/app.ts"]);
-    let expected = work(
-        &service,
-        "/work/src/app.ts: no declaration matches `formatTitle`
-`formatTitle` is imported from \"./index\" at /work/src/app.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at /work/src/app.ts:1:10
-",
+    let hint = "`formatTitle` is imported from \"./index\" at src/app.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at src/app.ts:1:10\n";
+    let expected = format!(
+        "src/app.ts: no declaration matches `formatTitle`; names close to it:
+src/app.ts:3:16 property title (page.title)  tsparse --show --project tsconfig.json src/app.ts:page.title
+{hint}{}",
+        search("tsconfig.json", "formatTitle")
     );
     diagnostic(&output, 1, &expected);
     follow_each(
         &service,
-        &expected,
+        hint,
         &[one_declaration("app.ts:1:10", "formatTitle", "lib.ts:1:17")],
     );
     let output = project_mode(&service, &["--name", "formatTitle", "src/app.ts", "--json"]);
@@ -251,27 +285,29 @@ fn a_project_miss_names_the_import_and_the_command_that_finds_its_declaration() 
         stdout(&output),
         work(
             &service,
-            "{\"file\":\"src/app.ts\",\"operation\":\"show\",\"outcome\":\"not_found\",\"project\":\"/work/tsconfig.json\",\"query\":{\"name\":\"formatTitle\"},\"specifiers\":[{\"anchor\":{\"column\":10,\"line\":1},\"kind\":\"import\",\"module\":\"./index\",\"next\":{\"argv\":[\"tsparse\",\"--definition\",\"--project\",\"tsconfig.json\",\"--at\",\"/work/src/app.ts:1:10\"]}}]}\n"
+            "{\"file\":\"src/app.ts\",\"next\":{\"argv\":[\"tsparse\",\"--show\",\"--project\",\"tsconfig.json\",\"--name\",\"formatTitle\"]},\"operation\":\"show\",\"outcome\":\"not_found\",\"project\":\"/work/tsconfig.json\",\"query\":{\"name\":\"formatTitle\"},\"specifiers\":[{\"anchor\":{\"column\":10,\"line\":1},\"kind\":\"import\",\"module\":\"./index\",\"next\":{\"argv\":[\"tsparse\",\"--definition\",\"--project\",\"tsconfig.json\",\"--at\",\"/work/src/app.ts:1:10\"]}}],\"suggestions\":[{\"anchor\":{\"column\":16,\"line\":3},\"file\":\"src/app.ts\",\"key\":\"title\",\"kind\":\"property\",\"label\":\"title\",\"next\":{\"argv\":[\"tsparse\",\"--show\",\"--project\",\"tsconfig.json\",\"/work/src/app.ts:page.title\"]},\"selector\":\"page.title\"}]}\n"
         )
     );
-    // The document's `next` is the printed command.
+    // The document's `next` is the printed command, naming the file
+    // absolutely.
     let next: Vec<String> =
         serde_json::from_value(document(&output, 1)["specifiers"][0]["next"]["argv"].clone())
             .unwrap();
     assert_eq!(
         next.join(" "),
-        printed(expected.lines().nth(1).unwrap()),
+        printed(hint.trim_end()).replace(
+            "--at ",
+            &format!("--at {}/", service.fixture.root.display())
+        ),
         "{next:?}"
     );
 
     // On the barrel.
     let output = project_mode(&service, &["--name", "formatTitle", "src/index.ts"]);
-    let expected = work(
-        &service,
-        "/work/src/index.ts: no declaration matches `formatTitle`
-`formatTitle` is re-exported from \"./lib\" at /work/src/index.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at /work/src/index.ts:1:10
-",
-    );
+    let expected = "src/index.ts: no declaration matches `formatTitle`
+`formatTitle` is re-exported from \"./lib\" at src/index.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at src/index.ts:1:10
+";
+    let expected = expected.to_owned() + &search("tsconfig.json", "formatTitle");
     diagnostic(&output, 1, &expected);
     follow_each(
         &service,
@@ -292,52 +328,78 @@ fn a_project_miss_names_the_import_and_the_command_that_finds_its_declaration() 
     assert_eq!(answer["specifiers"][0]["kind"], "export");
 }
 
-/// In file mode tsparse knows no configuration: the command names the
-/// `TSCONFIG` placeholder, and the document has no `next`.
+/// In file mode the command names the nearest configuration, which nothing
+/// has loaded, and the document names it absolutely.
 #[test]
-fn a_file_miss_names_the_import_with_the_tsconfig_placeholder() {
+fn a_file_miss_names_the_import_with_the_nearest_configuration() {
     let service = examples(&[]);
     let output = file_mode(&service, &["--name", "formatTitle", "src/app.ts"]);
-    let expected = work(
-        &service,
-        "/work/src/app.ts: no declaration matches `formatTitle`
-`formatTitle` is imported from \"./index\" at /work/src/app.ts:1:10; find its declaration with: tsparse --definition --project TSCONFIG --at /work/src/app.ts:1:10
-",
+    let hint = "`formatTitle` is imported from \"./index\" at src/app.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at src/app.ts:1:10\n";
+    diagnostic(
+        &output,
+        1,
+        &format!(
+            "src/app.ts: no declaration matches `formatTitle`; names close to it:
+src/app.ts:3:16 property title (page.title)  tsparse --show src/app.ts:page.title
+{hint}{}",
+            search_nearest("formatTitle")
+        ),
     );
-    diagnostic(&output, 1, &expected);
-    let output = file_mode(&service, &["--name", "formatTitle", "src/app.ts", "--json"]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(stderr(&output), "");
+    assert!(!service.runtime.exists());
+    let answer = document(
+        &file_mode(&service, &["--name", "formatTitle", "src/app.ts", "--json"]),
+        1,
+    );
+    let at = |path: &str| service.fixture.path(path).display().to_string();
     assert_eq!(
-        stdout(&output),
-        work(
-            &service,
-            "{\"file\":\"/work/src/app.ts\",\"operation\":\"show\",\"outcome\":\"not_found\",\"query\":{\"name\":\"formatTitle\"},\"specifiers\":[{\"anchor\":{\"column\":10,\"line\":1},\"kind\":\"import\",\"module\":\"./index\"}]}\n"
-        )
+        answer["specifiers"],
+        json!([{
+            "anchor": {"line": 1, "column": 10},
+            "kind": "import",
+            "module": "./index",
+            "next": {"argv": [
+                "tsparse", "--definition", "--project", at("tsconfig.json"),
+                "--at", at("src/app.ts:1:10"),
+            ]},
+        }])
     );
-    // With a configuration in place of the placeholder, the position is
-    // the one a project-mode hint names.
-    let completed = printed(expected.lines().nth(1).unwrap()).replace("TSCONFIG", "tsconfig.json");
-    let followed = follow(&service, &completed);
+    let followed = follow(&service, printed(hint.trim_end()));
     assert_eq!(followed.status.code(), Some(0), "{followed:?}");
     assert_eq!(
         stdout(&followed),
-        work(
-            &service,
-            &one_declaration("app.ts:1:10", "formatTitle", "lib.ts:1:17")
-        )
+        one_declaration("app.ts:1:10", "formatTitle", "lib.ts:1:17")
     );
     // The barrel's re-export.
     let output = file_mode(&service, &["--name", "formatTitle", "src/index.ts"]);
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/src/index.ts: no declaration matches `formatTitle`
-`formatTitle` is re-exported from \"./lib\" at /work/src/index.ts:1:10; find its declaration with: tsparse --definition --project TSCONFIG --at /work/src/index.ts:1:10
-",
+        &format!(
+            "src/index.ts: no declaration matches `formatTitle`
+`formatTitle` is re-exported from \"./lib\" at src/index.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at src/index.ts:1:10
+{}",
+            search_nearest("formatTitle")
         ),
+    );
+}
+
+/// Where no directory above FILE has a configuration, the command names the
+/// `TSCONFIG` placeholder, and the document has no `next`.
+#[test]
+fn a_file_miss_without_a_configuration_keeps_the_placeholder() {
+    let service = Service::of(Fixture::new(&[("src/app.ts", APP)]));
+    let output = file_mode(&service, &["--name", "formatTitle", "src/app.ts"]);
+    let shown = stderr(&output);
+    assert!(
+        shown.contains(
+            "\n`formatTitle` is imported from \"./index\" at src/app.ts:1:10; find its declaration with: tsparse --definition --project TSCONFIG --at src/app.ts:1:10\n"
+        ),
+        "{shown}"
+    );
+    let output = file_mode(&service, &["--name", "formatTitle", "src/app.ts", "--json"]);
+    assert_eq!(
+        document(&output, 1)["specifiers"],
+        json!([{"anchor": {"line": 1, "column": 10}, "kind": "import", "module": "./index"}])
     );
 }
 
@@ -376,22 +438,20 @@ fn the_command_keeps_the_project_spelling() {
         ])
         .output()
         .unwrap();
-    let expected = work(
-        &service,
-        "/work/src/app.ts: no declaration matches `formatTitle`
-`formatTitle` is imported from \"./index\" at /work/src/app.ts:1:10; find its declaration with: tsparse --definition --project './my dir/tsconfig.json' --at /work/src/app.ts:1:10
-",
+    let hint = "`formatTitle` is imported from \"./index\" at src/app.ts:1:10; find its declaration with: tsparse --definition --project './my dir/tsconfig.json' --at src/app.ts:1:10\n";
+    let expected = format!(
+        "src/app.ts: no declaration matches `formatTitle`; names close to it:
+src/app.ts:3:16 property title (page.title)  tsparse --show --project './my dir/tsconfig.json' src/app.ts:page.title
+{hint}{}",
+        search("'./my dir/tsconfig.json'", "formatTitle")
     );
     diagnostic(&output, 1, &expected);
     let _stop = Spelled(&service, spelling);
-    let followed = follow(&service, printed(expected.lines().nth(1).unwrap()));
+    let followed = follow(&service, printed(hint.trim_end()));
     assert_eq!(followed.status.code(), Some(0), "{followed:?}");
     assert_eq!(
         stdout(&followed),
-        work(
-            &service,
-            "/work/my dir/tsconfig.json: at /work/src/app.ts:1:10: 1 group, 1 declaration\ngroup 1: formatTitle\n  /work/src/lib.ts:1:17\n"
-        )
+        "my dir/tsconfig.json: at src/app.ts:1:10: 1 group, 1 declaration\ngroup 1: formatTitle\n  src/lib.ts:1:17\n"
     );
 }
 
@@ -477,15 +537,19 @@ fn each_matching_form_is_named_in_both_modes() {
             ("escaped.ts", _) => Some("./cafe"),
             _ => Some("./lib"),
         };
-        for (config, mode) in [("tsconfig.json", true), ("TSCONFIG", false)] {
-            let mut expected = format!("/work/src/{file}: no declaration matches `{name}`\n");
+        for mode in [true, false] {
+            let mut expected = format!("src/{file}: no declaration matches `{name}`\n");
             for (verb, at, _) in specifiers {
                 let from = module(at).map_or_else(String::new, |m| format!(" from {m:?}"));
                 expected.push_str(&format!(
-                    "`{name}` is {verb}{from} at /work/src/{file}:{at}; find its declaration with: tsparse --definition --project {config} --at /work/src/{file}:{at}\n"
+                    "`{name}` is {verb}{from} at src/{file}:{at}; find its declaration with: tsparse --definition --project tsconfig.json --at src/{file}:{at}\n"
                 ));
             }
-            let expected = work(&service, &expected);
+            expected.push_str(&if mode {
+                search("tsconfig.json", name)
+            } else {
+                search_nearest(name)
+            });
             let run = |args: &[&str]| {
                 if mode {
                     project_mode(&service, args)
@@ -506,12 +570,15 @@ fn each_matching_form_is_named_in_both_modes() {
                 if let Some(module) = module(at) {
                     specifier["module"] = json!(module);
                 }
-                if mode {
-                    specifier["next"] = json!({"argv": [
-                        "tsparse", "--definition", "--project", "tsconfig.json", "--at",
-                        work(&service, &format!("/work/src/{file}:{at}")),
-                    ]});
-                }
+                let config = if mode {
+                    "tsconfig.json"
+                } else {
+                    "/work/tsconfig.json"
+                };
+                specifier["next"] = json!({"argv": [
+                    "tsparse", "--definition", "--project", work(&service, config), "--at",
+                    work(&service, &format!("/work/src/{file}:{at}")),
+                ]});
                 assert_eq!(listed, &specifier, "{file}");
             }
             if mode {
@@ -528,59 +595,48 @@ fn each_matching_form_is_named_in_both_modes() {
     }
 }
 
-/// The not-found answer of a miss that names no specifier: today's, byte
-/// for byte, in both modes and both forms.
-fn unchanged_miss(service: &Service, file: &str, name: &str) {
+/// The not-found answer of a miss that names no specifier, in both modes
+/// and both forms: only the search of the project follows it.
+fn plain_miss(service: &Service, file: &str, name: &str) {
     let operand = format!("src/{file}");
-    let output = project_mode(service, &["--name", name, &operand]);
-    diagnostic(
-        &output,
-        1,
-        &work(
-            service,
-            &format!("/work/src/{file}: no declaration matches `{name}`\n"),
+    let first = format!("src/{file}: no declaration matches `{name}`\n");
+    for (output, last) in [
+        (
+            project_mode(service, &["--name", name, &operand]),
+            search("tsconfig.json", name),
         ),
-    );
-    let output = project_mode(service, &["--name", name, &operand, "--json"]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(
-        stdout(&output),
-        work(
-            service,
-            &format!(
-                "{{\"file\":\"src/{file}\",\"operation\":\"show\",\"outcome\":\"not_found\",\"project\":\"/work/tsconfig.json\",\"query\":{{\"name\":{}}}}}\n",
-                json!(name)
-            )
-        )
-    );
-    let output = file_mode(service, &["--name", name, &operand]);
-    diagnostic(
-        &output,
-        1,
-        &work(
-            service,
-            &format!("/work/src/{file}: no declaration matches `{name}`\n"),
+        (
+            file_mode(service, &["--name", name, &operand]),
+            search_nearest(name),
         ),
-    );
-    let output = file_mode(service, &["--name", name, &operand, "--json"]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    ] {
+        diagnostic(&output, 1, &format!("{first}{last}"));
+    }
+    let args = ["--name", name, &operand, "--json"];
+    let config = work(service, "/work/tsconfig.json");
+    let next =
+        |config: &str| json!({"argv": ["tsparse", "--show", "--project", config, "--name", name]});
     assert_eq!(
-        stdout(&output),
-        work(
-            service,
-            &format!(
-                "{{\"file\":\"/work/src/{file}\",\"operation\":\"show\",\"outcome\":\"not_found\",\"query\":{{\"name\":{}}}}}\n",
-                json!(name)
-            )
-        )
+        document(&project_mode(service, &args), 1),
+        json!({
+            "file": operand, "operation": "show", "outcome": "not_found", "project": config,
+            "query": {"name": name}, "next": next("tsconfig.json"),
+        })
+    );
+    assert_eq!(
+        document(&file_mode(service, &args), 1),
+        json!({
+            "file": work(service, &format!("/work/{operand}")), "operation": "show",
+            "outcome": "not_found", "query": {"name": name}, "next": next(&config),
+        })
     );
 }
 
-/// Each non-matching form of the design's table misses as it does today;
-/// a renaming specifier, a namespace import, and `import x =` are found by
+/// Each non-matching form of the design's table misses without a hint; a
+/// renaming specifier, a namespace import, and `import x =` are found by
 /// the name they declare.
 #[test]
-fn each_non_matching_form_misses_unchanged() {
+fn each_non_matching_form_misses_without_a_hint() {
     let service = forms();
     for (file, name) in [
         ("renamed_import.ts", "formatTitle"),
@@ -596,7 +652,7 @@ fn each_non_matching_form_misses_unchanged() {
         // A dotted name.
         ("named.ts", "formatTitle.x"),
     ] {
-        unchanged_miss(&service, file, name);
+        plain_miss(&service, file, name);
     }
     for (file, name, kind) in [
         ("renamed_import.ts", "fmt", "import"),
@@ -607,7 +663,7 @@ fn each_non_matching_form_misses_unchanged() {
         let output = project_mode(&service, &["--name", name, &format!("src/{file}")]);
         assert_eq!(output.status.code(), Some(0), "{file} {output:?}");
         assert!(
-            stdout(&output).starts_with(&work(&service, &format!("/work/src/{file}:1:")))
+            stdout(&output).starts_with(&format!("src/{file}:1:"))
                 && stdout(&output)
                     .lines()
                     .next()
@@ -629,13 +685,14 @@ fn an_undeclared_reexport_is_named_and_its_command_reports_the_failure() {
         ("src/undeclared.ts", "export { a };\n"),
     ]));
     let output = project_mode(&service, &["--name", "a", "src/undeclared.ts"]);
-    let expected = work(
-        &service,
-        "/work/src/undeclared.ts: no declaration matches `a`
-`a` is exported locally at /work/src/undeclared.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at /work/src/undeclared.ts:1:10
-",
+    let expected = "src/undeclared.ts: no declaration matches `a`
+`a` is exported locally at src/undeclared.ts:1:10; find its declaration with: tsparse --definition --project tsconfig.json --at src/undeclared.ts:1:10
+";
+    diagnostic(
+        &output,
+        1,
+        &format!("{expected}{}", search("tsconfig.json", "a")),
     );
-    diagnostic(&output, 1, &expected);
     let followed = follow(&service, printed(expected.lines().nth(1).unwrap()));
     let references = follow(
         &service,
@@ -647,34 +704,18 @@ fn an_undeclared_reexport_is_named_and_its_command_reports_the_failure() {
     assert_eq!(references.status.code(), Some(1), "{references:?}");
     assert_eq!(stderr(&followed), stderr(&references));
     let output = file_mode(&service, &["--name", "a", "src/undeclared.ts"]);
-    diagnostic(
-        &output,
-        1,
-        &work(
-            &service,
-            "/work/src/undeclared.ts: no declaration matches `a`
-`a` is exported locally at /work/src/undeclared.ts:1:10; find its declaration with: tsparse --definition --project TSCONFIG --at /work/src/undeclared.ts:1:10
-",
-        ),
-    );
+    diagnostic(&output, 1, &format!("{expected}{}", search_nearest("a")));
 }
 
 /// A project-wide `--name` without FILE, a missing `--at`, and found and
-/// ambiguous answers are unchanged.
+/// ambiguous answers have no hint.
 #[test]
-fn other_show_answers_are_unchanged() {
+fn other_show_answers_have_no_hint() {
     let service = forms();
     // Without FILE the question is no longer which specifier of a file
     // spells the name.
     let output = project_mode(&service, &["--name", "ns"]);
-    diagnostic(
-        &output,
-        1,
-        &work(
-            &service,
-            "/work/tsconfig.json: no declaration matches `ns`\n",
-        ),
-    );
+    diagnostic(&output, 1, "tsconfig.json: no declaration matches `ns`\n");
     let answer = document(&project_mode(&service, &["--name", "ns", "--json"]), 1);
     assert_eq!(
         answer,
@@ -688,15 +729,14 @@ fn other_show_answers_are_unchanged() {
     // `export { a }`'s brace is no site and no statement's first token.
     let output = project_mode(&service, &["--at", "src/reexport.ts:1:8"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).starts_with(&work(
-        &service,
-        "/work/src/reexport.ts:1:8: no declaration is named or anchored at this position\n"
-    )));
-    assert!(!stderr(&output).contains("find its declaration"));
+    assert!(stdout(&output).starts_with(
+        "src/reexport.ts:1:8: no declaration is named or anchored at this position\n"
+    ));
+    assert!(!stdout(&output).contains("find its declaration"));
     let output = file_mode(&service, &["--at", "1:8", "src/reexport.ts"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        !stderr(&output).contains("find its declaration"),
+        !stdout(&output).contains("find its declaration"),
         "{output:?}"
     );
     // A found and an ambiguous name.
@@ -705,12 +745,11 @@ fn other_show_answers_are_unchanged() {
     let output = project_mode(&service, &["--name", "t"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
-        stderr(&output)
-            .contains("`t` matches 4 declarations; select one with --at FILE:LINE:COLUMN"),
+        stdout(&output).contains("`t` matches 4 declarations; the source of each follows"),
         "{output:?}"
     );
     assert!(
-        !stderr(&output).contains("find its declaration"),
+        !stdout(&output).contains("find its declaration"),
         "{output:?}"
     );
 }

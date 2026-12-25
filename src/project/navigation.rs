@@ -2,7 +2,8 @@
 //! the searched files. Loading keeps a compact selection index of each
 //! searched TypeScript file, built while its syntax tree is alive. A name
 //! search, across the files or narrowed to one, reads only the indexes,
-//! which describe a missing name or several matches; a single match, an
+//! which describe a missing name or several matches, with the source of
+//! those that are short; a single match, an
 //! outline, and a position project the selected file's captured text again,
 //! with the shared parsing capability, into its complete catalog. Queries
 //! read no files. See `docs/navigation-performance.md` for why the snapshot
@@ -14,11 +15,15 @@ use crate::Ast;
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use crate::input::InputKind;
 use crate::navigation::{
-    self, Catalog, Index, NameFilter, NameSelector, Outline, Selector, Show, ShowOutcome, ShowQuery,
+    self, Catalog, Hit, Index, LineFilter, LineText, Listed, NameFilter, NameSelector, Outline,
+    Reads, Selector, Show, ShowOutcome, ShowQuery, ShowRequest,
 };
 use crate::references::{MemberSuggestion, ReferenceAnchor, UnsearchedMembers};
-use crate::source::SourceText;
+use crate::source::{SourcePosition, SourceText};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// One site a name selects in a searched file.
@@ -34,12 +39,32 @@ impl NameSite<'_> {
     pub(super) fn candidate(&self) -> crate::navigation::Candidate {
         self.index.candidate(self.site, self.display)
     }
+
+    /// Where its captured source is.
+    fn listed(&self) -> Listed<'_> {
+        self.index.listed(self.site)
+    }
 }
 
 /// What a name selects: one site, or the outcome of no match or several.
 pub(super) enum Named<'p> {
     One(NameSite<'p>),
     Other(ShowOutcome),
+}
+
+impl<'p> Named<'p> {
+    /// From every site the name selects.
+    pub(super) fn of(mut sites: Vec<NameSite<'p>>) -> Self {
+        match sites.len() {
+            0 => Self::Other(ShowOutcome::NotFound {
+                specifiers: Vec::new(),
+            }),
+            1 => Self::One(sites.remove(0)),
+            _ => Self::Other(ShowOutcome::Ambiguous(
+                sites.iter().map(NameSite::candidate).collect(),
+            )),
+        }
+    }
 }
 
 /// What loading captures of one input for navigation.
@@ -62,7 +87,7 @@ impl Captured {
 /// searched file, by `FileId`, and nothing for other inputs.
 #[derive(Debug)]
 pub(super) struct Navigation {
-    files: Vec<Option<Captured>>,
+    pub(super) files: Vec<Option<Captured>>,
 }
 
 impl Navigation {
@@ -126,13 +151,7 @@ impl Project {
     /// use the current working directory and are matched lexically; a path
     /// that is not Unicode names no file (`FileLookup::find`).
     pub fn outline(&self, file: &Path) -> Result<Outline, AnalysisError> {
-        let id = self.searched_file(file)?;
-        self.project_file(id, |catalog| {
-            catalog.outline(
-                Some(self.config.clone()),
-                self.sources.get(id).display.clone(),
-            )
-        })
+        self.catalogs(Reads::default()).outline(file)
     }
 
     /// The declaration a query selects among the searched files, with its
@@ -141,90 +160,24 @@ impl Project {
     /// and are matched lexically; a path that is not Unicode names no file
     /// (`FileLookup::find`).
     pub fn show(&self, query: ShowQuery<NameSelector>) -> Result<Show, AnalysisError> {
-        let mut show = match query {
-            ShowQuery::Name { name, file } => {
-                let only = file
-                    .as_deref()
-                    .map(|file| self.searched_file(file))
-                    .transpose()?;
-                Show {
-                    project: None,
-                    file: only.map(|id| self.sources.get(id).display.clone()),
-                    outcome: self.show_name(&name, only)?,
-                    query: Selector::Name(name),
-                    suggestions: Vec::new(),
-                }
-            }
-            ShowQuery::At { file, position } => {
-                let id = self.searched_file(&file)?;
-                let display = &self.sources.get(id).display;
-                self.project_file(id, |catalog| {
-                    catalog.show(display, &file, &Selector::At(position))
-                })??
-            }
-        };
-        show.project = Some(self.config.clone());
-        Ok(show)
+        self.show_lines(query.into())
     }
 
-    /// A name's matches in the searched files, or only in `only`: found by
-    /// the indexes alone, which describe several matches as candidates, and
-    /// the one match's file projected again for its source. Every name
-    /// selection, in a project or a single file, follows the index's rule.
-    /// A name that misses `only` lists the specifiers of its complete
-    /// catalog that spell it, which only projecting it again gives, as for
-    /// a position; a failure to project it fails the request.
-    fn show_name(
-        &self,
-        name: &NameSelector,
-        only: Option<FileId>,
-    ) -> Result<ShowOutcome, AnalysisError> {
-        Ok(match self.name_sites(&name.name, only, name.filter)? {
-            Named::Other(ShowOutcome::NotFound { .. }) if let Some(file) = only => {
-                ShowOutcome::NotFound {
-                    specifiers: self.project_file(file, |catalog| {
-                        catalog.specifiers(&name.name, &self.sources.get(file).path)
-                    })??,
-                }
-            }
-            Named::One(NameSite {
-                display,
-                file,
-                index,
-                site,
-            }) => {
-                let record = index.record(site);
-                self.project_file(file, |catalog| {
-                    debug_assert_eq!(
-                        catalog.candidate(record, display),
-                        index.candidate(site, display),
-                        "an index and the catalog projected again from its text agree"
-                    );
-                    ShowOutcome::Found(catalog.found(record, display))
-                })?
-            }
-            Named::Other(outcome) => outcome,
-        })
+    /// `show` for a reader of certain lines, which decide whether a query
+    /// that selects no one declaration gives source (`Show::sources`).
+    pub fn show_lines(&self, request: ShowRequest) -> Result<Show, AnalysisError> {
+        let ShowRequest { query, lines } = request;
+        self.catalogs(Reads::default()).show(query, &lines)
     }
 
-    /// The one site a name selects in the searched files, or only in
-    /// `only`, by the indexes alone; or the outcome of no match or several.
-    pub(super) fn name_sites(
-        &self,
-        name: &str,
-        only: Option<FileId>,
-        filter: NameFilter,
-    ) -> Result<Named<'_>, AnalysisError> {
-        let mut matches = self.filtered_name_sites(name, only, filter)?;
-        Ok(match matches.len() {
-            0 => Named::Other(ShowOutcome::NotFound {
-                specifiers: Vec::new(),
-            }),
-            1 => Named::One(matches.remove(0)),
-            _ => Named::Other(ShowOutcome::Ambiguous(
-                matches.iter().map(NameSite::candidate).collect(),
-            )),
-        })
+    /// The catalogs of one request, which select by names, positions and
+    /// what `reads` adds.
+    pub(super) fn catalogs(&self, reads: Reads) -> Catalogs<'_> {
+        Catalogs {
+            project: self,
+            reads,
+            projected: RefCell::default(),
+        }
     }
 
     /// Raw selector sites before semantic identity/meaning normalization.
@@ -235,10 +188,12 @@ impl Project {
         name: &str,
         only: Option<FileId>,
     ) -> Result<Vec<NameSite<'_>>, AnalysisError> {
-        self.filtered_name_sites(name, only, NameFilter::default())
+        self.name_sites(name, only, NameFilter::default())
     }
 
-    fn filtered_name_sites(
+    /// The sites a name selects in the searched files, or only in `only`,
+    /// by the indexes alone, ordered by file and then position.
+    pub(super) fn name_sites(
         &self,
         name: &str,
         only: Option<FileId>,
@@ -274,7 +229,7 @@ impl Project {
 
     /// The captured index of a searched file, which is navigation input
     /// unless it is a JSON module.
-    fn index(&self, id: FileId) -> Result<&Index, AnalysisError> {
+    pub(super) fn index(&self, id: FileId) -> Result<&Index, AnalysisError> {
         match &self.navigation.files[id.index()] {
             Some(Captured::Index(index)) => Ok(index),
             Some(Captured::Json) => Err(navigation::not_navigation_input(
@@ -285,45 +240,188 @@ impl Project {
             None => unreachable!("loading captures every searched file"),
         }
     }
+}
 
-    /// Answer from the complete catalog of a searched file: its index's
-    /// text projected again, on the parsing thread. Failures name the
-    /// captured file by its canonical path, as other input failures do,
-    /// whichever path the request named it by, so a request answers alike
-    /// from any working directory and through the service.
-    fn project_file<T: Send>(
+/// The complete catalogs that one request reads, each its file's index's text
+/// projected again, once however many of its selections read it.
+pub(super) struct Catalogs<'p> {
+    project: &'p Project,
+    reads: Reads,
+    projected: RefCell<BTreeMap<FileId, Rc<Catalog>>>,
+}
+
+impl Catalogs<'_> {
+    /// `Project::outline`.
+    pub(super) fn outline(&self, file: &Path) -> Result<Outline, AnalysisError> {
+        let id = self.project.searched_file(file)?;
+        Ok(self.of(id)?.outline(
+            Some(self.project.config.clone()),
+            self.project.sources.get(id).display.clone(),
+        ))
+    }
+
+    /// `Project::show_lines`.
+    pub(super) fn show(
         &self,
-        id: FileId,
-        answer: impl FnOnce(&Catalog) -> T + Send,
-    ) -> Result<T, AnalysisError> {
-        let path = &self.sources.get(id).path;
-        let index = self.index(id)?;
-        let name = path.to_str().expect("loading names its inputs with text");
-        let failure = |kind, message: String, position| {
-            AnalysisError::Input(InputError {
-                kind,
-                message,
-                path: Some(path.clone()),
-                position,
-            })
+        query: ShowQuery<NameSelector>,
+        filter: &LineFilter,
+    ) -> Result<Show, AnalysisError> {
+        match query {
+            ShowQuery::Name { name, file } => {
+                let only = file
+                    .as_deref()
+                    .map(|file| self.project.searched_file(file))
+                    .transpose()?;
+                self.show_name(name, only, filter)
+            }
+            ShowQuery::At { file, position } => {
+                self.show_in(&file, &Selector::At(position).into(), filter)
+            }
+        }
+    }
+
+    /// The site that a position or a line selects in one searched file.
+    pub(super) fn show_in(
+        &self,
+        file: &Path,
+        hit: &Hit,
+        filter: &LineFilter,
+    ) -> Result<Show, AnalysisError> {
+        let id = self.project.searched_file(file)?;
+        let display = &self.project.sources.get(id).display;
+        let catalog = self.of(id)?;
+        catalog.checked(hit, file)?;
+        let mut show = catalog.show(display, file, &hit.selector, filter)?;
+        show.project = Some(self.project.config.clone());
+        Ok(show)
+    }
+
+    /// The file of a line, and the anchor there of the one declaration that
+    /// the line asks about, or its answer when it asks about none or several
+    /// (`Catalog::declared`).
+    pub(super) fn declared(
+        &self,
+        file: &Path,
+        line: usize,
+        text: Option<LineText>,
+    ) -> Result<(FileId, Result<SourcePosition, Box<Show>>), AnalysisError> {
+        let id = self.project.searched_file(file)?;
+        let display = &self.project.sources.get(id).display;
+        let catalog = self.of(id)?;
+        let selector = Selector::Line(line);
+        catalog.checked(&Hit { selector, text }, file)?;
+        let declared = catalog.declared(display, file, line)?;
+        let declared = declared.map_err(|mut show| {
+            show.project = Some(self.project.config.clone());
+            Box::new(show)
+        });
+        Ok((id, declared))
+    }
+
+    /// A name's matches in the searched files, or only in `only`: found by
+    /// the indexes alone, which describe several matches as candidates, with
+    /// their source where it is short, and the one match's file projected
+    /// again for its source. Every name selection, in a project or a single
+    /// file, follows the index's rule. A name that misses `only` lists the
+    /// names of its index that are close and the specifiers of its complete
+    /// catalog that spell it, which only projecting it again gives, as for
+    /// a position; a failure to project it fails the request.
+    fn show_name(
+        &self,
+        name: NameSelector,
+        only: Option<FileId>,
+        filter: &LineFilter,
+    ) -> Result<Show, AnalysisError> {
+        let project = self.project;
+        let sites = project.name_sites(&name.name, only, name.filter)?;
+        let mut close = Vec::new();
+        let mut sources = Vec::new();
+        if sites.len() > 1 {
+            sources = navigation::sources(sites.iter().map(NameSite::listed), filter);
+        }
+        let outcome = match (Named::of(sites), only) {
+            (Named::Other(ShowOutcome::NotFound { .. }), Some(file)) => {
+                let source = project.sources.get(file);
+                close = project.index(file)?.close_names(&name, &source.display);
+                ShowOutcome::NotFound {
+                    specifiers: self.of(file)?.specifiers(&name.name, &source.path)?,
+                }
+            }
+            (Named::Other(outcome), _) => outcome,
+            (
+                Named::One(NameSite {
+                    display,
+                    file,
+                    index,
+                    site,
+                }),
+                _,
+            ) => {
+                let record = index.record(site);
+                let catalog = self.of(file)?;
+                debug_assert_eq!(
+                    catalog.candidate(record, display),
+                    index.candidate(site, display),
+                    "an index and the catalog projected again from its text agree"
+                );
+                ShowOutcome::Found(Box::new(catalog.found(record, display)))
+            }
         };
-        crate::analysis::on_parsing_thread("tsparse-navigation", |parser| {
-            let catalog = index.catalog(parser, name).map_err(|error| {
-                // Loading parsed the same text with the same capability.
-                let mut error = InputError::unparsable(error, index.source(), path);
-                error.message = format!("captured text no longer parses: {}", error.message);
-                AnalysisError::Input(error)
-            })?;
-            Ok(answer(&catalog))
-        })
-        .unwrap_or_else(|error| {
-            Err(failure(
-                InputErrorKind::Io,
-                format!("cannot start the parsing thread: {error}"),
-                None,
-            ))
+        Ok(Show {
+            project: Some(project.config.clone()),
+            file: only.map(|id| project.sources.get(id).display.clone()),
+            query: Selector::Name(name),
+            outcome,
+            suggestions: Vec::new(),
+            close,
+            sources,
         })
     }
+
+    /// The complete catalog of a searched file, projected on the parsing
+    /// thread. Failures name the captured file by its canonical path, as
+    /// other input failures do, whichever path the request named it by, so a
+    /// request answers alike from any working directory and through the
+    /// service.
+    fn of(&self, id: FileId) -> Result<Rc<Catalog>, AnalysisError> {
+        if let Some(catalog) = self.projected.borrow().get(&id) {
+            return Ok(Rc::clone(catalog));
+        }
+        let path = &self.project.sources.get(id).path;
+        let source = self.project.index(id)?.source();
+        let catalog = Rc::new(catalog(path, source, self.reads)?);
+        self.projected.borrow_mut().insert(id, Rc::clone(&catalog));
+        Ok(catalog)
+    }
+}
+
+/// The complete catalog of a captured text, projected again under the
+/// canonical path that loading parsed it by.
+pub(super) fn catalog(
+    path: &Path,
+    source: &Arc<SourceText>,
+    reads: Reads,
+) -> Result<Catalog, AnalysisError> {
+    let name = path.to_str().expect("loading names its inputs with text");
+    crate::analysis::on_parsing_thread("tsparse-navigation", |parser| {
+        match parser.parse(source.as_str(), name) {
+            Ok(ast) => Ok(Catalog::for_reads(&ast, Arc::clone(source), reads)),
+            Err(error) => {
+                // Loading parsed the same text with the same capability.
+                let mut error = InputError::unparsable(error, source, path);
+                error.message = format!("captured text no longer parses: {}", error.message);
+                Err(AnalysisError::Input(error))
+            }
+        }
+    })
+    .unwrap_or_else(|error| {
+        Err(AnalysisError::Input(InputError {
+            kind: InputErrorKind::Io,
+            message: format!("cannot start the parsing thread: {error}"),
+            path: Some(path.to_path_buf()),
+            position: None,
+        }))
+    })
 }
 
 #[cfg(test)]
@@ -368,7 +466,7 @@ mod tests {
         std::fs::write(&app, "import { a } from \"./lib\";\nexport const b = a;\n").unwrap();
         let mut project = Project::load(&directory.join("tsconfig.json")).unwrap();
         let show = |project: &Project, query: ShowQuery<super::NameSelector>| match project
-            .execute(ProjectRequest::Show(query))
+            .execute(ProjectRequest::Show(query.into()))
         {
             Ok(ProjectResponse::Show(show)) => Ok(show.outcome),
             Ok(other) => panic!("{other:?}"),

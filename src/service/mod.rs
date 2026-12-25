@@ -43,6 +43,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use typescript_parser::analysis::AnalysisError;
 use typescript_parser::project::{LoadsFreeing, ProjectRequest, ProjectResponse, ProjectSession};
+use typescript_parser::selections::{Question, SelectionsRequest};
 
 const STARTUP_WAIT: Duration = Duration::from_secs(10);
 const SOCKET_WAIT: Duration = Duration::from_secs(5);
@@ -1054,24 +1055,29 @@ fn uncreatable(directory: &Path, rule: &Rule, error: io::Error) -> Failure {
 
 /// Whether `Endpoint::prepare` could create `directory`, asked without
 /// creating it: it creates only the directory itself, so its parent must be
-/// a directory this user can write and search. The system answers with
-/// `access(2)` on the parent's `.`, which fails as creating would: on a
-/// missing parent, a parent that is not a directory, one this user cannot
-/// write or search, or a read-only file system.
+/// a directory this user can write and search (`writable`).
 fn creatable(directory: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    /// `W_OK | X_OK`, the same on Linux, macOS, and the BSDs.
-    const WRITE_AND_SEARCH: std::ffi::c_int = 2 | 1;
-    unsafe extern "C" {
-        fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
-    }
     let Some(parent) = directory.parent() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "it has no parent directory",
         ));
     };
-    let path = std::ffi::CString::new(parent.join(".").as_os_str().as_bytes())
+    writable(parent)
+}
+
+/// Whether this user could create a file in `directory`, asked without
+/// creating one. The system answers with `access(2)` on its `.`, which fails
+/// as creating would: on a missing directory, one that is no directory, one
+/// this user cannot write or search, or a read-only file system.
+fn writable(directory: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    /// `W_OK | X_OK`, the same on Linux, macOS, and the BSDs.
+    const WRITE_AND_SEARCH: std::ffi::c_int = 2 | 1;
+    unsafe extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    let path = std::ffi::CString::new(directory.join(".").as_os_str().as_bytes())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     // SAFETY: a NUL-terminated path that lives across the call.
     if unsafe { access(path.as_ptr(), WRITE_AND_SEARCH) } == 0 {
@@ -1320,8 +1326,12 @@ pub(crate) struct DirectoryInspection {
 /// The runtime directory a project query would use, observed without
 /// creating it, for the doctor (`DirectoryInspection`). A configuration
 /// whose service cannot be named, or a directory that cannot be made
-/// absolute, is the failure, as no directory is chosen.
-pub(crate) fn inspect_directory(config: Option<&str>) -> Result<DirectoryInspection, Failure> {
+/// absolute, is the failure, as no directory is chosen. A query writes there
+/// only to start a service, which it does not when one is `running`.
+pub(crate) fn inspect_directory(
+    config: Option<&str>,
+    running: bool,
+) -> Result<DirectoryInspection, Failure> {
     let (directory, rule) = match config {
         Some(config) => {
             let endpoint = Endpoint::new(Path::new(config))?;
@@ -1334,7 +1344,7 @@ pub(crate) fn inspect_directory(config: Option<&str>) -> Result<DirectoryInspect
     };
     Ok(DirectoryInspection {
         chosen: format!("{} ({rule})", directory.display()),
-        found: examine(&directory, &rule),
+        found: examine(&directory, &rule, running),
     })
 }
 
@@ -1343,12 +1353,26 @@ pub(crate) fn inspect_directory(config: Option<&str>) -> Result<DirectoryInspect
 /// length of its socket paths beside the longest a socket address holds
 /// (`SocketBudget`). A directory that does not exist passes when the first
 /// query could create it; one that it could not, one that fails the check,
-/// and socket paths that are too long are the failures a query would
-/// report, each with its remedy.
-fn examine(directory: &Path, rule: &Rule) -> Result<String, Failure> {
+/// one that cannot be written although a service has to be started, and
+/// socket paths that are too long are the failures a query would report, each
+/// with its remedy.
+fn examine(directory: &Path, rule: &Rule, running: bool) -> Result<String, Failure> {
     let state = match std::fs::symlink_metadata(directory) {
         Ok(metadata) => {
             require_private(directory, &metadata)?;
+            // The mode is right then, and says nothing of a read-only mount.
+            if !running {
+                writable(directory).map_err(|error| {
+                    Failure::new(
+                        Code::Directory,
+                        format!(
+                            "Project service directory {} cannot be written: {error}",
+                            directory.display()
+                        ),
+                    )
+                    .with_remedy(rule.remedy())
+                })?;
+            }
             "is a private directory owned by this user with mode 0700"
         }
         Err(error) if absent(&error) => {
@@ -1621,6 +1645,10 @@ impl Answered {
                 | ProjectRequest::Constructs(_)
                 | ProjectRequest::References(_)
                 | ProjectRequest::ReferenceSearch(_)
+                | ProjectRequest::Selections(SelectionsRequest {
+                    question: Question::References(_),
+                    ..
+                })
         );
         move |loaded| {
             if freed_much || loaded {
@@ -3382,6 +3410,18 @@ mod tests {
                 filters: Default::default(),
             })
         };
+        let several = |question| {
+            let shape = typescript_parser::selections::Choice::Site(
+                typescript_parser::selections::Site::Name {
+                    name: "Shape".into(),
+                    file: None,
+                },
+            );
+            ProjectRequest::Selections(SelectionsRequest {
+                question,
+                selections: vec![shape.clone(), shape],
+            })
+        };
         let mut asked = Vec::new();
         for (name, request, edit) in [
             ("first load", outline(), false),
@@ -3392,6 +3432,16 @@ mod tests {
             ("references", references(), false),
             ("type after references", type_query(), false),
             ("library references", library_references(), false),
+            (
+                "references of several",
+                several(Question::References(Default::default())),
+                false,
+            ),
+            (
+                "several shown",
+                several(Question::Show(Default::default())),
+                false,
+            ),
             ("refresh", type_query(), true),
             ("type after refresh", type_query(), false),
         ] {
@@ -3438,6 +3488,8 @@ mod tests {
                 ("references", Answered::Release),
                 ("type after references", Answered::Rest),
                 ("library references", Answered::Release),
+                ("references of several", Answered::Release),
+                ("several shown", Answered::Rest),
                 ("refresh", Answered::Release),
                 ("type after refresh", Answered::Rest),
             ]

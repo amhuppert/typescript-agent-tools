@@ -11,8 +11,9 @@ mod declarations;
 mod expression;
 mod import_export;
 pub(crate) use import_export::{
-    import_type_of_qualifier_part, is_reference_import, is_reference_import_type_literal,
-    is_reference_traversal_header, literal_import_type_specifier, reference_export_node,
+    external_module_name, import_type_of_qualifier_part, is_reference_import,
+    is_reference_import_type_literal, is_reference_traversal_header, literal_import_type_specifier,
+    reference_export_node,
 };
 mod optional;
 mod reference_search;
@@ -41,6 +42,14 @@ pub(crate) fn is_var_const_flags(flags: u32) -> bool {
     use crate::compiler::node::{CONST, LET, USING};
     flags & (LET | CONST | USING) == CONST
 }
+/// TypeScript's test of `NodeFlagsBlockScoped`, as `IsBlockOrCatchScoped`
+/// makes it of a variable's combined flags, or of those of its list: any
+/// declaration but `var`. The variable of a `catch` clause, which has no such
+/// flag, is for the caller to tell.
+pub(crate) fn is_block_scoped_flags(flags: u32) -> bool {
+    use crate::compiler::node::{CONST, LET, USING};
+    flags & (LET | CONST | USING) != 0
+}
 pub(crate) use expression::{
     DottedNameStep, dotted_name_step, is_dotted_name, is_entity_name_expression,
     is_entity_name_expression_ex, is_expression, is_expression_node, is_false_expression,
@@ -52,9 +61,9 @@ pub(crate) use optional::{
     is_outermost_optional_chain, is_tagged_template_chain, optional_chain_guards,
 };
 pub(crate) use reference_search::{
-    is_bindable_object_define_property_call, is_bindable_static_name_expression,
-    is_string_or_numeric_literal_like, is_valid_reference_position,
-    parameter_property_reference_anchor, reference_occurrence_range,
+    declaration_reference_anchor, is_bindable_object_define_property_call,
+    is_bindable_static_name_expression, is_string_or_numeric_literal_like,
+    is_valid_reference_position, parameter_property_reference_anchor, reference_occurrence_range,
 };
 pub(crate) use returns::{FunctionFlags, function_flags, return_statements};
 pub(crate) mod modifiers;
@@ -1378,6 +1387,57 @@ pub(crate) fn is_block_scope(ast: &Ast<'_>, node: NodeId, parent: Option<NodeId>
         }),
         _ => false,
     }
+}
+
+/// TypeScript `GetEnclosingBlockScopeContainer`: the nearest scope around
+/// `node` that binds a block-scoped declaration in it.
+pub(crate) fn enclosing_block_scope_container(
+    ast: &Ast<'_>,
+    parent: impl Fn(NodeId) -> Option<NodeId>,
+    node: NodeId,
+) -> Option<NodeId> {
+    let mut current = parent(node);
+    while let Some(id) = current {
+        if is_block_scope(ast, id, parent(id)) {
+            return Some(id);
+        }
+        current = parent(id);
+    }
+    None
+}
+
+/// The scope that binds the name of the statement-level declaration `node`,
+/// or of a binding in one, as the binder of an ES module chooses it: its
+/// `container` for a `var` (`bindVariableDeclarationOrBindingElement`, whose
+/// other declarations are `IsBlockOrCatchScoped`), which blocks are not, and
+/// otherwise the enclosing block scope (`bindBlockScopedDeclaration`), also
+/// for a function in a block, since a module is strict.
+pub(crate) fn binding_scope(
+    ast: &Ast<'_>,
+    parents: &[Option<NodeId>],
+    node: NodeId,
+) -> Option<NodeId> {
+    let parent = |id: NodeId| parents[id.index()];
+    let root = root_declaration(ast, parents, node);
+    let mut scope = enclosing_block_scope_container(ast, parent, root);
+    let var = ast.node(root).syntax_kind == SyntaxKind::VariableDeclaration
+        && !is_block_scoped_flags(combined_node_flags(ast, parents, root))
+        && parent(root).is_none_or(|of| ast.node(of).syntax_kind != SyntaxKind::CatchClause);
+    while var
+        && let Some(id) = scope
+        && matches!(
+            ast.node(id).syntax_kind,
+            SyntaxKind::Block
+                | SyntaxKind::CaseBlock
+                | SyntaxKind::CatchClause
+                | SyntaxKind::ForStatement
+                | SyntaxKind::ForInStatement
+                | SyntaxKind::ForOfStatement
+        )
+    {
+        scope = enclosing_block_scope_container(ast, parent, id);
+    }
+    scope
 }
 
 /// TypeScript `isInAmbientOrTypeNode` tests the node's ambient flag before

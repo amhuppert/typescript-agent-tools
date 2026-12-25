@@ -220,14 +220,12 @@ impl SourceText {
     /// address the end of its line, but not a line break or a character's
     /// second UTF-16 unit.
     pub(crate) fn offset(&self, position: SourcePosition) -> Result<usize, PositionError> {
-        if position.line == 0 || position.line > self.line_starts.len() {
-            return Err(PositionError::LineOutOfRange);
-        }
+        let line = self.line(position.line)?;
         if position.column == 0 {
             return Err(PositionError::ColumnOutOfRange);
         }
-        let start = self.line_starts[position.line - 1];
-        let content = &self.text[start..self.line_end(position.line - 1)];
+        let start = line.start;
+        let content = &self.text[line];
         let mut remaining = position.column - 1;
         for (index, c) in content.char_indices() {
             if remaining == 0 {
@@ -243,6 +241,16 @@ impl SourceText {
             Ok(start + content.len())
         } else {
             Err(PositionError::ColumnOutOfRange)
+        }
+    }
+
+    /// The one-based line `line`, without its line break.
+    pub(crate) fn line(&self, line: usize) -> Result<std::ops::Range<usize>, PositionError> {
+        match line.checked_sub(1) {
+            Some(index) if index < self.line_starts.len() => {
+                Ok(self.line_starts[index]..self.line_end(index))
+            }
+            Some(_) | None => Err(PositionError::LineOutOfRange),
         }
     }
 

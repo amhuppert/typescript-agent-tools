@@ -176,9 +176,7 @@ impl BeforeUse<'_, '_> {
     }
     /// TypeScript `GetEnclosingBlockScopeContainer`.
     fn block_container(&self, id: NodeId) -> Option<NodeId> {
-        self.ancestor(self.parent(id), |id| {
-            syntax::is_block_scope(self.ast, id, self.parent(id))
-        })
+        syntax::enclosing_block_scope_container(self.ast, |id| self.parent(id), id)
     }
     fn before(&self, declaration: NodeId, usage: NodeId) -> BeforeUsePlan {
         let ast = self.ast;

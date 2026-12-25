@@ -3,6 +3,7 @@
 //! construction's lacking properties (`super::delivery::Cap`), and says so.
 
 use super::delivery::{self, Cap, Delivery, Display, write_displayed, write_document};
+use super::paths;
 use super::references::{count, file_text, gap_text, location_text, spelled};
 use super::registry::{CANDIDATES, FlagId, GAPS, LACKS, SITES};
 use serde_json::{Value, json};
@@ -75,7 +76,7 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                 SelectionFailure::NotFound { .. } => write_document(writer, answer, pretty),
             },
         }),
-        text: Some(Box::new(move || match answer {
+        text: delivery::text(move || match answer {
             ConstructsAnswer::Selected(result) => text(result, sites, lacks, gaps),
             ConstructsAnswer::Unselected(selection) => {
                 let project = &selection.project;
@@ -83,13 +84,13 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                 match &selection.outcome {
                     SelectionFailure::NotFound { .. } => format!(
                         "{}: no class, interface or type alias matches {subject}",
-                        project.display()
+                        paths::shown(project)
                     ),
                     SelectionFailure::Ambiguous { candidates: all } => {
                         let returned = candidates.shown(all.len());
                         let mut text = format!(
                             "{}: {subject} matches {} declarations; select one with {} FILE:LINE:COLUMN",
-                            project.display(),
+                            paths::shown(project),
                             all.len(),
                             FlagId::At
                         );
@@ -98,7 +99,7 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                             write!(
                                 text,
                                 "\n  {}:{}:{} {}",
-                                super::navigation::place(Some(project), &anchor.file),
+                                paths::place(Some(project), &anchor.file),
                                 anchor.line,
                                 anchor.column,
                                 candidate.selector.as_deref().unwrap_or("(position only)")
@@ -110,7 +111,7 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                     }
                 }
             }
-        })),
+        }),
     }
 }
 
@@ -230,7 +231,7 @@ fn text(result: &ConstructsResult, sites: Cap<'_>, lacks: Cap<'_>, gaps: Cap<'_>
     };
     let mut text = format!(
         "{}: {} {}{} in {}; {examined} examined; coverage {}",
-        project.display(),
+        paths::shown(project),
         subject(project, &result.selection),
         count(
             result.sites.len(),

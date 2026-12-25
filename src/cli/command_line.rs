@@ -5,7 +5,7 @@ use super::registry;
 /// `argv` as one POSIX shell command line: each argument that is not a safe
 /// word is single-quoted, with `'` written as `'\''`. A safe word matches
 /// `[A-Za-z0-9_./:=@%+,-]+` and begins with `-` only when it spells one of
-/// this program's registered flags. The one owner of rendering an argument
+/// this program's registered flags, or is `-`, which stands for stdin. The one owner of rendering an argument
 /// list as shell text: every printed follow-up command is rendered here.
 pub(crate) fn render(argv: &[impl AsRef<str>]) -> String {
     let mut line = String::new();
@@ -31,7 +31,7 @@ fn is_safe(arg: &str) -> bool {
         && arg
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_./:=@%+,-".contains(&byte))
-        && (!arg.starts_with('-') || registry::flag(arg).is_some())
+        && (!arg.starts_with('-') || arg == "-" || registry::flag(arg).is_some())
 }
 
 #[cfg(test)]
@@ -92,7 +92,7 @@ mod tests {
             ("--plan.json", "'--plan.json'"),
             ("--Apply", "'--Apply'"),
             ("--apply=x", "'--apply=x'"),
-            ("-", "'-'"),
+            ("-", "-"),
             ("--", "'--'"),
             ("a-b", "a-b"),
         ] {

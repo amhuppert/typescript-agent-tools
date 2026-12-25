@@ -1255,6 +1255,68 @@ fn the_doctor_takes_no_file() {
 /// created.
 const UNCREATABLE: &str = "set TSPARSE_SERVICE_DIR to a path in a directory this user can write, or unset it and set TMPDIR to such a directory";
 
+/// A sandbox may show a private directory that it lets nobody write, which
+/// its owner and mode do not say: no service can start there, so that is the
+/// finding a query would report. One that runs already answers all the same.
+#[test]
+fn a_runtime_directory_that_cannot_be_written_is_a_finding() {
+    let service = service();
+    std::fs::create_dir(&service.runtime).unwrap();
+    std::fs::set_permissions(&service.runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let directory = service.runtime.to_str().unwrap();
+    let sandboxed = |args: &[&str]| -> std::io::Result<Output> {
+        Command::new("bwrap")
+            .args(["--dev-bind", "/", "/", "--ro-bind", directory, directory])
+            .arg(env!("CARGO_BIN_EXE_tsparse"))
+            .args(args)
+            .current_dir(&service.fixture.root)
+            .env("TSPARSE_SERVICE_DIR", directory)
+            .env_remove("TSPARSE_MAX_MEMORY_MB")
+            .env_remove("TSPARSE_QUERY_TIMEOUT_MS")
+            .stdin(Stdio::null())
+            .output()
+    };
+    let project = ["--project", "tsconfig.json"];
+    let query = [&["--references", "--name", "value"], &project[..]].concat();
+    match sandboxed(&["--version"]) {
+        Ok(output) if output.status.success() => {}
+        unavailable => {
+            eprintln!(
+                "SKIP a_runtime_directory_that_cannot_be_written_is_a_finding: bwrap makes no read-only mount here: {unavailable:?}"
+            );
+            return;
+        }
+    }
+
+    let refused = sandboxed(&query).unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    let cause = "Read-only file system (os error 30)";
+    assert!(text(&refused.stderr).contains(cause), "{refused:?}");
+    for args in [&["--doctor"][..], &[&["--doctor"], &project[..]].concat()] {
+        let found = report(&sandboxed(args).unwrap(), 1);
+        let lines: Vec<&str> = found.lines().collect();
+        assert_eq!(
+            lines[2..4],
+            [
+                format!(
+                    "runtime directory: {directory} (TSPARSE_SERVICE_DIR): Project service directory {directory} cannot be written: {cause}"
+                ),
+                format!("  next: {UNCREATABLE}"),
+            ],
+            "{args:?}: {found}"
+        );
+        assert_eq!(lines[lines.len() - 1], "findings: runtime directory");
+    }
+
+    start(&service, &[]);
+    let answered = sandboxed(&query).unwrap();
+    assert_eq!(answered.status.code(), Some(0), "{answered:?}");
+    // The sandbox may hide the process of the service from its other checks.
+    let found = sandboxed(&[&["--doctor"], &project[..]].concat()).unwrap();
+    let found = text(&found.stdout);
+    assert_eq!(found.lines().nth(2), Some(&*private_line(&service.runtime)));
+}
+
 /// A runtime directory that does not exist passes only where a project
 /// query could create it, since a query creates only the directory itself:
 /// its parent must be a directory this user can write and search.

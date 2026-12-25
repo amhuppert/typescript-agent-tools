@@ -223,6 +223,60 @@ fn direct_timeout_fails_the_query_and_a_new_process_succeeds() {
     healthy(query(&service, true, None));
 }
 
+/// A limit stops the whole call, whatever it selects: its failure is the one
+/// a single selection has, with that exit code, from the service as from
+/// this process, and does not mention a selection refused beforehand, which
+/// alone exits 2.
+#[test]
+fn a_limit_is_the_one_failure_of_a_call_with_several_selections() {
+    let service = memory_fixture();
+    let run = |direct: bool, limit: (&str, &str), json: bool| {
+        let mut command = service.command();
+        command
+            .args(["--definition", "--project", "tsconfig.json"])
+            .arg("value.ts:value.of,value,3")
+            .env_remove("TSPARSE_MAX_MEMORY_MB")
+            .env_remove("TSPARSE_QUERY_TIMEOUT_MS")
+            .env(limit.0, limit.1);
+        if direct {
+            command.arg("--direct");
+        }
+        if json {
+            command.arg("--json");
+        }
+        command.output().unwrap()
+    };
+    for (direct, cost) in [(true, format!("; {DIRECT}")), (false, SERVICE.to_owned())] {
+        let memory = ("TSPARSE_MAX_MEMORY_MB", "1");
+        let message = limited(run(direct, memory, true), "semantic_memory_limit");
+        memory_message(&message, &cost);
+        let output = run(direct, memory, false);
+        let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+        let (message, _) = stderr.split_once('\n').unwrap();
+        memory_message(message, &cost);
+        limited_text(output, message, "TSPARSE_MAX_MEMORY_MB");
+        let timeout = ("TSPARSE_QUERY_TIMEOUT_MS", "1");
+        let message = format!("query exceeded TSPARSE_QUERY_TIMEOUT_MS (1 ms){cost}");
+        assert_eq!(
+            limited(run(direct, timeout, true), "semantic_deadline"),
+            message
+        );
+        limited_text(
+            run(direct, timeout, false),
+            &message,
+            "TSPARSE_QUERY_TIMEOUT_MS",
+        );
+        // Without the limit the refused selection is one of three.
+        let output = run(direct, ("TSPARSE_QUERY_TIMEOUT_MS", "120000"), false);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .starts_with("2 of 3 selections found; failed: value.ts:value.of\n")
+        );
+    }
+}
+
 /// File navigation runs in this process under the same limits, so its
 /// limit failures read as a direct query's, with the same remedy, in text
 /// and as a document.

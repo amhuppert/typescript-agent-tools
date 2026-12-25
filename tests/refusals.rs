@@ -256,8 +256,6 @@ fn an_existing_output_is_refused_with_its_remedy_and_why() {
 #[test]
 fn a_member_list_body_is_refused_with_the_remedy() {
     let fixture = fixture();
-    let host = fixture.path("host.ts");
-    let host = host.to_str().unwrap();
     const REMEDY: &str =
         "; body replacement does not edit a member list; select a declaration with a body";
     for (name, position, kind, remedy) in [
@@ -288,16 +286,14 @@ fn a_member_list_body_is_refused_with_the_remedy() {
             "tsconfig.json",
             "--direct",
         ];
-        // File edits name the file absolutely, and project edits relative
-        // to the configuration's directory.
-        for (args, named) in [(&file[..], host), (&project[..], "host.ts")] {
+        for args in [&file[..], &project[..]] {
             let output = tsparse(&fixture, args);
             assert_eq!(
                 outcome(&output),
                 (
                     Some(1),
                     String::new(),
-                    format!("{named}:{position}: edit 1: {message}\n")
+                    format!("host.ts:{position}: edit 1: {message}\n")
                 ),
                 "{args:?}"
             );
@@ -431,7 +427,7 @@ fn a_file_outside_the_project_names_the_configuration_that_decides() {
 /// reference service.
 #[test]
 fn help_names_the_project_service_and_what_administers_it() {
-    const ADMINISTERS: &str = "--references-status, --references-stop, and --references-serve administer the project service, which answers every project query: --references, --definition, --type, --constructs, --value-flow, and --outline, --show, and edits with --project.";
+    const ADMINISTERS: &str = "--references-status, --references-stop, and --references-serve administer the project service, which answers every project query: --references, --definition, --type, --constructs, --call-paths, --value-flow, and --outline, --show, and edits with --project.";
     let help = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_tsparse"))
             .args(args)

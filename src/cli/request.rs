@@ -6,18 +6,25 @@
 //! accepted flags form a valid request.
 
 use super::Failure;
-use super::delivery::{Display, ExcerptOptions, Format, Limit, Route};
+use super::delivery::{Display, ExcerptOptions, Format, Limit, Read, Route};
 use super::editing;
 use super::failure::Code;
-use super::navigation::Depth;
+use super::navigation::{Depth, Layout};
+use super::outlines;
 use super::registry::{self, FlagId, Kind, Operation, OperationId, Pretty, Repeat, RepeatedValue};
+use super::search_line;
+use super::selector::{self, Refused, Selection, Unlocated};
 use std::ffi::OsString;
 use std::path::PathBuf;
+use typescript_parser::call_paths::CallPathsRequest;
 use typescript_parser::constructs::{ConstructsFilters, ConstructsRequest};
 use typescript_parser::editing::Operation as EditOperation;
-use typescript_parser::navigation::{self, NameFilter, NameSelector, Selector, ShowQuery};
+use typescript_parser::navigation::{
+    self, LineFilter, NameFilter, NameSelector, Needle, Selector, ShowQuery, ShowRequest,
+};
 use typescript_parser::project::ProjectRequest;
-use typescript_parser::references::{ReferenceFilters, ReferenceQuery, ReferenceRequest};
+use typescript_parser::references::ReferenceFilters;
+use typescript_parser::selections::{Choice, Question, Site};
 use typescript_parser::source::SourcePosition;
 use typescript_parser::types::{TypeQuery, TypeRequest};
 
@@ -134,9 +141,6 @@ pub(crate) struct Query {
     /// Indent documents: with `--json`, and a reference answer's, which
     /// `--pretty` alone selects in place of its text.
     pub(crate) pretty: bool,
-    /// The outline levels to display; parsing and the catalog never depend
-    /// on it, and other operations ignore it.
-    pub(crate) depth: Depth,
     pub(crate) output: Option<String>,
     /// What the answer displays of the lists it bounds.
     pub(crate) display: Display,
@@ -157,11 +161,78 @@ pub(crate) enum Target {
         request: ProjectRequest,
         direct: bool,
     },
+    /// The selections of operands that no one request above asks for:
+    /// several, or a whole file or a line.
+    Selections(Selections),
+    /// The outlines of files and directories, whose rows are one list.
+    Outlines(Outlines),
+    /// What the lines of a search on stdin name.
+    Search(Search),
+}
+
+/// A search on stdin, and what its reader wants of it.
+pub(crate) struct Search {
+    /// The configuration as spelled, and whether it is answered directly;
+    /// `None` in file mode.
+    pub(crate) project: Option<(String, bool)>,
+    pub(crate) wanted: Wanted,
+}
+
+pub(crate) enum Wanted {
+    /// The declarations around the hits: these of their lines, which `by`
+    /// asks for unless all are wanted.
+    Source {
+        lines: LineFilter,
+        by: Option<FlagId>,
+    },
+    /// The outline of each file that a line names.
+    Outlines,
+}
+
+impl Wanted {
+    pub(crate) fn operation(&self) -> &'static Operation {
+        match self {
+            Self::Source { .. } => OperationId::Show,
+            Self::Outlines => OperationId::Outline,
+        }
+        .operation()
+    }
+}
+
+/// The files and directories whose rows a request asks for.
+pub(crate) struct Outlines {
+    /// The configuration as spelled, and whether it is answered directly;
+    /// `None` in file mode.
+    pub(crate) project: Option<(String, bool)>,
+    /// Each as spelled. Which of them is a directory only the file system
+    /// tells.
+    pub(crate) operands: Vec<String>,
+    /// A search named them, and the reader who sent it cannot know how many
+    /// it named: one is shown as several are.
+    pub(crate) searched: bool,
+}
+
+/// One question asked of each of several selections.
+pub(crate) struct Selections {
+    pub(crate) question: Question,
+    /// The configuration as spelled, and whether it is answered directly;
+    /// `None` in file mode.
+    pub(crate) project: Option<(String, bool)>,
+    pub(crate) asked: Vec<Asked>,
+}
+
+/// One selection of a request, and what the operation asks of it or why it
+/// cannot.
+pub(crate) struct Asked {
+    pub(crate) label: String,
+    pub(crate) choice: Result<Choice, Failure>,
 }
 
 pub(crate) enum FileOperation {
     Outline,
-    Show(Selector),
+    /// The declaration a selector chooses, of which these lines are asked
+    /// for.
+    Show(Selector, LineFilter),
     /// The file operand holds selections, or is stdin for `-`.
     ShowBatch,
     /// The test view, which only file navigation answers.
@@ -175,12 +246,16 @@ impl Target {
         match self {
             Self::File { .. } => None,
             Self::Project { config, .. } => Some(config),
+            Self::Selections(Selections { project, .. })
+            | Self::Outlines(Outlines { project, .. })
+            | Self::Search(Search { project, .. }) => project.as_ref().map(|(config, _)| &**config),
         }
     }
 
     /// The operation's name in documents.
     pub(crate) fn operation(&self) -> &'static str {
         match self {
+            Self::Search(search) => search.wanted.operation().name,
             Self::File {
                 operation: FileOperation::Outline,
                 ..
@@ -188,7 +263,8 @@ impl Target {
             | Self::Project {
                 request: ProjectRequest::Outline { .. },
                 ..
-            } => "outline",
+            }
+            | Self::Outlines(_) => "outline",
             Self::File {
                 operation: FileOperation::TestOutline,
                 ..
@@ -198,7 +274,7 @@ impl Target {
                 ..
             } => "show-batch",
             Self::File {
-                operation: FileOperation::Show(_),
+                operation: FileOperation::Show(..),
                 ..
             }
             | Self::Project {
@@ -237,6 +313,30 @@ impl Target {
                 request: ProjectRequest::CallPaths(_),
                 ..
             } => "call-paths",
+            Self::Selections(Selections {
+                question: Question::Show(_),
+                ..
+            }) => "show",
+            Self::Selections(Selections {
+                question: Question::References(_),
+                ..
+            }) => "references",
+            Self::Selections(Selections {
+                question: Question::Definition,
+                ..
+            }) => "definition",
+            Self::Selections(Selections {
+                question: Question::Type { .. },
+                ..
+            }) => "type",
+            Self::Project {
+                request: ProjectRequest::Selections(_),
+                ..
+            } => unreachable!("cli::selections asks for several selections"),
+            Self::Project {
+                request: ProjectRequest::Files(_),
+                ..
+            } => unreachable!("cli::outlines asks for files"),
             Self::Project {
                 request: ProjectRequest::ValueFlow(_),
                 ..
@@ -255,15 +355,6 @@ struct Flags {
     /// Every argument as given, in order, with what it was read as, for the
     /// command that repeats the request (`Flags::display`).
     args: Vec<(String, Read)>,
-}
-
-/// What the parser read an argument as.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Read {
-    Operand,
-    Flag(FlagId),
-    /// The value of the flag before it.
-    Value(FlagId),
 }
 
 impl Flags {
@@ -380,8 +471,11 @@ impl Flags {
         }
     }
 
+    /// What `flag`, one of those that bound a list, asks for. `--all` lifts
+    /// each bound that the request does not give.
     fn limit(&self, flag: FlagId) -> Result<Limit, Failure> {
         match self.value(flag).as_deref() {
+            None if self.has(FlagId::All) => Ok(Limit::All),
             None => Ok(Limit::Default),
             Some("all") => Ok(Limit::All),
             Some(text) => match decimal(text) {
@@ -394,9 +488,53 @@ impl Flags {
         }
     }
 
+    /// What `--match` asks for, in the rows or the lines that it reads.
+    fn needle(&self) -> Result<Option<Needle>, Failure> {
+        self.value(FlagId::Match)
+            .map(|text| {
+                Needle::parse(&text).ok_or_else(|| {
+                    Failure::new(
+                        Code::InvalidValue,
+                        "--match expects one or more nonempty single-line literals, separated by |; write \\| for a literal bar",
+                    )
+                })
+            })
+            .transpose()
+    }
+
+    /// What the rows of an outline show. A search for text reads every
+    /// level unless the request names some.
+    fn layout(&self) -> Result<Layout, Failure> {
+        let needle = self.needle()?;
+        let every_name = self.has(FlagId::All);
+        let depth = match self.value(FlagId::Depth).as_deref() {
+            None if every_name || needle.is_some() => Depth::All,
+            None => Depth::default(),
+            Some("all") => Depth::All,
+            Some(text) => match text.parse::<usize>() {
+                // No level inside the file's own declarations is the first
+                // level, where an outline starts.
+                Ok(levels) => Depth::Levels(levels.max(1)),
+                Err(_) => {
+                    return Err(Failure::new(
+                        Code::InvalidValue,
+                        format!("--depth expects a number of levels or all, got {text}"),
+                    ));
+                }
+            },
+        };
+        Ok(Layout {
+            depth,
+            needle,
+            every_name,
+            with_file: self.has(FlagId::WithFilename) || self.files.len() > 1,
+            jsonl: self.has(FlagId::Jsonl),
+        })
+    }
+
     fn excerpt(&self) -> Result<Option<Box<ExcerptOptions>>, Failure> {
         let compact = self.has(FlagId::Compact);
-        let needle = self.value(FlagId::Match);
+        let needle = self.needle()?;
         let lines = self.value(FlagId::Lines);
         let context = self.value(FlagId::Context);
         if context.is_some() && needle.is_none() {
@@ -404,17 +542,6 @@ impl Flags {
         }
         if !compact && needle.is_none() && lines.is_none() {
             return Ok(None);
-        }
-        if needle.as_ref().is_some_and(|text| {
-            text.is_empty()
-                || typescript_parser::source::line_breaks(text)
-                    .next()
-                    .is_some()
-        }) {
-            return Err(Failure::new(
-                Code::InvalidValue,
-                "--match expects a nonempty single-line literal",
-            ));
         }
         let context = match context {
             None => 0,
@@ -442,11 +569,22 @@ impl Flags {
             ranges.sort_unstable();
         }
         Ok(Some(Box::new(ExcerptOptions {
-            ranges,
-            needle,
-            context,
+            lines: LineFilter {
+                ranges,
+                needle,
+                context,
+            },
             compact,
         })))
+    }
+
+    /// The lines a show asks for, which the library needs to know what its
+    /// reader would be shown (`Display::excerpt` lays them out).
+    fn lines(&self) -> Result<LineFilter, Failure> {
+        Ok(self
+            .excerpt()?
+            .map(|excerpt| excerpt.lines)
+            .unwrap_or_default())
     }
 
     /// Keep the original arguments and their parsed roles so a cut can
@@ -468,13 +606,20 @@ impl Flags {
         for (arg, read) in &self.args {
             match *read {
                 Read::Flag(flag) | Read::Value(flag) if dropped.contains(&flag) => {}
-                Read::Value(flag) => display.argument(arg, Some(flag)),
-                Read::Operand | Read::Flag(_) => display.argument(arg, None),
+                read => display.argument(arg, read),
             }
         }
         match operation.id {
-            OperationId::Outline => display.literal_limit = self.limit(FlagId::LiteralLimit)?,
-            OperationId::Show => display.excerpt = self.excerpt()?,
+            OperationId::Outline => {
+                display.literal_limit = self.limit(FlagId::LiteralLimit)?;
+                display.layout = self.layout()?;
+            }
+            OperationId::Show => {
+                display.excerpt = self.excerpt()?;
+                // For the rows of a whole file among its selections.
+                display.literal_limit = self.limit(FlagId::LiteralLimit)?;
+                display.layout.every_name = self.has(FlagId::All);
+            }
             _ => {}
         }
         Ok(display)
@@ -646,10 +791,13 @@ impl From<Failure> for Refusal {
 /// The request the flags read from the arguments form, or its usage
 /// failure.
 fn validate(flags: Flags) -> Result<Request, Refusal> {
-    if flags.files.len() > 1 && !flags.has(FlagId::CallPaths) {
+    let operation = flags.operation()?;
+    if flags.files.len() > 1 && !operation.takes_selectors() && !operation.takes_files() {
+        if operation.names_a_file() {
+            no_selector(operation, &flags)?;
+        }
         return Err(Failure::new(Code::Operands, "Expected one input file").into());
     }
-    let operation = flags.operation()?;
     refuse_selection(operation, &flags)?;
     flags.check_scope(operation)?;
     flags.check_repeats(operation)?;
@@ -669,9 +817,9 @@ fn validate(flags: Flags) -> Result<Request, Refusal> {
     }
     let request = match operation.id {
         OperationId::Parse => Ok(parse_mode(flags)),
-        OperationId::Outline => navigation(operation, true, flags),
+        OperationId::Outline => outline(operation, flags),
         OperationId::TestOutline | OperationId::ShowBatch => file_query(operation, flags),
-        OperationId::Show => navigation(operation, false, flags),
+        OperationId::Show => show(operation, flags),
         OperationId::Type => type_query(operation, flags),
         OperationId::References => references(operation, flags),
         OperationId::Definition => definition(operation, flags),
@@ -770,42 +918,302 @@ fn type_query(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
             }
         },
     };
-    let project = required_project(operation, &flags)?;
-    let file = flags.files.first().cloned();
-    if file.as_deref() == Some("-") {
-        return Err(Failure::new(
-            Code::Operands,
-            format!("{operation} reads files from the project, not stdin"),
-        ));
-    }
-    let query = match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
-        (Some(at), None) => {
-            let (file, position) = location(&at, file, &format!("{operation} {}", FlagId::At))?;
-            TypeQuery::At { file, position }
-        }
-        (None, Some(name)) => TypeQuery::Name {
-            name,
-            file: file.map(PathBuf::from),
+    // The depth is the request's, whatever each selection selects.
+    TypeRequest {
+        query: TypeQuery::Name {
+            name: String::new(),
+            file: None,
         },
-        _ => return Err(one_selection(operation)),
-    };
-    let request = TypeRequest {
-        query,
         expand,
         depth,
+    }
+    .validate()
+    .map_err(|error| Failure::new(Code::InvalidValue, error.message))?;
+    project_question(operation, Question::Type { expand, depth }, flags)
+}
+
+/// `question` of each declaration a project request selects, by `--at` or
+/// `--name` with at most one FILE, or by operands.
+fn project_question(
+    operation: &'static Operation,
+    question: Question,
+    flags: Flags,
+) -> Result<Request, Failure> {
+    let config = required_project(operation, &flags)?;
+    let asked = match selecting(&flags) {
+        [] => selected(operation, &flags)?
+            .into_iter()
+            .map(|selection| match &selection.choice {
+                Choice::File(file) => Err(names_a_file(&file.to_string_lossy())),
+                Choice::Line { .. } | Choice::Site(_) => Ok(asked(&question, &config, selection)),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        [_] => {
+            let selection = Selection {
+                label: String::new(),
+                choice: Choice::Site(flagged(operation, &flags)?),
+            };
+            vec![asked(&question, &config, selection)]
+        }
+        _ => return Err(one_selection(operation)),
     };
-    request
-        .validate()
-        .map_err(|error| Failure::new(Code::InvalidValue, error.message))?;
-    Ok(Request::Query(Query {
-        target: Target::Project {
-            config: project,
-            request: ProjectRequest::Type(request),
-            direct: flags.has(FlagId::Direct),
+    let direct = flags.has(FlagId::Direct);
+    let target = match one(asked)? {
+        One::Site(site) => Target::Project {
+            config,
+            request: question.request(site),
+            direct,
         },
+        One::Several(asked) => Target::Selections(Selections {
+            question,
+            project: Some((config, direct)),
+            asked,
+        }),
+    };
+    query(operation, &flags, target)
+}
+
+/// What a list of selections asks for: one declaration, which is the same
+/// request however it is selected, or more than one request can.
+enum One {
+    Site(Site),
+    Several(Vec<Asked>),
+}
+
+/// `asked` as one request where it can be. The one selection an operation
+/// cannot answer refuses the request; among several it is one failure.
+fn one(mut asked: Vec<Asked>) -> Result<One, Failure> {
+    if asked.len() == 1 {
+        let Asked { label, choice } = asked.pop().expect("one selection");
+        return Ok(match choice? {
+            Choice::Site(site) => One::Site(site),
+            choice @ (Choice::File(_) | Choice::Line { .. }) => One::Several(vec![Asked {
+                label,
+                choice: Ok(choice),
+            }]),
+        });
+    }
+    Ok(One::Several(asked))
+}
+
+/// `selection` as `question` asks it, or why it cannot: a definition
+/// follows one identifier, however it is selected.
+fn asked(question: &Question, config: &str, selection: Selection) -> Asked {
+    let Selection { label, choice } = selection;
+    let choice = match (question, choice) {
+        (Question::Definition, Choice::Site(Site::Name { name, .. })) if name.contains('.') => {
+            Err(dotted_definition(&name, config))
+        }
+        (_, choice) => Ok(choice),
+    };
+    Asked { label, choice }
+}
+
+/// A definition of a dotted name, which selects a member by containment and
+/// which a definition does not follow. The refusal names the `--show` that
+/// finds that member, in the whole project: the FILE of a definition is
+/// where its name is used, and the member may be declared in another.
+fn dotted_definition(name: &str, config: &str) -> Failure {
+    let next = [
+        "tsparse".into(),
+        FlagId::Show.to_string(),
+        FlagId::Project.to_string(),
+        config.to_owned(),
+        FlagId::Name.to_string(),
+        name.to_owned(),
+    ];
+    Failure::new(
+        Code::InvalidValue,
+        format!(
+            "{} {} takes one identifier, not {name}: a dotted name selects a member by containment, which {0} does not follow",
+            FlagId::Definition,
+            FlagId::Name,
+        ),
+    )
+    .with_next(next.into())
+}
+
+/// The flags given that select in the FILE operand.
+fn selecting(flags: &Flags) -> &'static [FlagId] {
+    match (
+        flags.has(FlagId::At),
+        flags.has(FlagId::Name),
+        flags.has(FlagId::TestPath),
+    ) {
+        (false, false, false) => &[],
+        (true, false, false) => &[FlagId::At],
+        (false, true, false) => &[FlagId::Name],
+        (false, false, true) => &[FlagId::TestPath],
+        _ => &[FlagId::At, FlagId::Name, FlagId::TestPath],
+    }
+}
+
+/// The declaration `--at` or `--name` selects, with at most one FILE beside
+/// it, in a project.
+fn flagged(operation: &Operation, flags: &Flags) -> Result<Site, Failure> {
+    let file = named_file(operation, flags)?;
+    match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
+        (Some(at), None) => {
+            let (file, position) = location(&at, file, &format!("{operation} {}", FlagId::At))?;
+            // `-` is stdin, whether the operand or `--at` names it, and the
+            // project's files are the only ones read.
+            if file.as_os_str() == "-" {
+                return Err(not_stdin(operation, flags));
+            }
+            Ok(Site::At { file, position })
+        }
+        (None, Some(name)) => Ok(Site::Name {
+            name,
+            file: file.map(PathBuf::from),
+        }),
+        _ => Err(one_selection(operation)),
+    }
+}
+
+/// The selections of the operands, which an operation that takes selectors
+/// reads when no flag selects.
+fn selected(operation: &Operation, flags: &Flags) -> Result<Vec<Selection>, Failure> {
+    if flags.files.is_empty() {
+        return Err(one_selection(operation));
+    }
+    let mut selections = Vec::new();
+    for operand in &flags.files {
+        selections.extend(read_selector(operation, flags, operand)?);
+    }
+    Ok(selections)
+}
+
+/// The selections one operand, or `--to`'s value, asks for, or its usage
+/// failure.
+fn read_selector(
+    operation: &Operation,
+    flags: &Flags,
+    operand: &str,
+) -> Result<Vec<Selection>, Failure> {
+    selector::selections(operand).map_err(|refused| match refused {
+        Refused::Empty => Failure::new(
+            Code::InvalidValue,
+            format!("{operation} was given an empty selector; write FILE:NAME, FILE:LINE, FILE:LINE:COLUMN or NAME"),
+        ),
+        Refused::Stdin => not_stdin(operation, flags),
+        Refused::Items { file } => Failure::new(
+            Code::InvalidValue,
+            format!(
+                "{operand} selects nothing in {file}: write NAME, LINE or LINE:COLUMN after FILE:, several joined by ,"
+            ),
+        ),
+        Refused::NoFile => Failure::new(
+            Code::InvalidValue,
+            format!(
+                "{operand} names no file: write FILE:NAME, FILE:LINE or FILE:LINE:COLUMN, where FILE ends in .ts, .tsx, .mts, .cts, .js, .jsx, .mjs or .cjs"
+            ),
+        ),
+    })
+}
+
+/// A whole file given to an operation that asks about declarations.
+fn names_a_file(file: &str) -> Failure {
+    Failure::new(
+        Code::Operands,
+        format!("{file} names a file; write {file}:NAME, {file}:LINE or {file}:LINE:COLUMN"),
+    )
+}
+
+/// `-` where an operation reads only files it is given by name.
+fn not_stdin(operation: &Operation, flags: &Flags) -> Failure {
+    let reads = if flags.has(FlagId::Project) {
+        "files from the project"
+    } else {
+        "a named FILE"
+    };
+    Failure::new(
+        Code::Operands,
+        format!("{operation} reads {reads}, not stdin{}", reads_a_search()),
+    )
+}
+
+/// What a refusal of `-` adds: the operations that read it as a search.
+fn reads_a_search() -> String {
+    format!(
+        "; {} - and {} - read the lines of a search",
+        FlagId::Show,
+        FlagId::Outline
+    )
+}
+
+/// Whether the operands of an operation that reads a search are one, `-`.
+fn is_search(operation: &Operation, flags: &Flags) -> Result<bool, Failure> {
+    match (&flags.files[..], flags.files.iter().any(|file| file == "-")) {
+        ([_], stdin) => Ok(stdin),
+        (_, false) => Ok(false),
+        (_, true) => Err(Failure::new(
+            Code::Operands,
+            format!(
+                "- is the only operand of its call: {operation} - reads the lines of a search from stdin; add the other operands as lines of their own"
+            ),
+        )),
+    }
+}
+
+/// Refuse an operand that is itself a selector, where operands do not
+/// select: beside a flag that does, or in an operation that takes a FILE
+/// alone. The refusal says what to write instead.
+fn no_selector(operation: &Operation, flags: &Flags) -> Result<(), Failure> {
+    let Some((operand, file)) = flags
+        .files
+        .iter()
+        .find_map(|operand| Some((operand, selector::selects_in(operand)?)))
+    else {
+        return Ok(());
+    };
+    let instead = match selecting(flags).first() {
+        Some(flag) if operation.takes_selectors() => {
+            format!("give it without {flag}, or give {flag} only the FILE {file}")
+        }
+        Some(flag) => format!("give {flag} only the FILE {file}"),
+        None if operation.id == OperationId::ShowBatch => {
+            format!("give it to {}", FlagId::Show)
+        }
+        None => format!(
+            "give it to {}, or give {operation} only the FILE {file}",
+            FlagId::Show
+        ),
+    };
+    Err(Failure::new(
+        Code::Operands,
+        format!("{operand} is itself a selector; {instead}"),
+    ))
+}
+
+/// The one FILE operand of a request whose operands do not select.
+fn one_file(operation: &Operation, flags: &Flags) -> Result<Option<String>, Failure> {
+    no_selector(operation, flags)?;
+    let flag = selecting(flags).first();
+    match (&flags.files[..], flag) {
+        ([], _) => Ok(None),
+        ([file], _) => Ok(Some(file.clone())),
+        ([_, _, ..], Some(&flag)) => Err(Failure::new(
+            Code::Operands,
+            match flag {
+                FlagId::At => format!(
+                    "{flag} takes one FILE; to select in several, write FILE:LINE:COLUMN for each"
+                ),
+                FlagId::Name => {
+                    format!("{flag} takes one FILE; to select in several, write FILE:NAME for each")
+                }
+                _ => format!("{flag} takes one FILE"),
+            },
+        )),
+        ([_, _, ..], None) => Err(Failure::new(Code::Operands, "Expected one input file")),
+    }
+}
+
+/// A query for `target`, delivered as the flags ask.
+fn query(operation: &'static Operation, flags: &Flags, target: Target) -> Result<Request, Failure> {
+    Ok(Request::Query(Query {
+        target,
         format: flags.format(),
         pretty: flags.has(FlagId::Pretty),
-        depth: Depth::default(),
         output: flags.value(FlagId::Output),
         display: flags.display(operation, false)?,
     }))
@@ -821,12 +1229,13 @@ fn required_project(operation: &Operation, flags: &Flags) -> Result<String, Fail
     })
 }
 
-/// A selection by neither or both of `--at` and `--name`.
+/// A request that selects in no way, or in more than one.
 fn one_selection(operation: &Operation) -> Failure {
-    Failure::new(
-        Code::Selection,
-        format!("{operation} requires exactly one of --at or --name"),
-    )
+    let mut message = format!("{operation} requires exactly one of --at or --name");
+    if operation.takes_selectors() {
+        message.push_str(", or selector operands, such as FILE:NAME, FILE:LINE or NAME");
+    }
+    Failure::new(Code::Selection, message)
 }
 
 fn service(operation: &Operation, action: ServiceAction, flags: Flags) -> Result<Request, Failure> {
@@ -869,77 +1278,37 @@ fn doctor(operation: &Operation, flags: Flags) -> Result<Request, Failure> {
     }))
 }
 
+/// Answers are text unless `--json`, which also delivers analysis failures
+/// as documents, or `--pretty`, which keeps the indented document with
+/// failures as diagnostics (`super::references`).
 fn references(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
-    let project = required_project(operation, &flags)?;
-    let file = flags.files.first().cloned();
     // `--file` names a file as the FILE operand does, so neither is stdin.
-    let filter = flags.value(FlagId::File);
-    if file.as_deref() == Some("-") || filter.as_deref() == Some("-") {
-        return Err(Failure::new(
-            Code::Operands,
-            format!("{operation} reads files from the project, not stdin"),
-        ));
+    let file = flags.value(FlagId::File);
+    if file.as_deref() == Some("-") {
+        return Err(not_stdin(operation, &flags));
     }
-    let query = match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
-        (Some(at), None) => {
-            let (file, position) = location(&at, file, &format!("{operation} {}", FlagId::At))?;
-            ReferenceQuery::At { file, position }
-        }
-        (None, Some(name)) => ReferenceQuery::Name {
-            name,
-            file: file.map(PathBuf::from),
-        },
-        _ => return Err(one_selection(operation)),
+    let filters = ReferenceFilters {
+        calls: flags.has(FlagId::Calls),
+        exclude_tests: flags.has(FlagId::NoTests),
+        file: file.map(PathBuf::from),
     };
-    Ok(Request::Query(Query {
-        target: Target::Project {
-            config: project,
-            request: ProjectRequest::ReferenceSearch(ReferenceRequest {
-                query,
-                filters: ReferenceFilters {
-                    calls: flags.has(FlagId::Calls),
-                    exclude_tests: flags.has(FlagId::NoTests),
-                    file: filter.map(PathBuf::from),
-                },
-            }),
-            direct: flags.has(FlagId::Direct),
-        },
-        // Answers are text unless `--json`, which also delivers analysis
-        // failures as documents, or `--pretty`, which keeps the indented
-        // document with failures as diagnostics (`super::references`).
-        format: flags.format(),
-        pretty: flags.has(FlagId::Pretty),
-        depth: Depth::default(),
-        output: flags.value(FlagId::Output),
-        display: flags.display(operation, false)?,
-    }))
+    project_question(operation, Question::References(filters), flags)
 }
 
+/// Every operand is an entry point, or a list of them, and `--to` the
+/// target.
 fn call_paths(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
-    use typescript_parser::call_paths::CallPathsRequest;
     let config = required_project(operation, &flags)?;
-    let select = |arg: &str| {
-        if arg.contains(':') {
-            let (file, position) = locate(arg, None).map_err(|_| {
-                Failure::new(
-                    Code::InvalidValue,
-                    format!("--call-paths expects NAME or FILE:LINE:COLUMN, got {arg}"),
-                )
-            })?;
-            Ok(TypeQuery::At { file, position })
-        } else if arg.is_empty() {
-            Err(Failure::new(
-                Code::InvalidValue,
-                "--call-paths requires nonempty selectors",
-            ))
-        } else {
-            Ok(TypeQuery::Name {
-                name: arg.to_owned(),
-                file: None,
+    let choices = |operand: &str| {
+        read_selector(operation, &flags, operand)?
+            .into_iter()
+            .map(|selection| match selection.choice {
+                Choice::File(file) => Err(names_a_file(&file.to_string_lossy())),
+                choice @ (Choice::Line { .. } | Choice::Site(_)) => Ok(choice),
             })
-        }
+            .collect::<Result<Vec<_>, _>>()
     };
-    let target = flags
+    let to = flags
         .value(FlagId::To)
         .ok_or_else(|| Failure::new(Code::Selection, "--call-paths requires --to TARGET"))?;
     if flags.files.is_empty() {
@@ -948,26 +1317,24 @@ fn call_paths(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
             "--call-paths requires at least one entry point",
         ));
     }
-    let request = CallPathsRequest {
-        target: select(&target)?,
-        entries: flags
-            .files
-            .iter()
-            .map(|entry| select(entry))
-            .collect::<Result<_, _>>()?,
+    let mut targets = choices(&to)?;
+    let target = targets.pop().expect("a selector has a selection");
+    if !targets.is_empty() {
+        return Err(Failure::new(
+            Code::InvalidValue,
+            format!("--to takes one selector, got {to}"),
+        ));
+    }
+    let mut entries = Vec::new();
+    for operand in &flags.files {
+        entries.extend(choices(operand)?);
+    }
+    let target = Target::Project {
+        config,
+        request: ProjectRequest::CallPaths(CallPathsRequest { entries, target }),
+        direct: flags.has(FlagId::Direct),
     };
-    Ok(Request::Query(Query {
-        target: Target::Project {
-            config,
-            request: ProjectRequest::CallPaths(request),
-            direct: flags.has(FlagId::Direct),
-        },
-        format: flags.format(),
-        pretty: flags.has(FlagId::Pretty),
-        depth: Depth::default(),
-        output: flags.value(FlagId::Output),
-        display: flags.display(operation, false)?,
-    }))
+    query(operation, &flags, target)
 }
 
 fn value_flow(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
@@ -983,130 +1350,34 @@ fn value_flow(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
             ));
         }
     };
-    let file = flags.files.first().cloned();
-    if file.as_deref() == Some("-") {
-        return Err(Failure::new(
-            Code::Operands,
-            "--value-flow reads project files, not stdin",
-        ));
-    }
-    let query = match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
-        (Some(at), None) => {
-            let (file, position) = location(&at, file, "--value-flow --at")?;
-            TypeQuery::At { file, position }
-        }
-        (None, Some(name)) => TypeQuery::Name {
-            name,
-            file: file.map(PathBuf::from),
-        },
-        _ => return Err(one_selection(operation)),
+    let request = ValueFlowRequest {
+        query: flagged(operation, &flags)?.into(),
+        direction,
+        returns: flags.has(FlagId::Returns),
     };
-    Ok(Request::Query(Query {
-        target: Target::Project {
-            config: project,
-            request: ProjectRequest::ValueFlow(ValueFlowRequest {
-                query,
-                direction,
-                returns: flags.has(FlagId::Returns),
-            }),
-            direct: flags.has(FlagId::Direct),
-        },
-        format: flags.format(),
-        pretty: flags.has(FlagId::Pretty),
-        depth: Depth::default(),
-        output: flags.value(FlagId::Output),
-        display: flags.display(operation, false)?,
-    }))
+    let target = Target::Project {
+        config: project,
+        request: ProjectRequest::ValueFlow(request),
+        direct: flags.has(FlagId::Direct),
+    };
+    query(operation, &flags, target)
 }
 
 /// Definition: `--references`'s selection, without its filters, of one
-/// identifier, since a dotted name selects a member by containment, which a
-/// definition does not follow; the refusal names the `--show` that selects
-/// it, with the request's `--project` spelling and without FILE, which
-/// `--show` would read as narrowing the declarations.
+/// identifier.
 fn definition(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
-    let project = required_project(operation, &flags)?;
-    // FILE `-` is stdin, whether the operand or `--at FILE:LINE:COLUMN`
-    // names it, and the project's files are the only ones read.
-    let stdin = || {
-        Failure::new(
-            Code::Operands,
-            format!("{operation} reads files from the project, not stdin"),
-        )
-    };
-    let file = flags.files.first().cloned();
-    if file.as_deref() == Some("-") {
-        return Err(stdin());
-    }
-    let query = match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
-        (Some(at), None) => {
-            let (file, position) = location(&at, file, &format!("{operation} {}", FlagId::At))?;
-            if file.as_os_str() == "-" {
-                return Err(stdin());
-            }
-            ReferenceQuery::At { file, position }
-        }
-        (None, Some(name)) if name.contains('.') => {
-            return Err(Failure::new(
-                Code::InvalidValue,
-                format!(
-                    "{operation} {} takes one identifier, not {name}: a dotted name selects a member by containment, which {operation} does not follow",
-                    FlagId::Name
-                ),
-            )
-            .with_next(vec![
-                "tsparse".into(),
-                FlagId::Show.to_string(),
-                FlagId::Project.to_string(),
-                project,
-                FlagId::Name.to_string(),
-                name,
-            ]));
-        }
-        (None, Some(name)) => ReferenceQuery::Name {
-            name,
-            file: file.map(PathBuf::from),
-        },
-        _ => return Err(one_selection(operation)),
-    };
-    Ok(Request::Query(Query {
-        target: Target::Project {
-            config: project,
-            request: ProjectRequest::Definition(query),
-            direct: flags.has(FlagId::Direct),
-        },
-        format: flags.format(),
-        pretty: flags.has(FlagId::Pretty),
-        depth: Depth::default(),
-        output: flags.value(FlagId::Output),
-        display: flags.display(operation, false)?,
-    }))
+    project_question(operation, Question::Definition, flags)
 }
 
 fn constructs(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
     let project = required_project(operation, &flags)?;
-    let file = flags.files.first().cloned();
     // `--file` names a file as the FILE operand does, so neither is stdin.
     let filter = flags.value(FlagId::File);
-    if file.as_deref() == Some("-") || filter.as_deref() == Some("-") {
-        return Err(Failure::new(
-            Code::Operands,
-            format!("{operation} reads files from the project, not stdin"),
-        ));
+    if filter.as_deref() == Some("-") {
+        return Err(not_stdin(operation, &flags));
     }
-    let query = match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
-        (Some(at), None) => {
-            let (file, position) = location(&at, file, &format!("{operation} {}", FlagId::At))?;
-            TypeQuery::At { file, position }
-        }
-        (None, Some(name)) => TypeQuery::Name {
-            name,
-            file: file.map(PathBuf::from),
-        },
-        _ => return Err(one_selection(operation)),
-    };
     let request = ConstructsRequest {
-        query,
+        query: flagged(operation, &flags)?.into(),
         filters: ConstructsFilters {
             exclude_tests: flags.has(FlagId::NoTests),
             file: filter.map(PathBuf::from),
@@ -1114,18 +1385,12 @@ fn constructs(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
             all_literals: flags.has(FlagId::AllLiterals),
         },
     };
-    Ok(Request::Query(Query {
-        target: Target::Project {
-            config: project,
-            request: ProjectRequest::Constructs(request),
-            direct: flags.has(FlagId::Direct),
-        },
-        format: flags.format(),
-        pretty: flags.has(FlagId::Pretty),
-        depth: Depth::default(),
-        output: flags.value(FlagId::Output),
-        display: flags.display(operation, false)?,
-    }))
+    let target = Target::Project {
+        config: project,
+        request: ProjectRequest::Constructs(request),
+        direct: flags.has(FlagId::Direct),
+    };
+    query(operation, &flags, target)
 }
 
 /// Use the same kind vocabulary the outline serializes.
@@ -1138,77 +1403,96 @@ pub(super) fn name_kind(text: &str) -> Result<navigation::Kind, String> {
     }
 }
 
-/// Outline and show: file navigation, or a project request with
-/// `--project`, whose files then narrow or locate the selection.
-fn navigation(
-    operation: &'static Operation,
-    outline: bool,
-    flags: Flags,
-) -> Result<Request, Failure> {
-    let project = flags.value(FlagId::Project);
+/// The project that a navigation request names, as spelled, and whether it
+/// is answered directly; without one, the files that it names are read.
+fn navigated_project(flags: &Flags) -> Result<Option<(String, bool)>, Failure> {
     let direct = flags.has(FlagId::Direct);
-    if direct && project.is_none() {
-        return Err(Failure::new(
+    match flags.value(FlagId::Project) {
+        Some(config) => Ok(Some((config, direct))),
+        None if direct => Err(Failure::new(
             Code::FlagScope,
             "--direct applies to project queries; file navigation always runs directly",
+        )),
+        None => Ok(None),
+    }
+}
+
+/// The outline of each FILE or DIR. A document is of one file, and holds
+/// every entry.
+fn outline(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
+    let project = navigated_project(&flags)?;
+    let search = is_search(operation, &flags)?;
+    no_selector(operation, &flags)?;
+    let scope = |message: String| Err(Failure::new(Code::FlagScope, message));
+    if flags.has(FlagId::Jsonl) {
+        if flags.has(FlagId::Json) {
+            return scope(format!(
+                "{} prints one row of JSON for each declaration, and {} one document of a FILE: give one of them",
+                FlagId::Jsonl,
+                FlagId::Json
+            ));
+        }
+        let mut given = flags.given.iter().map(|&(flag, _)| flag);
+        if let Some(flag) = given.find(|&flag| !operation.accepts_with_jsonl(flag)) {
+            return scope(format!(
+                "{flag} applies to {operation} only without {}, whose rows are never shortened",
+                FlagId::Jsonl
+            ));
+        }
+    }
+    if flags.files.is_empty() {
+        return Err(Failure::new(
+            Code::Operands,
+            format!("{operation} requires a FILE or DIR"),
         ));
     }
-    let file = named_file(operation, &flags)?;
-    let query = |target, depth| {
-        Ok(Request::Query(Query {
-            target,
-            format: flags.format(),
-            pretty: flags.has(FlagId::Pretty),
-            depth,
-            output: flags.value(FlagId::Output),
-            display: flags.display(operation, false)?,
-        }))
+    let target = match (flags.has(FlagId::Json), &flags.files[..], project) {
+        (true, ..) if search => {
+            return Err(outlines::one_document(", not the lines of a search"));
+        }
+        (false, _, project) if search => Target::Search(Search {
+            project,
+            wanted: Wanted::Outlines,
+        }),
+        (true, [_, _, ..], _) => return Err(outlines::one_document("")),
+        (true, ..) if flags.has(FlagId::Match) => {
+            return scope(format!(
+                "{} applies to {operation} only without {}; {} takes it",
+                FlagId::Match,
+                FlagId::Json,
+                FlagId::Jsonl
+            ));
+        }
+        (true, [file], Some((config, direct))) => Target::Project {
+            config,
+            request: ProjectRequest::Outline { file: file.into() },
+            direct,
+        },
+        (true, [file], None) => Target::File {
+            file: file.into(),
+            operation: FileOperation::Outline,
+        },
+        (_, files, project) => Target::Outlines(Outlines {
+            project,
+            operands: files.to_vec(),
+            searched: false,
+        }),
     };
-    if outline {
-        let depth = match flags.value(FlagId::Depth).as_deref() {
-            None => Depth::default(),
-            Some("all") => Depth::All,
-            Some(text) => match text.parse::<usize>() {
-                Ok(levels) if levels > 0 => Depth::Levels(levels),
-                _ => {
-                    return Err(Failure::new(
-                        Code::InvalidValue,
-                        format!("--depth expects a positive number of levels or all, got {text}"),
-                    ));
-                }
-            },
-        };
-        let file =
-            PathBuf::from(file.ok_or_else(|| {
-                Failure::new(Code::Operands, format!("{operation} requires a FILE"))
-            })?);
-        let target = match project {
-            Some(config) => Target::Project {
-                config,
-                request: ProjectRequest::Outline { file },
-                direct,
-            },
-            None => Target::File {
-                file,
-                operation: FileOperation::Outline,
-            },
-        };
-        return query(target, depth);
-    }
-    let name = flags.value(FlagId::Name);
-    let at = flags.value(FlagId::At);
-    let test = flags.value(FlagId::TestPath);
-    if [name.is_some(), at.is_some(), test.is_some()]
-        .into_iter()
-        .filter(|given| *given)
-        .count()
-        != 1
-    {
+    query(operation, &flags, target)
+}
+
+/// Show: file navigation, or a project request with `--project`, whose
+/// files then narrow or locate the selection.
+fn show(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
+    let project = navigated_project(&flags)?;
+    let selecting = selecting(&flags);
+    if selecting.len() > 1 || (selecting.is_empty() && flags.files.is_empty()) {
         return Err(Failure::new(
             Code::Selection,
-            "--show requires exactly one of --at, --name or --test-path",
+            "--show requires exactly one of --at, --name or --test-path, or selector operands, such as FILE:NAME or FILE:LINE",
         ));
     }
+    let name = flags.value(FlagId::Name);
     if name.is_none() && (flags.has(FlagId::Kind) || flags.has(FlagId::TopLevel)) {
         return Err(Failure::new(
             Code::FlagScope,
@@ -1226,7 +1510,10 @@ fn navigation(
         kind,
         top_level: flags.has(FlagId::TopLevel),
     };
-    if let Some(test) = test {
+    if selecting.is_empty() {
+        return show_selected(operation, project, flags);
+    }
+    if let Some(test) = flags.value(FlagId::TestPath) {
         if project.is_some() {
             return Err(Failure::new(
                 Code::FlagScope,
@@ -1239,63 +1526,145 @@ fn navigation(
                 format!("--test-path expects a JSON array of test path segments: {error}"),
             )
         })?;
-        let file =
-            file.ok_or_else(|| Failure::new(Code::Operands, "--test-path requires a FILE"))?;
-        return query(
-            Target::File {
-                file: file.into(),
-                operation: FileOperation::Show(Selector::TestPath(path)),
-            },
-            Depth::default(),
-        );
+        let file = named_file(operation, &flags)?
+            .ok_or_else(|| Failure::new(Code::Operands, "--test-path requires a FILE"))?;
+        let target = Target::File {
+            file: file.into(),
+            operation: FileOperation::Show(Selector::TestPath(path), flags.lines()?),
+        };
+        return query(operation, &flags, target);
     }
-    let name = name.map(|name| NameSelector { name, filter });
-    let target = match (at, name, project) {
-        (Some(at), None, project) => {
-            let (file, position) = location(&at, file, &format!("{operation} {}", FlagId::At))?;
-            match project {
-                Some(config) => Target::Project {
-                    config,
-                    request: ProjectRequest::Show(ShowQuery::At { file, position }),
-                    direct,
-                },
-                None => Target::File {
-                    file,
-                    operation: FileOperation::Show(Selector::At(position)),
-                },
-            }
-        }
-        (None, Some(name), Some(config)) => Target::Project {
-            config,
-            request: ProjectRequest::Show(ShowQuery::Name {
-                name,
-                file: file.map(PathBuf::from),
-            }),
-            direct,
-        },
-        (None, Some(name), None) => Target::File {
-            file: PathBuf::from(file.ok_or_else(|| {
-                Failure::new(
-                    Code::Operands,
-                    format!("{operation} requires a FILE without --project"),
-                )
-            })?),
-            operation: FileOperation::Show(Selector::Name(name)),
-        },
-        _ => return Err(one_selection(operation)),
-    };
-    query(target, Depth::default())
+    let site = flagged(operation, &flags)?;
+    if let (None, Site::Name { file: None, .. }) = (&project, &site) {
+        return Err(Failure::new(
+            Code::Operands,
+            format!("{operation} requires a FILE without --project"),
+        ));
+    }
+    let target = show_target(site, filter, flags.lines()?, project)?;
+    query(operation, &flags, target)
 }
 
-/// The FILE operand of a navigation operation, which reads a named file,
+/// Show of one declaration, in a project or in the file it names. `filter`
+/// restricts a name's matches, and `lines` are those asked for.
+fn show_target(
+    site: Site,
+    filter: NameFilter,
+    lines: LineFilter,
+    project: Option<(String, bool)>,
+) -> Result<Target, Failure> {
+    if let Some((config, direct)) = project {
+        let query = match site {
+            Site::At { file, position } => ShowQuery::At { file, position },
+            Site::Name { name, file } => ShowQuery::Name {
+                name: NameSelector { name, filter },
+                file,
+            },
+        };
+        return Ok(Target::Project {
+            config,
+            request: ProjectRequest::Show(ShowRequest { query, lines }),
+            direct,
+        });
+    }
+    let (file, selector) = match site {
+        Site::At { file, position } => (file, Selector::At(position)),
+        Site::Name {
+            name,
+            file: Some(file),
+        } => (file, Selector::Name(NameSelector { name, filter })),
+        Site::Name { name, file: None } => return Err(name_alone(&name)),
+    };
+    Ok(Target::File {
+        file,
+        operation: FileOperation::Show(selector, lines),
+    })
+}
+
+/// A name without the file or the project it is searched for in.
+fn name_alone(name: &str) -> Failure {
+    Failure::new(
+        Code::Operands,
+        format!(
+            "{name} names no file: write FILE:{name}, or search a project for it with --project TSCONFIG"
+        ),
+    )
+}
+
+/// Show of the selections the operands ask for, of which a whole file is
+/// one, and a line that a search printed another; or of those that the lines
+/// on stdin do.
+fn show_selected(
+    operation: &'static Operation,
+    project: Option<(String, bool)>,
+    flags: Flags,
+) -> Result<Request, Failure> {
+    let excerpt = [FlagId::Lines, FlagId::Match, FlagId::Compact]
+        .into_iter()
+        .find(|&flag| flags.has(flag));
+    if is_search(operation, &flags)? {
+        let wanted = Wanted::Source {
+            lines: flags.lines()?,
+            by: excerpt,
+        };
+        return query(
+            operation,
+            &flags,
+            Target::Search(Search { project, wanted }),
+        );
+    }
+    let mut selections = Vec::new();
+    for operand in &flags.files {
+        match search_line::pasted(operand) {
+            Some(selection) => selections.push(selection),
+            None => selections.extend(read_selector(operation, &flags, operand)?),
+        }
+    }
+    for selection in &selections {
+        if let (Choice::Site(Site::Name { name, file: None }), None) = (&selection.choice, &project)
+        {
+            return Err(name_alone(name));
+        }
+        has_lines(selection, excerpt)?;
+    }
+    let config = project.as_ref().map_or("", |(config, _)| config);
+    let lines = flags.lines()?;
+    let question = Question::Show(lines.clone());
+    let asked = selections
+        .into_iter()
+        .map(|selection| asked(&question, config, selection))
+        .collect();
+    let target = match one(asked)? {
+        One::Site(site) => show_target(site, NameFilter::default(), lines, project)?,
+        One::Several(asked) => Target::Selections(Selections {
+            question,
+            project,
+            asked,
+        }),
+    };
+    query(operation, &flags, target)
+}
+
+/// Refuse a whole file where the flag `by` asks for lines of a declaration.
+pub(super) fn has_lines(selection: &Selection, by: Option<FlagId>) -> Result<(), Failure> {
+    let (Choice::File(file), Some(flag)) = (&selection.choice, by) else {
+        return Ok(());
+    };
+    let file = file.to_string_lossy();
+    Err(Failure::new(
+        Code::FlagScope,
+        format!(
+            "{flag} reads the lines of a declaration, and {file} names a file; write {file}:NAME, {file}:LINE or {file}:LINE:COLUMN"
+        ),
+    ))
+}
+
+/// The FILE operand of an operation that reads files it is given by name,
 /// never stdin.
 fn named_file(operation: &Operation, flags: &Flags) -> Result<Option<String>, Failure> {
-    match flags.files.first() {
-        Some(file) if file == "-" => Err(Failure::new(
-            Code::Operands,
-            format!("{operation} reads a named FILE, not stdin"),
-        )),
-        file => Ok(file.cloned()),
+    match one_file(operation, flags)? {
+        Some(file) if file == "-" => Err(not_stdin(operation, flags)),
+        file => Ok(file),
     }
 }
 
@@ -1303,7 +1672,7 @@ fn named_file(operation: &Operation, flags: &Flags) -> Result<Option<String>, Fa
 /// the batch can read stdin, which holds the request, never a source.
 fn file_query(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
     let (file, action) = if operation.id == OperationId::ShowBatch {
-        let file = flags.files.first().cloned().ok_or_else(|| {
+        let file = one_file(operation, &flags)?.ok_or_else(|| {
             Failure::new(
                 Code::Operands,
                 format!("{operation} requires a JSON file or - for stdin"),
@@ -1315,17 +1684,11 @@ fn file_query(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
             .ok_or_else(|| Failure::new(Code::Operands, format!("{operation} requires a FILE")))?;
         (file, FileOperation::TestOutline)
     };
-    Ok(Request::Query(Query {
-        target: Target::File {
-            file: PathBuf::from(file),
-            operation: action,
-        },
-        format: flags.format(),
-        pretty: flags.has(FlagId::Pretty),
-        depth: Depth::default(),
-        output: flags.value(FlagId::Output),
-        display: flags.display(operation, false)?,
-    }))
+    let target = Target::File {
+        file: PathBuf::from(file),
+        operation: action,
+    };
+    query(operation, &flags, target)
 }
 
 /// An editing command delivering `action` as the flags ask.
@@ -1402,14 +1765,17 @@ fn edit(
             format!("{operation} requires --from FRAGMENT (or --from - for stdin)"),
         )
     })?);
-    let file = match flags.files.first() {
+    let file = match one_file(operation, &flags)? {
         Some(file) if file == "-" => {
             return Err(Failure::new(
                 Code::Operands,
-                format!("{operation} edits a named FILE, not stdin"),
+                format!(
+                    "{operation} edits a named FILE, not stdin{}",
+                    reads_a_search()
+                ),
             ));
         }
-        file => file.cloned(),
+        file => file,
     };
     let target = match (flags.value(FlagId::At), flags.value(FlagId::Name)) {
         (Some(at), None) => {
@@ -1448,52 +1814,14 @@ fn edit(
     )
 }
 
-/// Why an `at` and a file name no location (`locate`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unlocated {
-    /// `at` is neither `LINE:COLUMN` nor `FILE:LINE:COLUMN`.
-    Malformed,
-    /// `at` is `FILE:LINE:COLUMN`, and a file is given beside it.
-    FileTwice,
-    /// `at` is `LINE:COLUMN`, and no file is given.
-    NoFile,
-}
-
-/// The file and position `at` and `file` name together: `LINE:COLUMN` with
-/// `file`, or `FILE:LINE:COLUMN`, the form results print, without one, read
-/// from the right so that FILE may contain `:`, as a Windows path does. LINE
-/// is one-based and COLUMN a one-based count of UTF-16 units. The one owner
-/// of this syntax, for `--at` with the FILE operand and for a batch selection's
-/// `at` with its `file`; each words its refusals for its own spelling.
-pub(crate) fn locate(
-    at: &str,
-    file: Option<PathBuf>,
-) -> Result<(PathBuf, SourcePosition), Unlocated> {
-    let mut parts = at.rsplitn(3, ':');
-    let number = |part: Option<&str>| {
-        part.and_then(|part| part.parse::<usize>().ok())
-            .filter(|&n| n > 0)
-    };
-    let column = number(parts.next()).ok_or(Unlocated::Malformed)?;
-    let line = number(parts.next()).ok_or(Unlocated::Malformed)?;
-    let position = SourcePosition { line, column };
-    match (parts.next(), file) {
-        (Some(""), _) => Err(Unlocated::Malformed),
-        (Some(_), Some(_)) => Err(Unlocated::FileTwice),
-        (Some(named), None) => Ok((PathBuf::from(named), position)),
-        (None, Some(file)) => Ok((file, position)),
-        (None, None) => Err(Unlocated::NoFile),
-    }
-}
-
 /// The location an `--at` value and the FILE operand of `flag` name
-/// (`locate`), or the usage failure that each refusal is.
+/// (`selector::locate`), or the usage failure that each refusal is.
 fn location(
     at: &str,
     operand: Option<String>,
     flag: &str,
 ) -> Result<(PathBuf, SourcePosition), Failure> {
-    locate(at, operand.map(PathBuf::from)).map_err(|unlocated| match unlocated {
+    selector::locate(at, operand.map(PathBuf::from)).map_err(|unlocated| match unlocated {
         Unlocated::Malformed => Failure::new(
             Code::InvalidValue,
             format!("--at expects LINE:COLUMN or FILE:LINE:COLUMN, got {at}"),

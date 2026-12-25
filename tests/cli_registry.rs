@@ -360,6 +360,25 @@ fn an_operation_with_display_caps_does_not_deny_them() {
     }
 }
 
+/// Help says where the command of a cut is: on stderr for the two operations
+/// that print rows, and at the end of the text for the others.
+#[test]
+fn help_says_where_a_cut_is_announced() {
+    let fixture = Fixture::new(&[]);
+    for operation in operations(&registry()) {
+        if operation["limits"].as_array().unwrap().is_empty() {
+            continue;
+        }
+        let name = operation["name"].as_str().unwrap();
+        let help = help(&fixture, &help_args(operation));
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        let on_stderr = help.contains("a cut is announced on stderr, before the rows, with the");
+        let at_the_end = help.contains("a cut's last line names the command");
+        let rows = matches!(name, "outline" | "references");
+        assert_eq!((on_stderr, at_the_end), (rows, !rows), "{name}: {help}");
+    }
+}
+
 /// `COMMANDS.md`'s cap table is the registry's, and no hand-written line
 /// outside it states a cap default that could drift from the registry.
 #[test]
@@ -402,8 +421,9 @@ fn the_reference_is_generated_from_the_registry() {
 
 /// Assertions 3, 4, and 7: every operation has a summary, usage, an
 /// example, and a document that exists; every related edge names an
-/// operation; and every entry of one flag agrees with the flag's own, so
-/// no flag is a switch in one entry and takes a value in another.
+/// operation; and every entry of one flag agrees with the flag's own but
+/// for its summary, so no flag is a switch in one entry and takes a value in
+/// another.
 #[test]
 fn every_entry_is_complete_and_names_registered_operations_and_flags() {
     let registry = registry();
@@ -462,7 +482,10 @@ fn every_entry_is_complete_and_names_registered_operations_and_flags() {
             "{name}: {codes:?}"
         );
         for listed in operation["flags"].as_array().unwrap() {
-            assert_eq!(listed, flag(listed["name"].as_str().unwrap()), "{name}");
+            let mut own = flag(listed["name"].as_str().unwrap()).clone();
+            assert!(!listed["summary"].as_str().unwrap().is_empty(), "{name}");
+            own["summary"] = listed["summary"].clone();
+            assert_eq!(*listed, own, "{name}");
         }
         for global in &global {
             flag_entry(operation, global);
@@ -499,6 +522,51 @@ fn every_entry_is_complete_and_names_registered_operations_and_flags() {
         );
         assert!(!entry["meaning"].as_str().unwrap().is_empty(), "{entry}");
         assert!(failure_codes.insert(code), "{code}");
+    }
+}
+
+/// A flag that does something else in each operation says in each one's help
+/// what it does there; any other has the one summary everywhere.
+#[test]
+fn a_flag_with_a_meaning_of_its_own_in_an_operation_states_it_there() {
+    let registry = registry();
+    let general = |name: &str| {
+        let flags = registry["flags"].as_array().unwrap();
+        let flag = flags.iter().find(|flag| flag["name"] == name).unwrap();
+        flag["summary"].as_str().unwrap()
+    };
+    let varying = ["--match", "--limit", "--all", "--depth"];
+    for operation in operations(&registry) {
+        let name = operation["name"].as_str().unwrap();
+        for flag in operation["flags"].as_array().unwrap() {
+            let own = flag["name"].as_str().unwrap();
+            assert_eq!(
+                flag["summary"] != general(own),
+                varying.contains(&own),
+                "{name} {own}: {}",
+                flag["summary"]
+            );
+        }
+    }
+    // What the flags count or keep where agents use them most.
+    let all = operations(&registry);
+    for (operation, flag, stated) in [
+        ("outline", "--match", "every level unless --depth"),
+        ("outline", "--limit", "N rows of each FILE"),
+        (
+            "outline",
+            "--all",
+            "--depth all --limit all --literal-limit all",
+        ),
+        ("show", "--match", "lines of the declaration"),
+        ("show", "--limit", "N lines of each declaration"),
+        ("show", "--all", "every line"),
+        ("references", "--limit", "occurrences"),
+    ] {
+        let operation = all.iter().find(|entry| entry["name"] == operation);
+        let entry = flag_entry(operation.unwrap(), flag);
+        let summary = entry["summary"].as_str().unwrap();
+        assert!(summary.contains(stated), "{flag}: {summary}");
     }
 }
 
@@ -605,6 +673,58 @@ fn the_index_lists_every_operation_and_each_leaf_exactly_its_flags() {
         let document: Value =
             serde_json::from_str(&help(&fixture, &[&args[..], &["--json"]].concat())).unwrap();
         assert_eq!(&document, operation, "{flag}");
+    }
+}
+
+/// Agents read far more than they do anything else, and take what a list shows
+/// first. So the index, and the reference that follows the same order, begin
+/// with the reads: a declaration, a file, a test file. Questions about a project,
+/// edits, parsing, and the service follow.
+#[test]
+fn the_index_lists_the_reads_first() {
+    let fixture = Fixture::new(&[]);
+    let registry = registry();
+    let names: Vec<&str> = operations(&registry)
+        .iter()
+        .map(|operation| operation["name"].as_str().unwrap())
+        .collect();
+    let groups: [&[&str]; 5] = [
+        &["show", "outline", "test-outline", "show-batch"],
+        &[
+            "references",
+            "definition",
+            "type",
+            "constructs",
+            "call-paths",
+            "value-flow",
+        ],
+        &["replace-body", "insert-after", "edit-batch", "apply"],
+        &["parse"],
+        &[
+            "references-status",
+            "references-stop",
+            "references-serve",
+            "doctor",
+        ],
+    ];
+    assert_eq!(names[..3], groups[0][..3]);
+    let mut rest = names.as_slice();
+    for group in groups {
+        let (listed, after) = rest.split_at(group.len());
+        assert_eq!(
+            listed.iter().collect::<BTreeSet<_>>(),
+            group.iter().collect::<BTreeSet<_>>()
+        );
+        rest = after;
+    }
+    assert!(rest.is_empty(), "{rest:?}");
+    let index = help(&fixture, &["--help"]);
+    let mut last = 0;
+    for operation in operations(&registry) {
+        let summary = operation["summary"].as_str().unwrap();
+        let at = index.find(summary).unwrap();
+        assert!(at > last, "{summary}:\n{index}");
+        last = at;
     }
 }
 
@@ -802,7 +922,7 @@ fn help_wins_over_every_usage_error() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         text(&output.stderr),
-        "usage.invalid_value: --depth expects a positive number of levels or all, got --help\n"
+        "usage.invalid_value: --depth expects a number of levels or all, got --help\n"
     );
     let output = tsparse(&fixture, &["--outline", "app.ts", "-o", "--json", "-h"]);
     assert_eq!(text(&output.stdout), outline);

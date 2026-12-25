@@ -15,6 +15,7 @@ mod reference_search;
 mod selection;
 mod source;
 mod value_flow;
+pub(super) use selection::references::{PropertySearch, unsearchable};
 use source::Source;
 pub(super) use value_flow::State as FlowState;
 
@@ -86,6 +87,39 @@ pub(super) fn definition(
         );
         evaluator.ensure_initialized()?;
         definition::definition(project, &query, &mut evaluator)
+    })
+}
+
+/// The position from which a search by position finds each declaration that
+/// the catalog of `file` anchors at one of `anchors`, as a search for its name
+/// does (`selection::references::replay_offset`), or `None` for one that no
+/// reference can name. It reads tokens and syntax and checks nothing.
+pub(super) fn search_positions(
+    project: &Project,
+    file: FileId,
+    anchors: &[SourcePosition],
+    property: PropertySearch,
+    superseded: Option<&Superseded>,
+) -> Result<Vec<Option<SourcePosition>>, AnalysisError> {
+    worker(project, superseded, |parser, control| {
+        let mut evaluator = evaluation::Evaluator::new(
+            CheckerInputs::from_project(project, Some(&control)),
+            parser,
+        );
+        let text = &project.sources.get(file).text;
+        anchors
+            .iter()
+            .map(|&anchor| {
+                let offset = selection::references::replay_offset(
+                    project,
+                    &mut evaluator,
+                    file,
+                    anchor,
+                    property,
+                )?;
+                Ok(offset.map(|offset| text.position(offset)))
+            })
+            .collect()
     })
 }
 

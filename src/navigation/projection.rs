@@ -37,6 +37,7 @@ use crate::syntax::{self, has_modifier};
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId, Span};
 use smallvec::{SmallVec, smallvec};
+use std::collections::HashSet;
 
 /// One declaration site, in byte offsets of the projected source.
 #[derive(Debug)]
@@ -58,7 +59,12 @@ pub(super) struct Record {
     /// string name, which is no identifier.
     pub(super) unkeyed_alias: Option<String>,
     pub(super) anchor: usize,
-    /// Where `--at` selects this site: its name tokens, or its anchor token.
+    /// Where every operation finds what the site declares, which its row
+    /// begins with: at its anchor, except where a position there finds
+    /// something else (`syntax::declaration_reference_anchor`).
+    pub(super) place: usize,
+    /// Where `--at` selects this site: its name tokens, or its anchor token,
+    /// and the token at `place`.
     pub(super) targets: SmallVec<[Span; 1]>,
     /// The excerpt `show` returns, from the first token through the last:
     /// the token span of `designation`.
@@ -66,6 +72,14 @@ pub(super) struct Record {
     pub(super) signature: Option<String>,
     /// Literal ranges in the signature or, for a callback, its label.
     pub(super) literals: Vec<std::ops::Range<usize>>,
+    /// The declared name in the signature, or in the label of a site without
+    /// one, which is its name. None where the site's own syntax declares
+    /// none, as for a callback, a constructor, or a function that its
+    /// assignment names.
+    pub(super) name: Option<std::ops::Range<usize>>,
+    /// Whether the file exports the site itself (`Projection::exports`), in
+    /// a complete projection.
+    pub(super) exported: bool,
     /// The site's own syntax, such as a variable declaration or method. An
     /// identity in the projected tree only: a record that outlives its tree
     /// holds it unread, and only `catalog::Syntax`, which holds the tree,
@@ -76,37 +90,65 @@ pub(super) struct Record {
     /// `catch` variable itself), a specifier's import or export declaration,
     /// and otherwise the site's own node. Held as `node` is.
     pub(super) designation: NodeId,
+    /// Which lines select the site (`super::line`), in a complete
+    /// projection. `None` for the callbacks that rule skips for the
+    /// declaration around them: a function or class expression that nothing
+    /// names, assigns, or exports.
+    pub(super) reach: Option<Reach>,
+}
+
+/// The syntax by which a line selects a site, and a position is in it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reach {
+    /// What the line must lie in: the record's range, and for a function or
+    /// class expression with a borrowed name, the `export default` statement
+    /// or the assignment that gives it one, whose first line is the site's.
+    pub(super) cover: Span,
+    /// The site's own part of a statement that several sites designate: one
+    /// variable declaration, binding element, or specifier, or the name of a
+    /// default import.
+    pub(super) own: Span,
 }
 
 /// Keep one decoded specifier per import/export declaration, only in a
-/// complete catalog. Local exports have no source. A malformed specifier
-/// fails only a read that would report it as an exact identity.
+/// complete catalog. Local exports have no source. A malformed specifier,
+/// `None` here, fails only a read that would report it as an exact identity.
 #[derive(Debug, Default)]
-pub(super) struct Modules(FastMap<NodeId, Result<String, ()>>);
+pub(super) struct Modules(FastMap<NodeId, Option<Box<[u8]>>>);
 
 impl Modules {
     pub(super) fn new(ast: &Ast<'_>, records: &[Record]) -> Self {
         let mut modules = Self::default();
-        for record in records.iter().filter(|r| r.unkeyed_alias.is_some()) {
+        let aliases = |record: &&Record| matches!(record.kind, Kind::Import | Kind::Export);
+        for record in records.iter().filter(aliases) {
             let declaration = record.designation;
-            if let Some(id) = syntax::id(ast.node(declaration), "moduleSpecifier") {
+            if let Some(name) = syntax::external_module_name(ast, declaration) {
                 modules.0.entry(declaration).or_insert_with(|| {
-                    let node = ast.node(id);
-                    if node.syntax_kind != SyntaxKind::StringLiteral {
-                        return Err(());
-                    }
-                    let bytes = ast.cooked_literal(node).ok_or(())?;
-                    std::str::from_utf8(bytes)
-                        .map(str::to_owned)
-                        .map_err(|_| ())
+                    let node = ast.node(name);
+                    (node.syntax_kind == SyntaxKind::StringLiteral)
+                        .then(|| ast.cooked_literal(node).map(Into::into))
+                        .flatten()
                 });
             }
         }
         modules
     }
 
+    /// The module `record` is imported or exported from, exactly.
     pub(super) fn get(&self, record: &Record) -> Result<Option<String>, ()> {
-        self.0.get(&record.designation).cloned().transpose()
+        let Some(module) = self.0.get(&record.designation) else {
+            return Ok(None);
+        };
+        let bytes = module.as_deref().ok_or(())?;
+        let exact = std::str::from_utf8(bytes).map_err(|_| ())?;
+        Ok(Some(exact.to_owned()))
+    }
+
+    /// The same as a string literal, as the label of a string name writes
+    /// one: different modules have different labels, Unicode or not.
+    pub(super) fn label(&self, record: &Record) -> Option<String> {
+        let module = self.0.get(&record.designation)?.as_deref()?;
+        Some(crate::printer::quoted_bytes(module, '"'))
     }
 }
 
@@ -156,7 +198,8 @@ pub(super) fn project(ast: &Ast<'_>, detail: Detail) -> Vec<Record> {
 pub(super) fn complete(ast: &Ast<'_>) -> (Vec<Record>, Vec<StatementSite>) {
     let mut projection = Projection::new(ast, Detail::Complete);
     projection.records();
-    let statements = projection.statements();
+    let (statements, parents) = projection.statements();
+    projection.exports(&statements, &parents);
     (projection.records, statements)
 }
 
@@ -252,8 +295,25 @@ struct Naming {
     unkeyed_alias: Option<String>,
     anchor: usize,
     targets: SmallVec<[Span; 1]>,
-    /// Where abbreviation may begin in its signature.
-    name_end: usize,
+    /// The name in the site's own syntax, after which abbreviation may begin
+    /// in its signature.
+    name: Option<Span>,
+    /// The syntax of `name`, the first segment of a dotted namespace.
+    declared: Option<NodeId>,
+    named: Named,
+}
+
+/// Where a site has its name from, which decides which lines select it
+/// (`Reach`).
+#[derive(Clone, Copy)]
+enum Named {
+    /// The site itself, as every declaration has, named or not.
+    Itself,
+    /// The syntax around a function or class expression: the assignment or
+    /// `export default` statement given.
+    By(NodeId),
+    /// Nothing: a callback, or another expression nothing names.
+    Nothing,
 }
 
 const FUNCTIONS: [SyntaxKind; 7] = [
@@ -317,8 +377,9 @@ impl<'a, 'src> Projection<'a, 'src> {
     /// signature cut. Depth reads the records, already projected:
     /// along each node's ancestry it carries the greatest depth of records
     /// designating an ancestor, with their ranges nested outside in, so the
-    /// records whose range equals a statement's are the nearest ones.
-    fn statements(&self) -> Vec<StatementSite> {
+    /// records whose range equals a statement's are the nearest ones. The
+    /// parent of each node comes with them.
+    fn statements(&self) -> (Vec<StatementSite>, Vec<Option<NodeId>>) {
         let ast = self.ast;
         // The greatest depth among the records designating each node, and
         // their range, which is the node's own.
@@ -339,7 +400,7 @@ impl<'a, 'src> Projection<'a, 'src> {
                     id,
                     Spec {
                         parts: smallvec![self.without_separator(range)],
-                        name_end: range.start,
+                        name: None,
                     },
                 );
                 statements.push(StatementSite {
@@ -365,7 +426,87 @@ impl<'a, 'src> Projection<'a, 'src> {
                 .all(|pair| pair[0].first.end <= pair[1].first.start),
             "the walk gives statements in source order, each with its own first token"
         );
-        statements
+        (statements, parents)
+    }
+
+    /// Mark the records that the file exports, as its syntax alone says:
+    ///
+    /// - a declaration with an `export` modifier, which a variable has from
+    ///   its statement (`GetCombinedModifierFlags`), and not a member of one;
+    /// - one whose name an `export { … }` without `from`, `export default` or
+    ///   `export =` of the module it is bound in lists, under any name, an
+    ///   import among them;
+    /// - the function or class expression of an `export default` or
+    ///   `export =`;
+    /// - an export site, which is itself an export.
+    ///
+    /// What an assignment to `module.exports` exports, and that every
+    /// declaration of an ambient module may be one, is the checker's.
+    fn exports(&mut self, statements: &[StatementSite], parents: &[Option<NodeId>]) {
+        use SyntaxKind::*;
+        let ast = self.ast;
+        let scope = |node| syntax::binding_scope(ast, parents, node);
+        let mut listed: HashSet<(Option<NodeId>, &str)> = HashSet::new();
+        for statement in statements {
+            let node = ast.node(statement.node);
+            let names: SmallVec<[NodeId; 4]> = match node.syntax_kind {
+                ExportAssignment => syntax::id(node, "expression").into_iter().collect(),
+                ExportDeclaration
+                    if syntax::external_module_name(ast, statement.node).is_none() =>
+                {
+                    let clause = syntax::id(node, "exportClause").map(|clause| ast.node(clause));
+                    let specifiers =
+                        clause.map_or(&[][..], |clause| syntax::ids(clause, "elements"));
+                    let local = |&specifier: &NodeId| {
+                        let specifier = ast.node(specifier);
+                        syntax::id(specifier, "propertyName")
+                            .or_else(|| syntax::id(specifier, "name"))
+                    };
+                    specifiers.iter().filter_map(local).collect()
+                }
+                _ => continue,
+            };
+            let names = names
+                .into_iter()
+                .filter(|&name| ast.node(name).syntax_kind == Identifier)
+                .filter_map(|name| ast.identifier_name(name));
+            listed.extend(names.map(|name| (scope(statement.node), name)));
+        }
+        for record in &mut self.records {
+            let name = record.key.first().or(record.unkeyed_alias.as_ref());
+            record.exported = match ast.node(record.node).syntax_kind {
+                ExportSpecifier | ExportAssignment => true,
+                FunctionExpression | ArrowFunction | ClassExpression => {
+                    let mut outer = parents[record.node.index()];
+                    while let Some(node) = outer
+                        && ast.node(node).syntax_kind == ParenthesizedExpression
+                    {
+                        outer = parents[node.index()];
+                    }
+                    outer.is_some_and(|node| ast.node(node).syntax_kind == ExportAssignment)
+                }
+                FunctionDeclaration
+                | VariableDeclaration
+                | BindingElement
+                | ClassDeclaration
+                | InterfaceDeclaration
+                | TypeAliasDeclaration
+                | EnumDeclaration
+                | ModuleDeclaration
+                | ImportClause
+                | ImportEqualsDeclaration => {
+                    syntax::combined_modifier_flags(ast, parents, record.node)
+                        & syntax::modifiers::EXPORT
+                        != 0
+                        || name.is_some_and(|name| {
+                            !listed.is_empty()
+                                && listed.contains(&(scope(record.node), name.as_str()))
+                        })
+                }
+                // Members, whose own container is exported or not.
+                _ => false,
+            };
+        }
     }
 
     /// Visit the children of `node` that may hold declarations, in source
@@ -625,7 +766,7 @@ impl<'a, 'src> Projection<'a, 'src> {
                             v.node,
                             Spec {
                                 parts,
-                                name_end: naming.name_end,
+                                name: naming.name,
                             },
                         )
                     });
@@ -660,7 +801,9 @@ impl<'a, 'src> Projection<'a, 'src> {
             unkeyed_alias: None,
             anchor: target.start,
             targets: smallvec![target],
-            name_end: self.own_range(v.node).start,
+            name: None,
+            declared: None,
+            named: Named::Itself,
         };
         let signature = self.signature_of(&v, &naming, None);
         let record = self.push(&v, Kind::Export, naming, v.node, signature);
@@ -676,29 +819,32 @@ impl<'a, 'src> Projection<'a, 'src> {
     fn import_clause(&mut self, v: Visit) {
         let ast = self.ast;
         let node = ast.node(v.node);
-        let mut names: Vec<(NodeId, bool)> = syntax::id(node, "name")
-            .map(|name| (name, false))
+        // Each name with its own syntax, and whether it has a key.
+        let mut names: Vec<(NodeId, NodeId, bool)> = syntax::id(node, "name")
+            .map(|name| (name, name, false))
             .into_iter()
             .collect();
-        if let Some(bindings) = syntax::id(node, "namedBindings").map(|id| ast.node(id)) {
+        if let Some(own) = syntax::id(node, "namedBindings") {
+            let bindings = ast.node(own);
             if bindings.syntax_kind == SyntaxKind::NamespaceImport {
-                names.extend(syntax::id(bindings, "name").map(|name| (name, true)));
+                names.extend(syntax::id(bindings, "name").map(|name| (name, own, true)));
             } else {
-                names.extend(
-                    syntax::ids(bindings, "elements")
-                        .iter()
-                        .filter_map(|&element| {
-                            let element = ast.node(element);
-                            let renames = syntax::id(element, "propertyName").is_some();
-                            syntax::id(element, "name").map(|name| (name, renames))
-                        }),
-                );
+                names.extend(syntax::ids(bindings, "elements").iter().filter_map(|&own| {
+                    let element = ast.node(own);
+                    let renames = syntax::id(element, "propertyName").is_some();
+                    syntax::id(element, "name").map(|name| (name, own, renames))
+                }));
             }
         }
         let designation = self.statement_of(&v);
-        for (name, keyed) in names {
+        for (name, own, keyed) in names {
             let naming = self.alias_naming(name, keyed);
-            self.push(&v, Kind::Import, naming, designation, None);
+            let record = self.push(&v, Kind::Import, naming, designation, None);
+            // The site's node is the clause, which its names share.
+            let own = self.own_range(own);
+            if let Some(reach) = &mut self.records[record].reach {
+                reach.own = own;
+            }
         }
     }
 
@@ -739,31 +885,62 @@ impl<'a, 'src> Projection<'a, 'src> {
         &mut self,
         v: &Visit,
         kind: Kind,
-        naming: Naming,
+        mut naming: Naming,
         designation: NodeId,
         signature: Option<Rendered>,
     ) -> usize {
+        let place = naming.declared.map_or(naming.anchor, |name| {
+            let parent = |node| (node == v.node).then_some(v.parent).flatten();
+            let token = syntax::declaration_reference_anchor(self.ast, parent, v.node, name);
+            let token = self.ast.token_span(token);
+            if !naming.targets.contains(&token) {
+                naming.targets.push(token);
+            }
+            token.start
+        });
         let depth = v
             .container
             .map_or(1, |parent| self.records[parent].depth + 1);
-        let (signature, literals) = match signature {
-            Some(rendered) => (Some(rendered.text), rendered.literals),
-            None => (None, naming.label.literals),
+        let (signature, literals, name) = match signature {
+            Some(rendered) => (Some(rendered.text), rendered.literals, rendered.name),
+            None => (
+                None,
+                naming.label.literals,
+                naming.name.map(|_| 0..naming.label.text.len()),
+            ),
         };
+        let range = self.own_range(designation);
+        let reach = (self.detail == Detail::Complete)
+            .then(|| {
+                let cover = match naming.named {
+                    Named::Itself => range,
+                    Named::By(around) => self.own_range(around),
+                    Named::Nothing => return None,
+                };
+                Some(Reach {
+                    cover,
+                    own: self.own_range(v.node),
+                })
+            })
+            .flatten();
         self.records.push(Record {
             parent: v.container,
             depth,
             kind,
             label: naming.label.text,
             literals,
+            name,
             key: naming.key,
             unkeyed_alias: naming.unkeyed_alias,
             anchor: naming.anchor,
+            place,
             targets: naming.targets,
-            range: self.own_range(designation),
+            range,
             signature,
+            exported: false,
             node: v.node,
             designation,
+            reach,
         });
         self.records.len() - 1
     }
@@ -790,6 +967,12 @@ impl<'a, 'src> Projection<'a, 'src> {
             }
             _ => self.unnamed_label(v)?,
         };
+        let named = match label {
+            Unnamed::Fixed(_) => Named::Itself,
+            Unnamed::Assigned(_) => v.parent.map_or(Named::Itself, Named::By),
+            Unnamed::Default(statement) => Named::By(statement),
+            Unnamed::Anonymous(_) | Unnamed::Callback(_) => Named::Nothing,
+        };
         let label = match self.detail {
             Detail::Selection => Rendered::default(),
             Detail::Complete => label.render(self.ast),
@@ -810,7 +993,9 @@ impl<'a, 'src> Projection<'a, 'src> {
             unkeyed_alias: None,
             anchor: anchor.start,
             targets,
-            name_end: anchor.start,
+            name: None,
+            declared: None,
+            named,
         })
     }
 
@@ -827,7 +1012,9 @@ impl<'a, 'src> Projection<'a, 'src> {
             unkeyed_alias: None,
             anchor: target.start,
             targets: smallvec![target],
-            name_end: target.end,
+            name: Some(target),
+            declared: Some(name),
+            named: Named::Itself,
         }
     }
 
@@ -864,7 +1051,9 @@ impl<'a, 'src> Projection<'a, 'src> {
             naming.label.text.push_str(&segment.label.text);
             naming.key.extend(segment.key);
             naming.targets.extend(segment.targets);
-            naming.name_end = segment.name_end;
+            if let (Some(name), Some(segment)) = (&mut naming.name, segment.name) {
+                name.end = segment.end;
+            }
         }
         if naming.key.len() != names.len() {
             naming.key.clear();
@@ -909,14 +1098,15 @@ impl<'a, 'src> Projection<'a, 'src> {
     fn unnamed_label(&self, v: &Visit) -> Option<Unnamed> {
         use SyntaxKind::*;
         let ast = self.ast;
-        if let Some(outer) = v.outer.map(|outer| ast.node(outer))
+        if let Some(statement) = v.outer
+            && let outer = ast.node(statement)
             && outer.syntax_kind == ExportAssignment
         {
-            return Some(Unnamed::Fixed(if syntax::flag(outer, "isExportEquals") {
-                "export="
+            return Some(if syntax::flag(outer, "isExportEquals") {
+                Unnamed::Fixed("export=")
             } else {
-                "default"
-            }));
+                Unnamed::Default(statement)
+            });
         }
         let node = ast.node(v.node);
         let default = has_modifier(ast, node, DefaultKeyword);
@@ -929,12 +1119,12 @@ impl<'a, 'src> Projection<'a, 'src> {
                         Some(call) if ast.node(call).syntax_kind == CallExpression => {
                             Unnamed::Callback(call)
                         }
-                        _ => Unnamed::Fixed("<function>"),
+                        _ => Unnamed::Anonymous("<function>"),
                     }
                 }
             }
             ClassDeclaration | ClassExpression if default => Unnamed::Fixed("default"),
-            ClassDeclaration | ClassExpression => Unnamed::Fixed("<class>"),
+            ClassDeclaration | ClassExpression => Unnamed::Anonymous("<class>"),
             Constructor => Unnamed::Fixed("constructor"),
             CallSignature => Unnamed::Fixed("()"),
             ConstructSignature => Unnamed::Fixed("new()"),
@@ -968,7 +1158,10 @@ impl<'a, 'src> Projection<'a, 'src> {
                 start: range.start,
                 end,
             }],
-            name_end: naming.name_end.min(end),
+            name: naming.name.map(|name| Span {
+                start: name.start.min(end),
+                end: name.end.min(end),
+            }),
         };
         Some(self.render(v.node, spec))
     }
@@ -1050,6 +1243,10 @@ impl<'a, 'src> Projection<'a, 'src> {
 /// The label of an unnamed site, rendered only by a complete projection.
 enum Unnamed {
     Fixed(&'static str),
+    /// `default`, for the expression of this `export default` statement.
+    Default(NodeId),
+    /// An expression that nothing names, and no call takes or calls.
+    Anonymous(&'static str),
     /// The name of a function or class expression's assignment target.
     Assigned(NodeId),
     /// A function passed to, or called by, this call: `names::callback`.
@@ -1059,7 +1256,8 @@ enum Unnamed {
 impl Unnamed {
     fn render(self, ast: &Ast<'_>) -> Rendered {
         let text = match self {
-            Self::Fixed(label) => label.into(),
+            Self::Fixed(label) | Self::Anonymous(label) => label.into(),
+            Self::Default(_) => "default".into(),
             Self::Assigned(name) => names::declared(ast, name).label,
             Self::Callback(call) => match names::callback(ast, call) {
                 Some(label) => return label,

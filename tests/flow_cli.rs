@@ -37,10 +37,7 @@ fn found(service: &Service, location: &Value, summary: &str, generation: u64) ->
     assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!(
-            "TYPE\n{}:{line}:{column}\n{summary}\n",
-            service.fixture.path(file).display()
-        )
+        format!("TYPE\n{file}:{line}:{column}\n{summary}\n")
     );
     assert_eq!(service.generation(), generation);
     document
@@ -159,10 +156,8 @@ fn jsx_refusal_preserves_its_dependency_location_and_the_healthy_generation() {
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "{}:{}:{}: {message}\n",
-            service.fixture.path("cases.tsx").display(),
-            position.line,
-            position.column
+            "cases.tsx:{}:{}: {message}\n",
+            position.line, position.column
         )
     );
     assert_eq!(service.generation(), 1);

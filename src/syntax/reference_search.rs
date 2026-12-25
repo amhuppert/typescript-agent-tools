@@ -59,6 +59,27 @@ pub(crate) fn parameter_property_reference_anchor(
     })
 }
 
+/// The token at which a position finds, in every operation, what
+/// `declaration` is named by `name`: the name itself, except where a
+/// position on it finds something else. A parameter property's name finds
+/// its parameter, so its member has a modifier. The first segment of
+/// `namespace A.B` finds `A`, so the declaration, which is `B`, has the last.
+pub(crate) fn declaration_reference_anchor(
+    ast: &Ast<'_>,
+    parent: impl FnMut(NodeId) -> Option<NodeId>,
+    declaration: NodeId,
+    name: NodeId,
+) -> NodeId {
+    let node = ast.node(declaration);
+    let named = match node.syntax_kind {
+        _ if id(node, "name") != Some(name) => None,
+        SyntaxKind::Parameter => parameter_property_reference_anchor(ast, parent, declaration),
+        SyntaxKind::ModuleDeclaration => super::module_chain(ast, declaration).0.pop(),
+        _ => None,
+    };
+    named.unwrap_or(name)
+}
+
 /// TypeScript `isValidReferencePosition`, after the inventory has matched the
 /// exact decoded search key. The product's decoded-key index replaces the
 /// compiler's raw-text/length prefilter; all native syntax gates remain here.

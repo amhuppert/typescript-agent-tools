@@ -6,7 +6,8 @@
 use crate::cli::failure::Code;
 use crate::cli::help;
 use crate::cli::registry::OperationId;
-use crate::cli::request::{self, Unlocated};
+use crate::cli::request;
+use crate::cli::selector::{self, Unlocated};
 use crate::cli::{Failure, Issue};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -338,7 +339,7 @@ fn located(
                 Given::Text(file) => Some(PathBuf::from(file)),
                 Given::Invalid => Some(PathBuf::new()),
             };
-            match request::locate(at, file) {
+            match selector::locate(at, file) {
                 Ok(location) => Some(location),
                 Err(Unlocated::Malformed) => {
                     found.item(

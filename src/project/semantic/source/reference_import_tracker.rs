@@ -261,7 +261,7 @@ impl Source<'_, '_> {
                 let clause = id(n, "importClause");
                 let bindings = clause.and_then(|c| id(ast.node(c), "namedBindings"));
                 ImportForm::Import {
-                    valid_module: id(n, "moduleSpecifier")
+                    valid_module: syntax::external_module_name(ast, node)
                         .is_some_and(|n| ast.node(n).syntax_kind == K::StringLiteral),
                     namespace: bindings
                         .filter(|&b| ast.node(b).syntax_kind == K::NamespaceImport)
@@ -276,7 +276,7 @@ impl Source<'_, '_> {
                 }
             }
             K::ExportDeclaration => ImportForm::Export {
-                valid_module: id(n, "moduleSpecifier")
+                valid_module: syntax::external_module_name(ast, node)
                     .is_some_and(|n| ast.node(n).syntax_kind == K::StringLiteral),
                 clause: match id(n, "exportClause") {
                     None => ExportClause::Star,

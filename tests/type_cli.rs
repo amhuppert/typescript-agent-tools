@@ -56,7 +56,7 @@ fn type_queries_require_an_explicit_project_and_one_selection() {
             "value",
             "-",
         ],
-        "--type reads files from the project, not stdin",
+        "--type reads files from the project, not stdin; --show - and --outline - read the lines of a search",
     );
 }
 

@@ -19,59 +19,46 @@ fn stdout(output: &std::process::Output) -> String {
 #[test]
 fn text_and_documents_name_each_site_and_what_it_lacks() {
     let service = service();
-    let root = service.fixture.root.display().to_string();
     let output = service.both(&["--constructs", "--name", "Pair"]);
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
     assert_eq!(
         stdout(&output),
-        format!(
-            "{root}/tsconfig.json: `Pair` 1 construction site in 1 file; 12 of 133 literals examined; coverage complete\n\
-             target Pair, declared at {root}/definitions.ts:3:13\n\
-             {root}/cases.ts:44:27 lacks \"right\"?\n\
+        "tsconfig.json: `Pair` 1 construction site in 1 file; 12 of 133 literals examined; coverage complete\n\
+             target Pair, declared at definitions.ts:3:13\n\
+             cases.ts:44:27 lacks \"right\"?\n\
              121 literals naming only keys the target does not declare were not examined; examine them with --all-literals\n"
-        )
     );
     // The flag examines them: a union member chosen by other keys.
     let output = service.both(&["--constructs", "--name", "Pair", "--all-literals"]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         stdout(&output),
-        format!(
-            "{root}/tsconfig.json: `Pair` 2 construction sites in 2 files; 133 literals examined; coverage complete\n\
-             target Pair, declared at {root}/definitions.ts:3:13\n\
-             {root}/cases.ts:44:27 lacks \"right\"?\n\
-             {root}/universe.ts:9:40 in Pair | View lacks \"left\", \"right\"?\n"
-        )
+        "tsconfig.json: `Pair` 2 construction sites in 2 files; 133 literals examined; coverage complete\n\
+             target Pair, declared at definitions.ts:3:13\n\
+             cases.ts:44:27 lacks \"right\"?\n\
+             universe.ts:9:40 in Pair | View lacks \"left\", \"right\"?\n"
     );
 
     // A union context, a generic instantiation and an unknown presence.
     let output = service.both(&["--constructs", "--name", "Box"]);
     let text = stdout(&output);
     assert!(
-        text.contains(&format!(
-            "\n{root}/cases.ts:42:33 as Box<string> lacks \"label\"?\n"
-        )),
+        text.contains("\ncases.ts:42:33 as Box<string> lacks \"label\"?\n"),
         "{text}"
     );
     assert!(
-        text.contains(&format!(
-            "\n{root}/cases.ts:43:38 as Box<number> lacks nothing\n"
-        )),
+        text.contains("\ncases.ts:43:38 as Box<number> lacks nothing\n"),
         "{text}"
     );
     let output = service.both(&["--constructs", "--name", "View"]);
     let text = stdout(&output);
     assert!(
-        text.contains(&format!(
-            "\n{root}/cases.ts:18:62 in PromiseLike<View> | View lacks \"lane\"?, \"note\"?\n"
-        )),
+        text.contains("\ncases.ts:18:62 in PromiseLike<View> | View lacks \"lane\"?, \"note\"?\n"),
         "{text}"
     );
     assert!(
-        text.contains(&format!(
-            "\n{root}/cases.ts:29:33 lacks \"lane\"? (unknown), \"note\"? (unknown)\n"
-        )),
+        text.contains("\ncases.ts:29:33 lacks \"lane\"? (unknown), \"note\"? (unknown)\n"),
         "{text}"
     );
 
@@ -129,21 +116,16 @@ fn text_and_documents_name_each_site_and_what_it_lacks() {
 #[test]
 fn text_spells_each_key_exactly_and_missing_takes_any_declared_key() {
     let service = service();
-    let root = service.fixture.root.display().to_string();
     // Keys are quoted, so a name's own `?`, parentheses, newline or emptiness
     // is not read as a marker.
     let text = stdout(&service.both(&["--constructs", "--name", "TextKeys"]));
     assert!(
-        text.contains(&format!(
-            "\n{root}/keys.ts:11:31 lacks \"lane?\", \"status (unknown)\", \"x\\ny\", \"\"\n"
-        )),
+        text.contains("\nkeys.ts:11:31 lacks \"lane?\", \"status (unknown)\", \"x\\ny\", \"\"\n"),
         "{text}"
     );
     let text = stdout(&service.both(&["--constructs", "--name", "Secret"]));
     assert!(
-        text.contains(&format!(
-            "\n{root}/keys.ts:8:31 lacks private \"#hidden\"\n"
-        )),
+        text.contains("\nkeys.ts:8:31 lacks private \"#hidden\"\n"),
         "{text}"
     );
     // The empty string is a key TextKeys declares, echoed quoted.

@@ -57,6 +57,13 @@ fn stdout(output: &Output, code: i32) -> String {
     text(&output.stdout)
 }
 
+/// The rows of an outline or a reference search: exit `code`, stdout, and
+/// what stderr says they leave out.
+fn rows(output: &Output, code: i32) -> (String, String) {
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    (text(&output.stdout), text(&output.stderr))
+}
+
 /// A diagnostic: exit `code`, nothing on stdout, and stderr.
 fn stderr(output: &Output, code: i32) -> String {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
@@ -105,11 +112,14 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// The command a cut line prints after `see all with: `, without the
-/// spillover alternative that may follow it.
+/// spillover alternative that may follow it. A notice that rows are only
+/// shortened offers to see them whole.
 fn printed_command(line: &str) -> &str {
-    let (_, command) = line
-        .split_once("see all with: ")
+    let (_, command) = ["see all with: ", "see it whole with: "]
+        .iter()
+        .find_map(|offer| line.split_once(offer))
         .unwrap_or_else(|| panic!("no command: {line}"));
+    let command = command.trim_end();
     command
         .strip_suffix(", or write them to a file with -o FILE")
         .unwrap_or(command)
@@ -273,7 +283,12 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
         (&["--test-outline"], json!([list("entries", 200)])),
         (
             &["--show"],
-            json!([list("lines", 400), list("candidates", 50)]),
+            json!([
+                list("lines", 400),
+                list("lines", 100),
+                list("candidates", 50),
+                list("declarations", 50)
+            ]),
         ),
         (
             &["--show-batch"],
@@ -348,15 +363,20 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
         .output()
         .unwrap();
     let registry: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(registry["operations"][0]["name"], "parse");
-    assert_eq!(registry["operations"][0]["limits"], json!([]));
+    let parse = registry["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["name"] == "parse")
+        .unwrap();
+    assert_eq!(parse["limits"], json!([]));
     // An operation without a bounded list refuses the flag, naming those
     // that take it.
     let service = Service::new(&[]);
     let output = run(&service, &["--apply", "plan.json", "--limit", "all"]);
     assert_eq!(
         stderr(&output, 2),
-        "usage.flag_scope: --limit applies to: --outline, --test-outline, --show, --show-batch, --type, --references, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch\n"
+        "usage.flag_scope: --limit applies to: --show, --outline, --test-outline, --show-batch, --references, --type, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch\n"
     );
     for value in ["0", "-1", "two", "", "ALL", "1.5"] {
         let output = run(&service, &["--outline", "app.ts", "--limit", value]);
@@ -368,8 +388,9 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
     }
 }
 
-/// Outline entries, counted after `--depth` chooses the levels, in a wide
-/// shallow file and one of long names and signatures.
+/// Outline rows, counted after `--depth` chooses the levels, in a wide
+/// shallow file and one of long names and signatures. Only rows are on
+/// stdout or in `-o`: the notice of a cut is on stderr.
 #[test]
 fn an_outline_shows_its_default_number_of_entries_and_names_the_rest() {
     let limit = default(&["--outline"], "entries");
@@ -382,8 +403,8 @@ fn an_outline_shows_its_default_number_of_entries_and_names_the_rest() {
                 &run(&service, &["--outline", "app.ts", "--limit", "all"]),
                 0,
             );
-            assert_eq!(complete.lines().count(), count + 1);
-            let shown = stdout(&run(&service, &["--outline", "app.ts"]), 0);
+            assert_eq!(complete.lines().count(), count);
+            let (shown, notice) = rows(&run(&service, &["--outline", "app.ts"]), 0);
             let documented = document(&run(&service, &["--outline", "app.ts", "--json"]), 0);
             let all = document(
                 &run(
@@ -395,22 +416,19 @@ fn an_outline_shows_its_default_number_of_entries_and_names_the_rest() {
             assert_eq!(all.get("display"), None);
             assert_eq!(all["entries"].as_array().unwrap().len(), count);
             if count <= limit {
-                assert_eq!(shown, complete, "{count}");
+                assert_eq!((shown, notice.as_str()), (complete, ""), "{count}");
                 assert_eq!(documented, all, "{count}");
                 continue;
             }
-            // Over: the default number of entries, then the cut line.
-            let (lines, cut) = last_line(&shown);
-            assert_eq!(format!("{lines}\n"), {
-                let mut kept: Vec<&str> = complete.lines().take(limit + 1).collect();
-                kept.push("");
-                kept.join("\n")
-            });
+            // Over: the default number of rows, and what is missing.
+            assert_eq!(shown, head(&complete, limit));
             assert_eq!(
-                cut,
-                "… 1 more entry; see all with: tsparse --outline app.ts --limit all, or write them to a file with -o FILE"
+                notice,
+                format!(
+                    "app.ts: {count} rows, the first {limit} shown; see all with: tsparse --outline app.ts --limit all\n"
+                )
             );
-            let followed = follow(&service, printed_command(cut), "", None);
+            let followed = follow(&service, printed_command(&notice), "", None);
             assert_eq!(stdout(&followed, 0), complete);
             // JSON says what it withheld and the command that shows it.
             let entries = documented["entries"].as_array().unwrap();
@@ -457,20 +475,19 @@ fn an_outline_shows_its_default_number_of_entries_and_names_the_rest() {
                 &service,
                 &["--outline", "app.ts", "-o", "out.txt", "--limit", "3"],
             );
-            assert!(stdout(&output, 0).is_empty());
+            let (printed, notice) = rows(&output, 0);
+            assert!(printed.is_empty());
             let written = std::fs::read_to_string(root.join("out.txt")).unwrap();
-            let (lines, cut) = last_line(&written);
-            assert_eq!(lines.lines().count(), 4);
+            assert_eq!(written, head(&complete, 3));
             assert_eq!(
-                cut,
+                notice,
                 format!(
-                    "… {} more entries; see all with: tsparse --outline app.ts -o out.txt --limit all",
-                    count - 3
+                    "app.ts: {count} rows, the first 3 shown; see all with: tsparse --outline app.ts -o out.txt --limit all\n"
                 )
             );
             assert!(
                 stdout(
-                    &follow(&service, printed_command(cut), "", Some("out.txt")),
+                    &follow(&service, printed_command(&notice), "", Some("out.txt")),
                     0
                 )
                 .is_empty()
@@ -481,22 +498,22 @@ fn an_outline_shows_its_default_number_of_entries_and_names_the_rest() {
                 complete
             );
             // A project's outline, through the service and directly.
-            let output = both(&service, &["--outline", "app.ts"]);
-            let project = stdout(&output, 0);
-            let (_, cut) = last_line(&project);
+            let (project, notice) = rows(&both(&service, &["--outline", "app.ts"]), 0);
+            assert_eq!(project, head(&complete, limit));
             assert_eq!(
-                cut,
-                "… 1 more entry; see all with: tsparse --outline app.ts --project tsconfig.json --limit all, or write them to a file with -o FILE"
+                notice,
+                format!(
+                    "app.ts: {count} rows, the first {limit} shown; see all with: tsparse --outline app.ts --project tsconfig.json --limit all\n"
+                )
             );
-            let followed = stdout(&follow(&service, printed_command(cut), "", None), 0);
-            assert_eq!(followed.lines().count(), count + 1);
-            assert!(!followed.contains("… "), "{followed}");
+            let followed = follow(&service, printed_command(&notice), "", None);
+            assert_eq!(stdout(&followed, 0), complete);
         }
     }
 }
 
-/// `--limit` counts the entries `--depth` shows, so hidden levels never
-/// use the bound, and the count line of a hidden level stays.
+/// `--limit` counts the rows `--depth` shows, so hidden levels never use
+/// the bound; each row says how many the depth hides in it.
 #[test]
 fn outline_entries_are_counted_after_depth_chooses_the_levels() {
     let limit = default(&["--outline"], "entries");
@@ -509,28 +526,32 @@ fn outline_entries_are_counted_after_depth_chooses_the_levels() {
     }
     let service = Service::new(&[("app.ts", &source)]);
     let one = stdout(&run(&service, &["--outline", "app.ts", "--depth", "1"]), 0);
-    assert!(!one.contains("more entr"), "{one}");
-    assert_eq!(one.lines().count(), 1 + 2 * limit);
-    assert!(one.ends_with("  … 1 more child\n"), "{one}");
-    let two = stdout(&run(&service, &["--outline", "app.ts"]), 0);
-    let (lines, cut) = last_line(&two);
-    assert_eq!(lines.lines().count(), 1 + limit);
+    assert_eq!(one.lines().count(), limit);
+    assert!(
+        one.lines()
+            .all(|row| row.ends_with("  3 lines, 1 more inside")),
+        "{one}"
+    );
+    let (two, notice) = rows(&run(&service, &["--outline", "app.ts"]), 0);
+    assert_eq!(two.lines().count(), limit);
     assert_eq!(
-        cut,
+        notice,
         format!(
-            "… {limit} more entries; see all with: tsparse --outline app.ts --limit all, or write them to a file with -o FILE"
+            "app.ts: {} rows, the first {limit} shown; see all with: tsparse --outline app.ts --limit all\n",
+            2 * limit
         )
     );
-    // A cut inside a class keeps the entries before it at their levels.
-    let three = stdout(&run(&service, &["--outline", "app.ts", "--limit", "3"]), 0);
-    let lines: Vec<&str> = three.lines().collect();
-    assert_eq!(lines.len(), 5, "{three}");
-    assert!(lines[1].starts_with("1:14 class "), "{three}");
-    assert!(lines[2].starts_with("  2:3 method m0"), "{three}");
-    assert!(lines[3].starts_with("4:14 class "), "{three}");
+    // A cut inside a class keeps the rows before it as they are.
+    let (three, notice) = rows(&run(&service, &["--outline", "app.ts", "--limit", "3"]), 0);
+    assert_eq!(
+        three,
+        "1:14 class export class C0  3 lines\n\
+         2:3 method C0.m0()\n\
+         4:14 class export class C1  3 lines\n"
+    );
     assert!(
-        lines[4].starts_with(&format!("… {} more entries; ", 2 * limit - 3)),
-        "{three}"
+        notice.starts_with(&format!("app.ts: {} rows, the first 3 shown; ", 2 * limit)),
+        "{notice}"
     );
     // In JSON the kept entries keep their nesting.
     let documented = document(
@@ -552,58 +573,45 @@ fn outline_entries_are_counted_after_depth_chooses_the_levels() {
     );
 }
 
-/// An import declaration's entries take one text line, which lists at most
-/// eight names and counts the others. Where the cut falls inside it, the
-/// line lists the names before the cut and counts the declaration's others
-/// the same way, so it never reads as the whole import. The command shows
-/// the outline in the same form: every withheld entry is on the import's
-/// line, by name up to the eighth and in its count after that.
+/// An import declaration takes one row, whatever its number of names, so
+/// `--limit` never falls inside one. The row lists at most eight names and
+/// counts the others, and the notice offers all of them.
 #[test]
-fn a_cut_inside_an_import_declaration_counts_its_other_names() {
-    let limit = default(&["--outline"], "entries");
+fn an_import_declaration_is_one_row_of_the_limit() {
     let import = |count: usize| {
         let names: Vec<String> = (0..count).map(|index| format!("n{index}")).collect();
-        format!("import {{ {} }} from \"./other\";\n", names.join(", "))
-    };
-    // The names a line lists, and its count of the others.
-    let line = |listed: usize, count: usize| {
-        let names: Vec<String> = (0..listed).map(|index| format!("n{index}")).collect();
-        format!(
-            "1:10 import {}, … {} more",
-            names.join(", "),
-            count - listed
+        (
+            format!("import {{ {} }} from \"./other\";\n", names.join(", ")),
+            names,
         )
     };
-    for (count, args, listed, withheld) in [
-        (12, &["--outline", "app.ts", "--limit", "3"][..], 3, 9),
-        (limit + 1, &["--outline", "app.ts"], 8, 1),
-    ] {
-        let service = Service::new(&[("app.ts", &import(count))]);
-        let file = service.fixture.path("app.ts").display().to_string();
-        let complete = stdout(
-            &run(&service, &["--outline", "app.ts", "--limit", "all"]),
-            0,
-        );
-        assert_eq!(complete, format!("{file}\n{}\n", line(8, count)));
-        let shown = stdout(&run(&service, args), 0);
-        let noun = if withheld == 1 { "entry" } else { "entries" };
-        assert_eq!(
-            shown,
-            format!(
-                "{file}\n{}\n… {withheld} more {noun}; see all with: tsparse --outline app.ts --limit all, or write them to a file with -o FILE\n",
-                line(listed, count)
-            ),
-            "{args:?}"
-        );
-        let (_, cut) = last_line(&shown);
-        let followed = stdout(&follow(&service, printed_command(cut), "", None), 0);
-        assert_eq!(followed, complete, "{args:?}");
-        // The withheld entries: named up to the eighth, and counted after.
-        let kept = count - withheld;
-        for index in kept..8 {
-            assert!(followed.contains(&format!(" n{index},")), "{followed}");
+    for count in [8, 9, 201] {
+        let (source, names) = import(count);
+        let service = Service::new(&[("app.ts", &source)]);
+        let whole = format!("1:10 import {} from \"./other\"\n", names.join(", "));
+        for bound in [&[][..], &["--limit", "1"]] {
+            let args = [&["--outline", "app.ts"][..], bound].concat();
+            let (shown, notice) = rows(&run(&service, &args), 0);
+            if count == 8 {
+                assert_eq!((shown, notice), (whole.clone(), String::new()), "{args:?}");
+                continue;
+            }
+            assert_eq!(
+                shown,
+                format!(
+                    "1:10 import {}, … {} more from \"./other\"\n",
+                    names[..8].join(", "),
+                    count - 8
+                ),
+                "{args:?}"
+            );
+            assert!(
+                notice.starts_with("app.ts: 1 row shortened; see it whole with: "),
+                "{notice}"
+            );
+            let followed = follow(&service, printed_command(&notice), "", None);
+            assert_eq!(stdout(&followed, 0), whole, "{args:?}");
         }
-        assert!(followed.contains(&format!(", … {} more\n", count - 8)));
     }
 }
 
@@ -739,7 +747,6 @@ fn a_cut_excerpt_ends_before_a_line_break_of_every_kind() {
     for line_break in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
         let source = ["export function f() {", "  1;", "  2;", "}"].join(line_break) + "\n";
         let service = Service::new(&[("app.ts", &source)]);
-        let file = service.fixture.path("app.ts");
         let args = ["--show", "--name", "f", "app.ts", "--limit", "2"];
         let documented = document(&run(&service, &[&args[..], &["--json"]].concat()), 0);
         assert_eq!(
@@ -753,20 +760,18 @@ fn a_cut_excerpt_ends_before_a_line_break_of_every_kind() {
         );
         assert_eq!(
             stdout(&run(&service, &args), 0),
-            format!(
-                "{}:1:17 function f\n1 | export function f() {{\n2 |   1;\n… 2 more lines; see all with: tsparse --show --name f app.ts --limit all, or write them to a file with -o FILE\n",
-                file.display()
-            ),
+            "app.ts:1:17 function f\n1 | export function f() {\n2 |   1;\n… 2 more lines; see all with: tsparse --show --name f app.ts --limit all, or write them to a file with -o FILE\n",
             "{line_break:?}"
         );
     }
 }
 
 /// `count` declarations named `f`, each in its own namespace, so `--name f`
-/// is ambiguous and `--name nN.f` selects one.
+/// is ambiguous and `--name nN.f` selects one. Each has several lines, so
+/// that any number near a default is too long for a show to print.
 fn namesakes(count: usize) -> String {
     (0..count)
-        .map(|index| format!("namespace n{index} {{ export function f() {{}} }}\n"))
+        .map(|index| format!("namespace n{index} {{ export function f() {{\n\n}} }}\n"))
         .collect()
 }
 
@@ -998,7 +1003,7 @@ fn references_show_their_default_number_of_occurrences() {
             "{complete}"
         );
         assert_eq!(complete.lines().count(), 2 + count);
-        let shown = stdout(&both(&service, &args), 0);
+        let (shown, cut) = rows(&both(&service, &args), 0);
         let all = stdout(
             &both(
                 &service,
@@ -1008,18 +1013,19 @@ fn references_show_their_default_number_of_occurrences() {
         );
         let documented = stdout(&both(&service, &[&args[..], &["--json"]].concat()), 0);
         if count <= limit {
-            assert_eq!(shown, complete, "{count}");
+            assert_eq!((&*shown, &*cut), (&*complete, ""), "{count}");
             assert_eq!(documented, all, "{count}");
             continue;
         }
-        let (lines, cut) = last_line(&shown);
-        assert_eq!(format!("{lines}\n"), head(&complete, 2 + limit));
+        assert_eq!(shown, head(&complete, 2 + limit));
         assert_eq!(
             cut,
-            "… 1 more occurrence; see all with: tsparse --references --name x --project tsconfig.json --limit all, or write them to a file with -o FILE"
+            format!(
+                "tsconfig.json: {count} occurrences, the first {limit} shown; see all with: tsparse --references --name x --project tsconfig.json --limit all\n"
+            )
         );
         assert_eq!(
-            stdout(&follow(&service, printed_command(cut), "", None), 0),
+            stdout(&follow(&service, printed_command(&cut), "", None), 0),
             complete
         );
         // The result's fields in their order, then `display`.
@@ -1091,18 +1097,17 @@ fn references_show_their_default_number_of_occurrences() {
             ]
             .concat(),
         );
-        assert!(stdout(&output, 0).is_empty());
+        let (shown, cut) = rows(&output, 0);
+        assert_eq!(shown, "");
         let written = std::fs::read_to_string(root.join("out.txt")).unwrap();
-        let (lines, cut) = last_line(&written);
-        assert_eq!(lines.lines().count(), 2 + 5);
+        assert_eq!(written, head(&complete, 2 + 5));
         assert_eq!(
             cut,
             format!(
-                "… {} more occurrences; see all with: tsparse --references --name x --project tsconfig.json -o out.txt --limit all",
-                count - 5
+                "tsconfig.json: {count} occurrences, the first 5 shown; see all with: tsparse --references --name x --project tsconfig.json -o out.txt --limit all\n"
             )
         );
-        follow(&service, printed_command(cut), "", Some("out.txt"));
+        follow(&service, printed_command(&cut), "", Some("out.txt"));
         assert_eq!(
             std::fs::read_to_string(root.join("out.txt"))
                 .unwrap()
@@ -1123,7 +1128,7 @@ fn the_occurrence_cap_counts_across_groups_and_keeps_every_group() {
         .map(|index| format!("export function g{index}(x: number) {{ return x; }}\n"))
         .collect();
     let service = Service::new(&[("app.ts", &source)]);
-    let shown = stdout(&both(&service, &["--references", "--name", "x"]), 0);
+    let (shown, cut) = rows(&both(&service, &["--references", "--name", "x"]), 0);
     let lines: Vec<&str> = shown.lines().collect();
     assert!(
         lines[0].ends_with(&format!(
@@ -1140,25 +1145,20 @@ fn the_occurrence_cap_counts_across_groups_and_keeps_every_group() {
             .count(),
         limit
     );
-    assert_eq!(
-        lines.iter().filter(|line| line.starts_with("  ")).count(),
-        limit
-    );
-    let (_, cut) = last_line(&shown);
+    let rows_of = |text: &str| {
+        let row = |line: &&str| line.starts_with("app.ts:") && line.ends_with(" x");
+        text.lines().filter(row).count()
+    };
+    assert_eq!(rows_of(&shown), limit);
     assert_eq!(
         cut,
         format!(
-            "… {limit} more occurrences; see all with: tsparse --references --name x --project tsconfig.json --limit all, or write them to a file with -o FILE"
+            "tsconfig.json: {} occurrences, the first {limit} shown; see all with: tsparse --references --name x --project tsconfig.json --limit all\n",
+            2 * limit
         )
     );
-    let followed = stdout(&follow(&service, printed_command(cut), "", None), 0);
-    assert_eq!(
-        followed
-            .lines()
-            .filter(|line| line.starts_with("  "))
-            .count(),
-        2 * limit
-    );
+    let followed = stdout(&follow(&service, printed_command(&cut), "", None), 0);
+    assert_eq!(rows_of(&followed), 2 * limit);
     let documented = document(
         &both(&service, &["--references", "--name", "x", "--json"]),
         0,
@@ -1198,35 +1198,31 @@ fn the_occurrence_cap_counts_across_groups_and_keeps_every_group() {
 }
 
 /// A cut leaves a partial result partial: its outcome, coverage, gaps,
-/// and exit code are the complete result's, and the gaps precede the cut.
+/// and exit code are the complete result's, and the gaps precede the rows.
 #[test]
 fn a_cut_partial_result_keeps_its_outcome_coverage_gaps_and_exit_code() {
     let service = Service::of(support::Fixture::copy_from_repository(
         "fixtures/types/member-search-core",
     ));
-    let r = service.fixture.root.display().to_string();
     let args = ["--references", "--at", "cases.ts:2:36", "--limit", "2"];
-    let shown = stdout(&both(&service, &args), 1);
+    let (shown, cut) = rows(&both(&service, &args), 1);
     assert_eq!(
         shown,
-        format!(
-            "\
-{r}/tsconfig.json: at {r}/cases.ts:2:36: 1 group, 3 occurrences in 1 file; coverage member, partial
-group 1: value, declared at {r}/cases.ts:2:36
-  {r}/cases.ts:2:36 declaration
-  {r}/cases.ts:5:17 use
-gap {r}/cases.ts:28:32: error_type: native non-null checking consumes unknown-type error recovery
-  cause {r}/cases.ts:28:1: error_type: native non-null checking consumes unknown-type error recovery
-… 1 more occurrence; see all with: tsparse --references --at cases.ts:2:36 --limit all --project tsconfig.json, or write them to a file with -o FILE
+        "\
+tsconfig.json: at cases.ts:2:36: 1 group, 3 occurrences in 1 file; coverage member, partial
+gap cases.ts:28:32: error_type: native non-null checking consumes unknown-type error recovery
+  cause cases.ts:28:1: error_type: native non-null checking consumes unknown-type error recovery
+group 1: value, declared at cases.ts:2:36
+cases.ts:2:36 declaration value
+cases.ts:5:17 use value
 "
-        )
     );
-    let (_, cut) = last_line(&shown);
-    let followed = stdout(&follow(&service, printed_command(cut), "", None), 1);
-    assert!(
-        followed.contains(&format!("\n  {r}/cases.ts:6:19 use\ngap ")),
-        "{followed}"
+    assert_eq!(
+        cut,
+        "tsconfig.json: 3 occurrences, the first 2 shown; see all with: tsparse --references --at cases.ts:2:36 --limit all --project tsconfig.json\n"
     );
+    let followed = stdout(&follow(&service, printed_command(&cut), "", None), 1);
+    assert_eq!(followed, format!("{shown}cases.ts:6:19 use value\n"));
     let cut = document(&both(&service, &[&args[..], &["--json"]].concat()), 1);
     let all = document(
         &both(
@@ -1262,11 +1258,11 @@ gap {r}/cases.ts:28:32: error_type: native non-null checking consumes unknown-ty
 }
 
 /// A partial reference result reaches `-o` as it reaches stdout, whole or
-/// cut, in text and JSON: exit 1, nothing on stdout or stderr, its partial
-/// outcome, coverage, and gap kept, and the same bytes through the service
-/// and loaded directly. Without `--limit` the file is whole; with
-/// `--limit 2` it is cut, and the command it prints, followed as printed,
-/// rewrites it whole (design, "Preserved behavior": partial results reach
+/// cut, in text and JSON: exit 1, nothing on stdout or stderr but the notice
+/// of a cut text, its partial outcome, coverage, and gap kept, and the same
+/// bytes through the service and loaded directly. Without `--limit` the file
+/// is whole; with `--limit 2` it is cut, and the command it prints, followed
+/// as printed, rewrites it whole (design, "Preserved behavior": partial results reach
 /// `-o`; Verification plan, item 4).
 #[test]
 fn a_partial_reference_result_reaches_the_output_file_whole_or_cut() {
@@ -1285,8 +1281,8 @@ fn a_partial_reference_result_reaches_the_output_file_whole_or_cut() {
             &both(&service, &[&at[..], format, &["--limit", "all"]].concat()),
             1,
         );
-        // What `-o` receives through each entry, which must agree.
-        let written = |bound: &[&str]| -> String {
+        // What `-o` and stderr receive through each entry, which must agree.
+        let written = |bound: &[&str]| -> (String, String) {
             let mut written = Vec::new();
             for entry in PROJECT {
                 let _ = std::fs::remove_file(&path);
@@ -1294,19 +1290,17 @@ fn a_partial_reference_result_reaches_the_output_file_whole_or_cut() {
                     &service,
                     &[&at[..], format, bound, entry, &["-o", file]].concat(),
                 );
-                assert_eq!(output.status.code(), Some(1), "{output:?}");
-                assert!(
-                    output.stdout.is_empty() && output.stderr.is_empty(),
-                    "{output:?}"
-                );
-                written.push(std::fs::read_to_string(&path).unwrap());
+                let (shown, notice) = rows(&output, 1);
+                assert_eq!(shown, "");
+                written.push((std::fs::read_to_string(&path).unwrap(), notice));
             }
             assert_eq!(written[0], written[1], "{format:?} {bound:?}");
             written.pop().unwrap()
         };
-        assert_eq!(written(&[]), whole, "{format:?}");
-        let cut = written(&["--limit", "2"]);
+        assert_eq!(written(&[]), (whole.clone(), String::new()), "{format:?}");
+        let (cut, notice) = written(&["--limit", "2"]);
         let followed = if json {
+            assert_eq!(notice, "");
             let document: Value = serde_json::from_str(&cut).unwrap();
             let all: Value = serde_json::from_str(&whole).unwrap();
             assert_eq!(document["outcome"], "partial");
@@ -1324,14 +1318,13 @@ fn a_partial_reference_result_reaches_the_output_file_whole_or_cut() {
                 Some(file),
             )
         } else {
-            let (lines, cut) = last_line(&cut);
-            assert!(lines.contains("; coverage member, partial\n"), "{lines}");
-            assert!(lines.contains("\ngap "), "{lines}");
+            assert_eq!(cut, head(&whole, whole.lines().count() - 1));
+            assert!(cut.contains("; coverage member, partial\ngap "), "{cut}");
             assert_eq!(
-                cut,
-                "… 1 more occurrence; see all with: tsparse --references --at cases.ts:2:36 --limit all --project tsconfig.json -o partial.txt"
+                notice,
+                "tsconfig.json: 3 occurrences, the first 2 shown; see all with: tsparse --references --at cases.ts:2:36 --limit all --project tsconfig.json -o partial.txt\n"
             );
-            follow(&service, printed_command(cut), "", Some(file))
+            follow(&service, printed_command(&notice), "", Some(file))
         };
         assert_eq!(followed.status.code(), Some(1), "{followed:?}");
         assert!(
@@ -1404,7 +1397,6 @@ fn a_preview_shows_its_default_number_of_diff_lines_per_file() {
         let fragment = body_of_diff(count);
         let service = Service::new(&[("app.ts", EDITED), ("body.ts", &fragment)]);
         let root = service.fixture.root.clone();
-        let file = service.fixture.path("app.ts").display().to_string();
         let all = document(
             &run(
                 &service,
@@ -1432,9 +1424,7 @@ fn a_preview_shows_its_default_number_of_diff_lines_per_file() {
         assert_eq!(lines, expected.join("\n"));
         assert_eq!(
             cut,
-            format!(
-                "… 1 more diff line in {file}; see all with: tsparse --replace-body --name f app.ts --from body.ts --limit all, or write them to a file with -o FILE"
-            )
+            "… 1 more diff line in app.ts; see all with: tsparse --replace-body --name f app.ts --from body.ts --limit all, or write them to a file with -o FILE"
         );
         assert_eq!(
             stdout(&follow(&service, printed_command(cut), "", None), 0),
@@ -1487,9 +1477,7 @@ fn a_preview_shows_its_default_number_of_diff_lines_per_file() {
         );
         assert_eq!(
             cut,
-            format!(
-                "… 1 more diff line in {file}; the plan p.json holds the complete proposed text; see all with: tsparse --replace-body --name f app.ts --from body.ts --limit all, or write them to a file with -o FILE"
-            )
+            "… 1 more diff line in app.ts; the plan p.json holds the complete proposed text; see all with: tsparse --replace-body --name f app.ts --from body.ts --limit all, or write them to a file with -o FILE"
         );
         assert_eq!(
             stdout(&follow(&service, printed_command(cut), "", None), 0),
@@ -1512,7 +1500,7 @@ fn a_preview_shows_its_default_number_of_diff_lines_per_file() {
         assert_eq!(
             cut,
             format!(
-                "… {} more diff lines in {file}; see all with: tsparse --replace-body --name f app.ts --from body.ts --limit all",
+                "… {} more diff lines in app.ts; see all with: tsparse --replace-body --name f app.ts --from body.ts --limit all",
                 count - 3
             )
         );
@@ -1562,9 +1550,7 @@ fn a_preview_shows_its_default_number_of_diff_lines_per_file() {
         let (_, cut) = last_line(&project);
         assert_eq!(
             cut,
-            format!(
-                "… 1 more diff line in {file}; see all with: tsparse --replace-body --name f app.ts --from body.ts --project tsconfig.json --limit all, or write them to a file with -o FILE"
-            )
+            "… 1 more diff line in app.ts; see all with: tsparse --replace-body --name f app.ts --from body.ts --project tsconfig.json --limit all, or write them to a file with -o FILE"
         );
         let followed = stdout(&follow(&service, printed_command(cut), "", None), 0);
         assert!(!followed.contains("more diff line"), "{followed}");
@@ -1588,8 +1574,6 @@ fn a_batch_preview_cuts_each_file_and_lists_every_one() {
             ]}"#,
         ),
     ]);
-    let a = service.fixture.path("a.ts").display().to_string();
-    let b = service.fixture.path("b.ts").display().to_string();
     let all = document(
         &run(
             &service,
@@ -1599,10 +1583,7 @@ fn a_batch_preview_cuts_each_file_and_lists_every_one() {
     );
     let (short, long) = (diff_lines(&all, 0), diff_lines(&all, 1));
     assert!(short < long);
-    for (limit, cut_files) in [
-        (short, vec![b.as_str()]),
-        (short - 1, vec![a.as_str(), b.as_str()]),
-    ] {
+    for (limit, cut_files) in [(short, vec!["b.ts"]), (short - 1, vec!["a.ts", "b.ts"])] {
         let bound = limit.to_string();
         let args = ["--edit-batch", "edits.json", "--limit", &bound];
         let shown = stdout(&run(&service, &args), 0);
@@ -1749,31 +1730,23 @@ fn the_printed_command_repeats_the_request_but_not_its_transport() {
     let mut printed = Vec::new();
     for transport in [&["--references"][..], &["--references", "--direct"]] {
         let output = run(&service, &[transport, &request[..]].concat());
-        printed.push(stdout(&output, 0));
-        let output = run(&service, &[transport, &request[..], &["--json"]].concat());
-        printed.push(stdout(&output, 0));
+        let document = run(&service, &[transport, &request[..], &["--json"]].concat());
+        printed.push((rows(&output, 0), stdout(&document, 0)));
     }
-    for other in &printed[2..] {
-        assert_eq!(&printed[other.starts_with('{') as usize], other);
-    }
-    let (lines, cut) = last_line(&printed[0]);
-    assert_eq!(
-        lines.lines().filter(|line| line.starts_with("  ")).count(),
-        2
-    );
+    assert_eq!(printed[0], printed[1]);
+    let ((shown, cut), documented) = &printed[0];
+    let rows_of = |text: &str| {
+        let row = |line: &&str| line.starts_with("my app.ts:");
+        text.lines().filter(row).count()
+    };
+    assert_eq!(rows_of(shown), 2);
     assert_eq!(
         cut,
-        "… 3 more occurrences; see all with: tsparse --references --name x 'my app.ts' --no-tests --file 'my app.ts' --limit all --limit all --project tsconfig.json, or write them to a file with -o FILE"
+        "tsconfig.json: 5 occurrences, the first 2 shown; see all with: tsparse --references --name x 'my app.ts' --no-tests --file 'my app.ts' --limit all --limit all --project tsconfig.json\n"
     );
     let followed = stdout(&follow(&service, printed_command(cut), "", None), 0);
-    assert_eq!(
-        followed
-            .lines()
-            .filter(|line| line.starts_with("  "))
-            .count(),
-        5
-    );
-    let documented: Value = serde_json::from_str(&printed[1]).unwrap();
+    assert_eq!(rows_of(&followed), 5);
+    let documented: Value = serde_json::from_str(documented).unwrap();
     assert_eq!(
         documented["display"]["next"]["argv"],
         json!([
@@ -1810,8 +1783,11 @@ fn the_printed_command_repeats_the_request_but_not_its_transport() {
 /// How a list's text form is delivered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Form {
-    /// A result, on stdout or `-o`.
+    /// A result, on stdout or `-o`, whose last line says that it is cut.
     Result,
+    /// Rows on stdout or `-o`, of an operand and called as given here:
+    /// stderr says that they are cut.
+    Rows(&'static str, &'static str),
     /// A diagnostic, on stderr, which never creates or replaces `-o`.
     Diagnostic,
 }
@@ -1876,7 +1852,24 @@ fn every_channel(
     let context = format!("{args:?} {entries:?} {count}");
     let text = |output: &Output| match form {
         Form::Result => stdout(output, code),
+        Form::Rows(..) => rows(output, code).0,
         Form::Diagnostic => stderr(output, code),
+    };
+    // The command of the cut of `text` to its first `returned` items, which
+    // counts the others, or for rows all of them.
+    let command = |text: &str, notice: &[u8], returned: usize| {
+        let (cut, expected) = match form {
+            Form::Rows(of, rows) => (
+                String::from_utf8(notice.to_vec()).unwrap(),
+                format!("{of}: {count} {rows}, the first {returned} shown; "),
+            ),
+            Form::Result | Form::Diagnostic => (
+                last_line(text).1.to_string(),
+                format!("… {} more ", count - returned),
+            ),
+        };
+        assert!(cut.starts_with(&expected), "{context}: {cut}");
+        printed_command(&cut).to_string()
     };
     let with = |extra: &[&'static str]| -> Vec<&str> { [args, extra].concat() };
     let complete = text(&each(service, entries, &with(&["--limit", "all"])));
@@ -1886,18 +1879,15 @@ fn every_channel(
     );
     let whole: Value = serde_json::from_str(&all).unwrap();
     assert_eq!(whole.get("display"), None, "{context}");
-    let shown = text(&each(service, entries, args));
+    let output = each(service, entries, args);
+    let shown = text(&output);
     let documented = stdout(&each(service, entries, &with(&["--json"])), code);
     if count <= limit {
         assert_eq!(shown, complete, "{context}");
         assert_eq!(documented, all, "{context}");
     } else {
-        let (_, cut) = last_line(&shown);
-        assert!(
-            cut.starts_with(&format!("… {} more ", count - limit)),
-            "{context}: {cut}"
-        );
-        let followed = follow(service, printed_command(cut), "", None);
+        let command = command(&shown, &output.stderr, limit);
+        let followed = follow(service, &command, "", None);
         assert_eq!(text(&followed), complete, "{context}");
         let documented: Value = serde_json::from_str(&documented).unwrap();
         assert_eq!(documented["display"]["truncated"], true, "{context}");
@@ -1923,6 +1913,7 @@ fn every_channel(
         let kept = (diagnostic && !editing).then_some("the caller's file\n");
         for bound in [&[][..], &["--limit", "3"]] {
             let mut written = Vec::new();
+            let mut notice = Vec::new();
             for entry in entries {
                 let _ = std::fs::remove_file(&path);
                 if let Some(kept) = kept {
@@ -1939,9 +1930,13 @@ fn every_channel(
                         None => assert!(!path.exists(), "{context}"),
                     }
                 } else {
-                    assert!(stdout(&output, code).is_empty(), "{context}");
+                    assert!(output.stdout.is_empty(), "{context}");
+                    if json || form == Form::Result {
+                        stdout(&output, code);
+                    }
                     written.push(std::fs::read_to_string(&path).unwrap());
                 }
+                notice = output.stderr;
             }
             for other in &written[1..] {
                 assert_eq!(&written[0], other, "{context} {bound:?}");
@@ -1971,12 +1966,7 @@ fn every_channel(
                     .collect::<Vec<_>>()
                     .join(" ")
             } else {
-                let (_, cut) = last_line(produced);
-                assert!(
-                    cut.starts_with(&format!("… {} more ", count - 3)),
-                    "{context}: {cut}"
-                );
-                printed_command(cut).to_string()
+                command(produced, &notice, 3)
             };
             // A query's command names its -o, which receives every item; an
             // edit's, which cannot write that file again, prints them.
@@ -2034,13 +2024,13 @@ fn function_with(lines: usize, long: bool) -> String {
     source
 }
 
-/// `count` declarations named `f`, each in its own namespace, whose name is
-/// long when `long`.
+/// `count` declarations named `f`, as `namesakes` gives them, each in a
+/// namespace whose name is long when `long`.
 fn namesakes_with(count: usize, long: bool) -> String {
     (0..count)
         .map(|index| {
             format!(
-                "namespace {} {{ export function f() {{}} }}\n",
+                "namespace {} {{ export function f() {{\n\n}} }}\n",
                 spelled(&format!("n{index}"), long)
             )
         })
@@ -2097,7 +2087,7 @@ fn reference_occurrences_in_every_channel_and_entry() {
                 &args,
                 "occurrences",
                 0,
-                Form::Result,
+                Form::Rows("tsconfig.json", "occurrences"),
                 false,
                 limit,
                 count,
@@ -2106,7 +2096,7 @@ fn reference_occurrences_in_every_channel_and_entry() {
     }
 }
 
-/// Outline entries under, at, and over the default, in a wide shallow file
+/// Outline rows under, at, and over the default, in a wide shallow file
 /// and one of long names and signatures, in every channel, for a file and
 /// for a project through both entries.
 #[test]
@@ -2122,7 +2112,7 @@ fn outline_entries_in_every_channel_and_entry() {
                     &["--outline", "app.ts"],
                     "entries",
                     0,
-                    Form::Result,
+                    Form::Rows("app.ts", "rows"),
                     false,
                     limit,
                     count,
@@ -2256,7 +2246,7 @@ fn outline_previews_bound_each_literal_independently_of_the_entry_cap() {
         let source = format!("export const spec = {literal};\nexport const other = 1;");
         let service = Service::new(&[("app.ts", &source)]);
         let args = ["--outline", "app.ts", "--limit", "all"];
-        let shown = stdout(&run(&service, &args), 0);
+        let (shown, notice) = rows(&run(&service, &args), 0);
         let doc = document(&service.both(&[&args[..], &["--json"]].concat()), 0);
         let signature = format!(
             "export const spec = {literal}{}",
@@ -2266,6 +2256,7 @@ fn outline_previews_bound_each_literal_independently_of_the_entry_cap() {
         if size <= 120 {
             assert_eq!(doc["entries"][0]["signature"], signature);
             assert!(shown.contains(&signature));
+            assert_eq!(notice, "");
             assert_eq!(doc.get("display"), None);
         } else {
             let preview = format!("export const spec = '{}", "🕒".repeat(119));
@@ -2278,7 +2269,7 @@ fn outline_previews_bound_each_literal_independently_of_the_entry_cap() {
             assert_eq!(doc["entries"][0]["signature"], format!("{preview}…"));
             let next = follow_argv(&service, &doc["display"]["next"]["argv"], "", None);
             assert_eq!(document(&next, 0)["entries"][0]["signature"], signature);
-            let expanded = follow(&service, printed_command(last_line(&shown).1), "", None);
+            let expanded = follow(&service, printed_command(&notice), "", None);
             assert!(stdout(&expanded, 0).contains(&signature));
             let write = run(&service, &["--outline", "app.ts", "-o", "all.txt"]);
             assert!(stdout(&write, 0).is_empty());
@@ -2306,9 +2297,9 @@ fn outline_replay_expands_only_the_budgets_that_cut() {
         ),
     ] {
         let args = [&["--outline", "app.ts"][..], flags].concat();
-        let shown = stdout(&run(&service, &args), 0);
+        let (_, notice) = rows(&run(&service, &args), 0);
         let command = format!("tsparse --outline app.ts {replay}");
-        assert_eq!(printed_command(last_line(&shown).1), command);
+        assert_eq!(printed_command(&notice), command);
         let doc = document(&run(&service, &[&["--json"][..], &args].concat()), 0);
         let expected = format!("tsparse --json --outline app.ts {replay}");
         assert_eq!(
@@ -2333,7 +2324,11 @@ fn literal_previews_use_real_tokens_and_leave_names_and_selection_exact() {
     let source = "const settings = { 'long-key': 'abc🕒def' };\nregister(`abc🕒def`, () => {});\nconst pattern = /abc🕒def/;\nconst view = <p>abc🕒def</p>;";
     let service = Service::new(&[("app.tsx", source)]);
     let args = ["--outline", "app.tsx", "--literal-limit", "4"];
-    let shown = stdout(&service.both(&args), 0);
+    let (shown, notice) = rows(&service.both(&args), 0);
+    assert!(
+        notice.starts_with("app.tsx: 5 rows shortened; "),
+        "{notice}"
+    );
     for expected in [
         "'abc…",
         "register(`abc…) callback",
@@ -2343,7 +2338,10 @@ fn literal_previews_use_real_tokens_and_leave_names_and_selection_exact() {
         assert!(shown.contains(expected), "{shown}");
     }
     assert!(!shown.contains("def"));
-    assert!(shown.contains("property 'long-key': 'abc…"), "{shown}");
+    assert!(
+        shown.contains("property settings.long-key: 'abc…"),
+        "{shown}"
+    );
     let doc = document(&service.both(&[&args[..], &["--json"]].concat()), 0);
     let property = &doc["entries"][0]["children"][0];
     assert_eq!(property["key"], "long-key");
@@ -2418,7 +2416,7 @@ fn filtered_text_replay_retains_quoted_matches_and_counts_only_kept_lines() {
     let no_hits = stdout(
         &run(
             &service,
-            &["--show", "--name", "f", "app.ts", "--match", "NOTE"],
+            &["--show", "--name", "f", "app.ts", "--match", "notes"],
         ),
         0,
     );

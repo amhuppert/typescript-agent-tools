@@ -15,20 +15,21 @@ pub(super) const LIMIT: usize = 160;
 const ELLIPSIS: char = '…';
 
 /// What one signature shows: source `parts`, rendered in order with one
-/// space between them, and the end of the declared name, which abbreviation
-/// never cuts before.
+/// space between them, and the declared name in them, which abbreviation
+/// never cuts before the end of.
 pub(super) struct Spec {
     pub(super) parts: smallvec::SmallVec<[Span; 2]>,
-    pub(super) name_end: usize,
+    pub(super) name: Option<Span>,
 }
 
-/// The complete one-line rendering and the literal byte ranges within it.
-/// Only outline presentation uses the ranges. A callback label records its
-/// written arguments instead of signature tokens.
+/// The complete one-line rendering, and the byte ranges in it of its literals
+/// and of the declared name. Only outline presentation uses the ranges. A
+/// callback label records its written arguments instead of signature tokens.
 #[derive(Debug, Default)]
 pub(super) struct Rendered {
     pub(super) text: String,
     pub(super) literals: Vec<std::ops::Range<usize>>,
+    pub(super) name: Option<std::ops::Range<usize>>,
 }
 
 /// Render `spec` from `source`, whose literal token spans (sorted) are
@@ -43,13 +44,17 @@ pub(super) fn render(
 ) -> Rendered {
     let mut out = Output::default();
     let mut literal = 0;
+    let name_end = spec.name.map_or(0, |name| name.end);
     for (index, part) in spec.parts.iter().enumerate() {
         if index > 0 {
             out.space = true;
         }
         let mut at = part.start;
         while at < part.end {
-            if at >= spec.name_end && out.name_len.is_none() {
+            if spec.name.is_some_and(|name| name.start == at) {
+                out.name_start = Some(out.next());
+            }
+            if at >= name_end && out.name_len.is_none() {
                 out.name_len = Some(out.boundary());
             }
             literal += literals[literal..].partition_point(|span| span.start < at);
@@ -64,7 +69,7 @@ pub(super) fn render(
                     out.token(text, true);
                     // A quoted name is the handle in its own text row.
                     // In a containing signature it is ordinary literal text.
-                    if span.end != spec.name_end {
+                    if span.end != name_end {
                         let end = out.text.len();
                         out.literals.push(end - text.len()..end);
                     }
@@ -84,7 +89,7 @@ pub(super) fn render(
                     at += c.len_utf8();
                 }
             }
-            if out.chars > LIMIT && at >= spec.name_end {
+            if out.chars > LIMIT && at >= name_end {
                 out.abbreviate();
                 return out.finish();
             }
@@ -100,6 +105,8 @@ struct Output {
     chars: usize,
     /// A pending space from trivia, written before the next token.
     space: bool,
+    /// Where the name begins in the text.
+    name_start: Option<usize>,
     /// The text length after the name, the earliest place to abbreviate.
     name_len: Option<usize>,
     /// The text length at the last token boundary.
@@ -125,6 +132,11 @@ impl Output {
         }
     }
 
+    /// Where the next token's text begins.
+    fn next(&self) -> usize {
+        self.text.len() + usize::from(self.space && !self.text.is_empty())
+    }
+
     /// The current length, recorded as a boundary.
     fn boundary(&mut self) -> usize {
         self.last_boundary = self.text.len();
@@ -137,7 +149,7 @@ impl Output {
     /// boundary that precedes it), so nothing is trimmed: whitespace at the
     /// cut belongs to a retained literal, such as JSX text, and stays.
     fn abbreviate(&mut self) {
-        let floor = self.name_len.unwrap_or(self.text.len());
+        let floor = *self.name_len.get_or_insert(self.text.len());
         let cut = self.last_boundary.max(floor);
         self.text.truncate(cut);
         self.text.push(ELLIPSIS);
@@ -145,7 +157,9 @@ impl Output {
 
     fn finish(self) -> Rendered {
         // A whole literal always establishes a boundary after itself.
+        let name_end = self.name_len.unwrap_or(self.text.len());
         Rendered {
+            name: self.name_start.map(|start| start..name_end),
             text: self.text,
             literals: self.literals,
         }

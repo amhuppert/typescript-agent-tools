@@ -201,7 +201,10 @@ fn all_misses_keep_import_hints_and_test_positions_read_statements() {
 #[test]
 fn stdin_limits_cut_individual_results_and_the_recovery_commands_run_without_stdin() {
     let fixture = fixture();
-    let request = r#"{"selections":[{"at":"host.ts:1:14"},{"name":"load","file":"host.ts"}]}"#;
+    // Too long to print, so that the candidates are listed.
+    let load = format!("function load() {{\n{}}}\n", "  work();\n".repeat(49));
+    std::fs::write(fixture.path("long.ts"), load.repeat(2)).unwrap();
+    let request = r#"{"selections":[{"at":"host.ts:1:14"},{"name":"load","file":"long.ts"}]}"#;
     let output = piped(
         &fixture,
         &["--show-batch", "-", "--limit", "1", "--json"],

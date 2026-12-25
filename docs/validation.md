@@ -180,6 +180,28 @@ worktree it runs in (its receipt's `origins.configPath` and
 `origins.executablePath`), so a registration or wrapper change applies at once
 to runs from the worktree that has it, and to runs on `main` once merged.
 
+### Agent pages
+
+`tests/agent_pages.rs` checks the pages that agents in other repositories load: the
+skill's page, its references and `SHARED_AGENTS_BLOCK.md`.
+
+- The page has at most 8,192 bytes and its description 1,024 characters, the block
+  3,072 bytes, and each reference 30,000 characters.
+- Every link of the page opens a file of the skill, and the page links every reference.
+- Every operation, flag, failure code and `TSPARSE_` variable that a page names is in the
+  registry, and the operation shown beside a flag takes it.
+- Every command in a `sh` block runs as written, in the order of the page, in a small
+  project that has the files it names. It exits 0, or 1 where its comment says `exit 1`.
+  A command that needs `rg` or `jq` is reported as skipped where that program is not
+  installed.
+- The Codex package has the same files, text, description and version.
+
+To show a command with a new file or name, add it to `FILES` in that test.
+
+```sh
+cctl validate run test --queue-if-busy -- tests/agent_pages.rs
+```
+
 ### Selecting Rust tests
 
 The registered `test` command accepts explicit Cargo test roots. Use
@@ -787,7 +809,7 @@ services were stopped.
 | Construction/type failure-reason propagation | **Open recovery-path investigation.** At `svg-utils.ts:309:3`, direct type reports `flow_required` from `schemas/util.ts:170:16`; constructions reports `error_type` during contextual recovery with the schema cause included. Native gives `OrganizationPositionMap \| undefined`; the literal is a non-target and there is no invalid-access diagnostic. Preserve this distinction until a focused synthetic reproduction establishes the intended reason. |
 | Retained service memory | **Open, cause unknown.** Physical footprint reaches 3,126 MiB (RSS 2,717 MiB) after one load and fourteen refreshes, and stays there after 20 seconds idle (3,126 MiB, 3.28 GB; RSS 2,524 MiB). The envelope's working ceiling is about 2 GB; the configured limit of 6,144 MiB is not reached. Direct and service answers still agree exactly. No allocation profile exists, so neither the dominant structures nor a TypeScript 5.6 cause is known. Compare a TS7 project of similar size and profile retained allocations before choosing a correction; that work is larger than this acceptance's small fixes. |
 | Warm latency | **Open, cause unknown.** Above target in both sample sets. A controlled-load baseline is needed to separate contention from product cost. |
-| Doctor writability | **Open metadata limitation.** Mode/ownership and socket-length checks can pass when sandbox policy denies lock writes. The lock remedy is corrected; doctor does not attempt a lock write. |
+| Doctor writability | **Partly corrected later.** The lock remedy is corrected. The doctor now asks `access(2)` whether the directory can be written, so a read-only mount is a finding where no service runs. It attempts no lock write, so a sandbox that refuses writes by another rule still passes. |
 | Editing harness runtime | **Open pre-existing harness issue.** `tools/editing-flows.mjs` hardcodes `/tmp`; the acceptance runner honored supplied `TMPDIR` and stopped its service. A follow-up should use `os.tmpdir()` and test under restrictions. |
 | Installed skill cache | **External environment maintenance.** Cached v0.1.3 still excluded project JavaScript. Current repository guidance describes the supported slice and editing refusals; refreshing the global installation remains separate. |
 | Redirect representation and dependency occurrences | **Intentional scope/normalization.** Eighteen redirect SourceFiles become separate redirect records; dependency reference occurrences are excluded. No identity or project occurrence is lost. |
@@ -817,8 +839,10 @@ The frozen application-corpus journeys and load baseline were not run:
 that external corpus is not present on this machine. This is a missing
 corpus, not a passing journey or a skipped compiler comparison.
 
-The agent surfaces were checked for behavior clauses against their code
-owners, in addition to coverage of all 16 operations:
+The agent surfaces of that date were checked for behavior clauses against their
+code owners, in addition to coverage of all 16 operations. The skill and the block
+have since been rewritten as shorter pages, which [their own test](#agent-pages)
+checks:
 
 | Surface | Implementation spot-check |
 | --- | --- |

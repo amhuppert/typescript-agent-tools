@@ -19,6 +19,7 @@
 //! ```
 
 mod binding;
+mod captured;
 pub(crate) use binding::top_level_names;
 pub(crate) use editing::verify_refactoring;
 mod editing;
@@ -26,10 +27,12 @@ mod navigation;
 mod pattern;
 mod program;
 mod references;
+mod selections;
 mod semantic;
 mod session;
 mod sources;
 
+pub use captured::{CapturedFile, CapturedFiles, FilesOf};
 pub use session::ProjectSession;
 
 #[cfg(debug_assertions)]
@@ -48,10 +51,11 @@ pub fn before_flow_drop(wait: impl FnOnce() + 'static) {
 use crate::analysis::{AnalysisError, InputError, InputErrorKind, QueryError, QueryErrorKind};
 use crate::call_paths::{CallPathsAnswer, CallPathsRequest};
 use crate::constructs::{ConstructsAnswer, ConstructsRequest};
-use crate::navigation::{Outline, Show, ShowQuery};
+use crate::navigation::{Outline, Show, ShowQuery, ShowRequest};
 use crate::references::{
     DefinitionAnswer, ReferenceAnswer, ReferenceQuery, ReferenceRequest, ReferenceResult,
 };
+use crate::selections::{Choice, Question, SelectionsRequest};
 use crate::types::{TypeAnswer, TypeQuery, TypeRequest};
 use crate::value_flow::{ValueFlowAnswer, ValueFlowRequest};
 use serde::{Deserialize, Serialize};
@@ -367,11 +371,20 @@ impl Project {
                 self.references_unless(request, superseded)?,
             )),
             ProjectRequest::Outline { file } => ProjectResponse::Outline(self.outline(&file)?),
-            ProjectRequest::Show(query) => ProjectResponse::Show(Box::new(self.show(query)?)),
+            ProjectRequest::Files(operands) => self.captured(operands),
+            ProjectRequest::Show(request) => {
+                ProjectResponse::Show(Box::new(self.show_lines(request)?))
+            }
             ProjectRequest::Edit(request) => ProjectResponse::Edit(Box::new(self.edit(request)?)),
-            ProjectRequest::CallPaths(request) => ProjectResponse::CallPaths(Box::new(
-                semantic::call_paths(self, request, superseded, state)?,
-            )),
+            ProjectRequest::CallPaths(request) => match self.located(request, superseded)? {
+                Ok(request) => ProjectResponse::CallPaths(Box::new(semantic::call_paths(
+                    self, request, superseded, state,
+                )?)),
+                Err(line) => ProjectResponse::Show(line),
+            },
+            ProjectRequest::Selections(request) => {
+                ProjectResponse::Selections(self.selections(request, superseded))
+            }
             ProjectRequest::ValueFlow(request) => ProjectResponse::ValueFlow(Box::new(
                 semantic::value_flow(self, request, superseded, state)?,
             )),
@@ -509,6 +522,14 @@ pub fn compatibility(config: &Path) -> Result<String, InputError> {
     program::compatibility(config, &program::disk::Disk::default())
 }
 
+/// The `tsconfig.json` nearest above `file`, as TypeScript finds the one of
+/// a directory it runs in, or `None` where there is none: a project to name
+/// to a caller who gave none. It is found by name and not read, so it may
+/// not include `file`. Nothing here loads a project that is not named.
+pub fn nearest_config(file: &Path) -> Result<Option<PathBuf>, InputError> {
+    program::nearest_config(file, &program::disk::Disk::default())
+}
+
 /// One operation on a project, as `Project::execute` and
 /// `ProjectSession::execute` take it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,16 +539,24 @@ pub enum ProjectRequest {
     References(ReferenceQuery),
     ReferenceSearch(ReferenceRequest),
     Type(TypeRequest),
-    CallPaths(CallPathsRequest),
+    /// A line among its selections is the declaration it names, or without
+    /// one the answer is that line's (`ProjectResponse::Show`).
+    CallPaths(CallPathsRequest<Choice>),
     ValueFlow(ValueFlowRequest),
     /// The declarations a selection denotes (`Project::definition`).
     Definition(ReferenceQuery),
     Constructs(ConstructsRequest),
+    /// One question of several selections, all answered from this snapshot.
+    Selections(SelectionsRequest),
     /// The outline of one searched file (`Project::outline`).
     Outline {
         file: PathBuf,
     },
-    Show(ShowQuery<crate::navigation::NameSelector>),
+    /// The text of searched files, for a caller that outlines each itself
+    /// (`CapturedFile::outline`).
+    Files(Vec<FilesOf>),
+    /// The declaration a query selects (`Project::show_lines`).
+    Show(ShowRequest),
     /// Select edits in the searched files (`Project::edit`), which
     /// `crate::editing::bind` prepares. Selecting reads and writes no file.
     Edit(crate::editing::EditRequest),
@@ -536,6 +565,10 @@ pub enum ProjectRequest {
 impl ProjectRequest {
     fn import_policy(&self) -> ImportPolicy {
         match self {
+            Self::Selections(request) => match request.question {
+                Question::References(_) | Question::Definition => ImportPolicy::Navigation,
+                Question::Show(_) | Question::Type { .. } => ImportPolicy::Strict,
+            },
             Self::CheckLoad
             | Self::References(_)
             | Self::ReferenceSearch(_)
@@ -567,7 +600,22 @@ impl ProjectRequest {
             let absolute = program::FileLookup::absolute(file)?;
             spelled.push((absolute.clone(), std::mem::replace(file, absolute)));
         }
-        Ok(SpelledOperand(spelled))
+        let selections = match self {
+            Self::Selections(request) => {
+                let mut own = spelled.iter();
+                request
+                    .selections
+                    .iter_mut()
+                    .map(|choice| choice.file_mut().and_then(|_| own.next().cloned()))
+                    .collect()
+            }
+            Self::Files(_) => spelled.iter().cloned().map(Some).collect(),
+            _ => Vec::new(),
+        };
+        Ok(SpelledOperand {
+            spelled,
+            selections,
+        })
     }
 
     /// The files a request names.
@@ -612,14 +660,20 @@ impl ProjectRequest {
                 .entries
                 .iter_mut()
                 .chain(std::iter::once(&mut request.target))
-                .filter_map(|query| match query {
-                    TypeQuery::At { file, .. }
-                    | TypeQuery::Name {
-                        file: Some(file), ..
-                    } => Some(file),
-                    TypeQuery::Name { file: None, .. } => None,
-                })
+                .filter_map(Choice::file_mut)
                 .collect(),
+            Self::Selections(request) => {
+                let filter = match &mut request.question {
+                    Question::References(filters) => filters.file.as_mut(),
+                    Question::Show(_) | Question::Definition | Question::Type { .. } => None,
+                };
+                request
+                    .selections
+                    .iter_mut()
+                    .filter_map(Choice::file_mut)
+                    .chain(filter)
+                    .collect()
+            }
             Self::ValueFlow(ValueFlowRequest { query, .. })
             | Self::Type(TypeRequest { query, .. }) => match query {
                 TypeQuery::At { file, .. }
@@ -638,7 +692,8 @@ impl ProjectRequest {
             .into_iter()
             .chain(request.filters.file.as_mut())
             .collect(),
-            Self::Show(query) => show(query).into_iter().collect(),
+            Self::Show(request) => show(&mut request.query).into_iter().collect(),
+            Self::Files(operands) => operands.iter_mut().map(FilesOf::path_mut).collect(),
             Self::Edit(request) => request
                 .edits
                 .iter_mut()
@@ -651,25 +706,59 @@ impl ProjectRequest {
 /// A request's file operands as made absolute and as their caller spelled
 /// them, before `ProjectRequest::make_absolute`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpelledOperand(Vec<(PathBuf, PathBuf)>);
+pub struct SpelledOperand {
+    spelled: Vec<(PathBuf, PathBuf)>,
+    /// The file of each selection of a `ProjectRequest::Selections`, or
+    /// operand of a `ProjectRequest::Files`: two may spell one file
+    /// differently, and each failure repeats its own.
+    selections: Vec<Option<(PathBuf, PathBuf)>>,
+}
 
 impl SpelledOperand {
-    /// Name an operand as spelled in a failure that names the request's
-    /// file: `OutsideProject` and `InvalidPosition` (`QueryError::path`).
-    /// Other failures name captured files by their canonical paths.
-    pub fn restore(&self, error: &mut AnalysisError) {
-        if let AnalysisError::Query(error) = error
-            && matches!(
-                error.kind,
-                QueryErrorKind::OutsideProject | QueryErrorKind::InvalidPosition
-            )
-            && let Some((_, spelled)) = self
-                .0
-                .iter()
-                .find(|(absolute, _)| error.path.as_ref() == Some(absolute))
-        {
-            error.path = Some(spelled.clone());
+    /// Name an operand as spelled in each failure of `answer` that names the
+    /// request's file: `OutsideProject`, `InvalidPosition` and `LineMismatch`
+    /// (`QueryError::path`). Other failures name captured files by their
+    /// canonical paths.
+    pub fn restore(&self, answer: &mut Result<ProjectResponse, AnalysisError>) {
+        match answer {
+            Ok(ProjectResponse::Selections(answers)) => {
+                for (answer, own) in answers.iter_mut().zip(&self.selections) {
+                    if let Err(error) = answer {
+                        respell(error, own.iter().chain(&self.spelled));
+                    }
+                }
+            }
+            Ok(ProjectResponse::Files(files)) => {
+                for (answer, own) in files.operands.iter_mut().zip(&self.selections) {
+                    if let Err(error) = answer {
+                        respell(error, own);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(error) => respell(error, self.spelled.iter()),
         }
+    }
+}
+
+/// Name the request's file in `error` as the first of `spelled` that is that
+/// file does.
+fn respell<'a>(
+    error: &mut AnalysisError,
+    spelled: impl IntoIterator<Item = &'a (PathBuf, PathBuf)>,
+) {
+    if let AnalysisError::Query(error) = error
+        && matches!(
+            error.kind,
+            QueryErrorKind::OutsideProject
+                | QueryErrorKind::InvalidPosition
+                | QueryErrorKind::LineMismatch
+        )
+        && let Some((_, spelled)) = spelled
+            .into_iter()
+            .find(|(absolute, _)| error.path.as_ref() == Some(absolute))
+    {
+        error.path = Some(spelled.clone());
     }
 }
 
@@ -696,7 +785,10 @@ pub enum ProjectResponse {
     ValueFlow(Box<ValueFlowAnswer>),
     Definition(Box<DefinitionAnswer>),
     Constructs(Box<ConstructsAnswer>),
+    /// Each selection's answer, in request order.
+    Selections(Vec<Result<ProjectResponse, AnalysisError>>),
     Outline(Outline),
+    Files(CapturedFiles),
     /// Boxed: a found declaration is far larger than the other responses.
     Show(Box<Show>),
     /// A selection, which `crate::editing::bind` prepares.

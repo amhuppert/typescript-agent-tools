@@ -110,9 +110,10 @@ fn service_action(request: request::Service) -> Result<(), Delivered> {
                     document: Box::new(|writer, pretty| {
                         delivery::write_document(writer, &status.document(), pretty)
                     }),
-                    text: (!document).then(|| {
-                        Box::new(|| status.text(&request.project)) as Box<dyn FnOnce() -> String>
-                    }),
+                    text: match document {
+                        true => None,
+                        false => delivery::text(|| status.text(&request.project)),
+                    },
                     text_is_result: true,
                 }),
             )

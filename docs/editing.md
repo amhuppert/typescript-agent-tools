@@ -222,14 +222,14 @@ list that is not a declaration, such as a test call: `--at` on a statement's
 first token selects it when no entry is there. In the sample of
 [statement sites](navigation.md#statement-sites), with `new-test.ts` holding
 `it("new test", () => {});`,
-`tsparse --insert-after --at 10:3 /abs/edge-cases.test.ts --from new-test.ts`
+`tsparse --insert-after --at 10:3 edge-cases.test.ts --from new-test.ts`
 previews:
 
 ```text
-/abs/edge-cases.test.ts:10:3: insert_after statement it.skip("skipped one", () => { … }): after the statement at 10:3-10:36
+edge-cases.test.ts:10:3: insert_after statement it.skip("skipped one", () => { … }): after the statement at 10:3-10:36
 validated: syntax and edit boundaries; not type-checked
---- /abs/edge-cases.test.ts
-+++ /abs/edge-cases.test.ts
+--- edge-cases.test.ts
++++ edge-cases.test.ts
 @@ -8,6 +8,7 @@
    });
    it.todo("writes later");
@@ -262,12 +262,12 @@ site, or an entry that designates it, such as `export = f(…)`'s `export=`.
 The message then ends with
 `; to insert after the enclosing statement, select it with --at LINE:COLUMN`,
 a one-based line and UTF-16 column. In the sample,
-`tsparse --insert-after --at 5:30 /abs/edge-cases.test.ts --from new-test.ts`
+`tsparse --insert-after --at 5:30 edge-cases.test.ts --from new-test.ts`
 exits 1 with this on stderr, and the JSON `error.message` is the same text
 after `edit 1: `:
 
 ```text
-/abs/edge-cases.test.ts:5:30: edit 1: <function> cannot have statements inserted after it: this function is not a statement in a statement list (statements can be inserted only after a statement of a file, block, module block, or case clause); to insert after the enclosing statement, select it with --at 5:3
+edge-cases.test.ts:5:30: edit 1: <function> cannot have statements inserted after it: this function is not a statement in a statement list (statements can be inserted only after a statement of a file, block, module block, or case clause); to insert after the enclosing statement, select it with --at 5:3
 ```
 
 `--at 5:3` selects line 5's `it.each(…)(…)` statement and inserts after it.
@@ -438,7 +438,8 @@ the recorded files. The next project query refreshes as usual.
 
 ## Output
 
-Text: per edit, its selected site as `FILE:LINE:COLUMN: operation kind label
+Text names files [from the working directory](navigation.md#paths-in-text),
+in a diff's header too. It gives per edit its selected site as `FILE:LINE:COLUMN: operation kind label
 (selector)`, where it changes the file (`body L:C-L:C`, or `after the statement
 at L:C-L:C`), then `validated: syntax and edit boundaries; not type-checked`
 and a unified diff of each changed file (a `# line breaks:` line names breaks
@@ -504,7 +505,7 @@ cut, and, when a plan was saved, that the plan holds the complete proposed
 text:
 
 ```text
-… 520 more diff lines in /abs/src/host.ts, /abs/src/app.ts; the plan start.plan.json holds the complete proposed text; see all with: tsparse --replace-body --name start src/host.ts --from body.ts --limit all, or write them to a file with -o FILE
+… 520 more diff lines in src/host.ts, src/app.ts; the plan start.plan.json holds the complete proposed text; see all with: tsparse --replace-body --name start src/host.ts --from body.ts --limit all, or write them to a file with -o FILE
 ```
 
 The command is the request as given with `--limit all` in place of any

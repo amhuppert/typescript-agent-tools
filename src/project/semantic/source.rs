@@ -1444,18 +1444,33 @@ impl<'p, 'w> Source<'p, 'w> {
                 // Q4 deliberately has no module-specifier type anchor.
                 // Its captured text remains a module identity, not a cooked
                 // string expression with a fabricated successful type.
-                if parents[id.index()].is_some_and(|parent| {
-                    let parent = ast.node(parent);
-                    matches!(
-                        parent.syntax_kind,
-                        SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration
-                    ) && syntax::id(parent, "moduleSpecifier") == Some(id)
-                        || parent.syntax_kind == SyntaxKind::ExternalModuleReference
-                            && syntax::id(parent, "expression") == Some(id)
-                }) {
+                // An `import x =` has it in the reference its parent is.
+                let parent = |id: NodeId| parents[id.index()];
+                let names_module =
+                    |declaration| syntax::external_module_name(ast, declaration) == Some(id);
+                if parent(id).is_some_and(names_module)
+                    || parent(id).and_then(parent).is_some_and(names_module)
+                {
                     return Ok(Some(SelectedSyntax::UnsupportedTarget { token }));
                 }
                 return Ok(Some(SelectedSyntax::Pending { token }));
+            }
+            // The modifier by which a parameter property's member is searched
+            // selects the declaration that its name selects.
+            if let Some(parent) = parents[id.index()]
+                && syntax::parameter_property_reference_anchor(
+                    ast,
+                    |id| parents[id.index()],
+                    parent,
+                ) == Some(id)
+                && let Some(name) = syntax::id(ast.node(parent), "name")
+                    .filter(|&name| ast.node(name).syntax_kind == SyntaxKind::Identifier)
+            {
+                return Ok(Some(SelectedSyntax::Declaration {
+                    anchor: ast.token_span(name),
+                    kind: DeclarationKind::Variable,
+                    declaration: DeclarationIdentity::new(file, parent),
+                }));
             }
             if kind != SyntaxKind::Identifier {
                 continue;

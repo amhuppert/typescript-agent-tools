@@ -11,6 +11,7 @@
 use super::Failure;
 use super::command_line;
 use super::delivery::{self, Delivered, Delivery, FINDINGS, Route};
+use super::paths;
 use super::registry::{FlagId, OperationId};
 use super::request::Doctor;
 use crate::process_limits::{self, Environment, Limits, Setting};
@@ -109,7 +110,7 @@ pub(crate) fn run(request: &Doctor) -> Result<(), Delivered> {
                     pretty,
                 )
             }),
-            text: Some(Box::new(|| text(&checks, &found))),
+            text: delivery::text(|| text(&checks, request.project.as_deref(), &found)),
             text_is_result: true,
         }),
     )
@@ -120,11 +121,12 @@ fn checks(project: Option<&str>, load: bool) -> Vec<Check> {
     // A real query can create the runtime directory and start the service.
     // Report both as they stand after that request, even if loading failed.
     let loaded = project.filter(|_| load).map(project_load);
-    let mut checks = vec![build(), environment(), runtime_directory(project)];
-    if let Some(config) = project {
+    let status = project.map(|config| (config, service::observe(config)));
+    let running = matches!(&status, Some((_, Ok(Status::Running(_)))));
+    let mut checks = vec![build(), environment(), runtime_directory(project, running)];
+    if let Some((config, status)) = status {
         checks.push(configuration(config));
         checks.push(compatibility(config));
-        let status = service::observe(config);
         checks.push(service_check(config, &status));
         checks.push(service_limits(config, &status));
         if let Ok(Status::Running(running)) = &status
@@ -181,16 +183,7 @@ fn project_load(config: &str) -> Result<String, Finding> {
         }
         Ok(Ok(ProjectResponse::CheckLoad(None))) => Ok("project loaded and bound".into()),
         Ok(Ok(ProjectResponse::CheckLoad(Some(issue)))) => {
-            let site = &issue.location;
-            let detail = format!(
-                "resolution failed at {}:{}:{} ({} unresolved). {} -> {:?}. Known definitions remain available. Reference coverage may be partial.",
-                site.file,
-                site.start.line,
-                site.start.column,
-                issue.count,
-                issue.path.join(" -> "),
-                issue.specifier,
-            );
+            let detail = unresolved(&issue, str::to_owned);
             Err(Finding {
                 load: Some(LoadFinding::Partial(issue)),
                 remedy: Some("repair the import or supply the missing module, then retry".into()),
@@ -199,6 +192,21 @@ fn project_load(config: &str) -> Result<String, Finding> {
         }
         Ok(Ok(_)) => unreachable!("a load check returns a load report"),
     }
+}
+
+/// The first request a load left unresolved, naming its files by `name`.
+fn unresolved(issue: &UnresolvedImports, name: impl Fn(&str) -> String) -> String {
+    let site = &issue.location;
+    let path: Vec<String> = issue.path.iter().map(|file| name(file)).collect();
+    format!(
+        "resolution failed at {}:{}:{} ({} unresolved). {} -> {:?}. Known definitions remain available. Reference coverage may be partial.",
+        name(&site.file),
+        site.start.line,
+        site.start.column,
+        issue.count,
+        path.join(" -> "),
+        issue.specifier,
+    )
 }
 
 /// What `/proc` shows of a running service's huge pages, on Linux with
@@ -366,9 +374,10 @@ fn environment() -> Check {
 /// The runtime directory a project query would use, as the service's
 /// endpoint chooses and observes it: the directory and the rule that chose
 /// it, then what it found, or the failure a query would report there with
-/// its remedy, so a finding still says why that directory was chosen.
-fn runtime_directory(project: Option<&str>) -> Check {
-    let outcome = match service::inspect_directory(project) {
+/// its remedy, so a finding still says why that directory was chosen. The
+/// project's service may be `running`.
+fn runtime_directory(project: Option<&str>, running: bool) -> Check {
+    let outcome = match service::inspect_directory(project, running) {
         Err(failure) => Err((&failure).into()),
         Ok(inspection) => match inspection.found {
             Ok(found) => Ok(format!("{} {found}", inspection.chosen)),
@@ -379,10 +388,13 @@ fn runtime_directory(project: Option<&str>) -> Check {
         },
     };
     Check {
-        name: "runtime directory",
+        name: RUNTIME_DIRECTORY,
         outcome,
     }
 }
+
+const RUNTIME_DIRECTORY: &str = "runtime directory";
+const CONFIGURATION: &str = "configuration";
 
 /// The configuration as given, its absolute form, which keys its service,
 /// and whether it can be read, which reading it without waiting answers;
@@ -392,13 +404,13 @@ fn configuration(config: &str) -> Check {
         Ok(absolute) => absolute,
         Err(failure) => {
             return Check {
-                name: "configuration",
+                name: CONFIGURATION,
                 outcome: Err((&failure).into()),
             };
         }
     };
     Check {
-        name: "configuration",
+        name: CONFIGURATION,
         outcome: match readable(Path::new(config)) {
             Ok(()) => Ok(format!(
                 "{config} is {}, a readable file; another spelling of the same file would own a separate service",
@@ -557,13 +569,27 @@ fn service_limits(config: &str, status: &Result<Status, Failure>) -> Check {
 /// The report as text, without the final newline delivery adds: one line
 /// per check, `CHECK: detail`, a finding's `why` and `next` lines in a
 /// failure's order, and the verdict.
-fn text(checks: &[Check], found: &[&str]) -> String {
+fn text(checks: &[Check], project: Option<&str>, found: &[&str]) -> String {
     let mut lines = Vec::new();
+    // Two checks are about an absolute name itself: the one that keys the
+    // configuration's service, and the directory whose socket paths have a
+    // length limit. Every other line names files as text does.
+    let named = |check: &Check, detail: &str| match check.name {
+        CONFIGURATION | RUNTIME_DIRECTORY => detail.to_owned(),
+        _ => paths::message(detail),
+    };
     for check in checks {
         match &check.outcome {
-            Ok(detail) => lines.push(format!("{}: {detail}", check.name)),
+            Ok(detail) => lines.push(format!("{}: {}", check.name, named(check, detail))),
             Err(finding) => {
-                lines.push(format!("{}: {}", check.name, finding.detail));
+                let detail = match (&finding.load, project) {
+                    (Some(LoadFinding::Partial(issue)), Some(config)) => {
+                        let project = paths::project(config);
+                        unresolved(issue, |file| paths::place(Some(&project), file))
+                    }
+                    _ => named(check, &finding.detail),
+                };
+                lines.push(format!("{}: {detail}", check.name));
                 if let Some(why) = finding.why {
                     lines.push(format!("  why: {why}"));
                 }

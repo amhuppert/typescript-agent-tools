@@ -4,8 +4,11 @@
 tsparse --call-paths --project tsconfig.json createRunRouteHandlers.checkWorkflow createRunRouteHandlers.launchWorkflow --to compileBind2
 ```
 
-Use one or more entry points and one target. Each takes an exact declaration
-name, dotted selector or `FILE:LINE:COLUMN`. Choose a callable with a
+Use one or more entry points and one target. Each is a
+[selector](navigation.md#selectors): an exact or dotted `NAME`, `FILE:NAME`,
+`FILE:LINE` or `FILE:LINE:COLUMN`. An operand may list several entry points in
+one file (`FILE:a,b`), and `--to` takes one selector. A line is the innermost
+declaration around it. Choose a callable with a
 searchable implementation. A missing or ambiguous selection stops the
 comparison. Use a candidate location to disambiguate.
 

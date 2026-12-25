@@ -148,10 +148,7 @@ fn healthy(service: &Service, golden: &Value) {
         output.stdout,
         format!(
             "TYPE\n{}:{}:{}\n{summary}\n",
-            service
-                .fixture
-                .path(location["file"].as_str().unwrap())
-                .display(),
+            location["file"].as_str().unwrap(),
             location["start"]["line"].as_u64().unwrap(),
             location["start"]["column"].as_u64().unwrap()
         )

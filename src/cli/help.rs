@@ -14,6 +14,7 @@ use super::registry::{
 };
 use super::request::Help;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 /// Print the help `help` asks for on stdout.
@@ -33,13 +34,13 @@ pub(crate) fn run(help: &Help) -> Result<(), Delivered> {
 /// how to ask for one operation's help.
 fn index() -> String {
     let mut text = String::from(
-        "tsparse parses TypeScript 7 into a compiler-style JSON AST, and navigates, queries, and edits the declarations of files and projects.\n\nOperations:\n",
+        "tsparse reads, searches, and edits the declarations of TypeScript 7 files and projects, and parses a file into a compiler-style JSON AST.\n\nOperations:\n",
     );
     rows(
         &mut text,
         OPERATIONS
             .iter()
-            .map(|operation| (selector(operation), operation.summary)),
+            .map(|operation| (selector(operation), operation.summary.into())),
     );
     writeln!(text, "\n{SERVICE_ADMINISTRATION}").unwrap();
     let shared = |flags: &[FlagId]| {
@@ -68,7 +69,7 @@ fn index() -> String {
     write!(
         text,
         "\ntsparse --OP --help prints one operation's usage, flags, examples, and exit codes, as {} or {} do. With {}, {} prints every operation and flag as one document, which docs/cli-reference.md renders.",
-        help_command(OperationId::References.operation()),
+        help_command(OperationId::Show.operation()),
         help_command(OperationId::Apply.operation()),
         FlagId::Json,
         help_command(OperationId::Parse.operation()),
@@ -91,7 +92,7 @@ fn leaf(operation: &Operation) -> String {
         &mut text,
         operation
             .accepted()
-            .map(|id| (label(id.flag()), id.flag().summary)),
+            .map(|id| (label(id.flag()), operation.meaning(id))),
     );
     writeln!(text, "{}\n\nExamples:", rules(operation)).unwrap();
     for example in operation.examples {
@@ -146,11 +147,17 @@ fn rules(operation: &Operation) -> String {
             [] => last.clone(),
             first => format!("{} and {last}", first.join(", ")),
         };
+        let cut = match operation.id {
+            OperationId::Outline | OperationId::References => {
+                "a cut is announced on stderr, before the rows, with the command that shows all of them"
+            }
+            _ => "a cut's last line names the command that shows the rest",
+        };
         write!(
             rules,
-            " Display limits: at most {listed}; {} N|all sets them, {} without {} removes them, and a cut's last line names the command that shows the rest.",
+            " Display limits: at most {listed}; {} N|all sets them, {} without {} removes them, and {cut}.",
             FlagId::Limit,
-            FlagId::Output.flag().aliases[0],
+            FlagId::Output.short(),
             FlagId::Limit
         )
         .unwrap();
@@ -168,7 +175,7 @@ fn rules(operation: &Operation) -> String {
 }
 
 /// `items` as aligned `label  summary` lines.
-fn rows(text: &mut String, items: impl Iterator<Item = (String, &'static str)>) {
+fn rows(text: &mut String, items: impl Iterator<Item = (String, Cow<'static, str>)>) {
     let items: Vec<_> = items.collect();
     let width = items
         .iter()
@@ -253,14 +260,15 @@ fn registry() -> RegistryDocument {
     }
 }
 
-/// A flag, the same in every entry that lists it.
+/// A flag, the same in every entry that lists it but for its summary, which
+/// says what it does there (`Operation::meaning`).
 #[derive(Serialize)]
 struct FlagDocument {
     name: &'static str,
     aliases: &'static [&'static str],
     /// The value's placeholder; `null` for a switch.
     value: Option<&'static str>,
-    summary: &'static str,
+    summary: Cow<'static, str>,
     repeat: &'static str,
     /// `repeat` as the reference states it.
     repeat_rule: &'static str,
@@ -282,7 +290,7 @@ impl FlagDocument {
                 Kind::Boolean => None,
                 Kind::Value(placeholder) => Some(placeholder),
             },
-            summary: flag.summary,
+            summary: flag.summary.into(),
             repeat,
             repeat_rule,
             selects: registry::selected_by(flag.id).map(|operation| operation.name),
@@ -322,7 +330,10 @@ impl OperationDocument {
             usage: operation.usage,
             flags: operation
                 .accepted()
-                .map(|id| FlagDocument::of(id.flag()))
+                .map(|id| FlagDocument {
+                    summary: operation.meaning(id),
+                    ..FlagDocument::of(id.flag())
+                })
                 .collect(),
             repeated_values: match operation.repeat {
                 RepeatedValue::LastValue => "last_value",

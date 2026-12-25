@@ -362,9 +362,8 @@ impl Source<'_, '_> {
         }))
     }
 
-    /// Reattach Q2's declaration anchor to Q3's operation-specific token.
-    /// A dotted namespace record denotes its final segment; a parameter
-    /// property's declaration selector denotes its member modifier role.
+    /// Reattach Q2's declaration anchor to Q3's operation-specific token
+    /// (`syntax::declaration_reference_anchor`).
     pub(in crate::project::semantic) fn reference_selector_anchor(
         &mut self,
         facts: crate::project::binding::ReferenceTokenFacts<'_>,
@@ -377,28 +376,13 @@ impl Source<'_, '_> {
         let Some(declaration) = captured.parents[node.index()] else {
             return Ok(captured.ast.token_span(node).start);
         };
-        if let Some(modifier) = syntax::parameter_property_reference_anchor(
+        let anchor = syntax::declaration_reference_anchor(
             &captured.ast,
             |id| captured.parents[id.index()],
             declaration,
-        ) {
-            return Ok(captured.ast.token_span(modifier).start);
-        }
-        if captured.ast.node(declaration).syntax_kind == SyntaxKind::ModuleDeclaration
-            && id(captured.ast.node(declaration), "name") == Some(node)
-        {
-            let mut declaration = declaration;
-            while let Some(body) = id(captured.ast.node(declaration), "body") {
-                if captured.ast.node(body).syntax_kind != SyntaxKind::ModuleDeclaration {
-                    break;
-                }
-                declaration = body;
-            }
-            let name = id(captured.ast.node(declaration), "name")
-                .ok_or_else(|| super::super::internal("namespace declaration has no name"))?;
-            return Ok(captured.ast.token_span(name).start);
-        }
-        Ok(captured.ast.token_span(node).start)
+            node,
+        );
+        Ok(captured.ast.token_span(anchor).start)
     }
 
     /// Product target-kind dispatch over an actual native syntax role. Lexical

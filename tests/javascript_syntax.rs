@@ -375,14 +375,10 @@ fn file_local_commands_read_every_javascript_extension() {
         assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
         assert_eq!(
             text(&output.stdout),
-            format!(
-                "{}\n\
-                 1:17 function export function shout(word)\n\
-                 4:14 class export class Greeter\n\
-                 \x20 5:3 method greet(name)\n\
-                 9:14 variable export const count = 3\n",
-                fixture.path(name).display()
-            ),
+            "1:17 function export function shout(word)  3 lines\n\
+             4:14 class export class Greeter  5 lines\n\
+             5:3 method Greeter.greet(name)  3 lines\n\
+             9:14 variable export const count = 3\n",
             "{name}"
         );
         let output = tsparse(&fixture, &["--show", "--name", "Greeter.greet", name]);

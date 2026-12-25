@@ -60,7 +60,8 @@ fn named(ast: &Ast<'_>, statement: NodeId) -> Result<Option<Import>, String> {
     {
         return Err("a named import with modifiers or defer is unsupported".into());
     }
-    let module = id(node, "moduleSpecifier").ok_or("missing module specifier")?;
+    let module =
+        crate::syntax::external_module_name(ast, statement).ok_or("missing module specifier")?;
     Ok(Some(Import {
         statement,
         module: text(ast, module)?,

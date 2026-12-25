@@ -216,6 +216,8 @@ pub enum QueryErrorKind {
     OutsideProject,
     /// A line/column outside the file or inside a surrogate pair.
     InvalidPosition,
+    /// The text that a search printed of a line is not on it.
+    LineMismatch,
     /// The selected identifier is a member, label, or other unsupported target.
     UnsupportedTarget,
     /// The selected identifier, or a name candidate, has no resolvable target.

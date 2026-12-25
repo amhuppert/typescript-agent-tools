@@ -6,17 +6,48 @@
 //! records alike. A catalog holds the source its records describe, so no
 //! caller can pair it with other text, such as another generation's.
 
+mod close;
+mod hits;
+
+use super::line::{Lines, Sites};
 use super::projection::{self, Detail, Record, StatementSite};
+use super::recovery::{self, LineFilter, Listed};
 use super::{
     Candidate, Declaration, Found, Kind, NameFilter, Selector, Show, ShowOutcome, SourceRange,
     Specifier, TestEntry,
 };
-use crate::analysis::{AnalysisError, Parser};
-use crate::source::{PositionError, SourceText};
-use crate::{Ast, Diagnostic, NodeId};
+use crate::analysis::AnalysisError;
+use crate::hash::FastMap;
+use crate::source::{PositionError, SourcePosition, SourceText};
+use crate::{Ast, NodeId, Span};
 use smallvec::SmallVec;
+use std::collections::HashMap;
+use std::iter;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
+
+/// What a read selects by, besides names and positions, that a catalog
+/// prepares while it has the syntax tree.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Reads {
+    pub(crate) paths: bool,
+    pub(crate) lines: bool,
+}
+
+impl Reads {
+    pub(crate) fn of<'s>(selectors: impl Iterator<Item = &'s Selector>) -> Self {
+        let mut reads = Self::default();
+        for selector in selectors {
+            match selector {
+                Selector::TestPath(_) => reads.paths = true,
+                Selector::Line(_) => reads.lines = true,
+                Selector::At(_) | Selector::Name(_) => {}
+            }
+        }
+        reads
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Catalog {
@@ -31,70 +62,195 @@ pub(crate) struct Catalog {
     index: Index,
     modules: projection::Modules,
     tests: Option<Vec<TestEntry>>,
+    lines: Option<Lines>,
 }
 
 impl Catalog {
     /// The catalog of `ast`, which was parsed from `source`.
     pub(crate) fn new(ast: &Ast<'_>, source: Arc<SourceText>) -> Self {
-        Self::for_reads(ast, source, std::iter::empty())
+        Self::for_reads(ast, source, Reads::default())
     }
 
-    /// Project tests once when a file read needs them. Edits, outlines
-    /// and project queries never pay for a test walk.
-    pub(super) fn for_reads<'s>(
-        ast: &Ast<'_>,
-        source: Arc<SourceText>,
-        mut selectors: impl Iterator<Item = &'s Selector>,
-    ) -> Self {
+    /// Project tests, and what a line selects by, once when a read needs
+    /// them. Edits, outlines and other queries never pay for a test walk.
+    pub(crate) fn for_reads(ast: &Ast<'_>, source: Arc<SourceText>, reads: Reads) -> Self {
         debug_assert!(
             std::ptr::eq(ast.source(), source.as_str()),
             "a catalog describes the text its syntax tree was parsed from"
         );
+        let Reads { paths, lines } = reads;
         let (records, statements) = projection::complete(ast);
         let index = Index::of(&records, source);
-        Self {
+        let mut catalog = Self {
             modules: projection::Modules::new(ast, &records),
-            tests: selectors
-                .any(|selector| matches!(selector, Selector::TestPath(_)))
-                .then(|| super::test_outline::entries(ast, &index.source)),
+            tests: (paths || lines).then(|| super::test_outline::entries(ast, &index.source)),
             records,
             statements,
             index,
+            lines: None,
+        };
+        if lines {
+            let tests = catalog
+                .tests
+                .iter()
+                .flatten()
+                .filter(|entry| !super::test_outline::is_suite(entry))
+                .map(|entry| {
+                    catalog
+                        .test_statement(entry)
+                        .expect("a test's position is in the text it was read from")
+                });
+            catalog.lines = Some(Lines::new(
+                ast,
+                &catalog.records,
+                &catalog.statements,
+                tests,
+            ));
         }
+        catalog
     }
 
-    /// Project position reads and file reads have identical recovery rules.
-    /// Edits call select directly.
+    /// The statement site that is a test call.
+    fn test_statement(&self, entry: &TestEntry) -> Result<usize, PositionError> {
+        let offset = self.index.source.offset(entry.anchor)?;
+        Ok(self
+            .statement_at(offset)
+            .expect("a test is an expression statement"))
+    }
+
+    /// Project position reads and file reads have identical recovery rules:
+    /// what `selector` selects, or what its reader needs next, whose source
+    /// is given for the lines `filter` asks for. Edits call select directly.
     pub(crate) fn show(
         &self,
         file: &str,
         path: &std::path::Path,
         selector: &Selector,
+        filter: &LineFilter,
     ) -> Result<Show, AnalysisError> {
         let selection = self
             .select(selector)
             .map_err(|error| super::invalid_position(error, path, selector))?;
-        let mut suggestions = Vec::new();
-        let outcome = match (outcome(file, self, &selection), selector) {
-            (ShowOutcome::NotFound { .. }, Selector::Name(name)) => ShowOutcome::NotFound {
-                specifiers: self.specifiers(&name.name, path)?,
-            },
-            (miss @ ShowOutcome::NotFound { .. }, Selector::At(at)) => {
-                suggestions = self.suggestions(file, *at);
-                miss
-            }
-            (outcome, _) => outcome,
-        };
-        Ok(Show {
+        let mut show = Show {
             project: None,
             file: Some(file.to_owned()),
             query: selector.clone(),
-            outcome,
-            suggestions,
+            outcome: outcome(file, self, &selection),
+            suggestions: Vec::new(),
+            close: Vec::new(),
+            sources: Vec::new(),
+        };
+        let around = match (&mut show.outcome, selector) {
+            (ShowOutcome::Found(_), _) | (ShowOutcome::NotFound { .. }, Selector::TestPath(_)) => {
+                return Ok(show);
+            }
+            (ShowOutcome::Ambiguous(_), _) => {
+                let sites = selection.0.iter().map(|&site| self.listed(site));
+                show.sources = recovery::sources(sites, filter);
+                return Ok(show);
+            }
+            (ShowOutcome::NotFound { specifiers }, Selector::Name(name)) => {
+                *specifiers = self.specifiers(&name.name, path)?;
+                show.close = self.index.close_names(name, file);
+                return Ok(show);
+            }
+            (ShowOutcome::NotFound { .. }, Selector::At(at)) => {
+                let offset = self.index.source.offset(*at).expect("valid miss");
+                self.around(file, offset..offset + 1)
+            }
+            (ShowOutcome::NotFound { .. }, Selector::Line(line)) => {
+                self.around(file, self.line_miss(*line))
+            }
+        };
+        show.suggestions = around.suggestions;
+        show.sources = recovery::sources(
+            around.enclosing.into_iter().map(|site| self.listed(site)),
+            filter,
+        );
+        Ok(show)
+    }
+
+    /// Where a listed site's source is.
+    fn listed(&self, site: SelectedSite) -> Listed<'_> {
+        Listed {
+            text: &self.index.source,
+            range: match site {
+                SelectedSite::Record(record) => self.records[record].range,
+                SelectedSite::Statement(statement) => self.statements[statement].range,
+            },
+        }
+    }
+
+    /// The anchor of the one declaration that `line` asks about, or the answer that it asks about none or several. A test,
+    /// a hook and an import of no name declare none to ask about, and an
+    /// import of several does not say which.
+    pub(crate) fn declared(
+        &self,
+        file: &str,
+        path: &std::path::Path,
+        line: usize,
+    ) -> Result<Result<SourcePosition, Show>, AnalysisError> {
+        let query = Selector::Line(line);
+        let sites = self
+            .lines()
+            .innermost(self.sites(), line)
+            .map_err(|error| super::invalid_position(error, path, &query))?;
+        let suggestions = match sites[..] {
+            [] => self.around(file, self.line_miss(line)).suggestions,
+            _ => Vec::new(),
+        };
+        let names: Vec<SelectedSite> = sites
+            .into_iter()
+            .flat_map(|site| match site {
+                SelectedSite::Record(record) => vec![SelectedSite::Record(record)],
+                SelectedSite::Statement(statement) => {
+                    let range = self.statements[statement].range;
+                    (0..self.records.len())
+                        .filter(|&record| self.records[record].range == range)
+                        .map(SelectedSite::Record)
+                        .collect()
+                }
+            })
+            .collect();
+        Ok(match names[..] {
+            [SelectedSite::Record(record)] => {
+                Ok(self.index.source.position(self.records[record].anchor))
+            }
+            _ => Err(Show {
+                project: None,
+                file: Some(file.to_owned()),
+                query,
+                outcome: outcome(file, self, &Selection(names)),
+                suggestions,
+                close: Vec::new(),
+                sources: Vec::new(),
+            }),
         })
     }
 
+    /// What a line that selects none asks about: its tokens, or all of it
+    /// when it has none.
+    fn line_miss(&self, line: usize) -> Range<usize> {
+        let line = self.index.source.line(line).expect("valid miss");
+        self.lines()
+            .tokens(self.index.source.as_str(), &line)
+            .unwrap_or(line)
+    }
+
+    fn lines(&self) -> &Lines {
+        self.lines.as_ref().expect("lines in file read selectors")
+    }
+
+    fn sites(&self) -> Sites<'_> {
+        Sites {
+            source: &self.index.source,
+            records: &self.records,
+            statements: &self.statements,
+        }
+    }
+
     /// A test path selects matching expression statements in outline order.
+    /// A line selects what `Lines::readable` shows its reader.
     /// A name selects records only. A position selects the records
     /// anchored at it or with a target that
     /// contains it, in source order; only when there are none, the
@@ -118,16 +274,11 @@ impl Catalog {
                     .expect("test path in file read selectors");
                 Selection(
                     super::test_outline::matching(tests, path)
-                        .map(|entry| {
-                            let offset = self.index.source.offset(entry.anchor)?;
-                            Ok(SelectedSite::Statement(
-                                self.statement_at(offset)
-                                    .expect("a test is an expression statement"),
-                            ))
-                        })
+                        .map(|entry| self.test_statement(entry).map(SelectedSite::Statement))
                         .collect::<Result<_, PositionError>>()?,
                 )
             }
+            Selector::Line(line) => Selection(self.lines().readable(self.sites(), *line)?),
         })
     }
 
@@ -153,11 +304,13 @@ impl Catalog {
         Selection(sites)
     }
 
-    /// On a valid miss only, suggest the innermost containing statement
-    /// and the smallest enclosing declaration (otherwise the nearest anchor).
-    /// Omit a site whose anchor would select something else, e.g. an arrow.
-    fn suggestions(&self, file: &str, position: crate::source::SourcePosition) -> Vec<Candidate> {
-        let offset = self.index.source.offset(position).expect("valid miss");
+    /// On a valid miss of `span` only, suggest the innermost statement
+    /// containing its start and the smallest declaration enclosing all of it
+    /// (otherwise the smallest enclosing its start, otherwise the nearest
+    /// anchor). Omit a site whose anchor would select something else, so
+    /// that each has a command that reads it.
+    fn around(&self, file: &str, span: Range<usize>) -> Around {
+        let offset = span.start;
         let mut suggestions = Vec::new();
         if let Some((i, statement)) = self
             .statements
@@ -169,23 +322,57 @@ impl Catalog {
         {
             suggestions.push(self.site_candidate(SelectedSite::Statement(i), file));
         }
+        let extent = self.extents(offset);
+        let encloses = |r: &Record| {
+            let extent = extent(r);
+            extent.start <= offset && offset < extent.end
+        };
+        let holds = |r: &Record| encloses(r) && span.end <= extent(r).end;
+        let mut enclosing = None;
         if let Some((i, record)) = self.records.iter().enumerate().min_by_key(|(_, r)| {
-            let encloses = r.range.start <= offset && offset < r.range.end;
+            let size = if encloses(r) {
+                extent(r).end - extent(r).start
+            } else {
+                0
+            };
             (
-                !encloses,
-                if encloses {
-                    r.range.end - r.range.start
-                } else {
-                    0
-                },
+                !holds(r),
+                !encloses(r),
+                size,
                 r.anchor.abs_diff(offset),
                 r.anchor,
             )
         }) && self.at(record.anchor).single() == Some(SelectedSite::Record(i))
         {
             suggestions.push(self.candidate(i, file));
+            enclosing = holds(record).then_some(SelectedSite::Record(i));
         }
-        suggestions
+        Around {
+            suggestions,
+            enclosing,
+        }
+    }
+
+    /// What each record encloses, for the records around `offset`.
+    ///
+    /// Several declarations can designate one statement, as two variables
+    /// or the names of an import do. Each encloses its own part of that
+    /// statement (`Reach::own`), and none what is outside every part, such
+    /// as the module's name. One that has a statement to itself encloses all
+    /// of it, also the assignment or `export default` that names a function
+    /// (`Reach::cover`), as for a line.
+    fn extents(&self, offset: usize) -> impl Fn(&Record) -> Span + use<> {
+        let mut designated: FastMap<(usize, usize), usize> = FastMap::default();
+        for Record { range, .. } in &self.records {
+            if range.start <= offset && offset < range.end {
+                *designated.entry((range.start, range.end)).or_default() += 1;
+            }
+        }
+        move |r| match (r.reach, designated.get(&(r.range.start, r.range.end))) {
+            (Some(reach), Some(2..)) => reach.own,
+            (Some(reach), _) => reach.cover,
+            (None, _) => r.range,
+        }
     }
 
     /// The statement site whose first token contains `offset`. First tokens
@@ -239,6 +426,11 @@ impl Catalog {
         file: String,
     ) -> super::Outline {
         let mut literals = Vec::new();
+        let mut names = Vec::with_capacity(self.records.len());
+        let mut modules = Vec::new();
+        let mut module_names = Vec::new();
+        let mut positions = Vec::new();
+        let mut exports = Vec::new();
         let entries = self
             .records
             .iter()
@@ -246,6 +438,22 @@ impl Catalog {
             .map(|(index, record)| {
                 if !record.literals.is_empty() {
                     literals.push((index, record.literals.clone()));
+                }
+                names.push(record.name.clone());
+                if let Some(literal) = self.modules.label(record) {
+                    if literal.contains('\\')
+                        && let Ok(Some(exact)) = self.modules.get(record)
+                        && !exact.starts_with('"')
+                    {
+                        module_names.push((index, exact));
+                    }
+                    modules.push((index, literal));
+                }
+                if record.place != record.anchor {
+                    positions.push((index, self.index.source.position(record.place)));
+                }
+                if record.exported {
+                    exports.push(index);
                 }
                 self.declaration(index)
             })
@@ -255,6 +463,12 @@ impl Catalog {
             file,
             entries,
             literals,
+            names,
+            modules,
+            module_names,
+            positions,
+            exports,
+            shared: self.index.shared(),
         }
     }
 
@@ -268,12 +482,21 @@ impl Catalog {
 
     /// The selected declaration with its exact source, in `file`.
     pub(crate) fn found(&self, index: usize, file: &str) -> Found {
-        let range = self.records[index].range;
+        let Record { range, parent, .. } = self.records[index];
         Found {
             file: file.to_owned(),
             declaration: self.declaration(index),
             source: self.index.source.as_str()[range.start..range.end].to_owned(),
+            enclosing: self.selectors_from(parent),
         }
+    }
+
+    /// The selectors of `record` and the records around it that have one, the
+    /// innermost first.
+    fn selectors_from(&self, record: Option<usize>) -> Vec<String> {
+        iter::successors(record, |&index| self.records[index].parent)
+            .filter_map(|index| self.index.selector(self.index.site_of(index)?))
+            .collect()
     }
 
     /// The selected statement site with its exact source, in `file`: a
@@ -283,6 +506,18 @@ impl Catalog {
         let source = &self.index.source;
         let statement = &self.statements[statement];
         let range = statement.range;
+        let extent = self.extents(range.start);
+        // One with the statement's range is what the statement declares. Records
+        // precede their descendants, so of equal extents the last is the
+        // innermost.
+        let around = self.records.iter().enumerate().rev().filter(|(_, record)| {
+            let extent = extent(record);
+            extent.start <= range.start && range.end <= extent.end && record.range != range
+        });
+        let nearest = around.min_by_key(|(_, record)| {
+            let extent = extent(record);
+            extent.end - extent.start
+        });
         Found {
             file: file.to_owned(),
             declaration: Declaration {
@@ -299,6 +534,7 @@ impl Catalog {
                 depth: statement.depth,
             },
             source: source.as_str()[range.start..range.end].to_owned(),
+            enclosing: self.selectors_from(nearest.map(|(index, _)| index)),
         }
     }
 
@@ -357,6 +593,13 @@ impl Catalog {
     }
 }
 
+/// The sites around a missed position or line.
+struct Around {
+    suggestions: Vec<Candidate>,
+    /// The declaration that contains all of it, the last of `suggestions`.
+    enclosing: Option<SelectedSite>,
+}
+
 /// A catalog with the syntax tree its records were projected from: the one
 /// way to learn which syntax a selected site is, lent only while the tree
 /// lives. Selection, candidates, and excerpts are the catalog's, so an
@@ -383,7 +626,7 @@ impl Selection {
 
 /// One selected site of a catalog: a record, by ordinal, or a statement
 /// site, by its place among the statement sites.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SelectedSite {
     Record(usize),
     Statement(usize),
@@ -446,13 +689,14 @@ impl<'t, 'src> Syntax<'t, 'src> {
 type Segments<'a> = SmallVec<[&'a str; 1]>;
 
 /// A compact selection index of one captured source: the keyed sites,
-/// each with its key, nearest keyed container, kind, and anchor, enough to
-/// select by name and to describe candidates. It is the one owner of those
-/// facts: a catalog derives its keys, selectors, and candidates from the
-/// index of its own records. Ranges, signatures, unkeyed sites, and
-/// statement sites, which only a position selects, are left to the complete
-/// catalog, which projecting the same text again gives, with each site at
-/// its `record` ordinal.
+/// each with its key, nearest keyed container, kind, anchor, and range,
+/// enough to select by name, to describe candidates and to give their
+/// source, so that a name of many matches parses no file again. It is the
+/// one owner of those facts: a catalog derives its keys, selectors, and
+/// candidates from the index of its own records. Signatures, unkeyed sites,
+/// and statement sites, which only a position selects, are left to the
+/// complete catalog, which projecting the same text again gives, with each
+/// site at its `record` ordinal.
 #[derive(Debug)]
 pub(crate) struct Index {
     sites: Vec<Site>,
@@ -469,6 +713,9 @@ struct Site {
     /// The nearest keyed container, as an index into `sites` plus one.
     parent: Option<NonZeroU32>,
     anchor: u32,
+    /// `Record::range`.
+    start: u32,
+    end: u32,
     kind: Kind,
     /// Whether `key` joins several segments with `.`, as a dotted
     /// namespace's does; other keys are one segment that may hold a `.`.
@@ -515,6 +762,8 @@ impl Index {
                         .expect("a site number fits in u32")
                 }),
                 anchor: narrow(record.anchor),
+                start: narrow(record.range.start),
+                end: narrow(record.range.end),
                 kind: record.kind,
                 dotted: record.key.len() > 1,
                 top_level: record.parent.is_none(),
@@ -546,6 +795,33 @@ impl Index {
             .map(|parent| parent.get() as usize - 1)
     }
 
+    /// The records whose qualified name selects other sites too, ascending:
+    /// for each site, whether `select_name` of its whole path gives it alone,
+    /// answered for all of them in one pass. The end of a path selects every
+    /// site whose path has that end, so this counts the sites by each end of
+    /// their paths, in a tree that branches at the last segment first.
+    fn shared(&self) -> Vec<usize> {
+        let mut steps: HashMap<(usize, &str), usize> = HashMap::new();
+        let mut selected = vec![0usize];
+        let mut ends = Vec::with_capacity(self.sites.len());
+        for site in 0..self.sites.len() {
+            let mut end = 0;
+            for segment in self.path(site).into_iter().rev() {
+                end = *steps.entry((end, segment)).or_insert_with(|| {
+                    selected.push(0);
+                    selected.len() - 1
+                });
+                selected[end] += 1;
+            }
+            ends.push(end);
+        }
+        let shared = ends.into_iter().enumerate();
+        shared
+            .filter(|&(_, end)| selected[end] > 1)
+            .map(|(site, _)| self.record(site))
+            .collect()
+    }
+
     /// The sites a name selects, in source order: each site whose key ends
     /// the name, and whose nearest keyed ancestors' keys are the name's
     /// earlier segments, in order. Ancestors without a key are skipped;
@@ -556,13 +832,13 @@ impl Index {
             return Vec::new();
         }
         (0..self.sites.len())
-            .filter(|&site| {
-                let entry = &self.sites[site];
-                (!filter.top_level || entry.top_level)
-                    && filter.kind.is_none_or(|kind| kind == entry.kind)
-                    && self.matches(site, &segments)
-            })
+            .filter(|&site| self.passes(site, filter) && self.matches(site, &segments))
             .collect()
+    }
+
+    fn passes(&self, site: usize, filter: NameFilter) -> bool {
+        let site = &self.sites[site];
+        (!filter.top_level || site.top_level) && filter.kind.is_none_or(|kind| kind == site.kind)
     }
 
     /// The existing catalog's member declarations with this exact decoded key.
@@ -607,6 +883,18 @@ impl Index {
         false
     }
 
+    /// Where a site's source is.
+    pub(crate) fn listed(&self, site: usize) -> Listed<'_> {
+        let site = &self.sites[site];
+        Listed {
+            text: &self.source,
+            range: Span {
+                start: site.start as usize,
+                end: site.end as usize,
+            },
+        }
+    }
+
     /// A site's ordinal among the file's complete catalog records.
     pub(crate) fn record(&self, site: usize) -> usize {
         self.sites[site].record as usize
@@ -645,23 +933,26 @@ impl Index {
         }
     }
 
-    /// A site's qualified selector: the keys of its keyed ancestors and its
-    /// own, joined with `.`, when the selector language can spell every
-    /// segment (`spellable`).
-    fn selector(&self, site: usize) -> Option<String> {
+    /// The segments of a site's qualified name: the keys of its keyed
+    /// ancestors, outermost first, and its own.
+    fn path(&self, site: usize) -> Vec<&str> {
         let mut segments: Vec<&str> = Vec::new();
         let mut current = Some(site);
         while let Some(at) = current {
-            for segment in self.segments(at).into_iter().rev() {
-                if !spellable(segment) {
-                    return None;
-                }
-                segments.push(segment);
-            }
+            segments.extend(self.segments(at).into_iter().rev());
             current = self.parent(at);
         }
         segments.reverse();
-        Some(segments.join("."))
+        segments
+    }
+
+    /// A site's qualified selector: its `path` joined with `.`, when the
+    /// selector language can spell every segment (`spellable`).
+    fn selector(&self, site: usize) -> Option<String> {
+        let path = self.path(site);
+        path.iter()
+            .all(|segment| spellable(segment))
+            .then(|| path.join("."))
     }
 
     /// An index of `source` with no sites, whatever the text: a test's
@@ -677,16 +968,8 @@ impl Index {
     }
 
     /// The captured text the index describes.
-    pub(crate) fn source(&self) -> &SourceText {
+    pub(crate) fn source(&self) -> &Arc<SourceText> {
         &self.source
-    }
-
-    /// The complete catalog of the indexed text, projected again from the
-    /// same text under the file name it was parsed with, so its records are
-    /// this index's sites at their `record` ordinals.
-    pub(crate) fn catalog(&self, parser: &Parser, file_name: &str) -> Result<Catalog, Diagnostic> {
-        let ast = parser.parse(self.source.as_str(), file_name)?;
-        Ok(Catalog::new(&ast, Arc::clone(&self.source)))
     }
 }
 
@@ -706,7 +989,7 @@ pub(crate) fn outcome(file: &str, catalog: &Catalog, selection: &Selection) -> S
         [] => ShowOutcome::NotFound {
             specifiers: Vec::new(),
         },
-        [site] => ShowOutcome::Found(catalog.selected(*site, file)),
+        [site] => ShowOutcome::Found(Box::new(catalog.selected(*site, file))),
         sites => ShowOutcome::Ambiguous(
             sites
                 .iter()

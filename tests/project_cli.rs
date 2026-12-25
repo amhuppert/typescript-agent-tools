@@ -194,6 +194,13 @@ fn text_outcome(output: &Output, code: i32) -> String {
     }
 }
 
+/// A failed read that prints source: a result that exits 1.
+fn failed_read(output: &Output) -> String {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    text(&output.stdout)
+}
+
 #[test]
 fn project_outline_matches_file_outline_with_the_project_as_path_base() {
     for &entry in ENTRIES {
@@ -202,13 +209,13 @@ fn project_outline_matches_file_outline_with_the_project_as_path_base() {
         let file_mode = |args: &[&str]| project.service.command().args(args).output().unwrap();
         let file_mode = file_mode(&["--outline", "src/host.ts"]);
         let expected = text_outcome(&file_mode, 0);
-        assert!(expected.starts_with(&format!("{}\n", project.path("src/host.ts").display())));
-        // Text names files absolutely in both modes.
+        assert!(expected.starts_with("1:17 function "), "{expected}");
+        // Text names files from the working directory in both modes.
         let output = project.run(&["--outline", "src/host.ts"]);
         assert_eq!(text_outcome(&output, 0), expected, "{entry:?}");
         let output = project.run(&["--outline", "--depth", "1", "src/host.ts"]);
         assert!(
-            text_outcome(&output, 0).contains("(deps: Deps)\n  … 2 more children\n"),
+            text_outcome(&output, 0).contains("(deps: Deps)  6 lines, 2 more inside\n"),
             "{entry:?}"
         );
 
@@ -260,10 +267,7 @@ fn project_show_selects_by_name_across_files_and_by_position_in_one() {
         let output = project.run(&["--show", "--name", "Tools.run"]);
         assert_eq!(
             text_outcome(&output, 0),
-            format!(
-                "{}:3:19 function run\n3 | export function run() {{}}\n",
-                project.path("src/other.ts").display()
-            ),
+            "src/other.ts:3:19 function run (Tools.run)\n3 | export function run() {}\n",
             "{entry:?}"
         );
         let json = document(
@@ -391,23 +395,18 @@ fn imports_and_exports_have_a_name_only_where_they_rename() {
 }
 
 #[test]
-fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any_directory() {
+fn ambiguity_lists_candidates_whose_anchors_round_trip() {
     for &entry in ENTRIES {
         let project = Project::new(entry);
         let host = project.path("src/host.ts");
         let other = project.path("src/other.ts");
         let output = project.run(&["--show", "--name", "run"]);
         assert_eq!(
-            text_outcome(&output, 1),
-            format!(
-                "{}: `run` matches 3 declarations; select one with --at FILE:LINE:COLUMN\n\
-                 {}:5:27 method run (createRunHost.run)  tsparse --show --project tsconfig.json --at {1}:5:27\n\
-                 {2}:1:17 function run (run)  tsparse --show --project tsconfig.json --at {2}:1:17\n\
-                 {2}:3:19 function run (Tools.run)  tsparse --show --project tsconfig.json --at {2}:3:19\n",
-                project.config(),
-                host.display(),
-                other.display()
-            ),
+            failed_read(&output),
+            "tsconfig.json: `run` matches 3 declarations; the source of each follows\n\n\
+                 src/host.ts:5:27 method run (createRunHost.run)\n5 | run() {}\n\n\
+                 src/other.ts:1:17 function run (run)\n1 | export function run() {}\n\n\
+                 src/other.ts:3:19 function run (Tools.run)\n3 | export function run() {}\n",
             "{entry:?}"
         );
 
@@ -422,12 +421,18 @@ fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any
                 "candidates": [
                     { "file": "src/host.ts", "label": "run", "kind": "method", "key": "run",
                       "selector": "createRunHost.run", "anchor": { "line": 5, "column": 27 },
+                      "range": { "start": { "line": 5, "column": 27 }, "end": { "line": 5, "column": 35 } },
+                      "source": "run() {}",
                       "next": {"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:5:27",host.display())]} },
                     { "file": "src/other.ts", "label": "run", "kind": "function", "key": "run",
                       "selector": "run", "anchor": { "line": 1, "column": 17 },
+                      "range": { "start": { "line": 1, "column": 1 }, "end": { "line": 1, "column": 25 } },
+                      "source": "export function run() {}",
                       "next": {"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:1:17",other.display())]} },
                     { "file": "src/other.ts", "label": "run", "kind": "function", "key": "run",
                       "selector": "Tools.run", "anchor": { "line": 3, "column": 19 },
+                      "range": { "start": { "line": 3, "column": 3 }, "end": { "line": 3, "column": 27 } },
+                      "source": "export function run() {}",
                       "next": {"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:3:19",other.display())]} },
                 ],
             }),
@@ -465,12 +470,16 @@ fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any
             assert_eq!(found["declaration"]["anchor"], candidate["anchor"]);
             assert_eq!(found["declaration"]["selector"], candidate["selector"]);
         }
-        // The text candidates are absolute `FILE:LINE:COLUMN` operands of
-        // show and references, and name their selectors.
-        for line in text(&output.stderr).lines().skip(1) {
+        // The headings of the text begin with `FILE:LINE:COLUMN` operands of
+        // show and references in the directory the command ran in, and name
+        // their selectors.
+        let shown = text(&output.stdout);
+        let headings = shown.lines().filter(|line| line.starts_with("src/"));
+        assert_eq!(headings.clone().count(), 3);
+        for line in headings {
             let place = line.split(' ').next().unwrap();
             let shown = project.run_in(
-                &elsewhere,
+                project.root(),
                 &["--show", "--project", &project.config(), "--at", place],
             );
             assert!(
@@ -479,7 +488,7 @@ fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any
             );
             let selector = line.rsplit_once(" (").unwrap().1.split_once(')').unwrap().0;
             let named = project.run_in(
-                &elsewhere,
+                project.root(),
                 &["--show", "--project", &project.config(), "--name", selector],
             );
             if selector != "run" {
@@ -488,7 +497,7 @@ fn ambiguity_lists_candidates_whose_project_relative_anchors_round_trip_from_any
             // A valid reference request: one group, or the member that
             // reference queries do not target.
             let references = project.run_in(
-                &elsewhere,
+                project.root(),
                 &[
                     "--references",
                     "--project",
@@ -520,7 +529,7 @@ fn missing_selections_exit_1_naming_what_was_searched() {
         let output = project.run(&["--show", "--name", "absent"]);
         assert_eq!(
             text_outcome(&output, 1),
-            format!("{}: no declaration matches `absent`\n", project.config())
+            "tsconfig.json: no declaration matches `absent`\n"
         );
         assert_eq!(
             document(&project.run(&["--show", "--json", "--name", "absent"]), 1),
@@ -535,11 +544,12 @@ fn missing_selections_exit_1_naming_what_was_searched() {
         // statement's first token.
         let output = project.run(&["--show", "--at", "3:12", "src/host.ts"]);
         assert_eq!(
-            text_outcome(&output, 1),
-            format!(
-                "{0}:3:12: no declaration is named or anchored at this position\n{0}:3:5 statement return true  tsparse --show --project tsconfig.json --at {0}:3:5\n{0}:2:12 function startEligible (createRunHost.startEligible)  tsparse --show --project tsconfig.json --at {0}:2:12\n",
-                project.path("src/host.ts").display()
-            )
+            failed_read(&output),
+            "src/host.ts:3:12: no declaration is named or anchored at this position\nsrc/host.ts:3:5 statement return true  tsparse --show --project tsconfig.json --at src/host.ts:3:5\n\n\
+                 src/host.ts:2:12 function startEligible (createRunHost.startEligible) contains 3:12\n\
+                 2 | function startEligible() {\n\
+                 3 |     return true;\n\
+                 4 |   }\n"
         );
         assert_eq!(
             document(
@@ -556,6 +566,8 @@ fn missing_selections_exit_1_naming_what_was_searched() {
                     {"file":"src/host.ts", "anchor":{"line":3,"column":5}, "kind":"statement", "label":"return true",
                      "next":{"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:3:5",project.path("src/host.ts").display())]}},
                     {"file":"src/host.ts", "anchor":{"line":2,"column":12}, "kind":"function", "label":"startEligible", "key":"startEligible", "selector":"createRunHost.startEligible",
+                     "contains":true, "range":{"start":{"line":2,"column":3},"end":{"line":4,"column":4}},
+                     "source":"function startEligible() {\n    return true;\n  }",
                      "next":{"argv":["tsparse","--show","--project","tsconfig.json","--at",format!("{}:2:12",project.path("src/host.ts").display())]}}
                 ],
             })
@@ -564,10 +576,7 @@ fn missing_selections_exit_1_naming_what_was_searched() {
         let output = project.run(&["--show", "--at", "3:5", "src/host.ts"]);
         assert_eq!(
             text_outcome(&output, 0),
-            format!(
-                "{}:3:5 statement return true\n3 | return true;\n",
-                project.path("src/host.ts").display()
-            )
+            "src/host.ts:3:5 statement return true in createRunHost.startEligible\n3 | return true;\n"
         );
         project.check_no_service();
     }
@@ -605,14 +614,14 @@ fn analysis_failures_are_typed_outcomes_with_their_exit_codes() {
                 &["--outline", "src/data.json"],
                 1,
                 "Unsupported",
-                format!("{}: JSON files are not navigation input\n", data.display()),
+                "src/data.json: JSON files are not navigation input\n".into(),
                 json!(data),
             ),
             (
                 &["--show", "--at", "1:3", "src/data.json"],
                 1,
                 "Unsupported",
-                format!("{}: JSON files are not navigation input\n", data.display()),
+                "src/data.json: JSON files are not navigation input\n".into(),
                 json!(data),
             ),
         ];
@@ -655,7 +664,7 @@ fn project_failures_answer_no_operation_and_never_fall_back_to_the_file() {
         let project = Project::new(entry);
         let broken = project.path("src/broken.ts");
         std::fs::write(&broken, "const = 1;\n").unwrap();
-        let diagnostic = format!("{}:1:7: Expected a binding identifier\n", broken.display());
+        let diagnostic = "src/broken.ts:1:7: Expected a binding identifier\n";
         for args in [
             &["--outline", "src/host.ts"][..],
             &["--show", "--name", "run"],
@@ -721,9 +730,17 @@ fn output_files_receive_results_and_json_outcomes_but_never_text_failures() {
                 .contains("createRunHost")
         );
 
-        // Text failures leave the previous file as it was.
+        // Text failures leave the previous file as it was, an ambiguity too
+        // long to print among them.
+        std::fs::write(
+            project.path("src/long.ts"),
+            format!("{{ function long() {{\n{}}} }}\n", "  work();\n".repeat(49)).repeat(2),
+        )
+        .unwrap();
+        let listed = text_outcome(&project.run(&["--show", "--name", "long"]), 1);
+        assert_eq!(listed.lines().count(), 3, "{listed}");
         for args in [
-            &["--show", "--name", "run", "-o", "out.txt"][..],
+            &["--show", "--name", "long", "-o", "out.txt"][..],
             &["--show", "--name", "absent", "-o", "out.txt"],
             &["--outline", "outside/x.ts", "-o", "out.txt"],
             &["--outline", "src/data.json", "-o", "out.txt"],
@@ -757,7 +774,7 @@ fn output_files_receive_results_and_json_outcomes_but_never_text_failures() {
         }
         std::fs::remove_file(&out).unwrap();
         for args in [
-            &["--show", "--name", "run", "-o", "out.txt"][..],
+            &["--show", "--name", "long", "-o", "out.txt"][..],
             &["--outline", "outside/x.ts", "-o", "out.txt"],
         ] {
             let output = project.run(args);
@@ -1061,15 +1078,14 @@ fn valid_project_requests_and_usage_errors() {
     }
 
     let usage = [
-        // Outline names exactly one file and takes no selector.
+        // An outline names its files and takes no selector.
         &["--outline", "--project", "tsconfig.json"][..],
-        &["--outline", "--project", "tsconfig.json", "-"],
         &[
             "--outline",
             "--project",
             "tsconfig.json",
             "src/host.ts",
-            "src/other.ts",
+            "-",
         ],
         &[
             "--outline",
@@ -1087,17 +1103,9 @@ fn valid_project_requests_and_usage_errors() {
             "1:1",
             "src/host.ts",
         ],
-        &[
-            "--outline",
-            "--project",
-            "tsconfig.json",
-            "--depth",
-            "0",
-            "src/host.ts",
-        ],
         &["--outline", "--project"],
-        // Show takes exactly one selector; a position needs its file.
-        &["--show", "--project", "tsconfig.json", "src/host.ts"],
+        // Show needs a selection; a position needs its file.
+        &["--show", "--project", "tsconfig.json"],
         &["--show", "--project", "tsconfig.json", "--at", "1:1"],
         &[
             "--show",
@@ -1225,8 +1233,9 @@ fn valid_project_requests_and_usage_errors() {
 #[test]
 fn files_outside_the_configuration_directory_are_named_through_it() {
     // A searched file outside the configuration's directory is `../`
-    // relative to it in JSON, and absolute without `..` in text; both
-    // select it again.
+    // relative to it in JSON. Text names it without `..`: from the working
+    // directory where it is under that, and absolutely elsewhere. Every name
+    // selects it again.
     let fixture = Fixture::new(&[
         (
             "app/tsconfig.json",
@@ -1249,7 +1258,7 @@ fn files_outside_the_configuration_directory_are_named_through_it() {
         );
         assert_eq!(
             text_outcome(&output, 0),
-            format!("{}\n1:17 function export function util()\n", util.display()),
+            "1:17 function export function util()\n",
             "{entry:?}"
         );
         let json = document(
@@ -1297,10 +1306,9 @@ fn no_ancestor_directory_is_searched_for_a_configuration() {
     // A served request for the missing `child/tsconfig.json` starts a
     // service for that spelling, which the fixture's drop does not reach.
     let in_child = service.stops(&child, "tsconfig.json");
-    let named = format!(
-        "{}: No such file or directory (os error 2)\n",
-        child.join("tsconfig.json").display()
-    );
+    // The name is the working directory's own: an ancestor's would be
+    // absolute, as it is not under it.
+    let named = "tsconfig.json: No such file or directory (os error 2)\n";
     for args in [
         &["--references", "--name", "value"][..],
         &["--references", "--name", "value", "--direct"],
@@ -1416,11 +1424,8 @@ fn a_statement_site_is_selected_in_a_project_as_in_its_file() {
     let output = service.both(&["--show", "--at", "10:3", "src/edge-cases.test.ts"]);
     assert_eq!(
         text_outcome(&output, 0),
-        format!(
-            "{}:10:3 statement it.skip(\"skipped one\", () => {{ … }})\n\
-             10 | it.skip(\"skipped one\", () => {{}});\n",
-            file.display()
-        )
+        "src/edge-cases.test.ts:10:3 statement it.skip(\"skipped one\", () => { … })\n\
+             10 | it.skip(\"skipped one\", () => {});\n"
     );
     let shown = agreed(
         &service.both(&["--show", "--json", "--at", "10:4", "src/edge-cases.test.ts"]),
@@ -1454,15 +1459,13 @@ fn a_statement_site_is_selected_in_a_project_as_in_its_file() {
     assert_eq!(in_file["source"], shown["source"]);
     // The token's end selects nothing, in a project too.
     let output = service.both(&["--show", "--at", "10:5", "src/edge-cases.test.ts"]);
-    let miss = text_outcome(&output, 1);
-    assert!(miss.starts_with(&format!(
-        "{}:10:5: no declaration is named or anchored at this position\n",
-        file.display()
-    )));
-    assert!(miss.contains(&format!(
-        "tsparse --show --project tsconfig.json --at {}:10:3",
-        file.display()
-    )));
+    let miss = failed_read(&output);
+    assert!(miss.starts_with(
+        "src/edge-cases.test.ts:10:5: no declaration is named or anchored at this position\n"
+    ));
+    assert!(
+        miss.contains("tsparse --show --project tsconfig.json --at src/edge-cases.test.ts:10:3")
+    );
 }
 
 #[test]

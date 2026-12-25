@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CallPathsRequest {
-    pub entries: Vec<TypeQuery>,
-    pub target: TypeQuery,
+pub struct CallPathsRequest<Q = TypeQuery> {
+    pub entries: Vec<Q>,
+    pub target: Q,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

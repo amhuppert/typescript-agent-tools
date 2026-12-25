@@ -398,11 +398,12 @@ impl PreparedFile {
     /// with its display name: empty when it does not change. For reading
     /// only; applying writes `proposed_bytes`.
     pub fn diff(&self) -> String {
-        diff::unified(
-            &self.proposal.display,
-            &self.proposal.original,
-            &self.proposal.proposed,
-        )
+        self.diff_of(&self.proposal.display)
+    }
+
+    /// `diff`, naming the file `name`.
+    pub fn diff_of(&self, name: &str) -> String {
+        diff::unified(name, &self.proposal.original, &self.proposal.proposed)
     }
 }
 

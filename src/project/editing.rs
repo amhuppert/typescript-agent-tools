@@ -48,7 +48,7 @@ impl Project {
                     (id, EditSelector::At(position))
                 }
                 ShowQuery::Name { name, file: None } => {
-                    match self.name_sites(&name, None, Default::default())? {
+                    match Named::of(self.name_sites(&name, None, Default::default())?) {
                         Named::One(site) => (site.file, EditSelector::Name(name)),
                         Named::Other(outcome) => {
                             return Ok(Outcome::Unselected(Unselected {

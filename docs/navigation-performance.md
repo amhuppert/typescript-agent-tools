@@ -186,7 +186,10 @@ index.
 The index and the catalog are one projection (`navigation::projection`) in
 two forms: the index omits signatures, the labels of unnamed sites, and
 unkeyed sites, and each indexed site records its ordinal among the complete
-records, so a single match is found in the reprojected catalog. The index
+records, so a single match is found in the reprojected catalog. It also keeps
+each keyed site's range, 8 bytes a site, so that the source of several matches
+that are [short enough to print](navigation.md#failed-reads) is a slice of the
+captured text and parses nothing again. The index
 also owns name selection and each keyed site's key, selector, and candidate:
 a reprojected or file-mode catalog derives them from the index of its own
 records, so a project-wide search, a search narrowed to a file, and file

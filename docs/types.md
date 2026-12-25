@@ -3,6 +3,7 @@
 Use one explicit TypeScript project for either query:
 
 ```sh
+tsparse --type --project tsconfig.json src/runs/host.ts:createRunHost,42
 tsparse --type --project tsconfig.json --name createRunHost --expand --json
 tsparse --type --project tsconfig.json --at src/runs/host.ts:42:10 --expand --depth 3
 tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests
@@ -15,6 +16,12 @@ answering; semantic checker state is fresh per request. A warm service retains
 the project snapshot, not a history-dependent checker session.
 
 ## Selection
+
+Both take one or more [selectors](navigation.md#selectors), such as
+`FILE:NAME`, `FILE:LINE` and `NAME`, or one of the flags `--at` and `--name`.
+Several selections print a section each, all from one state of the project. The
+line that counts them names as `cut` each type whose summary or expansion left
+out details. A line asks about the innermost declaration around it.
 
 Positions use one-based lines and UTF-16 columns. `--at LINE:COLUMN FILE` and
 `--at FILE:LINE:COLUMN` are equivalent. `--name` uses exact declaration names;
@@ -33,7 +40,32 @@ outside that question. Use a dotted member selector or a member declaration/use
 position to ask the semantic question. Receiver types and native symbol
 relationships establish member identity; matching spelling alone is insufficient.
 A parameter property's name selects the lexical parameter, while its first
-property-producing modifier anchors the property.
+property-producing modifier anchors the property. `--type` answers the same at
+either.
+
+### Import types
+
+An anchor on the final name of a type reference (`Box` in `Box<string>`) or of a
+one-name import type (`Box` in `import("./lib").Box<string>`) reports the whole
+type with its arguments. The names of a longer qualifier
+(`import("./lib").Outer.Inner.Leaf`) are not type anchors (`UnsupportedTarget`).
+
+`import("…")` and `typeof import("…")` types resolve as TypeScript 7 does, through
+aliases, `export =`, type arguments and a `resolution-mode` attribute. One that
+TypeScript rejects is a located failure (exit 1), never an `any` answer. A missing
+module, a missing qualifier name (`namespace has no exported member`), a module
+used as a type or value that it is not, a circular alias and a non-string argument
+fail at TypeScript's diagnostic position. An alias that resolves to nothing fails
+at the import type. An import type of a JavaScript `module.exports = name` module
+follows its `export=` as it does `export =`. A type qualifier that `name` does not
+export is then looked up among the module's own exports, which hold none, since the
+JSDoc `@typedef` exports that such a module could add are refused at loading. So it
+fails as a missing qualifier.
+
+Member references find occurrences inside `typeof import("…")` qualifiers
+(`value.nested` in `typeof import("./lib").value.nested`), and a candidate inside a
+failing import type is a gap. Such a qualifier name is not a selectable seed: select
+the member by its declaration or by a dotted `--name`.
 
 ## Results and limits
 
@@ -42,6 +74,15 @@ adds a graph with default depth 3; `--depth` accepts 0 through 32 only with
 expansion. Presentation also limits the graph to 2,000 nodes and the type
 description to 256 KiB. Omitted detail is explicit. These presentation limits
 do not alter type identity or reference matching.
+
+Labels here and in `--constructs` use TypeScript's reduced spelling, including
+nested types ([display reduction](type-presentation-reduction.md)). A graph node
+can keep its intersection kind and edges while its label is `never`, so identity is
+in the graph and the construction alternatives. A display that meets a missing or
+malformed global dependency fails the query, even where an alias name would have
+fit. An unsupported child that was visited keeps the result partial, with a located
+issue, even if its text is elided. A child that was excluded before a visit is
+unchecked.
 
 References are text, and with `--json` their result document, which
 `--pretty` alone writes indented. `--calls` retains direct call, constructor,

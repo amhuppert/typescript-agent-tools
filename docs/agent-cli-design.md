@@ -457,6 +457,8 @@ puts `selection` after `project`.
 - Outline: `--limit` (default 200 entries) applies after `--depth` chooses
   the levels; the cut line is `… N more entries; see all with --limit all or
   --json -o outline.json`. Import grouping and the eight-name rule stay.
+  Since then the limit counts rows, and the notice of a cut is on stderr
+  ([navigation](navigation.md#rows)).
 - Ambiguity candidates (show, type, and editing selections): default 50,
   `… N more candidates; narrow with --name a.b or --at FILE:LINE:COLUMN`.
 - Show: default 400 lines, printed from the declaration's first line; the
@@ -578,19 +580,19 @@ Verdicts are one line, say what was checked, and never imply type checking.
   flow, that `--apply` and `tools/editing-flows.mjs` write files; before
   measuring the service, that it is one background process per user,
   configuration spelling, and build.
-- `docs/agent-guide.md`, one owning consumer guide: when to use each
-  operation instead of text search, the first command per task, the generated
-  exit table by reference, the cost model qualified as measured on Command
-  Center at a stated revision (warm queries about 0.15 s, a rebuild about
-  9 s, a member search about 10 s, idle exit after 10 minutes), and the
-  friction taxonomy. Designed friction to absorb: exact names, no partial
-  batches, no ancestor `tsconfig.json` search, no fallback from the service
-  to a direct load, project references rejected, exit 1 on partial results,
-  new-file-only outputs, one writer during apply. Incidental friction to
-  report: silent truncation, a message that misleads, a missing verb, a
-  read that answers from the wrong state. If the guide is to reach agents
-  in other repositories, its distribution path is defined with it; a file
-  under this repository's `.agents/skills` does not provide one.
+- The consumer guide is the skill that ships with the plugin,
+  `plugins/tsparse/skills/tsparse/`: one page with the habits, and a reference
+  for each task. `SHARED_AGENTS_BLOCK.md` leads to it from another repository's
+  `AGENTS.md`. The [reading design](agent-reading-design.md#reach) sets their
+  sizes, and `tests/agent_pages.rs` holds them to it.
+- `docs/agent-guide.md` says which page owns what. It keeps what only this
+  repository needs: the cost model as measured on Command Center at a stated
+  revision, and the friction taxonomy. Designed friction: exact names, no
+  partial batches, no ancestor `tsconfig.json` search, no fallback from the
+  service to a direct load, project references rejected, exit 1 on partial
+  results, new-file-only outputs, one writer during apply. Incidental friction:
+  silent truncation, a message that misleads, a missing verb, a read that
+  answers from the wrong state.
 - `docs/validation.md` becomes a current-state index whose tables hold the
   latest result per check and link to `docs/validation-history.md`, where
   the dated re-run narrative moves unchanged.
@@ -695,5 +697,5 @@ delivery:
    400 show lines, 400 diff lines per file are starting values; they should
    be calibrated against Command Center's real files before the tests pin
    them.
-3. **Where the consumer guide lives and how it is distributed** to agents
-   in other repositories, if that is wanted.
+3. **Where the consumer guide lives and how it is distributed** is decided: it
+   is the plugin's skill ([documentation routing](#documentation-routing)).

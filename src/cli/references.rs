@@ -4,10 +4,9 @@
 //! defines; it makes no selection, grouping, or coverage decision, and
 //! `super::delivery` decides where each form goes.
 //!
-//! Text names files absolutely, the configuration's directory joined with
-//! a result's relative file (`super::navigation::place`), as every text form
-//! does, so each printed `FILE:LINE:COLUMN` in a searched file is an `--at`
-//! operand from any working directory. A selected answer is a result, on
+//! Text names files as every operation's does (`super::paths`), so each
+//! printed `FILE:LINE:COLUMN` in a searched file is an operand from the
+//! directory the command ran in. A selected answer is a result, on
 //! stdout or `-o`; an ambiguous or missing selection is a diagnostic on
 //! stderr.
 //!
@@ -17,8 +16,9 @@
 //! occurrence.
 
 use super::command_line;
-use super::delivery::{self, Cap, Delivery, Display, write_displayed, write_document};
-use super::navigation::place;
+use super::delivery::{self, Cap, Delivery, Display, Text, write_displayed, write_document};
+use super::navigation::on_one_line;
+use super::paths::{self, place};
 use super::registry::{FlagId, OCCURRENCES};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -42,10 +42,10 @@ pub(crate) fn answer<'a>(
     display: &'a Display,
 ) -> Delivery<'a> {
     let cap = display.cap(&OCCURRENCES);
-    let text: Box<dyn FnOnce() -> String + '_> = Box::new(move || match answer {
+    let text = move || match answer {
         ReferenceAnswer::Selected(result) => result_text(result, cap),
-        ReferenceAnswer::Unselected(selection) => unselected_text(selection),
-    });
+        ReferenceAnswer::Unselected(selection) => unselected_text(selection).into(),
+    };
     Delivery {
         code: match answer {
             ReferenceAnswer::Selected(result) => code(result),
@@ -56,7 +56,7 @@ pub(crate) fn answer<'a>(
             ReferenceAnswer::Selected(result) => write_result(writer, result, cap, pretty),
             ReferenceAnswer::Unselected(_) => write_document(writer, answer, pretty),
         }),
-        text: (!pretty).then_some(text),
+        text: (!pretty).then_some(Box::new(text)),
     }
 }
 
@@ -68,12 +68,12 @@ pub(crate) fn result<'a>(
     display: &'a Display,
 ) -> Delivery<'a> {
     let cap = display.cap(&OCCURRENCES);
-    let text: Box<dyn FnOnce() -> String + '_> = Box::new(move || result_text(result, cap));
+    let text = move || result_text(result, cap);
     Delivery {
         code: code(result),
         text_is_result: true,
         document: Box::new(move |writer, pretty| write_result(writer, result, cap, pretty)),
-        text: (!pretty).then_some(text),
+        text: (!pretty).then_some(Box::new(text)),
     }
 }
 
@@ -129,10 +129,11 @@ fn code(result: &ReferenceResult) -> u8 {
 
 /// The header, `CONFIG: SELECTION N groups, M occurrences in K files`, with
 /// the FILE operand that narrowed the candidates, the filters that bounded
-/// the occurrences, and the coverage; then each group, with the
-/// occurrences its cap keeps; each gap; the members a bare name did not
-/// search; and the cut, last.
-fn result_text(result: &ReferenceResult, cap: Cap) -> String {
+/// the occurrences, and the coverage; then what the answer leaves out, each
+/// gap and the members a bare name did not search, where a reader who stops
+/// early still sees it; then each group, with the occurrences its cap keeps.
+/// The cut is a notice, which no filter of the rows removes.
+fn result_text(result: &ReferenceResult, cap: Cap) -> Text {
     let project = &result.project;
     let occurrences = || result.groups.iter().flat_map(|group| &group.occurrences);
     let mut files: Vec<&str> = occurrences()
@@ -142,7 +143,7 @@ fn result_text(result: &ReferenceResult, cap: Cap) -> String {
     files.dedup();
     let mut text = format!(
         "{}: {}{}, {} in {}{}{}; coverage {}, {}",
-        project.display(),
+        paths::shown(project),
         subject(project, &result.selection),
         count(result.groups.len(), "group", "groups"),
         count(occurrences().count(), "occurrence", "occurrences"),
@@ -152,16 +153,18 @@ fn result_text(result: &ReferenceResult, cap: Cap) -> String {
         spelled(result.coverage.baseline),
         spelled(result.coverage.status),
     );
-    let (kept, total, returned) = kept(result, cap);
-    for (index, (group, kept)) in result.groups.iter().zip(kept).enumerate() {
-        group_text(&mut text, project, index + 1, group, kept);
-    }
     for gap in &result.coverage.gaps {
         gap_text(&mut text, project, gap);
     }
     members_text(&mut text, result);
-    cap.end(&mut text, total, returned, None, None);
-    text
+    let (kept, total, returned) = kept(result, cap);
+    for (index, (group, kept)) in result.groups.iter().zip(kept).enumerate() {
+        group_text(&mut text, project, index + 1, group, kept);
+    }
+    Text {
+        notice: cap.notice(&paths::shown(project), total, returned),
+        body: text,
+    }
 }
 
 /// How a result's header names its selection: `` `NAME` ``, or
@@ -190,7 +193,8 @@ fn group_text(
         (None, Some(occurrence)) => occurrence.name.as_str(),
         (None, None) => "",
     };
-    let _ = write!(text, "\ngroup {number}: {name}");
+    let shown = on_one_line(name);
+    let _ = write!(text, "\ngroup {number}: {shown}");
     for (index, declaration) in group.declarations.iter().enumerate() {
         text.push_str(if index == 0 { ", declared at " } else { ", " });
         text.push_str(&location_text(project, &declaration.location));
@@ -198,11 +202,12 @@ fn group_text(
     occurrences_text(text, project, name, &group.occurrences[..kept]);
 }
 
-/// `  FILE:LINE:COLUMN ROLES`, with a renamed alias's spelling in
-/// parentheses: one line per occurrence, those of each file together in the
-/// order the result first names the file, and each file's in the result's
-/// order. This is the only place occurrence lines are written; the
-/// occurrences it is given are those the cap keeps.
+/// `FILE:LINE:COLUMN ROLES NAME`, with a renamed alias's spelling in
+/// parentheses before the name of the group, by which a filter of several
+/// groups tells their rows apart: one line per occurrence, those of each file
+/// together in the order the result first names the file, and each file's in
+/// the result's order. This is the only place occurrence lines are written;
+/// the occurrences it is given are those the cap keeps.
 fn occurrences_text(text: &mut String, project: &Path, name: &str, occurrences: &[Occurrence]) {
     let mut files: Vec<Vec<&Occurrence>> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
@@ -215,15 +220,17 @@ fn occurrences_text(text: &mut String, project: &Path, name: &str, occurrences: 
             });
         files[at].push(occurrence);
     }
+    let shown = on_one_line(name);
     for occurrence in files.into_iter().flatten() {
-        let _ = write!(text, "\n  {}", location_text(project, &occurrence.location));
+        let _ = write!(text, "\n{}", location_text(project, &occurrence.location));
         for (index, role) in occurrence.roles.iter().enumerate() {
             text.push_str(if index == 0 { " " } else { ", " });
             text.push_str(&spelled(role));
         }
         if occurrence.name != name {
-            let _ = write!(text, " ({})", occurrence.name);
+            let _ = write!(text, " ({})", on_one_line(&occurrence.name));
         }
+        let _ = write!(text, " {shown}");
     }
 }
 
@@ -332,16 +339,16 @@ fn unselected_text(selection: &ReferenceSelection) -> String {
         ReferenceSelectionFailure::NotFound { .. } => match &selection.selection {
             ReferenceQuery::Name { .. } => format!(
                 "{}: no declaration matches {subject}{narrowed}",
-                project.display()
+                paths::shown(project)
             ),
             ReferenceQuery::At { .. } => {
-                format!("{}: no declaration is {subject}", project.display())
+                format!("{}: no declaration is {subject}", paths::shown(project))
             }
         },
         ReferenceSelectionFailure::Ambiguous { candidates } => {
             let mut text = format!(
                 "{}: {subject} matches {}{narrowed}; select one with {} FILE:LINE:COLUMN",
-                project.display(),
+                paths::shown(project),
                 count(candidates.len(), "symbol", "symbols"),
                 FlagId::At
             );
@@ -387,19 +394,25 @@ pub(crate) fn definition<'a>(answer: &'a DefinitionAnswer, config: &'a str) -> D
                     }
                     let next = Next {
                         selection,
-                        next: serde_json::json!({ "argv": member_search(selection, config) }),
+                        next: serde_json::json!({
+                            "argv": member_search(selection, config, |file| {
+                                paths::absolute(Some(&selection.project), &file.to_string_lossy())
+                                    .display()
+                                    .to_string()
+                            }),
+                        }),
                     };
                     write_document(writer, &next, pretty)
                 }
                 DefinitionSelectionFailure::NotFound => write_document(writer, selection, pretty),
             },
         }),
-        text: Some(Box::new(move || match answer {
+        text: delivery::text(move || match answer {
             DefinitionAnswer::Selected(result) => definition_text(result),
             DefinitionAnswer::Unselected(selection) => {
                 unselected_definition_text(selection, config)
             }
-        })),
+        }),
     }
 }
 
@@ -417,7 +430,7 @@ fn definition_text(result: &DefinitionResult) -> String {
         .sum();
     let mut text = format!(
         "{}: {}{}, {}{}",
-        project.display(),
+        paths::shown(project),
         subject(project, &result.selection),
         count(result.groups.len(), "group", "groups"),
         count(declarations, "declaration", "declarations"),
@@ -428,7 +441,7 @@ fn definition_text(result: &DefinitionResult) -> String {
             .declarations
             .first()
             .map_or("", |declaration| declaration.name.as_str());
-        let _ = write!(text, "\ngroup {}: {name}", index + 1);
+        let _ = write!(text, "\ngroup {}: {}", index + 1, on_one_line(name));
         for declaration in &group.declarations {
             let _ = write!(
                 text,
@@ -436,7 +449,7 @@ fn definition_text(result: &DefinitionResult) -> String {
                 location_text(project, &declaration.location)
             );
             if declaration.name != name {
-                let _ = write!(text, " ({})", declaration.name);
+                let _ = write!(text, " ({})", on_one_line(&declaration.name));
             }
         }
     }
@@ -451,13 +464,15 @@ fn unselected_definition_text(selection: &DefinitionSelection, config: &str) -> 
     let project = &selection.project;
     let at = match &selection.selection {
         ReferenceQuery::At { file, position } => position_text(project, file, *position),
-        ReferenceQuery::Name { .. } => project.display().to_string(),
+        ReferenceQuery::Name { .. } => paths::shown(project),
     };
     match (&selection.outcome, &selection.selection) {
         (DefinitionSelectionFailure::Member { name }, _) => format!(
             "{at}: `{name}` is a member, which {} does not follow; find its declarations with: {}",
             FlagId::Definition,
-            command_line::render(&member_search(selection, config))
+            command_line::render(&member_search(selection, config, |file| {
+                file_text(project, file)
+            }))
         ),
         (DefinitionSelectionFailure::NotFound, ReferenceQuery::At { .. }) => format!(
             "{at}: no identifier is at this position; {} follows identifiers, not keywords or string literals",
@@ -472,11 +487,14 @@ fn unselected_definition_text(selection: &DefinitionSelection, config: &str) -> 
 
 /// The reference search that a selection a definition did not follow asks
 /// of the same selection: `tsparse --references --project CONFIG` with the
-/// selection, its file absolute, as the request spelled `--project` and
-/// naming no transport, so the service's and a direct answer print the
-/// same command.
-fn member_search(selection: &DefinitionSelection, config: &str) -> Vec<String> {
-    let project = &selection.project;
+/// selection, its file as `named` gives it, as the request spelled
+/// `--project` and naming no transport, so the service's and a direct answer
+/// print the same command.
+fn member_search(
+    selection: &DefinitionSelection,
+    config: &str,
+    named: impl Fn(&Path) -> String,
+) -> Vec<String> {
     let mut argv = vec![
         "tsparse".to_string(),
         FlagId::References.to_string(),
@@ -486,11 +504,11 @@ fn member_search(selection: &DefinitionSelection, config: &str) -> Vec<String> {
     match &selection.selection {
         ReferenceQuery::At { file, position } => argv.extend([
             FlagId::At.to_string(),
-            position_text(project, file, *position),
+            format!("{}:{}:{}", named(file), position.line, position.column),
         ]),
         ReferenceQuery::Name { name, file } => {
             argv.extend([FlagId::Name.to_string(), name.clone()]);
-            argv.extend(file.as_deref().map(|file| file_text(project, file)));
+            argv.extend(file.as_deref().map(named));
         }
     }
     argv
@@ -546,7 +564,7 @@ pub(super) fn file_text(project: &Path, file: &Path) -> String {
     place(Some(project), &file.to_string_lossy())
 }
 
-/// A selection's `FILE:LINE:COLUMN`, FILE absolute.
+/// A selection's `FILE:LINE:COLUMN`.
 fn position_text(project: &Path, file: &Path, position: SourcePosition) -> String {
     format!(
         "{}:{}:{}",

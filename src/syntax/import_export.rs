@@ -68,6 +68,21 @@ pub(crate) fn reference_export_node(
         .then_some(statement)
 }
 
+/// TypeScript `GetExternalModuleName` for a declaration: what an import or
+/// export declaration, or an `import x = require(...)`, names after `from` or
+/// in `require`. None without one, as in `export { a }` or `import x = A.B`.
+pub(crate) fn external_module_name(ast: &Ast<'_>, declaration: NodeId) -> Option<NodeId> {
+    let node = ast.node(declaration);
+    match node.syntax_kind {
+        K::ImportDeclaration | K::ExportDeclaration => id(node, "moduleSpecifier"),
+        K::ImportEqualsDeclaration => id(node, "moduleReference")
+            .map(|reference| ast.node(reference))
+            .filter(|reference| reference.syntax_kind == K::ExternalModuleReference)
+            .and_then(|reference| id(reference, "expression")),
+        _ => None,
+    }
+}
+
 /// TypeScript `isNodeImport` / `isExternalModuleImportEquals`. Renamed named
 /// imports deliberately stop traversal toward their imported symbol.
 pub(crate) fn is_reference_import(ast: &Ast<'_>, parent: NodeId, node: NodeId) -> bool {
@@ -75,13 +90,8 @@ pub(crate) fn is_reference_import(ast: &Ast<'_>, parent: NodeId, node: NodeId) -
     match p.syntax_kind {
         K::ImportEqualsDeclaration => {
             id(p, "name") == Some(node)
-                && id(p, "moduleReference").is_some_and(|reference| {
-                    let reference = ast.node(reference);
-                    reference.syntax_kind == K::ExternalModuleReference
-                        && id(reference, "expression").is_some_and(|expression| {
-                            ast.node(expression).syntax_kind == K::StringLiteral
-                        })
-                })
+                && external_module_name(ast, parent)
+                    .is_some_and(|module| ast.node(module).syntax_kind == K::StringLiteral)
         }
         K::ImportSpecifier => id(p, "propertyName").is_none(),
         K::ImportClause | K::NamespaceImport => id(p, "name") == Some(node),

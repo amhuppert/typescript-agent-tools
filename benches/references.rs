@@ -213,7 +213,9 @@ fn main() {
                 QueryErrorKind::InvalidPosition => outcomes.invalid_position += 1,
                 QueryErrorKind::UnsupportedTarget => outcomes.unsupported_target += 1,
                 QueryErrorKind::UnresolvedTarget => outcomes.unresolved_target += 1,
-                QueryErrorKind::InvalidRequest | QueryErrorKind::UnknownProperty => {
+                QueryErrorKind::InvalidRequest
+                | QueryErrorKind::LineMismatch
+                | QueryErrorKind::UnknownProperty => {
                     panic!("{error}")
                 }
             },

@@ -406,16 +406,14 @@ fn both(service: &support::service::Service, args: &[&str]) -> (Option<i32>, Str
 #[test]
 fn file_reports_only_the_occurrences_in_that_file() {
     let service = support::service::Service::of(support::Fixture::copy_of("aliases-shadowing"));
-    let r = &service.fixture.root.display().to_string();
-    let only_app = format!(
-        "\
-{r}/tsconfig.json: `run` 1 group, 3 occurrences in 1 file; filtered by --file {r}/app.ts; coverage lexical, complete
-group 1: run, declared at {r}/api.ts:2:28
-  {r}/app.ts:2:20 import (execute)
-  {r}/app.ts:2:41 import (start)
-  {r}/app.ts:3:11 use (start)
+    let only_app = "\
+tsconfig.json: `run` 1 group, 3 occurrences in 1 file; filtered by --file app.ts; coverage lexical, complete
+group 1: run, declared at api.ts:2:28
+app.ts:2:20 import (execute) run
+app.ts:2:41 import (start) run
+app.ts:3:11 use (start) run
 "
-    );
+    .to_string();
     let text = |file: &str| both(&service, &["--references", "--name", "run", "--file", file]);
     assert_eq!(text("app.ts"), (Some(0), only_app.clone(), String::new()));
     let (code, document, stderr) = both(
@@ -448,10 +446,8 @@ group 1: run, declared at {r}/api.ts:2:28
         text(".\\app.ts"),
         (Some(0), only_app.clone(), String::new())
     );
-    assert_eq!(
-        text(&format!("{r}/app.ts")),
-        (Some(0), only_app.clone(), String::new())
-    );
+    let absolute = service.fixture.path("app.ts").display().to_string();
+    assert_eq!(text(&absolute), (Some(0), only_app.clone(), String::new()));
     // Without the filter, the same group spans three files.
     let (_, unfiltered, _) = both(&service, &["--references", "--name", "run"]);
     assert!(
@@ -530,7 +526,6 @@ fn file_compares_case_as_the_project_does() {
 #[test]
 fn file_filters_the_occurrences_of_candidates_a_file_operand_narrows() {
     let service = support::service::Service::of(support::Fixture::copy_of("aliases-shadowing"));
-    let r = &service.fixture.root.display().to_string();
     assert_eq!(
         both(
             &service,
@@ -538,15 +533,14 @@ fn file_filters_the_occurrences_of_candidates_a_file_operand_narrows() {
         ),
         (
             Some(0),
-            format!(
-                "\
-{r}/tsconfig.json: `start` 2 groups, 2 occurrences in 1 file; candidates narrowed to {r}/app.ts; filtered by --file {r}/barrel.ts; coverage lexical, complete
-group 1: run, declared at {r}/api.ts:2:28
-  {r}/barrel.ts:1:20 export
-  {r}/barrel.ts:1:37 export (execute)
-group 2: start, declared at {r}/app.ts:4:40
+            "\
+tsconfig.json: `start` 2 groups, 2 occurrences in 1 file; candidates narrowed to app.ts; filtered by --file barrel.ts; coverage lexical, complete
+group 1: run, declared at api.ts:2:28
+barrel.ts:1:20 export run
+barrel.ts:1:37 export (execute) run
+group 2: start, declared at app.ts:4:40
 "
-            ),
+            .to_string(),
             String::new()
         )
     );
@@ -610,31 +604,28 @@ fn file_filters_a_member_search_and_bounds_its_coverage() {
     let service = support::service::Service::of(support::Fixture::copy_from_repository(
         "fixtures/types/reference-file-filter",
     ));
-    let r = &service.fixture.root.display().to_string();
-    let gap = format!(
-        "\
-gap {r}/d.ts:3:17: error_type: native non-null checking consumes unknown-type error recovery
-  cause {r}/d.ts:3:1: error_type: native non-null checking consumes unknown-type error recovery
-"
-    );
+    let gap = "\
+gap d.ts:3:17: error_type: native non-null checking consumes unknown-type error recovery
+  cause d.ts:3:1: error_type: native non-null checking consumes unknown-type error recovery
+";
     let search = |args: &[&str]| {
         both(
             &service,
             &[&["--references", "--name", "Box.value"][..], args].concat(),
         )
     };
-    let declared = format!("group 1: value, declared at {r}/lib.ts:1:24\n");
+    let declared = "group 1: value, declared at lib.ts:1:24\n";
     assert_eq!(
         search(&[]),
         (
             Some(1),
             format!(
                 "\
-{r}/tsconfig.json: `Box.value` 1 group, 3 occurrences in 3 files; coverage member, partial
-{declared}  {r}/a.ts:3:3 use
-  {r}/b.ts:3:3 use
-  {r}/lib.ts:1:24 declaration
-{gap}"
+tsconfig.json: `Box.value` 1 group, 3 occurrences in 3 files; coverage member, partial
+{gap}{declared}a.ts:3:3 use value
+b.ts:3:3 use value
+lib.ts:1:24 declaration value
+"
             ),
             String::new()
         )
@@ -646,8 +637,8 @@ gap {r}/d.ts:3:17: error_type: native non-null checking consumes unknown-type er
                 Some(0),
                 format!(
                     "\
-{r}/tsconfig.json: `Box.value` 1 group, 1 occurrence in 1 file; filtered by --file {r}/{file}; coverage member, complete
-{declared}  {r}/{file}:3:3 use
+tsconfig.json: `Box.value` 1 group, 1 occurrence in 1 file; filtered by --file {file}; coverage member, complete
+{declared}{file}:3:3 use value
 "
                 ),
                 String::new()
@@ -660,7 +651,7 @@ gap {r}/d.ts:3:17: error_type: native non-null checking consumes unknown-type er
             Some(0),
             format!(
                 "\
-{r}/tsconfig.json: `Box.value` 1 group, 0 occurrences in 0 files; filtered by --file {r}/c.ts; coverage member, complete
+tsconfig.json: `Box.value` 1 group, 0 occurrences in 0 files; filtered by --file c.ts; coverage member, complete
 {declared}"
             ),
             String::new()
@@ -672,8 +663,8 @@ gap {r}/d.ts:3:17: error_type: native non-null checking consumes unknown-type er
             Some(1),
             format!(
                 "\
-{r}/tsconfig.json: `Box.value` 1 group, 0 occurrences in 0 files; filtered by --file {r}/d.ts; coverage member, partial
-{declared}{gap}"
+tsconfig.json: `Box.value` 1 group, 0 occurrences in 0 files; filtered by --file d.ts; coverage member, partial
+{gap}{declared}"
             ),
             String::new()
         )
@@ -698,7 +689,7 @@ fn file_is_not_stdin() {
         assert!(output.stdout.is_empty(), "{args:?}");
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
-            "usage.operands: --references reads files from the project, not stdin\n",
+            "usage.operands: --references reads files from the project, not stdin; --show - and --outline - read the lines of a search\n",
             "{args:?}"
         );
     }
@@ -722,20 +713,18 @@ fn file_that_is_not_searched_is_a_failure() {
         ),
         ("use.ts", "import { value } from \"pkg\";\nvalue;\n"),
     ]);
-    let r = &service.fixture.root.display().to_string();
     // The package declares the group, so its location is printed.
     assert_eq!(
         both(&service, &["--references", "--name", "value"]),
         (
             Some(0),
-            format!(
-                "\
-{r}/tsconfig.json: `value` 1 group, 2 occurrences in 1 file; coverage lexical, complete
-group 1: value, declared at {r}/node_modules/pkg/index.d.ts:1:22
-  {r}/use.ts:1:10 import
-  {r}/use.ts:2:1 use
+            "\
+tsconfig.json: `value` 1 group, 2 occurrences in 1 file; coverage lexical, complete
+group 1: value, declared at node_modules/pkg/index.d.ts:1:22
+use.ts:1:10 import value
+use.ts:2:1 use value
 "
-            ),
+            .to_string(),
             String::new()
         )
     );

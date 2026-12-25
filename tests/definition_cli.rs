@@ -1,9 +1,9 @@
 //! The `--definition` command contract, on the Examples project of the
 //! definitions design (`docs/definition-and-import-hints-design.md`,
-//! "Examples"), whose outputs that design states with `/work` for the
-//! project's directory. Every answer is compared between the project
-//! service and `--direct`, byte for byte, and every printed command is
-//! followed as printed.
+//! "Examples"), whose documents that design states with `/work` for the
+//! project's directory and whose text names files from that directory. Every
+//! answer is compared between the project service and `--direct`, byte for
+//! byte, and every printed command is followed as printed.
 mod support;
 
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ fn examples(extra: &[(&str, &str)]) -> Service {
     Service::of(Fixture::new(&files))
 }
 
-/// `/work` in the design's outputs: the project's canonical directory.
+/// `/work` in the design's documents: the project's canonical directory.
 fn work(service: &Service, text: &str) -> String {
     text.replace("/work", service.fixture.root.to_str().unwrap())
 }
@@ -110,9 +110,9 @@ impl Drop for Spelled<'_> {
     }
 }
 
-const FORMAT_TITLE: &str = "/work/tsconfig.json: at /work/src/app.ts:1:10: 1 group, 1 declaration
+const FORMAT_TITLE: &str = "tsconfig.json: at src/app.ts:1:10: 1 group, 1 declaration
 group 1: formatTitle
-  /work/src/lib.ts:1:17
+  src/lib.ts:1:17
 ";
 
 /// The design's examples: the import specifier, a use, and the re-export
@@ -120,23 +120,13 @@ group 1: formatTitle
 #[test]
 fn positions_on_imports_uses_and_reexports_print_the_original_declaration() {
     let service = examples(&[]);
-    for (at, header) in [
-        ("src/app.ts:1:10", "/work/src/app.ts:1:10"),
-        ("src/app.ts:3:23", "/work/src/app.ts:3:23"),
-        ("src/index.ts:1:10", "/work/src/index.ts:1:10"),
-    ] {
+    for at in ["src/app.ts:1:10", "src/app.ts:3:23", "src/index.ts:1:10"] {
         let output = definition(&service, &["--at", at]);
-        result(
-            &output,
-            &work(
-                &service,
-                &FORMAT_TITLE.replace("/work/src/app.ts:1:10", header),
-            ),
-        );
+        result(&output, &FORMAT_TITLE.replace("src/app.ts:1:10", at));
     }
     // The LINE:COLUMN FILE form selects the same.
     let output = definition(&service, &["--at", "1:10", "src/app.ts"]);
-    result(&output, &work(&service, FORMAT_TITLE));
+    result(&output, FORMAT_TITLE);
     let output = definition(&service, &["--at", "src/app.ts:1:10", "--json"]);
     assert_eq!(
         document(&output, 0),
@@ -175,13 +165,10 @@ fn a_name_a_file_imports_prints_its_original_declaration() {
     let output = definition(&service, &["--name", "formatTitle", "src/app.ts"]);
     result(
         &output,
-        &work(
-            &service,
-            "/work/tsconfig.json: `formatTitle` 1 group, 1 declaration; candidates narrowed to /work/src/app.ts
+        "tsconfig.json: `formatTitle` 1 group, 1 declaration; candidates narrowed to src/app.ts
 group 1: formatTitle
-  /work/src/lib.ts:1:17
+  src/lib.ts:1:17
 ",
-        ),
     );
     let output = definition(&service, &["--name", "formatTitle", "src/app.ts", "--json"]);
     let answer = document(&output, 0);
@@ -197,13 +184,10 @@ group 1: formatTitle
     let output = definition(&service, &["--name", "formatTitle"]);
     result(
         &output,
-        &work(
-            &service,
-            "/work/tsconfig.json: `formatTitle` 1 group, 1 declaration
+        "tsconfig.json: `formatTitle` 1 group, 1 declaration
 group 1: formatTitle
-  /work/src/lib.ts:1:17
+  src/lib.ts:1:17
 ",
-        ),
     );
     let output = definition(&service, &["--name", "formatTitle", "--json"]);
     assert_eq!(
@@ -243,54 +227,42 @@ fn groups_count_their_declarations_and_show_other_names() {
     let output = definition(&service, &["--at", "src/augment.ts:1:13"]);
     result(
         &output,
-        &work(
-            &service,
-            "/work/tsconfig.json: at /work/src/augment.ts:1:13: 1 group, 2 declarations
+        "tsconfig.json: at src/augment.ts:1:13: 1 group, 2 declarations
 group 1: ./lib
-  /work/src/augment.ts:2:16
-  /work/src/lib.ts:1:1 (src/lib.ts)
+  src/augment.ts:2:16
+  src/lib.ts:1:1 (src/lib.ts)
 ",
-        ),
     );
     let output = definition(&service, &["--at", "src/use.ts:1:8"]);
     result(
         &output,
-        &work(
-            &service,
-            "/work/tsconfig.json: at /work/src/use.ts:1:8: 1 group, 3 declarations
+        "tsconfig.json: at src/use.ts:1:8: 1 group, 3 declarations
 group 1: over
-  /work/src/over.ts:1:17
-  /work/src/over.ts:2:17
-  /work/src/over.ts:3:17
+  src/over.ts:1:17
+  src/over.ts:2:17
+  src/over.ts:3:17
 ",
-        ),
     );
     // A synthetic anchor (K2) is named by its own spelling.
     let output = definition(&service, &["--at", "src/use.ts:3:18"]);
     result(
         &output,
-        &work(
-            &service,
-            "/work/tsconfig.json: at /work/src/use.ts:3:18: 1 group, 1 declaration
+        "tsconfig.json: at src/use.ts:3:18: 1 group, 1 declaration
 group 1: default
-  /work/src/def.ts:1:8
+  src/def.ts:1:8
 ",
-        ),
     );
     // Two shadowed parameters matched by one name are two groups, ordered
     // by their first declarations.
     let output = definition(&service, &["--name", "x", "src/use.ts"]);
     result(
         &output,
-        &work(
-            &service,
-            "/work/tsconfig.json: `x` 2 groups, 2 declarations; candidates narrowed to /work/src/use.ts
+        "tsconfig.json: `x` 2 groups, 2 declarations; candidates narrowed to src/use.ts
 group 1: x
-  /work/src/use.ts:4:12
+  src/use.ts:4:12
 group 2: x
-  /work/src/use.ts:5:12
+  src/use.ts:5:12
 ",
-        ),
     );
 }
 
@@ -301,25 +273,19 @@ group 2: x
 fn a_member_position_names_the_search_that_finds_its_declarations() {
     let service = examples(&[]);
     let output = definition(&service, &["--at", "src/app.ts:4:29"]);
-    let expected = work(
-        &service,
-        "/work/src/app.ts:4:29: `title` is a member, which --definition does not follow; find its declarations with: tsparse --references --project tsconfig.json --at /work/src/app.ts:4:29\n",
-    );
-    diagnostic(&output, 1, &expected);
+    let expected = "src/app.ts:4:29: `title` is a member, which --definition does not follow; find its declarations with: tsparse --references --project tsconfig.json --at src/app.ts:4:29\n";
+    diagnostic(&output, 1, expected);
     let line = expected.trim_end().split_once("with: ").unwrap().1;
     let followed = follow(&service, line);
     assert_eq!(followed.status.code(), Some(0), "{followed:?}");
     assert_eq!(stderr(&followed), "");
     assert_eq!(
         stdout(&followed),
-        work(
-            &service,
-            "/work/tsconfig.json: at /work/src/app.ts:4:29: 1 group, 2 occurrences in 1 file; coverage member, complete
-group 1: title, declared at /work/src/app.ts:3:16
-  /work/src/app.ts:3:16 declaration
-  /work/src/app.ts:4:29 use
+        "tsconfig.json: at src/app.ts:4:29: 1 group, 2 occurrences in 1 file; coverage member, complete
+group 1: title, declared at src/app.ts:3:16
+src/app.ts:3:16 declaration title
+src/app.ts:4:29 use title
 "
-        )
     );
     let output = definition(&service, &["--at", "src/app.ts:4:29", "--json"]);
     assert_eq!(
@@ -353,11 +319,8 @@ fn the_member_command_keeps_the_project_spelling() {
         ])
         .output()
         .unwrap();
-    let expected = work(
-        &service,
-        "/work/src/app.ts:4:29: `title` is a member, which --definition does not follow; find its declarations with: tsparse --references --project './my dir/tsconfig.json' --at /work/src/app.ts:4:29\n",
-    );
-    diagnostic(&output, 1, &expected);
+    let expected = "src/app.ts:4:29: `title` is a member, which --definition does not follow; find its declarations with: tsparse --references --project './my dir/tsconfig.json' --at src/app.ts:4:29\n";
+    diagnostic(&output, 1, expected);
     let followed = follow(
         &service,
         expected.trim_end().split_once("with: ").unwrap().1,
@@ -374,21 +337,14 @@ fn the_member_command_keeps_the_project_spelling() {
 #[test]
 fn a_missing_selection_is_not_found() {
     let service = examples(&[]);
-    for (at, file) in [
-        // The `import` keyword, an empty line, and a module specifier.
-        ("src/app.ts:1:1", "/work/src/app.ts:1:1"),
-        ("src/app.ts:2:1", "/work/src/app.ts:2:1"),
-        ("src/app.ts:1:31", "/work/src/app.ts:1:31"),
-    ] {
+    // The `import` keyword, an empty line, and a module specifier.
+    for at in ["src/app.ts:1:1", "src/app.ts:2:1", "src/app.ts:1:31"] {
         let output = definition(&service, &["--at", at]);
         diagnostic(
             &output,
             1,
-            &work(
-                &service,
-                &format!(
-                    "{file}: no identifier is at this position; --definition follows identifiers, not keywords or string literals\n"
-                ),
+            &format!(
+                "{at}: no identifier is at this position; --definition follows identifiers, not keywords or string literals\n"
             ),
         );
         let output = definition(&service, &["--at", at, "--json"]);
@@ -408,20 +364,14 @@ fn a_missing_selection_is_not_found() {
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/tsconfig.json: no declaration, import, or export matches `nothing`\n",
-        ),
+        "tsconfig.json: no declaration, import, or export matches `nothing`\n",
     );
     // A name the file only uses is no candidate there.
     let output = definition(&service, &["--name", "page", "src/index.ts"]);
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/tsconfig.json: no declaration, import, or export matches `page`; candidates narrowed to /work/src/index.ts\n",
-        ),
+        "tsconfig.json: no declaration, import, or export matches `page`; candidates narrowed to src/index.ts\n",
     );
     let output = definition(&service, &["--name", "page", "src/index.ts", "--json"]);
     assert_eq!(
@@ -464,7 +414,7 @@ fn usage_errors_are_refused_before_anything_loads() {
     ] {
         refused(
             &args,
-            "usage.selection: --definition requires exactly one of --at or --name",
+            "usage.selection: --definition requires exactly one of --at or --name, or selector operands, such as FILE:NAME, FILE:LINE or NAME",
         );
     }
     refused(
@@ -488,7 +438,7 @@ fn usage_errors_are_refused_before_anything_loads() {
     ] {
         refused(
             &args,
-            "usage.operands: --definition reads files from the project, not stdin",
+            "usage.operands: --definition reads files from the project, not stdin; --show - and --outline - read the lines of a search",
         );
         // A usage failure's document goes to stdout, never `-o`.
         let mut json = args.clone();
@@ -502,7 +452,7 @@ fn usage_errors_are_refused_before_anything_loads() {
                 "error": {
                     "category": "usage",
                     "code": "usage.operands",
-                    "message": "--definition reads files from the project, not stdin",
+                    "message": "--definition reads files from the project, not stdin; --show - and --outline - read the lines of a search",
                 },
             }),
             "{json:?}"
@@ -511,7 +461,7 @@ fn usage_errors_are_refused_before_anything_loads() {
     }
     refused(
         &with(&["--name", "run", "a.ts", "b.ts"]),
-        "usage.operands: Expected one input file",
+        "usage.operands: --name takes one FILE; to select in several, write FILE:NAME for each",
     );
     refused(
         &with(&["--name", "run", "--pretty"]),
@@ -627,10 +577,7 @@ fn failures_keep_their_kind_channel_and_exit_code() {
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/src/kw.ts:3:11: `outer` is not a supported reference target (label)\n",
-        ),
+        "src/kw.ts:3:11: `outer` is not a supported reference target (label)\n",
     );
     let output = definition(&service, &["--at", "src/kw.ts:3:11", "--json"]);
     let failure = document(&output, 1);
@@ -641,10 +588,7 @@ fn failures_keep_their_kind_channel_and_exit_code() {
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/src/nocheck.ts:3:19: cannot resolve module on path src/nocheck.ts -> \"./gone-module\"\n",
-        ),
+        "src/nocheck.ts:3:19: cannot resolve module on path src/nocheck.ts -> \"./gone-module\"\n",
     );
     let output = definition(&service, &["--name", "gone", "--json"]);
     assert_eq!(document(&output, 1)["error"]["kind"], "UnresolvedTarget");
@@ -693,15 +637,12 @@ fn an_unresolved_import_blocks_only_the_definition_that_needs_it() {
         "import { missing } from \"./missing-module\";\nexport const m = missing;\n",
     )]);
     let output = definition(&service, &["--at", "src/app.ts:1:10"]);
-    result(&output, &work(&service, FORMAT_TITLE));
+    result(&output, FORMAT_TITLE);
     let output = definition(&service, &["--at", "src/missing.ts:2:18"]);
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/src/missing.ts:1:25: cannot resolve module on path src/missing.ts -> \"./missing-module\"\n",
-        ),
+        "src/missing.ts:1:25: cannot resolve module on path src/missing.ts -> \"./missing-module\"\n",
     );
     let output = definition(&service, &["--at", "src/missing.ts:2:18", "--json"]);
     assert_eq!(document(&output, 1)["error"]["kind"], "UnresolvedImport");
@@ -718,10 +659,7 @@ fn a_member_whose_selection_fails_names_no_search() {
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/src/any.ts:2:20: `foo` has no reference symbol at this site\n",
-        ),
+        "src/any.ts:2:20: `foo` has no reference symbol at this site\n",
     );
     let output = definition(&service, &["--at", "src/any.ts:2:20", "--json"]);
     let failure = document(&output, 1);
@@ -780,10 +718,7 @@ fn semantic_failures_while_selecting_keep_their_kind_reason_and_channel() {
     diagnostic(
         &output,
         1,
-        &work(
-            &service,
-            "/work/src/jsx.tsx:4:27: a JSX attribute relates to its props member only through deferred JSX attribute typing\n",
-        ),
+        "src/jsx.tsx:4:27: a JSX attribute relates to its props member only through deferred JSX attribute typing\n",
     );
     let failure = same_as_references("src/jsx.tsx:4:27", 1);
     assert_eq!(failure["error"]["kind"], "UnsupportedSemantic");
@@ -821,7 +756,7 @@ fn semantic_failures_while_selecting_keep_their_kind_reason_and_channel() {
         1,
         &format!(
             "{}: {}\n",
-            work(&service, "/work/src/broken.ts:2:23"),
+            "src/broken.ts:2:23",
             failure["error"]["message"].as_str().unwrap()
         ),
     );
@@ -920,6 +855,6 @@ fn a_time_limit_names_its_variable_and_remedy_from_the_service_and_directly() {
         std::fs::remove_file(service.fixture.path("limited.json")).unwrap();
     }
     // Without the limit, the service starts again and answers.
-    result(&definition(&service, &at), &work(&service, FORMAT_TITLE));
+    result(&definition(&service, &at), FORMAT_TITLE);
     assert_eq!(service.status()["running"], true);
 }

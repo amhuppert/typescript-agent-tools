@@ -6,14 +6,16 @@
 //! goes to the one delivery policy.
 
 use super::Failure;
-use super::delivery::{self, Base, Delivered, Delivery, Route};
+use super::delivery::{self, Base, Delivered, Delivery, Display, Route};
 use super::failure::Code;
 use super::navigation;
-use super::request::{FileOperation, Query, Target};
+use super::request::{FileOperation, Outlines, Query, Search, Target};
+use super::{hits, outlines, selections};
 use crate::process_limits::{Context, Environment};
+use std::io;
 use std::path::Path;
 use typescript_parser::analysis::AnalysisError;
-use typescript_parser::navigation::{outline_file, show_file, show_files, test_outline_file};
+use typescript_parser::navigation::{outline_file, show_file_lines, show_files, test_outline_file};
 use typescript_parser::project::{ProjectRequest, ProjectResponse, ProjectSession};
 
 /// An answer, or the failure that left none.
@@ -26,62 +28,107 @@ pub(crate) fn run(query: Query) -> Result<(), Delivered> {
         Ok(environment) => environment,
         Err(failure) => return Err(delivery::fail(query.route(), failure)),
     };
+    outlines::refuse_directory(&query).map_err(|failure| delivery::fail(query.route(), failure))?;
     // The service protects its own process. Direct/file reads protect this one;
     // edit application has a separate entry and must never be killed mid-write.
-    if matches!(&query.target, Target::Project { direct: false, .. }) {
-        return answer(&query.target, |answer| deliver_answer(&query, answer));
+    match &query.target {
+        Target::Selections(selected) => selections::run(&query, selected, &environment),
+        Target::Outlines(asked) => outlines::run(&query, asked, &environment),
+        Target::Search(search) => hits::run(&query, search, &environment),
+        Target::Project {
+            config,
+            request,
+            direct: false,
+        } => project_then(config, request.clone(), false, |answer| {
+            deliver_answer(&query, answer)
+        }),
+        Target::File { .. } | Target::Project { .. } => {
+            guarded(&query, &environment, |finish| {
+                answer(&query.target, |answer| {
+                    finish()?;
+                    let delivered = deliver_answer(&query, answer);
+                    if matches!(
+                        query.target,
+                        Target::Project {
+                            request: ProjectRequest::CallPaths(_) | ProjectRequest::ValueFlow(_),
+                            ..
+                        }
+                    ) {
+                        // The only request in this process. Delivery has flushed or
+                        // reported its failure. As for the one-shot session below,
+                        // the OS can reclaim this heap without running destructors.
+                        std::process::exit(delivered.map_or_else(|d| d.code().into(), |()| 0));
+                    }
+                    Ok(delivered)
+                })
+            })?
+        }
     }
-    let answer = crate::process_limits::run(
-        &environment,
+}
+
+/// Do the work of `query` that this process does under its limits, which
+/// deliver the query's failure and exit when it exceeds one. `work` calls
+/// the function it is given before it delivers anything.
+pub(super) fn guarded<T>(
+    query: &Query,
+    environment: &Environment,
+    work: impl FnOnce(Box<dyn FnOnce() -> io::Result<()> + '_>) -> io::Result<T>,
+) -> Result<T, Delivered> {
+    crate::process_limits::run(
+        environment,
         |failure| {
             let error = failure.into_error(&environment.limits(), Context::Direct);
             // The process exits as its query's failure does.
             let code = delivery::failure_code(&error);
             let answer = Err(error);
-            match delivery::deliver(query.route(), Ok(delivery(&query, &answer))) {
+            match delivery::deliver(query.route(), Ok(delivery(query.form(), &answer))) {
                 Ok(()) => code.into(),
                 Err(delivered) => delivered.code().into(),
             }
         },
-        |finish| {
-            answer(&query.target, |answer| {
-                finish()?;
-                let delivered = deliver_answer(&query, answer);
-                if matches!(
-                    query.target,
-                    Target::Project {
-                        request: ProjectRequest::ValueFlow(_) | ProjectRequest::CallPaths(_),
-                        ..
-                    }
-                ) {
-                    // The only request in this process. Delivery has flushed or
-                    // reported its failure. As for the one-shot session below,
-                    // the OS can reclaim this heap without running destructors.
-                    std::process::exit(delivered.map_or_else(|d| d.code().into(), |()| 0));
-                }
-                Ok(delivered)
-            })
-        },
-    );
-    match answer {
-        Ok(delivered) => delivered,
-        Err(error) => Err(delivery::fail(
+        work,
+    )
+    .map_err(|error| {
+        delivery::fail(
             query.route(),
             Failure::new(Code::Watchdog, error.to_string()),
-        )),
-    }
+        )
+    })
 }
 
-fn deliver_answer(query: &Query, answer: Answer) -> Result<(), Delivered> {
+pub(super) fn deliver_answer(query: &Query, answer: Answer) -> Result<(), Delivered> {
     match answer {
-        Ok(answer) => delivery::deliver(query.route(), Ok(delivery(query, &answer))),
+        Ok(answer) => delivery::deliver(query.route(), Ok(delivery(query.form(), &answer))),
         Err(failure) => delivery::deliver(query.route(), Err(failure)),
     }
 }
 
+/// Deliver the failure of a whole query.
+pub(super) fn deliver_error(query: &Query, error: AnalysisError) -> Delivered {
+    match deliver_answer(query, Ok(Err(error))) {
+        Err(delivered) => delivered,
+        Ok(()) => unreachable!("every analysis failure has an exit code"),
+    }
+}
+
+/// Do `work`, which reads one file or lists one directory, under the limits
+/// of a query: a request may ask for any number of them, and the time that a
+/// reader takes for what they print is not theirs.
+pub(super) fn limited<T>(
+    query: &Query,
+    environment: &Environment,
+    work: impl FnOnce() -> T,
+) -> Result<T, Delivered> {
+    guarded(query, environment, |finish| {
+        let done = work();
+        finish()?;
+        Ok(done)
+    })
+}
+
 impl Query {
     /// Where this query's outcomes go: its documents name its operation.
-    fn route(&self) -> Route<'_> {
+    pub(super) fn route(&self) -> Route<'_> {
         Route {
             format: self.format,
             pretty: self.pretty,
@@ -91,15 +138,46 @@ impl Query {
             fields: &[],
         }
     }
+
+    /// The form of this query's one answer.
+    fn form(&self) -> Form<'_> {
+        Form {
+            operation: self.target.operation(),
+            pretty: self.pretty,
+            display: &self.display,
+            project: self.target.project(),
+            base: match &self.target {
+                Target::File { file, .. } => Base::File(file),
+                Target::Project { config, .. } => Base::Project(config),
+                Target::Selections(selected) => selected.base(),
+                Target::Outlines(Outlines { project, .. })
+                | Target::Search(Search { project, .. }) => match project {
+                    Some((config, _)) => Base::Project(config),
+                    None => Base::Files,
+                },
+            },
+        }
+    }
+}
+
+/// How one answer is laid out, whether it is its request's only one.
+#[derive(Clone, Copy)]
+pub(super) struct Form<'a> {
+    /// The operation its documents name.
+    pub(super) operation: &'static str,
+    pub(super) pretty: bool,
+    pub(super) display: &'a Display,
+    /// The request's `--project` spelling.
+    pub(super) project: Option<&'a str>,
+    pub(super) base: Base<'a>,
 }
 
 fn answer<T>(target: &Target, deliver: impl FnOnce(Answer) -> T) -> T {
     match target {
         Target::File { file, operation } => deliver(match operation {
             FileOperation::Outline => Ok(outline_file(file).map(ProjectResponse::Outline)),
-            FileOperation::Show(selector) => {
-                Ok(show_file(file, selector).map(|show| ProjectResponse::Show(Box::new(show))))
-            }
+            FileOperation::Show(selector, lines) => Ok(show_file_lines(file, selector, lines)
+                .map(|show| ProjectResponse::Show(Box::new(show)))),
             FileOperation::TestOutline => {
                 Ok(test_outline_file(file).map(ProjectResponse::TestOutline))
             }
@@ -111,6 +189,9 @@ fn answer<T>(target: &Target, deliver: impl FnOnce(Answer) -> T) -> T {
             request,
             direct,
         } => project_then(config, request.clone(), *direct, deliver),
+        Target::Selections(_) | Target::Outlines(_) | Target::Search(_) => {
+            unreachable!("cli::selections, cli::outlines and cli::hits answer them")
+        }
     }
 }
 
@@ -122,7 +203,9 @@ pub(crate) fn project(config: &str, request: ProjectRequest, direct: bool) -> An
     project_then(config, request, direct, std::convert::identity)
 }
 
-fn project_then<T>(
+/// `project`, delivering the answer while a project loaded here holds what
+/// it answered from.
+pub(super) fn project_then<T>(
     config: &str,
     mut request: ProjectRequest,
     direct: bool,
@@ -133,8 +216,8 @@ fn project_then<T>(
         Err(error) => return deliver(Ok(Err(error))),
     };
     let done = |mut answer: Answer| {
-        if let Ok(Err(error)) = &mut answer {
-            spelled.restore(error);
+        if let Ok(answer) = &mut answer {
+            spelled.restore(answer);
         }
         deliver(answer)
     };
@@ -164,51 +247,48 @@ fn service(config: &str, request: ProjectRequest) -> Answer {
 }
 
 /// The forms of one answer.
-fn delivery<'a>(
-    query: &'a Query,
+pub(super) fn delivery<'a>(
+    form: Form<'a>,
     answer: &'a Result<ProjectResponse, AnalysisError>,
 ) -> Delivery<'a> {
+    let display = form.display;
     match answer {
         Ok(ProjectResponse::References(result)) => {
-            super::references::result(result, query.pretty, &query.display)
+            super::references::result(result, form.pretty, display)
         }
         Ok(ProjectResponse::ReferenceSearch(answer)) => {
-            super::references::answer(answer, query.pretty, &query.display)
+            super::references::answer(answer, form.pretty, display)
         }
-        Ok(ProjectResponse::Outline(outline)) => {
-            navigation::outline(outline, query.depth, &query.display)
-        }
+        Ok(ProjectResponse::Outline(outline)) => navigation::outline(outline, display),
         Ok(ProjectResponse::Show(show)) => {
-            navigation::show(show, &query.display, query.target.project())
+            let mut delivery = navigation::show(show, display, form.project);
+            // `--pretty` without `--json` is `--references`'s, whose
+            // unselected answers it makes documents too.
+            if form.pretty && !display.is_show() {
+                delivery.text = None;
+            }
+            delivery
         }
-        Ok(ProjectResponse::ShowBatch(results)) => navigation::show_batch(results, &query.display),
-        Ok(ProjectResponse::TestOutline(outline)) => {
-            navigation::test_outline(outline, &query.display)
-        }
-        Ok(ProjectResponse::CallPaths(answer)) => super::call_paths::answer(answer, &query.display),
-        Ok(ProjectResponse::ValueFlow(answer)) => super::value_flow::answer(answer, &query.display),
-        Ok(ProjectResponse::Type(answer)) => super::types::answer(answer, &query.display),
+        Ok(ProjectResponse::ShowBatch(results)) => navigation::show_batch(results, display),
+        Ok(ProjectResponse::TestOutline(outline)) => navigation::test_outline(outline, display),
+        Ok(ProjectResponse::CallPaths(answer)) => super::call_paths::answer(answer, display),
+        Ok(ProjectResponse::ValueFlow(answer)) => super::value_flow::answer(answer, display),
+        Ok(ProjectResponse::Type(answer)) => super::types::answer(answer, display),
         Ok(ProjectResponse::Definition(answer)) => super::references::definition(
             answer,
-            query
-                .target
-                .project()
+            form.project
                 .expect("only a project request asks for a definition"),
         ),
-        Ok(ProjectResponse::Constructs(answer)) => {
-            super::constructs::answer(answer, &query.display)
+        Ok(ProjectResponse::Constructs(answer)) => super::constructs::answer(answer, display),
+        Ok(ProjectResponse::Files(_)) => unreachable!("files are outlined by cli::outlines"),
+        Ok(ProjectResponse::Selections(_)) => {
+            unreachable!("several selections are delivered by cli::selections")
         }
         Ok(ProjectResponse::Edit(_)) => unreachable!("edit requests are delivered by cli::editing"),
         Ok(ProjectResponse::CheckLoad(_)) => {
             unreachable!("load checks are delivered by cli::doctor")
         }
-        Err(error) => {
-            let base = match &query.target {
-                Target::File { file, .. } => Base::File(file),
-                Target::Project { config, .. } => Base::Project(config),
-            };
-            delivery::failure(query.target.operation(), base, error)
-        }
+        Err(error) => delivery::failure(form.operation, form.base, error),
     }
 }
 
@@ -216,7 +296,6 @@ fn delivery<'a>(
 mod tests {
     use super::*;
     use crate::cli::delivery::{Display, Format, Limit};
-    use crate::cli::navigation::Depth;
     use crate::cli::registry::OperationId;
     use serde_json::{Value, json};
     use std::os::unix::ffi::OsStringExt;
@@ -239,7 +318,6 @@ mod tests {
             },
             format,
             pretty: false,
-            depth: Depth::default(),
             display: Display::new(
                 OperationId::Show.operation(),
                 Limit::Default,
@@ -258,10 +336,10 @@ mod tests {
             let Ok(answer) = answer(&outline.target, std::convert::identity) else {
                 panic!("file navigation always answers");
             };
-            let failure = delivery(&outline, &answer);
+            let failure = delivery(outline.form(), &answer);
             assert!(!failure.text_is_result);
             assert_eq!(
-                failure.text.unwrap()(),
+                failure.text.unwrap()().body,
                 "/navigation-\u{FFFD}/x.ts: the file name is not Unicode, so it cannot be named exactly"
             );
         }
@@ -275,7 +353,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         let output = directory.join("error.json");
         let result = run(query(
-            FileOperation::Show(Selector::Name("x".into())),
+            FileOperation::Show(Selector::Name("x".into()), Default::default()),
             Format::Json,
             Some(output.to_str().unwrap().into()),
         ));

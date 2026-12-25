@@ -17,6 +17,8 @@
 //! - `constructs`: object literals that construct a declared type, and the
 //!   properties each does not certainly provide.
 //! - `analysis`: the failures every operation reports (`AnalysisError`).
+//! - `selections`: what a request selects, and one question of several
+//!   selections.
 //! - `source`: positions in analyzed text (`SourcePosition`).
 //! - `allocator`: what the program asks of the C allocator, such as giving
 //!   its free memory back after a request (`release_free_memory`).
@@ -45,6 +47,7 @@ mod printer;
 pub mod project;
 pub mod references;
 mod resources;
+pub mod selections;
 pub mod source;
 mod source_diagnostics;
 mod spelling;
@@ -104,6 +107,18 @@ pub fn spelling_suggestion<'a>(
         |(left, _), (right, _)| left.cmp(&right),
     )
     .map(|(_, candidate)| candidate)
+}
+
+/// TypeScript `scanner.IsIdentifierStart` and `IsIdentifierPart`, owned by
+/// `lexer`: whether `c` can begin an identifier, or continue one. The
+/// `tsparse` binary asks them of the names in its operands.
+#[doc(hidden)]
+pub fn identifier_character(c: char, first: bool) -> bool {
+    if first {
+        lexer::id_start(c)
+    } else {
+        lexer::id_continue(c)
+    }
 }
 
 impl Default for ParseOptions {

@@ -8,7 +8,7 @@ use typescript_parser::call_paths::*;
 use typescript_parser::references::{Location, ReferenceOutcome};
 use typescript_parser::types::{SelectionFailure, TypeQuery};
 
-use super::navigation::place;
+use super::paths::{self, place};
 
 pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> Delivery<'a> {
     let result = match answer {
@@ -40,20 +40,25 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                         pretty,
                     )
                 }),
-                text: Some(Box::new(move || {
+                text: delivery::text(move || {
                     let selector = match selection {
                         TypeQuery::Name { name, .. } => name.clone(),
                         TypeQuery::At { file, position } => {
-                            format!("{}:{}:{}", file.display(), position.line, position.column)
+                            format!(
+                                "{}:{}:{}",
+                                super::references::file_text(project, file),
+                                position.line,
+                                position.column
+                            )
                         }
                     };
                     let mut text = match outcome {
                         SelectionFailure::NotFound { .. } => {
-                            format!("{}: no callable matches {selector}", project.display())
+                            format!("{}: no callable matches {selector}", paths::shown(project))
                         }
                         SelectionFailure::Ambiguous { .. } => format!(
                             "{}: {selector} matches {} callables. Use FILE:LINE:COLUMN",
-                            project.display(),
+                            paths::shown(project),
                             candidates.len()
                         ),
                     };
@@ -73,7 +78,7 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                     }
                     cap.end(&mut text, candidates.len(), shown.len(), None, None);
                     text
-                })),
+                }),
             };
         }
     };
@@ -123,7 +128,7 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                 pretty,
             )
         }),
-        text: Some(Box::new(move || {
+        text: delivery::text(move || {
             let at = |site: &Location| {
                 format!(
                     "{}:{}:{}",
@@ -208,6 +213,6 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                 None,
             );
             text
-        })),
+        }),
     }
 }

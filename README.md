@@ -9,6 +9,7 @@ The parser targets TypeScript 7, including TSX, deferred imports, import attribu
 Rust 1.85 or newer is required. The crate builds and runs on macOS and Linux only; any other target fails to compile. Dependencies are included in `vendor/` and selected by `.cargo/config.toml`, so this checkout builds without accessing crates.io:
 
 ```sh
+set -o pipefail  # so that a pipe fails when a command in it does
 cargo build --offline --release
 ./target/release/tsparse --pretty example.ts
 printf 'const answer: number = 42;' | ./target/release/tsparse
@@ -18,11 +19,11 @@ printf 'const answer: number = 42;' | ./target/release/tsparse
 
 Run Cargo from this repository so its dependency overrides apply. If your usual Cargo home is read-only, set `CARGO_HOME="$PWD/.cache/cargo"` before building. Nothing is published or installed globally.
 
-The CLI reads UTF-8 from one input file or stdin (`-`, or no file); a `.tsx` or `.jsx` filename enables JSX. Diagnostics use one-based lines and UTF-16 columns. The [CLI reference](docs/cli-reference.md) gives every operation's flags, examples, and exit codes ([parse mode](docs/cli-reference.md#parse), [exit codes](docs/cli-reference.md#exit-codes)); it is generated from the registry that `tsparse --help` and `tsparse --OP --help` print. The [agent guide](docs/agent-guide.md) says which operation answers a task, the command to start with, and what each costs.
+The CLI reads UTF-8 from one input file or stdin (`-`, or no file); a `.tsx` or `.jsx` filename enables JSX. Diagnostics use one-based lines and UTF-16 columns. The [CLI reference](docs/cli-reference.md) gives every operation's flags, examples, and exit codes ([parse mode](docs/cli-reference.md#parse), [exit codes](docs/cli-reference.md#exit-codes)); it is generated from the registry that `tsparse --help` and `tsparse --OP --help` print. The [skill](plugins/tsparse/skills/tsparse/SKILL.md) says which operation answers a task and the command to start with, for people as well as agents.
 
 ## Agent plugin
 
-The `tsparse` skill ships as a Claude Code plugin from this repository's marketplace; it teaches agents to use the CLI above, which must be on their `PATH`:
+The `tsparse` skill ships as a Claude Code plugin from this repository's marketplace. It teaches agents to use the CLI above, which must be on their `PATH`. The skill is one page of at most 8 KB, with a reference for each kind of task beside it ([what each page owns](docs/agent-guide.md)):
 
 ```sh
 /plugin install tsparse --marketplace amhuppert/typescript-agent-tools
@@ -34,6 +35,8 @@ For Codex, add the repository's marketplace and install the same plugin from it:
 codex plugin marketplace add amhuppert/typescript-agent-tools
 codex plugin add tsparse@typescript-agent-tools
 ```
+
+In a repository whose agents should use it, copy [`SHARED_AGENTS_BLOCK.md`](SHARED_AGENTS_BLOCK.md) into its `AGENTS.md`. The block is at most 3 KB and names the first commands and the skill.
 
 The Codex package in `plugins/codex/tsparse` is generated from `plugins/tsparse` by [`skill-sync`](scripts/hooks/pre-commit) in a pre-commit hook; run `scripts/hooks/install.sh` once per clone to enable it.
 
@@ -190,23 +193,28 @@ See the [value-flow options](docs/cli-reference.md#value-flow).
 
 ## Navigate declarations
 
-`tsparse --outline` lists one TypeScript file's declarations with their kinds, positions,
-and one-line signatures; `tsparse --show` prints one declaration's exact source with its
+`tsparse --outline` lists the declarations of TypeScript files, one row each with its position,
+kind, and signature under its qualified name, for reading or for a filter such as `rg`;
+`tsparse --show` prints one declaration's exact source with its
 original line numbers:
 
 ```sh
+set -o pipefail  # so that a pipe fails when a command in it does
 ./target/release/tsparse --outline src/runs/host.ts
+./target/release/tsparse --outline src/runs/host.ts src/runs/lease.ts --match 'lease|expir'
 ./target/release/tsparse --outline --depth all --json src/runs/host.ts
 ./target/release/tsparse --show --name createRunHost.startEligible src/runs/host.ts
 ./target/release/tsparse --show --at 42:10 src/runs/host.ts
+rg -n 'createRunHost' src | ./target/release/tsparse --show -
 ./target/release/tsparse --outline --project ./tsconfig.json src/runs/host.ts
 ./target/release/tsparse --show --project ./tsconfig.json --name createRunHost.startEligible
 ```
 
 For [selected lines](docs/navigation.md#selected-lines) in a large declaration,
-add `--lines 1-3,8,20-25 --match deadline --context 2 --compact` to a show
-request. Each span keeps its file coordinates. For long literals in outlines,
-`--literal-limit all` expands the previews without changing the entry count.
+add `--lines 1-3,8,20-25 --match 'deadline|timeout' --context 2 --compact` to a show
+request. Each span keeps its file coordinates. `--all` leaves nothing out of an
+outline or a declaration, and `--literal-limit all` expands only the long literals
+of an outline.
 
 To compare several declarations, use [`tsparse --show-batch reads.json`](docs/navigation.md#batch-reads)
 or pass the request on stdin. The command reads each named file once without a project.
@@ -230,10 +238,10 @@ selector and exits 1, and `--show --at FILE:LINE:COLUMN` with that location sele
 workspace symbols, an import or export specifier has a name only where it renames, and a
 default import never does, so a name selects
 the declaration, not the files that import it. The outline shows two levels unless `--depth`
-says otherwise, with one line per import declaration. Long answers are cut for display (200
-outline entries or reference occurrences, 400 lines of a declaration or of a preview's diff
-per file, 50 candidates) unless `--limit N|all` or `-o` says otherwise, and a cut's last line
-names the command that shows the rest ([display limits](docs/navigation.md#display-limits));
+says otherwise, with one row per import declaration. Long answers are cut for display (200
+outline rows or reference occurrences, 400 lines of a declaration or of a preview's diff
+per file, 50 candidates) unless `--limit N|all` or `-o` says otherwise, and a cut's last line, or for an
+outline a notice on stderr, names the command that shows the rest ([display limits](docs/navigation.md#display-limits));
 `--json` returns one document for every outcome, including errors. Without `--project`,
 navigation reads only the named file and parses with the deep budget that project loading
 uses. With `--project`, it answers over the files reference queries search, from the same

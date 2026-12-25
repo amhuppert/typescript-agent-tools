@@ -320,10 +320,11 @@ fn main() {
     // Warm session requests validate freshness, then answer.
     let mut session = ProjectSession::new(&config).unwrap();
     let show = |name: &str| {
-        ProjectRequest::Show(ShowQuery::Name {
+        let query = ShowQuery::Name {
             name: name.into(),
             file: None,
-        })
+        };
+        ProjectRequest::Show(query.into())
     };
     session.execute(show("absentFromEveryFile")).unwrap();
     println!(

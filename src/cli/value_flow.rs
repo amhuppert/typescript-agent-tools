@@ -8,6 +8,7 @@
 //! changes nothing else: the header's counts, the outcome and the exit code
 //! are the whole answer's.
 use super::delivery::{self, Cap, Delivery, Display, write_displayed, write_document};
+use super::paths::{self, place};
 use super::registry::{CANDIDATES, RESULTS, STEPS, UNKNOWNS};
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -60,25 +61,25 @@ pub(crate) fn answer<'a>(answer: &'a ValueFlowAnswer, display: &'a Display) -> D
                 SelectionFailure::NotFound { .. } => write_document(writer, answer, pretty),
             },
         }),
-        text: Some(Box::new(move || match answer {
+        text: delivery::text(move || match answer {
             ValueFlowAnswer::Selected(result) => text(result, caps),
             ValueFlowAnswer::Unselected(selection) => match &selection.outcome {
                 SelectionFailure::NotFound { .. } => format!(
                     "{}: no runtime target matches the selection",
-                    selection.project.display()
+                    paths::shown(&selection.project)
                 ),
                 SelectionFailure::Ambiguous { candidates: all } => {
                     let returned = candidates.shown(all.len());
                     let mut text = format!(
                         "{}: selection matches {} runtime targets; select one with --at FILE:LINE:COLUMN",
-                        selection.project.display(),
+                        paths::shown(&selection.project),
                         all.len()
                     );
                     for candidate in &all[..returned] {
                         write!(
                             text,
                             "\n  {}:{}:{} {}",
-                            candidate.anchor.file,
+                            place(Some(&selection.project), &candidate.anchor.file),
                             candidate.anchor.line,
                             candidate.anchor.column,
                             candidate.selector.as_deref().unwrap_or("(position only)")
@@ -89,7 +90,7 @@ pub(crate) fn answer<'a>(answer: &'a ValueFlowAnswer, display: &'a Display) -> D
                     text
                 }
             },
-        })),
+        }),
     }
 }
 
@@ -216,6 +217,7 @@ fn mark(items: &mut Value, steps: &[(usize, usize)]) {
 
 fn text(result: &ValueFlowResult, caps: Caps<'_>) -> String {
     let shown = Shown::new(result, caps);
+    let place = |file: &str| place(Some(&result.project), file);
     let direction = match result.selection.direction {
         Direction::Sources => "sources",
         Direction::Sinks => "sinks",
@@ -236,8 +238,8 @@ fn text(result: &ValueFlowResult, caps: Caps<'_>) -> String {
         .unwrap_or(&result.root.kind);
     let mut text = format!(
         "value-flow {direction} of {label}{} ({}:{}:{}): {outcome} — {} results, {} unknowns; universe: {} searched files, closed project, unmodified built-ins, source semantics",
-        identity(&result.root),
-        location.file,
+        identity(&result.root, &place),
+        place(&location.file),
         location.start.line,
         location.start.column,
         result.results.len(),
@@ -255,28 +257,28 @@ fn text(result: &ValueFlowResult, caps: Caps<'_>) -> String {
             } else {
                 "destination"
             },
-            location.file,
+            place(&location.file),
             location.start.line,
             location.start.column,
             site.kind,
-            identity(site)
+            identity(site, &place)
         )
         .unwrap();
-        path(&mut text, &relationship.path, kept);
+        path(&mut text, &relationship.path, kept, &place);
     }
     for (unknown, &(kept, _)) in result.coverage.unknowns.iter().zip(&shown.unknown_steps) {
         let location = &unknown.location;
         write!(
             text,
             "\nunknown {}:{}:{} {}: {}",
-            location.file,
+            place(&location.file),
             location.start.line,
             location.start.column,
             unknown.reason,
             unknown.message
         )
         .unwrap();
-        path(&mut text, &unknown.path, kept);
+        path(&mut text, &unknown.path, kept, &place);
     }
     let (kept, total) = shown.steps();
     caps.steps
@@ -288,7 +290,7 @@ fn text(result: &ValueFlowResult, caps: Caps<'_>) -> String {
     text
 }
 /// The first `kept` steps of `path`, and how many it omits.
-fn path(text: &mut String, path: &[Step], kept: usize) {
+fn path(text: &mut String, path: &[Step], kept: usize, place: &impl Fn(&str) -> String) {
     for step in &path[..kept] {
         let location = &step.location;
         write!(
@@ -299,9 +301,10 @@ fn path(text: &mut String, path: &[Step], kept: usize) {
             key(
                 step.key.as_deref(),
                 step.key_kind.as_deref(),
-                step.key_class.as_ref()
+                step.key_class.as_ref(),
+                place
             ),
-            location.file,
+            place(&location.file),
             location.start.line,
             location.start.column
         )
@@ -315,7 +318,7 @@ fn path(text: &mut String, path: &[Step], kept: usize) {
 }
 /// What follows a site's kind or role: its name, or a field's key and
 /// owning allocation, which tells same-key fields apart.
-fn identity(site: &Site) -> String {
+fn identity(site: &Site, place: &impl Fn(&str) -> String) -> String {
     format!(
         "{}{}{}{}",
         site.name
@@ -325,7 +328,8 @@ fn identity(site: &Site) -> String {
         key(
             site.key.as_deref(),
             site.key_kind.as_deref(),
-            site.key_class.as_ref()
+            site.key_class.as_ref(),
+            place
         ),
         if site.role.as_deref() == Some("unknown_key") {
             " unknown_key"
@@ -337,7 +341,7 @@ fn identity(site: &Site) -> String {
             .map(|owner| format!(
                 " of {} {}:{}:{}",
                 owner.kind,
-                owner.location.file,
+                place(&owner.location.file),
                 owner.location.start.line,
                 owner.location.start.column
             ))
@@ -350,13 +354,14 @@ fn key(
     key: Option<&str>,
     kind: Option<&str>,
     class: Option<&typescript_parser::references::Location>,
+    place: &impl Fn(&str) -> String,
 ) -> String {
     key.map(|key| {
         if let Some(class) = class {
             format!(
                 " private {} declared at {}:{}:{}",
                 serde_json::Value::from(key),
-                class.file,
+                place(&class.file),
                 class.start.line,
                 class.start.column
             )

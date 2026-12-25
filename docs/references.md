@@ -21,6 +21,8 @@ inputs](#javascript-inputs), and the library and JSX-runtime entries in
 ## Command
 
 ```sh
+tsparse --references --project ./tsconfig.json src/api.ts:run --no-tests
+tsparse --references --project ./tsconfig.json src/api.ts:run,stop src/app.ts:12
 tsparse --references --project ./tsconfig.json --at 12:8 src/app.ts
 tsparse --references --project ./tsconfig.json --at src/app.ts:12:8
 tsparse --references --project ./tsconfig.json --name run
@@ -32,11 +34,17 @@ tsparse --references --project ./tsconfig.json --name run --limit all
 ```
 
 `--project` names a configuration file; no ancestor directory is searched.
-Exactly one of `--at LINE:COLUMN` (one-based line, one-based UTF-16 column, with
+One or more [selectors](navigation.md#selectors) say what to search for:
+`FILE:NAME`, `FILE:LINE:COLUMN`, `FILE:LINE`, a list of these after one
+`FILE:`, or `NAME`. One answers as the flag below that it stands for does, and
+several as one result with a section for each. One state of the project answers them
+all, and the filters apply to each. A line searches the innermost declaration
+around it, as [its name does](navigation.md#a-line). Without a selector, exactly one of `--at LINE:COLUMN` (one-based line, one-based UTF-16 column, with
 a required FILE) or `--name NAME` (with an optional FILE that narrows the
 candidates) selects the symbols. `--at FILE:LINE:COLUMN`, the form navigation
 text prints, names the file without a FILE operand; it is read from the right,
-so FILE may contain `:`, and giving both is a usage error. A bare NAME selects
+so FILE may contain `:`, and giving both is a usage error, as is a selector
+beside either flag. A bare NAME selects
 lexical declarations and aliases. A dotted NAME such as `RunHost.observe`
 selects by declaration containment, with explicit not-found/ambiguous results;
 `--at` also selects supported semantic member tokens. Argument paths are relative to
@@ -226,7 +234,8 @@ service or loading a project. It reports `build` (the version,
 build stamp, platform, and whether the service, `--apply`, and memory
 monitoring work there), `environment` (each `TSPARSE_*` variable with its value
 or default, and every invalid value), and `runtime directory` (its path, that
-it is a private directory of this user's with mode 0700 or does not exist yet,
+it is a private directory of this user's with mode 0700, which can be written unless
+the project's service already runs, or does not exist yet,
 and its socket paths' length beside the longest a socket address holds, 103
 bytes on macOS and 107 on Linux). `tsparse --doctor --project CONFIG` adds
 `configuration` (the spelling, its absolute form, and that it can be read),
@@ -492,12 +501,12 @@ can outlive the project.
 Without `--json`, an answer is text:
 
 ```text
-/abs/path/tsconfig.json: `run` 1 group, 4 occurrences in 2 files; coverage lexical, complete
-group 1: run, declared at /abs/path/src/api.ts:1:17
-  /abs/path/src/api.ts:1:17 declaration, export
-  /abs/path/src/app.ts:1:10 import
-  /abs/path/src/app.ts:1:17 import (start)
-  /abs/path/src/app.ts:2:1 use (start)
+tsconfig.json: `run` 1 group, 4 occurrences in 2 files; coverage lexical, complete
+group 1: run, declared at src/api.ts:1:17
+src/api.ts:1:17 declaration, export run
+src/app.ts:1:10 import run
+src/app.ts:1:17 import (start) run
+src/app.ts:2:1 use (start) run
 ```
 
 The header is `CONFIG: SELECTION N groups, M occurrences in K files; coverage
@@ -505,16 +514,13 @@ BASELINE, STATUS`, the selection being `` `NAME` `` or `at FILE:LINE:COLUMN:`.
 When a FILE operand narrowed a name's candidates it adds `; candidates
 narrowed to FILE`, so no groups there does not read as no references, and the
 filters given add `; filtered by --calls, --no-tests, --file FILE`, so a count
-they bounded does not read as every occurrence. Each
-group follows as `group N: NAME, declared at FILE:LINE:COLUMN, …`, named by
-its first declaration, then its occurrences as `  FILE:LINE:COLUMN ROLES`,
-those of one file together, files in the order the result first names them
-and each file's in the result's order. An occurrence spelled other than its
-group, such as a renamed import or export alias, adds its spelling in
-parentheses. A partial result then prints each gap as `gap FILE:LINE:COLUMN:
+they bounded does not read as every occurrence.
+
+What the answer leaves out comes next, before any group. A partial result
+prints each gap as `gap FILE:LINE:COLUMN:
 REASON: MESSAGE`, each located cause under it as `  cause FILE:LINE:COLUMN:
 REASON: MESSAGE`, and `  … N more causes` for causes it omits. When a bare
-name left catalog members unsearched, the last line counts them, `N catalog
+name left catalog members unsearched, one line counts them, `N catalog
 members named NAME were not searched`, and names the search of one of them,
 `; search SELECTOR with --at FILE:LINE:COLUMN`, followed by the request's
 `--calls`, `--no-tests`, and `--file FILE`. The member is the first
@@ -524,11 +530,21 @@ alone: a selector may name a static and an instance member alike, and a
 parameter property's anchor is its lexical parameter. Followed as printed
 after the same `--references --project CONFIG`, it searches that member with
 the same filters. A suggestion without a `search` is not offered, and when
-none has one the line names no search. Text names files absolutely, the
-configuration's directory joined with the relative file, so every
-`FILE:LINE:COLUMN` in a searched file is an `--at` operand from any working
-directory; a declaration in an installed package or a standard library is
-printed where it is, though no query selects a position there.
+none has one the line names no search.
+
+Each group follows as `group N: NAME, declared at FILE:LINE:COLUMN, …`, named by
+its first declaration, then its occurrences, one row each,
+`FILE:LINE:COLUMN ROLES NAME`: those of one file together, files in the order the
+result first names them and each file's in the result's order. A row begins with
+its place and ends with the name of its group, so that a filter such as
+`rg '^src/.* run$'` keeps rows that say what they are. An occurrence spelled other
+than its group, such as a renamed import or export alias, has its spelling in
+parentheses before that name. A control character or line separator in a name is
+written as its escape, as in the [rows of an outline](navigation.md#rows). Text names files [from the working
+directory](navigation.md#paths-in-text), so every `FILE:LINE:COLUMN` in a
+searched file is a selector there; a declaration in an installed package or a
+standard library is printed where it is, though no query selects a position
+there.
 
 A dotted name that selects no declaration, or several, exits 1 with a
 diagnostic on stderr: ``CONFIG: no declaration matches `NAME` ``, or ``CONFIG:
@@ -626,18 +642,28 @@ so the file holds the complete result. The result itself is complete, and a
 cut changes no outcome, coverage, gap, filter, member suggestion, or exit
 code: the header still counts every group, occurrence, and file, every group
 and its declarations are printed (a group whose occurrences the cut withholds
-prints its header alone), each gap and the member hint follow, and a partial
-result still exits 1. A cut text ends with one line, after the gaps and the
-member hint:
+prints its header alone), each gap and the member hint are printed, and a partial
+result still exits 1. A cut text is announced on stderr, before the result and
+also with `-o`, where no filter of the rows removes it:
 
 ```text
-… 212 more occurrences; see all with: tsparse --references --project tsconfig.json --name run --limit all, or write them to a file with -o FILE
+tsconfig.json: 412 occurrences, the first 200 shown; see all with: tsparse --references --project tsconfig.json --name run --limit all
+```
+
+Each of several [selections](navigation.md#selectors) has its own bound. Their
+notices come together before the text, each beginning with its selection as given
+and with the command for it alone, and the first line of the text names the
+selections that were cut:
+
+```text
+src/app.ts:run: 412 occurrences, the first 200 shown; see all with: tsparse --references src/app.ts:run --limit all --project tsconfig.json
 ```
 
 The command is the request as given, with `--limit all` in place of any
 `--limit` value, rendered so a shell reads it back exactly; followed from the
 same working directory it prints every occurrence, and it keeps a request's
-`-o`, so it then writes the complete result to that file. With `--json`, or
+`-o`, so it then writes the complete result to that file. The command for one of
+several selections leaves `-o` out, since that file holds them all. With `--json`, or
 with `--pretty` alone, a cut document is the result with each group's
 `occurrences` cut, and after its fields a `display` that names the cut and the
 same command:
@@ -681,23 +707,26 @@ reference search's groups list; the library operation is
 [definition-and-import-hints-design.md](definition-and-import-hints-design.md).
 
 ```sh
+tsparse --definition --project ./tsconfig.json src/app.ts:formatTitle
 tsparse --definition --project ./tsconfig.json --at src/app.ts:1:10
 tsparse --definition --project ./tsconfig.json --at 1:10 src/app.ts
 tsparse --definition --project ./tsconfig.json --name formatTitle src/app.ts
 tsparse --definition --project ./tsconfig.json --name formatTitle --json
 ```
 
-It runs only in project mode. It takes `--project`, `--direct`, exactly one of
+It runs only in project mode. It takes `--project`, `--direct`, one or more
+[selectors](navigation.md#selectors) or exactly one of
 `--at` and `--name`, `--json` (with `--pretty` to indent the document), and
 `-o OUTPUT`; a value flag given twice, `--pretty` without `--json`, and any
 other flag (`--limit`, `--calls`, `--file`, `--depth`, …) are usage errors,
 as are stdin (FILE `-`, whether the operand or the file of `--at
-FILE:LINE:COLUMN`) and two FILE operands. NAME is one identifier: a dotted NAME
+FILE:LINE:COLUMN`) and two FILE operands beside `--at` or `--name`. NAME is one identifier: a dotted NAME
 selects a member by containment, which a definition does not follow, so it
 is refused (`usage.invalid_value`, exit 2) with the command that selects it,
 `next: tsparse --show --project TSCONFIG --name NAME`, `--project` as the
 request spelled it, without FILE (which `--show` reads as narrowing the
-declarations) or `--direct`. Through the library a dotted name is
+declarations) or `--direct`. A `FILE:NAME` selector is refused alike, and
+among several selectors a dotted name is one failed selection. Through the library a dotted name is
 `InvalidRequest` (exit 2).
 
 ### Definition selection
@@ -743,9 +772,9 @@ group and declaration is printed; nothing is cut, so the operation takes no
 `--limit`. Text, on stdout or `-o`, exit 0:
 
 ```text
-/work/tsconfig.json: at /work/src/app.ts:1:10: 1 group, 1 declaration
+tsconfig.json: at src/app.ts:1:10: 1 group, 1 declaration
 group 1: formatTitle
-  /work/src/lib.ts:1:17
+  src/lib.ts:1:17
 ```
 
 With `--name` the header names the selection as `` `NAME` `` and ends
@@ -753,9 +782,10 @@ With `--name` the header names the selection as `` `NAME` `` and ends
 first declaration; a declaration spelled otherwise shows its spelling in
 parentheses: a namespace import of `src/lib.ts`, which `src/augment.ts`
 augments with `declare module "./lib"`, lists `group 1: ./lib`, the
-augmentation, then `/work/src/lib.ts:1:1 (src/lib.ts)`. Files are
-absolute, so each line is an `--at` operand from any directory; a declaration
-at a name token is also a `--show --at` operand, one at a synthetic anchor
+augmentation, then `src/lib.ts:1:1 (src/lib.ts)`. Files are named
+[from the working directory](navigation.md#paths-in-text), so each line is a
+selector there; a declaration
+at a name token is also one for `--show`, one at a synthetic anchor
 (`default`, `export=`, a module's `1:1`) is not. `--json` writes the document
 instead, files relative to the configuration's directory:
 
@@ -768,8 +798,8 @@ A **missing selection** exits 1, never an empty success, unlike
 as "no declaration exists". The text is a diagnostic on stderr,
 
 ```text
-/work/src/app.ts:1:1: no identifier is at this position; --definition follows identifiers, not keywords or string literals
-/work/tsconfig.json: no declaration, import, or export matches `nothing`[; candidates narrowed to FILE]
+src/app.ts:1:1: no identifier is at this position; --definition follows identifiers, not keywords or string literals
+tsconfig.json: no declaration, import, or export matches `nothing`[; candidates narrowed to FILE]
 ```
 
 and the document, on stdout or `-o`, is
@@ -782,7 +812,7 @@ spelled it and no `--direct`, so the service and a direct answer print the
 same bytes:
 
 ```text
-/work/src/app.ts:4:29: `title` is a member, which --definition does not follow; find its declarations with: tsparse --references --project tsconfig.json --at /work/src/app.ts:4:29
+src/app.ts:4:29: `title` is a member, which --definition does not follow; find its declarations with: tsparse --references --project tsconfig.json --at src/app.ts:4:29
 ```
 
 ```json

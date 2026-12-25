@@ -205,7 +205,7 @@ fn levenshtein_with_max_utf16(source: &[u16], target: &[u16], max: f64) -> Optio
 /// Go `strings.EqualFold` compares simple Unicode fold orbits without full
 /// string expansions or locale. These exceptional orbits are the pinned Go
 /// Unicode 17 caseOrbit entries not already joined by simple lowercase.
-fn equal_fold(left: &str, right: &str) -> bool {
+pub(crate) fn equal_fold(left: &str, right: &str) -> bool {
     fn fold(c: char) -> char {
         if c == '\u{130}' {
             return c;

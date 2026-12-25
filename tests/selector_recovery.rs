@@ -5,6 +5,12 @@ use serde_json::{Value, json};
 use std::process::{Command, Output};
 use support::service::Service;
 
+/// Blank lines that make a declaration too long for a show to print, so that
+/// it is listed with the command that reads it.
+fn long() -> String {
+    "\n".repeat(100)
+}
+
 fn document(output: Output, code: i32) -> Value {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
@@ -37,7 +43,7 @@ fn thirteen_launch_sites_narrow_before_ambiguity_in_every_reader() {
         "export function launch() { return 1; }\nrun(() => { function launch() {} });\n",
     );
     for i in 0..11 {
-        source.push_str(&format!("const mock{i} = {{ launch() {{}} }};\n"));
+        source.push_str(&format!("const mock{i} = {{ launch() {{{}}} }};\n", long()));
     }
     let service = Service::new(&[("a.ts", &source), ("b.ts", "export const launch = 2;")]);
     let run = |args: &[&str]| {
@@ -99,16 +105,17 @@ fn thirteen_launch_sites_narrow_before_ambiguity_in_every_reader() {
     assert_eq!(reads["results"][0]["source"], hit["source"]);
     let methods = follow(&service, &reads["results"][1]["display"]["next"]["argv"], 1);
     assert_eq!(methods["candidates"].as_array().unwrap().len(), 11);
-    assert_eq!(reads["results"][2]["source"], "launch() {}");
+    assert_eq!(reads["results"][2]["source"], "launch() {");
 }
 
 #[cfg(unix)]
 #[test]
 fn retries_reuse_the_service_for_the_original_project_spelling() {
-    let service = Service::new(&[(
-        "app.ts",
-        "function launch(): number;\nfunction launch() { return 1; }\n",
-    )]);
+    let source = format!(
+        "function launch(): number;\nfunction launch() {{ return 1;{}}}\n",
+        long()
+    );
+    let service = Service::new(&[("app.ts", &source)]);
     let spelling = "my dir/../tsconfig.json";
     std::fs::create_dir(service.fixture.path("my dir")).unwrap();
     let _link = service.stops(&service.fixture.root, spelling);
@@ -150,10 +157,11 @@ fn retries_reuse_the_service_for_the_original_project_spelling() {
 #[test]
 fn retries_quote_paths_and_reselect_only_the_suggested_site() {
     let file = "it's $here; x.ts";
-    let service = Service::new(&[(
-        file,
-        "it('walks', () => {\n  run();\n});\n\nfunction launch(): void;\nfunction launch() {}\n",
-    )]);
+    let blank = long();
+    let source = format!(
+        "it('walks', () => {{{blank}  run();\n}});\n\nfunction launch(): void;\nfunction launch() {{{blank}}}\n"
+    );
+    let service = Service::new(&[(file, &source)]);
     for (flag, value, list, count) in [
         ("--at", "1:17", "suggestions", 2),
         ("--name", "launch", "candidates", 2),
@@ -204,7 +212,7 @@ fn retries_quote_paths_and_reselect_only_the_suggested_site() {
             code,
         )
     };
-    assert_eq!(at("4:1", 1)["suggestions"][0]["anchor"]["line"], 5);
+    assert_eq!(at("103:1", 1)["suggestions"][0]["anchor"]["line"], 104);
     assert_eq!(at("1:90", 2)["error"]["kind"], "InvalidPosition");
 }
 
@@ -337,7 +345,7 @@ b`, fn);
         shown["source"]
     );
     assert_eq!(results[2]["source"], results[5]["source"]);
-    let repeated = follow(&service, &results[3]["display"]["next"]["argv"], 1);
+    let repeated = &results[3];
     assert_eq!(repeated["outcome"], "ambiguous");
     assert_eq!(repeated["candidates"].as_array().unwrap().len(), 2);
     for (index, item) in repeated["candidates"]

@@ -1,12 +1,15 @@
 //! Command-line requests: the vocabulary of operations and flags
-//! (`registry`) and the help derived from it (`help`), one parsed-request
-//! boundary (`request`), the execution of queries in file, direct, and
-//! service entry (`query`), one delivery policy for their outcomes
-//! (`delivery`), the typed failure of a command that leaves none
-//! (`failure`), navigation's text and JSON forms (`navigation`), a
-//! reference answer's (`references`), editing commands (`editing`), the
-//! report of what project queries depend on (`doctor`), and printed
-//! follow-up commands (`command_line`).
+//! (`registry`) and the help derived from it (`help`), the operand grammar
+//! (`selector`) and that of the lines a search prints (`search_line`), one
+//! parsed-request boundary (`request`), the execution of
+//! queries in file, direct, and service entry (`query`), and of several
+//! selections in one (`selections`), the rows of files and directories
+//! (`outlines`), the answer to a search on stdin (`hits`), one delivery
+//! policy for their outcomes (`delivery`), the typed failure of a command that leaves none
+//! (`failure`), how text names files (`paths`), navigation's text and JSON
+//! forms (`navigation`), a reference answer's (`references`), editing
+//! commands (`editing`), the report of what project queries depend on
+//! (`doctor`), and printed follow-up commands (`command_line`).
 
 mod batch;
 pub(crate) mod command_line;
@@ -16,11 +19,17 @@ pub(crate) mod doctor;
 pub(crate) mod editing;
 pub(crate) mod failure;
 pub(crate) mod help;
+mod hits;
 pub(crate) mod navigation;
+mod outlines;
+pub(crate) mod paths;
 pub(crate) mod query;
 pub(crate) mod references;
 pub(crate) mod registry;
 pub(crate) mod request;
+pub(crate) mod search_line;
+mod selections;
+pub(crate) mod selector;
 pub(crate) mod types;
 
 pub(crate) use failure::{Failure, Issue};

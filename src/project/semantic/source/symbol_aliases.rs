@@ -119,7 +119,7 @@ impl Source<'_, '_> {
         if node.syntax_kind != K::ExportDeclaration {
             return Ok(None);
         }
-        let Some(literal) = syntax::id(node, "moduleSpecifier") else {
+        let Some(literal) = syntax::external_module_name(ast, declaration.node) else {
             return Ok(None);
         };
         super::reference_import_tracker::retained_module_site(

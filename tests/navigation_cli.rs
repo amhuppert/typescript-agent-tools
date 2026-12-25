@@ -33,6 +33,11 @@ fn fixture() -> Fixture {
     ])
 }
 
+/// Two declarations of `long`, together too long for a show to print.
+fn long_namesakes() -> String {
+    format!("function long() {{\n{}}}\n", "  work();\n".repeat(49)).repeat(2)
+}
+
 fn tsparse(fixture: &Fixture, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_tsparse"))
         .args(args)
@@ -53,32 +58,27 @@ fn json_output(output: &Output, code: i32) -> Value {
 }
 
 #[test]
-fn outline_text_shows_two_levels_and_counts_what_depth_omits() {
+fn outline_rows_show_two_levels_and_count_what_depth_omits() {
     let fixture = fixture();
-    let file = fixture.path("host.ts");
     let output = tsparse(&fixture, &["--outline", "host.ts"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty());
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{}\n\
-             1:17 function export function createRunHost(deps: Deps)\n\
-             \x20 2:12 function function startEligible()\n\
-             \x20 5:27 method run()\n\
+        "1:17 function export function createRunHost(deps: Deps)  6 lines\n\
+             2:12 function function createRunHost.startEligible()  3 lines\n\
+             5:27 method createRunHost.run()\n\
              7:10 function function overload(a: string): void\n\
              8:10 function function overload(a: number): void\n\
              9:10 function function overload(a: unknown)\n\
-             10:6 type type Deps = {{}}\n",
-            file.display()
-        )
+             10:6 type type Deps = {}\n"
     );
     let output = tsparse(&fixture, &["--outline", "--depth", "1", "host.ts"]);
     assert_eq!(output.status.code(), Some(0));
     let shown = text(&output.stdout);
     assert!(
         shown.contains(
-            "1:17 function export function createRunHost(deps: Deps)\n  … 2 more children\n7:10"
+            "1:17 function export function createRunHost(deps: Deps)  6 lines, 2 more inside\n7:10"
         ),
         "{shown}"
     );
@@ -146,11 +146,11 @@ fn outline_json_nests_entries_and_reports_omitted_children() {
     assert_eq!(json["entries"].as_array().unwrap().len(), 5);
 }
 
-/// Text gives each import declaration one line, anchored at its first name,
+/// Text gives each import declaration one row, anchored at its first name,
 /// whose `--at` shows the whole declaration; the catalog and JSON keep one
 /// entry per imported name.
 #[test]
-fn text_outlines_give_each_import_declaration_one_line() {
+fn text_outlines_give_each_import_declaration_one_row() {
     let fixture = Fixture::new(&[(
         "imports.ts",
         "import def, { named as alias, type Only } from \"./other\";\nimport * as ns from \"./other\";\nimport \"./side-effect\";\nimport { single } from \"./other\";\nimport Req = require(\"./other\");\nnamespace N {\n  import { a, b } from \"./other\";\n}\nexport { def, alias };\n",
@@ -159,18 +159,14 @@ fn text_outlines_give_each_import_declaration_one_line() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{}\n\
-             1:8 import def, alias, Only\n\
-             2:13 import ns\n\
-             4:10 import single\n\
-             5:8 import import Req = require(\"./other\")\n\
-             6:11 namespace namespace N\n\
-             \x20 7:12 import a, b\n\
+        "1:8 import def, alias, Only from \"./other\"\n\
+             2:13 import ns from \"./other\"\n\
+             4:10 import single from \"./other\"\n\
+             5:8 import import Req = require(\"./other\") from \"./other\"\n\
+             6:11 namespace namespace N  3 lines\n\
+             7:12 import N.a, N.b from \"./other\"\n\
              9:10 export def\n\
-             9:15 export alias\n",
-            fixture.path("imports.ts").display()
-        )
+             9:15 export alias\n"
     );
     let json = json_output(
         &tsparse(&fixture, &["--outline", "--json", "imports.ts"]),
@@ -191,15 +187,12 @@ fn text_outlines_give_each_import_declaration_one_line() {
     let shown = tsparse(&fixture, &["--show", "--at", "1:8", "imports.ts"]);
     assert_eq!(
         text(&shown.stdout),
-        format!(
-            "{}:1:8 import def\n1 | import def, {{ named as alias, type Only }} from \"./other\";\n",
-            fixture.path("imports.ts").display()
-        )
+        "imports.ts:1:8 import def\n1 | import def, { named as alias, type Only } from \"./other\";\n"
     );
 }
 
 #[test]
-fn a_long_import_line_names_its_first_bindings_and_counts_the_rest() {
+fn a_long_import_row_names_its_first_bindings_and_counts_the_rest() {
     let names: Vec<String> = (1..=8).map(|n| format!("n{n}")).collect();
     let at_limit = format!("import {{ {} }} from \"./other\";\n", names.join(", "));
     let over_limit = format!(
@@ -213,18 +206,13 @@ fn a_long_import_line_names_its_first_bindings_and_counts_the_rest() {
     let at = tsparse(&fixture, &["--outline", "at.ts"]);
     assert_eq!(
         text(&at.stdout),
-        format!(
-            "{}\n1:10 import {}\n",
-            fixture.path("at.ts").display(),
-            names.join(", ")
-        )
+        format!("1:10 import {} from \"./other\"\n", names.join(", "))
     );
     let over = tsparse(&fixture, &["--outline", "over.ts"]);
     assert_eq!(
         text(&over.stdout),
         format!(
-            "{}\n1:10 import {}, … 2 more\n",
-            fixture.path("over.ts").display(),
+            "1:10 import {}, … 2 more from \"./other\"\n",
             names.join(", ")
         )
     );
@@ -238,9 +226,10 @@ fn an_empty_file_has_an_empty_outline() {
     let fixture = fixture();
     let output = tsparse(&fixture, &["--outline", "empty.ts"]);
     assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
-        text(&output.stdout),
-        format!("{}\n", fixture.path("empty.ts").display())
+        text(&output.stderr),
+        "empty.ts: no rows; export * and imports for side effects have none\n"
     );
     let json = json_output(&tsparse(&fixture, &["--outline", "--json", "empty.ts"]), 0);
     assert_eq!(json["entries"], json!([]));
@@ -258,13 +247,10 @@ fn show_prints_the_exact_declaration_with_original_line_numbers() {
     assert!(output.stderr.is_empty());
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{}:2:12 function startEligible\n\
-             2 | function startEligible() {{\n\
+        "host.ts:2:12 function startEligible (createRunHost.startEligible)\n\
+             2 | function startEligible() {\n\
              3 |     return true;\n\
-             4 |   }}\n",
-            file.display()
-        )
+             4 |   }\n"
     );
     let json = json_output(
         &tsparse(&fixture, &["--show", "--json", "--name", "run", "host.ts"]),
@@ -278,26 +264,161 @@ fn show_prints_the_exact_declaration_with_original_line_numbers() {
     assert_eq!(json["declaration"]["kind"], "method");
 }
 
+/// The heading of a shown declaration has the name that selects it, where that
+/// is more than its label: what the line of a hit found is often inside the
+/// declaration that the reader wants.
+#[test]
+fn a_shown_declaration_is_named_with_what_it_is_in() {
+    let fixture = Fixture::new(&[(
+        "src/a.ts",
+        "\
+export class Store {
+  read() { return 1; }
+}
+export function outer() {
+  function inner() { return 2; }
+  const options = { \"max size\": inner(), run: () => inner() };
+  return options;
+}
+[1].map((one) => one);
+",
+    )]);
+    for (position, heading) in [
+        ("1:14", "class Store"),
+        ("2:3", "method read (Store.read)"),
+        ("4:17", "function outer"),
+        ("5:12", "function inner (outer.inner)"),
+        // `FILE:NAME` cannot spell this one.
+        ("6:21", "property \"max size\" in outer.options"),
+        ("6:42", "property run (outer.options.run)"),
+        ("9:9", "function map() callback"),
+        ("9:1", "statement [1].map((one) => one)"),
+    ] {
+        let operand = format!("src/a.ts:{position}");
+        let output = tsparse(&fixture, &["--show", &operand]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let shown = text(&output.stdout);
+        let first = shown.lines().next().unwrap();
+        assert_eq!(first, format!("{operand} {heading}"));
+        // The document has both parts apart.
+        let output = tsparse(&fixture, &["--show", &operand, "--json"]);
+        let document = json_output(&output, 0);
+        if let Some((_, selector)) = heading.split_once(" (") {
+            let selector = selector.trim_end_matches(')');
+            assert_eq!(document["declaration"]["selector"], selector);
+            let named = tsparse(&fixture, &["--show", "--name", selector, "src/a.ts"]);
+            assert_eq!(text(&named.stdout), shown, "{selector}");
+        }
+    }
+}
+
+/// One that no `FILE:NAME` selects says what it is in, by the nearest name that
+/// one does.
+#[test]
+fn a_shown_declaration_without_a_name_says_what_it_is_in() {
+    let fixture = Fixture::new(&[(
+        "src/a.ts",
+        "\
+export class Notices {
+  constructor(private limit: number) {
+    [limit].forEach((one) => {
+      use(one);
+    });
+  }
+}
+export const models = {
+  \"gpt-6.2\": {
+    label: \"x\",
+  },
+};
+function use(value: number) {
+  return () => {
+    return value;
+  };
+}
+[1].map((one) => one);
+const first = () => { use(1); }, second = 2;
+const states = {
+  ready: [],
+  \"ready,models\": [1].map((x) => {
+    return x + 1;
+  }),
+  hook: () => {
+    const [client] = use(() => {
+      return x;
+    });
+  },
+};
+",
+    )]);
+    for (selector, heading, around) in [
+        ("2", "2:3 constructor constructor in Notices", "Notices"),
+        (
+            "3:21",
+            "3:21 function forEach() callback in Notices",
+            "Notices",
+        ),
+        ("9", "9:3 property \"gpt-6.2\" in models", "models"),
+        ("10:5", "10:5 property label in models", "models"),
+        ("14:10", "14:10 function <function> in use", "use"),
+        ("18:9", "18:9 function map() callback", ""),
+        ("4:7", "4:7 statement use(one) in Notices", "Notices"),
+        ("18:1", "18:1 statement [1].map((one) => one)", ""),
+        ("19:23", "19:23 statement use(1) in first", "first"),
+        ("22:3", "22:3 property \"ready,models\" in states", "states"),
+        // `states.ready,models` would select two other declarations.
+        ("23:5", "23:5 statement return x + 1 in states", "states"),
+        (
+            "27:7",
+            "27:7 statement return x in states.hook.client",
+            "states.hook.client",
+        ),
+    ] {
+        let output = tsparse(&fixture, &["--show", &format!("src/a.ts:{selector}")]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let shown = text(&output.stdout);
+        let first = shown.lines().next().unwrap();
+        assert_eq!(first, format!("src/a.ts:{heading}"), "{selector}");
+        if !around.is_empty() {
+            let output = tsparse(&fixture, &["--show", &format!("src/a.ts:{around}")]);
+            assert_eq!(output.status.code(), Some(0), "{around}: {output:?}");
+        }
+    }
+    // A filter of the lines leaves the heading what it says.
+    for filter in [["--lines", "2"], ["--match", "limit"]] {
+        for (selector, end) in [
+            ("2:3", "constructor in Notices"),
+            ("21:3", "property ready (states.ready)"),
+        ] {
+            let operand = format!("src/a.ts:{selector}");
+            let output = tsparse(&fixture, &[&["--show", &operand], &filter[..]].concat());
+            let shown = text(&output.stdout);
+            let first = shown.lines().next().unwrap();
+            assert_eq!(first, format!("{operand} {end}"), "{filter:?}");
+        }
+    }
+}
+
 #[test]
 fn ambiguity_lists_candidates_whose_anchors_select_one_declaration() {
     let fixture = fixture();
     let file = fixture.path("host.ts");
     let output = tsparse(&fixture, &["--show", "--name", "overload", "host.ts"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
     assert_eq!(
-        text(&output.stderr),
-        format!(
-            "{0}: `overload` matches 3 declarations; select one with --at FILE:LINE:COLUMN\n\
-             {0}:7:10 function overload (overload)  tsparse --show --at {0}:7:10\n\
-             {0}:8:10 function overload (overload)  tsparse --show --at {0}:8:10\n\
-             {0}:9:10 function overload (overload)  tsparse --show --at {0}:9:10\n",
-            file.display()
-        )
+        text(&output.stdout),
+        "host.ts: `overload` matches 3 declarations; the source of each follows\n\n\
+             host.ts:7:10 function overload (overload)\n\
+             7 | function overload(a: string): void;\n\n\
+             host.ts:8:10 function overload (overload)\n\
+             8 | function overload(a: number): void;\n\n\
+             host.ts:9:10 function overload (overload)\n\
+             9 | function overload(a: unknown) {}\n"
     );
     // A printed location is an `--at` operand on its own.
-    let place = format!("{}:8:10", file.display());
-    let shown = tsparse(&fixture, &["--show", "--at", &place]);
+    let place = "host.ts:8:10";
+    let shown = tsparse(&fixture, &["--show", "--at", place]);
     assert_eq!(
         text(&shown.stdout),
         format!("{place} function overload\n8 | function overload(a: number): void;\n")
@@ -323,7 +444,9 @@ fn ambiguity_lists_candidates_whose_anchors_select_one_declaration() {
             "key": "overload",
             "selector": "overload",
             "anchor": { "line": 8, "column": 10 },
-            "next": {"argv": ["tsparse", "--show", "--at", place]},
+            "range": { "start": { "line": 8, "column": 1 }, "end": { "line": 8, "column": 36 } },
+            "source": "function overload(a: number): void;",
+            "next": {"argv": ["tsparse", "--show", "--at", format!("{}:8:10", file.display())]},
         })
     );
     // The returned file and anchor select exactly that candidate.
@@ -352,18 +475,20 @@ fn missing_targets_exit_1_with_the_selector() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         text(&output.stderr),
-        format!("{}: no declaration matches `absent`\n", file.display())
+        "host.ts: no declaration matches `absent`\nsearch a project for it with: tsparse --show --project TSCONFIG --name absent\n"
     );
     // `true` in `return true;` is neither an entry's target nor a
     // statement's first token.
     let output = tsparse(&fixture, &["--show", "--at", "3:12", "host.ts"]);
     assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
     assert_eq!(
-        text(&output.stderr),
-        format!(
-            "{0}:3:12: no declaration is named or anchored at this position\n{0}:3:5 statement return true  tsparse --show --at {0}:3:5\n{0}:2:12 function startEligible (createRunHost.startEligible)  tsparse --show --at {0}:2:12\n",
-            file.display()
-        )
+        text(&output.stdout),
+        "host.ts:3:12: no declaration is named or anchored at this position\nhost.ts:3:5 statement return true  tsparse --show --at host.ts:3:5\n\n\
+             host.ts:2:12 function startEligible (createRunHost.startEligible) contains 3:12\n\
+             2 | function startEligible() {\n\
+             3 |     return true;\n\
+             4 |   }\n"
     );
     let json = json_output(
         &tsparse(&fixture, &["--show", "--json", "--at", "3:12", "host.ts"]),
@@ -380,6 +505,8 @@ fn missing_targets_exit_1_with_the_selector() {
                 {"file": file, "anchor":{"line":3,"column":5}, "kind":"statement", "label":"return true",
                  "next":{"argv":["tsparse","--show","--at",format!("{}:3:5",file.display())]}},
                 {"file": file, "anchor":{"line":2,"column":12}, "kind":"function", "label":"startEligible", "key":"startEligible", "selector":"createRunHost.startEligible",
+                 "contains":true, "range":{"start":{"line":2,"column":3},"end":{"line":4,"column":4}},
+                 "source":"function startEligible() {\n    return true;\n  }",
                  "next":{"argv":["tsparse","--show","--at",format!("{}:2:12",file.display())]}}
             ],
         })
@@ -389,10 +516,7 @@ fn missing_targets_exit_1_with_the_selector() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{}:3:5 statement return true\n3 | return true;\n",
-            file.display()
-        )
+        "host.ts:3:5 statement return true in createRunHost.startEligible\n3 | return true;\n"
     );
 }
 
@@ -423,10 +547,7 @@ fn analysis_failures_are_typed_outcomes_with_their_exit_codes() {
     let output = tsparse(&fixture, &["--outline", "broken.ts"]);
     assert_eq!(
         text(&output.stderr),
-        format!(
-            "{}:1:7: Expected a binding identifier\n",
-            fixture.path("broken.ts").display()
-        )
+        "broken.ts:1:7: Expected a binding identifier\n"
     );
     let json = json_output(&tsparse(&fixture, &["--outline", "--json", "broken.ts"]), 1);
     assert_eq!(json["error"]["position"], json!({ "line": 1, "column": 7 }));
@@ -446,8 +567,9 @@ fn output_files_receive_results_and_json_outcomes_but_never_text_failures() {
     );
     std::fs::remove_file(&out).unwrap();
 
+    std::fs::write(fixture.path("long.ts"), long_namesakes()).unwrap();
     for args in [
-        &["--show", "--name", "overload", "host.ts", "-o", "out.txt"][..],
+        &["--show", "--name", "long", "long.ts", "-o", "out.txt"][..],
         &["--show", "--name", "absent", "host.ts", "-o", "out.txt"],
         &["--outline", "broken.ts", "-o", "out.txt"],
         &["--outline", "missing.ts", "-o", "out.txt"],
@@ -495,15 +617,13 @@ fn invalid_requests_are_usage_errors() {
     let fixture = fixture();
     for args in [
         &["--outline"][..],
-        &["--outline", "host.ts", "broken.ts"],
-        &["--outline", "-"],
+        &["--outline", "host.ts", "-"],
         &["--outline", "--direct", "host.ts"],
         &["--outline", "--check", "host.ts"],
         &["--outline", "--tsx", "host.ts"],
         &["--outline", "--pretty", "host.ts"],
         &["--outline", "--name", "run", "host.ts"],
         &["--outline", "--at", "1:1", "host.ts"],
-        &["--outline", "--depth", "0", "host.ts"],
         &["--outline", "--depth", "-1", "host.ts"],
         &["--outline", "--depth", "two", "host.ts"],
         &["--outline", "--depth"],
@@ -515,7 +635,9 @@ fn invalid_requests_are_usage_errors() {
             "tsconfig.json",
             "host.ts",
         ],
-        &["--show", "host.ts"],
+        // A bare FILE is an outline, which has no lines to choose.
+        &["--show", "host.ts", "--lines", "1-2"],
+        &["--show"],
         &["--show", "--name", "run"],
         &["--show", "--at", "1:1"],
         &["--show", "--name", "run", "--at", "1:1", "host.ts"],
@@ -568,7 +690,7 @@ fn invalid_requests_are_usage_errors() {
             "error": {
                 "category": "usage",
                 "code": "usage.operands",
-                "message": "--show reads a named FILE, not stdin",
+                "message": "--show reads a named FILE, not stdin; --show - and --outline - read the lines of a search",
             },
         })
     );
@@ -713,8 +835,9 @@ fn json_outcomes_whose_result_cannot_be_written_exit_2_on_stderr_without_a_docum
 fn text_failures_leave_an_existing_output_file_unchanged() {
     let fixture = fixture();
     let out = fixture.path("out.txt");
+    std::fs::write(fixture.path("long.ts"), long_namesakes()).unwrap();
     for args in [
-        &["--show", "--name", "overload", "host.ts"][..],
+        &["--show", "--name", "long", "long.ts"][..],
         &["--show", "--name", "absent", "host.ts"],
         &["--show", "--at", "99:1", "host.ts"],
         &["--outline", "broken.ts"],
@@ -760,10 +883,7 @@ fn folded_case_extensions_follow_the_file_system_case_policy() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{}\n1:14 variable export const view = <div>text</div>\n",
-            fixture.path("Upper.TSX").display()
-        )
+        "1:14 variable export const view = <div>text</div>\n"
     );
 }
 
@@ -774,21 +894,17 @@ fn text_show_numbers_the_lines_after_every_line_break() {
     let source =
         "// lead\r\nfunction f() {\r  a;\n  b;\r\n  c;\u{2028}  d;\u{2029}}\nconst after = 1;\n";
     let fixture = Fixture::new(&[("breaks.ts", source)]);
-    let file = fixture.path("breaks.ts");
     let output = tsparse(&fixture, &["--show", "--name", "f", "breaks.ts"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{}:2:10 function f\n\
-             2 | function f() {{\n\
+        "breaks.ts:2:10 function f\n\
+             2 | function f() {\n\
              3 |   a;\n\
              4 |   b;\n\
              5 |   c;\n\
              6 |   d;\n\
-             7 | }}\n",
-            file.display()
-        )
+             7 | }\n"
     );
     let json = json_output(
         &tsparse(&fixture, &["--show", "--json", "--name", "f", "breaks.ts"]),
@@ -813,12 +929,9 @@ fn selectors_with_empty_segments_select_nothing() {
         let output = tsparse(&fixture, &["--show", "--name", name, "host.ts"]);
         assert_eq!(output.status.code(), Some(1), "{name:?}");
         assert!(output.stdout.is_empty());
-        assert_eq!(
-            text(&output.stderr),
-            format!(
-                "{}: no declaration matches `{name}`\n",
-                fixture.path("host.ts").display()
-            )
+        assert!(
+            text(&output.stderr).starts_with(&format!("host.ts: no declaration matches `{name}`")),
+            "{output:?}"
         );
         let json = json_output(
             &tsparse(&fixture, &["--show", "--json", "--name", name, "host.ts"]),
@@ -916,10 +1029,8 @@ fn a_statement_s_first_token_selects_it_as_a_statement_site() {
         assert!(output.stderr.is_empty(), "{at}");
         assert_eq!(
             text(&output.stdout),
-            format!(
-                "{name}:10:3 statement it.skip(\"skipped one\", () => {{ … }})\n\
-                 10 | it.skip(\"skipped one\", () => {{}});\n"
-            ),
+            "edge-cases.test.ts:10:3 statement it.skip(\"skipped one\", () => { … })\n\
+                 10 | it.skip(\"skipped one\", () => {});\n",
             "{at}"
         );
         let json = json_output(
@@ -952,44 +1063,40 @@ fn a_statement_s_first_token_selects_it_as_a_statement_site() {
     // The token's end, the `.`, is outside it.
     let output = tsparse(&fixture, &["--show", "--at", "10:5", "edge-cases.test.ts"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(output.stdout.is_empty());
-    let miss = text(&output.stderr);
-    assert!(miss.starts_with(&format!(
-        "{name}:10:5: no declaration is named or anchored at this position\n"
-    )));
-    assert!(miss.contains(&format!("tsparse --show --at {name}:10:3")));
+    assert!(output.stderr.is_empty());
+    let miss = text(&output.stdout);
+    assert!(miss.starts_with(
+        "edge-cases.test.ts:10:5: no declaration is named or anchored at this position\n"
+    ));
+    assert!(miss.contains("tsparse --show --at edge-cases.test.ts:10:3"));
     // The hook, whose excerpt is its whole statement.
     let output = tsparse(&fixture, &["--show", "--at", "4:3", "edge-cases.test.ts"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!("{name}:4:3 statement beforeEach(() => {{ … }})\n4 | beforeEach(() => {{}});\n")
+        "edge-cases.test.ts:4:3 statement beforeEach(() => { … })\n4 | beforeEach(() => {});\n"
     );
     // A statement over several lines is excerpted whole, numbered as it is.
-    let output = tsparse(&fixture, &["--show", "--at", &format!("{name}:6:3")]);
+    let output = tsparse(&fixture, &["--show", "--at", "edge-cases.test.ts:6:3"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{name}:6:3 statement describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => {{ … }})\n\
-             6 | describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => {{\n\
-             7 |     it(`handles ${{\"x\"}}`, () => {{}});\n\
-             8 |   }});\n"
-        )
+        "edge-cases.test.ts:6:3 statement describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => { … })\n\
+             6 | describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => {\n\
+             7 |     it(`handles ${\"x\"}`, () => {});\n\
+             8 |   });\n"
     );
 }
 
 #[test]
 fn an_entry_s_position_keeps_selecting_the_entry() {
     let fixture = edge_cases();
-    let file = fixture.path("edge-cases.test.ts");
-    let name = file.to_str().unwrap();
     // The `it.each` callback's anchor, the `(` of `(n)`.
     let output = tsparse(&fixture, &["--show", "--at", "5:30", "edge-cases.test.ts"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!("{name}:5:30 function <function>\n5 | (n) => {{ expect(n).toBeTruthy(); }}\n")
+        "edge-cases.test.ts:5:30 function <function>\n5 | (n) => { expect(n).toBeTruthy(); }\n"
     );
     // A class's name selects the class; its keyword, the statement.
     let output = tsparse(
@@ -1010,16 +1117,12 @@ fn an_entry_s_position_keeps_selecting_the_entry() {
 #[test]
 fn an_import_keyword_selects_its_declaration_as_a_statement_site() {
     let fixture = edge_cases();
-    let file = fixture.path("edge-cases.test.ts");
-    let name = file.to_str().unwrap();
     let output = tsparse(&fixture, &["--show", "--at", "1:1", "edge-cases.test.ts"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{name}:1:1 statement import {{ describe, it, test, beforeEach, expect }} from \"vitest\"\n\
-             1 | import {{ describe, it, test, beforeEach, expect }} from \"vitest\";\n"
-        )
+        "edge-cases.test.ts:1:1 statement import { describe, it, test, beforeEach, expect } from \"vitest\"\n\
+             1 | import { describe, it, test, beforeEach, expect } from \"vitest\";\n"
     );
     // A statement site has no key, selector, or signature.
     let json = json_output(
@@ -1128,16 +1231,13 @@ fn show_combines_ranges_and_literal_context_once_in_file_order() {
     let body = " 2 | export function createRunHost(clock: Clock) {\n… lines 3-4 omitted\n 5 |     launch(queue);\n 6 |   }\n 7 |   startEligible();\n… lines 8-9 omitted\n10 |   // délai 🕒  \n11 | \tconst deadline = now + 10;\n12 |\n13 |   if (clock.now() >= deadline) {\n14 |     cancel();\n… lines 15-17 omitted\n";
     assert_eq!(
         text(&numbered.stdout),
-        format!("{}:2:17 function createRunHost\n{body}", file.display())
+        format!("host.ts:2:17 function createRunHost\n{body}")
     );
     let compact_args = [&args[..], &["--compact"]].concat();
     let compact = tsparse(fixture, &compact_args);
-    let path = file.display();
     assert_eq!(
         text(&compact.stdout),
-        format!(
-            "{path}:2-2\nexport function createRunHost(clock: Clock) {{\n… lines 3-4 omitted\n{path}:5-7\n    launch(queue);\n  }}\n  startEligible();\n… lines 8-9 omitted\n{path}:10-14\n  // délai 🕒  \n\tconst deadline = now + 10;\n\n  if (clock.now() >= deadline) {{\n    cancel();\n… lines 15-17 omitted\n"
-        )
+        "host.ts:2-2\nexport function createRunHost(clock: Clock) {\n… lines 3-4 omitted\nhost.ts:5-7\n    launch(queue);\n  }\n  startEligible();\n… lines 8-9 omitted\nhost.ts:10-14\n  // délai 🕒  \n\tconst deadline = now + 10;\n\n  if (clock.now() >= deadline) {\n    cancel();\n… lines 15-17 omitted\n"
     );
     assert_eq!(service.both(&compact_args).stdout, compact.stdout);
     assert_eq!(service.both(&args).stdout, numbered.stdout);

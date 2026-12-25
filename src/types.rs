@@ -155,6 +155,14 @@ pub struct TypeDescription {
     pub expansion: Option<TypeExpansion>,
 }
 
+impl TypeDescription {
+    /// Whether the presentation limits left out any part of the type, from
+    /// its summary or from its expansion.
+    pub fn is_truncated(&self) -> bool {
+        self.summary_truncated || self.expansion.as_ref().is_some_and(|graph| graph.truncated)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeIssue {
     /// Unsupported reasons only; invalid recovery fails the whole operation.

@@ -116,25 +116,28 @@ test('built tsparse: a cut request gives the same bytes in both entries and reco
   // Of `run`'s five occurrences, the first group's first.
   assert.deepEqual(report.requests[0].groups, [[2, 1], [1, 0]]);
   assert.deepEqual(report.requests[0].display.occurrences, { total: 5, returned: 1 });
-  assert.match(report.requests[1].stdout, /\n… 4 more occurrences; see all with: tsparse --references --name run --limit all --project /);
+  // The cut of rows is said on stderr, apart from them.
+  assert.match(report.requests[1].stderr, /: 5 occurrences, the first 1 shown; see all with: tsparse --references --name run --limit all --project /);
 });
 
 test('built tsparse: text candidates round-trip through paths with spaces and colons', { skip: unbuilt || unixOnly }, t => {
   const { config } = project(t, {
     'tsconfig.json': '{ "compilerOptions": { "noLib": true, "types": [] }, "files": ["dir one/a b.ts", "dir one/c:d.ts"] }',
-    'dir one/a b.ts': 'export function run() {}\n',
-    'dir one/c:d.ts': 'export function run() {}\n',
+    'dir one/a b.ts': `export function run() {}\nexport function long() {${'\n'.repeat(60)}}\n`,
+    'dir one/c:d.ts': `export function run() {}\nexport function long() {${'\n'.repeat(60)}}\n`,
   });
   const report = runFlows({ tsparse, config, files: ['dir one/a b.ts'], directSample: 0, requests: [] });
   assert.deepEqual(report.failures, []);
-  assert.equal(report.summary.ambiguous, 1);
-  // Two JSON candidates and two text candidates select their declarations.
-  assert.equal(report.summary.roundTrips, 4);
+  // One name whose source is printed, and one that is listed.
+  assert.equal(report.summary.ambiguous, 2);
+  // Two JSON candidates and two text candidates of each select their
+  // declarations.
+  assert.equal(report.summary.roundTrips, 8);
 });
 
 test('built tsparse: a text ambiguity without its candidates fails the flows', { skip: unbuilt || unixOnly }, t => {
   const { root, config } = project(t);
-  // A stand-in that drops the diagnostic of every text name show.
+  // A stand-in that drops the output of every text name show.
   const wrapper = path.join(root, 'tsparse-wrapper');
   fs.writeFileSync(wrapper, `#!/bin/sh\ncase " $* " in *" --json "*|*" --at "*) exec "${tsparse}" "$@";; *" --show "*" --name "*) "${tsparse}" "$@" >/dev/null 2>&1; exit $?;; esac\nexec "${tsparse}" "$@"\n`, { mode: 0o755 });
   const report = runFlows({ tsparse: wrapper, config, files: ['src/a.ts'], directSample: 0, requests: [] });

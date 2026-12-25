@@ -268,13 +268,13 @@ fn direct_and_service_deliver_the_same_complete_partial_json_and_text() {
     assert_eq!(before["generation"], 1);
     let output = service.both(&args);
     let root = service.fixture.root.canonicalize().unwrap();
-    let file = root.join("member.tsx").display().to_string();
     let config = root.join("tsconfig.json").display().to_string();
     let expected = format!(
-        "{config}: `Props.maxCollapsedHeight` 1 group, 2 occurrences in 1 file; coverage member, partial\n\
-        group 1: maxCollapsedHeight, declared at {file}:2:28\n  {file}:2:28 declaration\n  {file}:12:7 use\n\
-        gap {file}:8:29: {JSX}: {CONTEXT}\n  cause {file}:7:15: {JSX}: {CONTEXT}\n\
-        gap {file}:13:33: {JSX}: {ATTRIBUTE}\ngap {file}:14:33: {JSX}: {ATTRIBUTE}\n"
+        "tsconfig.json: `Props.maxCollapsedHeight` 1 group, 2 occurrences in 1 file; coverage member, partial\n\
+        gap member.tsx:8:29: {JSX}: {CONTEXT}\n  cause member.tsx:7:15: {JSX}: {CONTEXT}\n\
+        gap member.tsx:13:33: {JSX}: {ATTRIBUTE}\ngap member.tsx:14:33: {JSX}: {ATTRIBUTE}\n\
+        group 1: maxCollapsedHeight, declared at member.tsx:2:28\n\
+        member.tsx:2:28 declaration maxCollapsedHeight\nmember.tsx:12:7 use maxCollapsedHeight\n"
     );
     assert_eq!(service.stable_status(), before);
     let pid = before["pid"].as_u64().unwrap();

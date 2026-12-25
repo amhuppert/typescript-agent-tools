@@ -23,11 +23,10 @@ const SEMANTICS: &str =
 
 /// The semantic authority and the TypeScript 5.6 dialect's standard
 /// library: the declarations of the compiler installed in `package`, its
-/// real directory.
-fn semantics_5_6(package: &std::path::Path) -> String {
+/// real directory from the working directory.
+fn semantics_5_6(package: &str) -> String {
     format!(
-        "semantics: TypeScript 7.0.2; standard library: the installed compiler's declarations in {}",
-        package.join("lib").display()
+        "semantics: TypeScript 7.0.2; standard library: the installed compiler's declarations in {package}/lib"
     )
 }
 
@@ -104,15 +103,14 @@ fn the_compatibility_line_names_the_compiler_dialect_and_authority() {
         let output = doctor(&service, false);
         assert_eq!(output.status.code(), Some(0), "{version}: {output:?}");
         let semantics = if dialect == "TypeScript 5.6" {
-            semantics_5_6(&service.fixture.path("node_modules/typescript"))
+            semantics_5_6("node_modules/typescript")
         } else {
             SEMANTICS.to_owned()
         };
         assert_eq!(
             compatibility(&output),
             [format!(
-                "compatibility: TypeScript {version} at {}{note}; read with the {dialect} dialect; {semantics}",
-                service.fixture.path(MANIFEST).display()
+                "compatibility: TypeScript {version} at {MANIFEST}{note}; read with the {dialect} dialect; {semantics}"
             )],
             "{version}"
         );
@@ -134,13 +132,8 @@ fn a_linked_compiler_is_named_through_its_link() {
     assert_eq!(
         compatibility(&output),
         [format!(
-            "compatibility: TypeScript 5.6.3 at {} ({}); read with the TypeScript 5.6 dialect; {}",
-            service.fixture.path(MANIFEST).display(),
-            service
-                .fixture
-                .path("store/typescript/package.json")
-                .display(),
-            semantics_5_6(&service.fixture.path("store/typescript"))
+            "compatibility: TypeScript 5.6.3 at {MANIFEST} (store/typescript/package.json); read with the TypeScript 5.6 dialect; {}",
+            semantics_5_6("store/typescript")
         )]
     );
 }
@@ -161,10 +154,8 @@ fn a_linked_manifest_keeps_the_package_directorys_library() {
     assert_eq!(
         compatibility(&output),
         [format!(
-            "compatibility: TypeScript 5.6.3 at {} ({}); read with the TypeScript 5.6 dialect; {}",
-            service.fixture.path(MANIFEST).display(),
-            service.fixture.path("metadata/package.json").display(),
-            semantics_5_6(&service.fixture.path("node_modules/typescript"))
+            "compatibility: TypeScript 5.6.3 at {MANIFEST} (metadata/package.json); read with the TypeScript 5.6 dialect; {}",
+            semantics_5_6("node_modules/typescript")
         )]
     );
 }
@@ -176,13 +167,11 @@ fn an_unusable_manifest_is_a_finding_with_a_remedy() {
     let service = service(&[(MANIFEST, r#"{"version":"latest"}"#)]);
     let output = doctor(&service, false);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let manifest = service.fixture.path(MANIFEST);
     assert_eq!(
         compatibility(&output),
         [
             format!(
-                "compatibility: {}:1:12: The TypeScript compiler manifest has the 'version' \"latest\", which is not a version, so no dialect can be selected",
-                manifest.display()
+                "compatibility: {MANIFEST}:1:12: The TypeScript compiler manifest has the 'version' \"latest\", which is not a version, so no dialect can be selected"
             ),
             "  next: repair or reinstall the TypeScript package that manifest belongs to, or remove it".into(),
         ]

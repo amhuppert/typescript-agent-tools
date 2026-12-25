@@ -136,16 +136,17 @@ fails with `UnknownProperty` (exit 1), suggesting the nearest key.
 
 ## Output
 
-Text names files absolutely: a header with the selection, the site and file
+Text names files [from the working directory](navigation.md#paths-in-text). It
+prints a header with the selection, the site and file
 counts, the filters, the literals examined (`68 of 98` when the universe
 left some) and the coverage; the target and its declaration; then one line
 per site:
 
 ```text
-/work/src/runs/project.ts:40:10 lacks "lane"?, "status" (unknown)
-/work/src/runs/host.ts:88:16 in Other | RunView lacks "status", "lane"?
-/work/src/fixtures.ts:12:24 as Box<string> lacks "label"?
-/work/src/secret.ts:3:20 lacks private "#hidden", symbol "id"
+src/runs/project.ts:40:10 lacks "lane"?, "status" (unknown)
+src/runs/host.ts:88:16 in Other | RunView lacks "status", "lane"?
+src/fixtures.ts:12:24 as Box<string> lacks "label"?
+src/secret.ts:3:20 lacks private "#hidden", symbol "id"
 ```
 
 Keys are quoted as `--type` quotes them, so a key's own `?`, parentheses or

@@ -7,6 +7,10 @@
 //! | text (the default) | text to stdout or `-o` | diagnostic to stderr |
 //! | JSON (`--json`) | document to stdout or `-o` | document to stdout or `-o` |
 //!
+//! A read that selects no one declaration and prints the source its retry
+//! would is a result that exits 1; without source it is a diagnostic
+//! (`super::navigation::show`).
+//!
 //! A reference answer with `--pretty` and no `--json` keeps its indented
 //! document in place of its text, for a selection as for a result, while
 //! an analysis failure stays a diagnostic (decisions.md, step 4).
@@ -19,6 +23,18 @@
 //! effects of applying (`applied_code`); its text results and diagnostics
 //! and its documents follow the same table. A document is never accompanied by
 //! stderr output, and a diagnostic never creates or replaces the `-o` file.
+//!
+//! An outline's text is rows and nothing else, so that a pipe gets only rows.
+//! What they leave out is a notice (`Text::notice`), which goes to stderr
+//! and changes no exit code; those of cut reference searches do too. The
+//! outlines of a request are one list (`Stream`): the rows of those that
+//! succeeded, with the notices and diagnostics of all on stderr, and the
+//! highest exit code.
+//!
+//! A reader that closes stdout early, as `head` does, had what it wanted: a
+//! query ends quietly, with the exit code of what it did until then. An edit
+//! reports it (`try_deliver`), since what it did must be known, and so do
+//! help, the parser and the service commands (`write_output`).
 //!
 //! A failure that leaves no outcome to deliver is a [`Failure`], whose
 //! category decides its exit code (`category_code`) and its channel
@@ -36,16 +52,20 @@
 use super::Failure;
 use super::command_line;
 use super::failure::{Category, Code};
-use super::registry::{Bounded, FlagId, List, Operation};
+use super::navigation::{Depth, Layout};
+use super::paths;
+use super::registry::{Bounded, FlagId, LINES, LINES_AROUND, List, Operation, OperationId};
 use crate::process_limits;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use typescript_parser::analysis::{
     AnalysisError, InputErrorKind, QueryErrorKind, SemanticErrorKind,
 };
 use typescript_parser::editing::{Applied, ApplyFailureKind, Effect, LoadErrorKind};
+use typescript_parser::navigation::LineFilter;
 
 /// How a request asks for its outcomes, chosen at the request boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,13 +119,20 @@ pub(crate) enum Limit {
     All,
 }
 
-/// A requested span view. Ranges use inclusive file lines, sorted by start.
+/// A requested span view of a declaration's lines.
 #[derive(Clone)]
 pub(crate) struct ExcerptOptions {
-    pub(crate) ranges: Vec<(usize, usize)>,
-    pub(crate) needle: Option<String>,
-    pub(crate) context: usize,
+    pub(crate) lines: LineFilter,
     pub(crate) compact: bool,
+}
+
+/// What the parser read an argument as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    Operand,
+    Flag(FlagId),
+    /// The value of the flag before it.
+    Value(FlagId),
 }
 
 /// How a request displays the lists its outcome bounds: the one owner of
@@ -113,22 +140,45 @@ pub(crate) struct ExcerptOptions {
 /// through the [`Cap`] of each list it lays out.
 ///
 /// `-o` is the spillover channel: it removes default caps. An explicit
-/// limit applies wherever the outcome goes, `-o`
-/// included (decisions.md, step 4). A cut withholds the end of a list and
-/// says so: in text as the last line, naming what it withheld and the
-/// command that shows it; in a document as `display`, present only when
-/// something was withheld, so an outcome that shows every item is written
-/// exactly as it always was. A replay expands only limits that withheld
-/// content, leaving independent budgets and unrelated values untouched.
+/// limit applies wherever the outcome goes, `-o` included (decisions.md,
+/// step 4). A cut withholds the end of a list and says so: in text as the
+/// last line, or for rows as a notice on stderr (`Text::notice`), naming what
+/// it withheld and the command that shows it; in a document as `display`,
+/// present only when something was withheld, so an outcome that shows every
+/// item is written exactly as it always was. A replay expands only limits that withheld
+/// content, leaving independent budgets and unrelated values untouched
+/// (`Display::reveal`).
 #[derive(Clone)]
 pub(crate) struct Display {
     operation: &'static Operation,
     limit: Limit,
     pub(crate) literal_limit: Limit,
     pub(crate) excerpt: Option<Box<ExcerptOptions>>,
+    /// What an outline's rows show.
+    pub(crate) layout: Layout,
+    /// The line a declaration was selected by, around which its cap of
+    /// lines lies when it has more; its first lines otherwise.
+    pub(crate) focus: Option<usize>,
+    /// The operand this displays, as given, when the request has others too.
+    selection: Option<String>,
     spill: bool,
-    /// Each word and the flag whose value it is, if any.
-    args: Vec<(String, Option<FlagId>)>,
+    /// The words of the command that repeats the request, and what each was
+    /// read as; `None` for one the request did not give.
+    args: Vec<(String, Option<Read>)>,
+    withheld: Withheld,
+}
+
+/// Whether what a display laid out left out part of its answer, which only
+/// laying it out tells. Atomic because a watchdog thread may lay out the
+/// request's failure (`process_limits`); nothing else is ordered by it.
+#[derive(Default)]
+struct Withheld(AtomicBool);
+
+impl Clone for Withheld {
+    /// A display made from another has laid out nothing.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 impl Display {
@@ -143,28 +193,137 @@ impl Display {
             limit,
             literal_limit: Limit::Default,
             excerpt: None,
+            layout: Layout::default(),
+            focus: None,
+            selection: None,
             spill,
             args: argv.into_iter().map(|word| (word, None)).collect(),
+            withheld: Withheld::default(),
         }
     }
 
-    pub(crate) fn argument(&mut self, word: &str, value_of: Option<FlagId>) {
-        self.args.push((word.into(), value_of));
+    /// Record that what was laid out leaves out part of its answer: the end
+    /// of a list (`Cap::end`), or what the answer's own limits left out.
+    pub(crate) fn mark_cut(&self) {
+        self.withheld.0.store(true, Ordering::Relaxed);
     }
 
-    fn reveal(&self, expand: &[FlagId]) -> Vec<String> {
-        let mut argv: Vec<_> = self.args.iter().map(|(word, _)| word.clone()).collect();
-        for &flag in expand {
-            let mut given = false;
-            for (index, (_, value_of)) in self.args.iter().enumerate() {
-                if *value_of == Some(flag) {
-                    argv[index] = "all".into();
-                    given = true;
+    /// Whether an outcome already laid out with this display was cut.
+    pub(crate) fn was_cut(&self) -> bool {
+        self.withheld.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn argument(&mut self, word: &str, read: Read) {
+        self.args.push((word.into(), Some(read)));
+    }
+
+    /// The display of one of the selections this request's operands ask
+    /// for: as the request with `selector` as its only operand would, so
+    /// that its command reads that selection alone and leaves the
+    /// request's `-o` file as it is.
+    pub(crate) fn of(&self, selector: &str) -> Display {
+        let mut args = Vec::with_capacity(self.args.len());
+        let mut selected = false;
+        for (word, read) in &self.args {
+            match read {
+                Some(Read::Flag(FlagId::Output) | Read::Value(FlagId::Output)) => {}
+                Some(Read::Operand) if selected => {}
+                Some(Read::Operand) => {
+                    selected = true;
+                    args.push((selector.to_owned(), *read));
                 }
+                Some(Read::Flag(_) | Read::Value(_)) | None => args.push((word.clone(), *read)),
             }
-            if !given {
-                argv.extend([flag.to_string(), "all".into()]);
+        }
+        Display {
+            args,
+            selection: Some(selector.to_owned()),
+            ..self.clone()
+        }
+    }
+
+    /// This display with rows that name their file, which its command asks
+    /// for too, so that it prints the same rows for the file alone.
+    pub(crate) fn naming_file(mut self) -> Display {
+        let flag = FlagId::WithFilename;
+        if !self.gives(Read::Flag(flag)) {
+            self.argument(flag.short(), Read::Flag(flag));
+        }
+        self.layout.with_file = true;
+        self
+    }
+
+    /// Whether the request may give `flag`, in its form.
+    fn accepts(&self, flag: FlagId) -> bool {
+        match self.layout.jsonl {
+            true => self.operation.accepts_with_jsonl(flag),
+            false => self.operation.accepts(flag),
+        }
+    }
+
+    /// Whether the command that repeats the request has an argument read so.
+    fn gives(&self, read: Read) -> bool {
+        self.args.iter().any(|(_, given)| *given == Some(read))
+    }
+
+    /// Whether the request names the levels it shows.
+    pub(crate) fn gives_depth(&self) -> bool {
+        self.gives(Read::Flag(FlagId::Depth))
+    }
+
+    /// The command that shows what this answer shows, without the limits
+    /// that `expand` names. `--all` among them stands for the names of an
+    /// import, which no other flag prints, and `--depth` for the levels
+    /// that the default hides.
+    ///
+    /// The command may lack what set a limit of this answer: `-o`, which
+    /// removes the defaults and which `of` drops, or a flag of the `--show`
+    /// whose whole file an outline repeats. So it states each limit that
+    /// its other words do not already set, and no answer to it has less.
+    pub(crate) fn reveal(&self, expand: &[FlagId]) -> Vec<String> {
+        let mut argv: Vec<_> = self.args.iter().map(|(word, _)| word.clone()).collect();
+        let every_name = expand.contains(&FlagId::All) || self.layout.every_name;
+        let everything = self.gives(Read::Flag(FlagId::All));
+        let removed = self.spill && !self.gives(Read::Flag(FlagId::Output));
+        for (flag, limit) in [
+            (FlagId::Limit, self.limit),
+            (FlagId::LiteralLimit, self.literal_limit),
+        ] {
+            if !self.accepts(flag) {
+                continue;
             }
+            let expanded = expand.contains(&flag);
+            if self.gives(Read::Value(flag)) {
+                let words = argv.iter_mut().zip(&self.args);
+                for (word, _) in words.filter(|(_, (_, read))| *read == Some(Read::Value(flag))) {
+                    if expanded {
+                        *word = "all".into();
+                    }
+                }
+                continue;
+            }
+            let bound = match limit {
+                Limit::At(bound) if !expanded => bound.to_string(),
+                Limit::Default if !expanded && !removed => continue,
+                // `--all` says so of every limit that has no flag.
+                _ if everything || every_name => continue,
+                Limit::At(_) | Limit::Default | Limit::All => "all".into(),
+            };
+            argv.extend([flag.to_string(), bound]);
+        }
+        let every_level = expand.contains(&FlagId::Depth);
+        if every_level && !every_name {
+            argv.extend([FlagId::Depth.to_string(), "all".into()]);
+        }
+        if every_name && !everything {
+            // The levels are no limit that withheld anything.
+            if !every_level
+                && let Depth::Levels(levels) = self.layout.depth
+                && !self.gives(Read::Flag(FlagId::Depth))
+            {
+                argv.extend([FlagId::Depth.to_string(), levels.to_string()]);
+            }
+            argv.push(FlagId::All.to_string());
         }
         argv
     }
@@ -189,31 +348,78 @@ impl Display {
         }
     }
 
+    /// Whether every line of what a search finds is asked for, however long
+    /// it is: `--all`, or a file that takes each list whole.
+    pub(crate) fn prints_all(&self) -> bool {
+        self.gives(Read::Flag(FlagId::All)) || self.spill && self.limit == Limit::Default
+    }
+
+    /// The command that prints them, where this request has none.
+    pub(crate) fn print_all(&self) -> Vec<String> {
+        let limits = [Read::Flag(FlagId::Limit), Read::Value(FlagId::Limit)];
+        self.args
+            .iter()
+            .filter(|(_, read)| read.is_none_or(|read| !limits.contains(&read)))
+            .map(|(word, _)| word.clone())
+            .chain([FlagId::All.to_string()])
+            .collect()
+    }
+
     pub(crate) fn is_show(&self) -> bool {
-        self.operation.id == super::registry::OperationId::Show
+        self.operation.id == OperationId::Show
+    }
+
+    /// The name documents give the operation.
+    pub(crate) fn operation(&self) -> &'static str {
+        self.operation.name
     }
 
     /// Carry the batch's limits over to one selection. Revealing that
     /// selection works even when the original request consumed stdin.
     pub(crate) fn selection(&self, reveal: Vec<String>) -> Display {
         Display::new(
-            super::registry::OperationId::Show.operation(),
+            OperationId::Show.operation(),
             self.limit,
             self.spill,
             reveal,
         )
     }
 
-    /// The cap of `bounded`, one of the registry's bounded lists.
+    /// Carry the request's limits over to the outline of one whole file,
+    /// which has rows as `layout` says. Its caller gives it the arguments
+    /// that ask for it alone.
+    pub(crate) fn outline(&self, layout: Layout) -> Display {
+        Display {
+            literal_limit: self.literal_limit,
+            layout,
+            ..Display::new(
+                OperationId::Outline.operation(),
+                self.limit,
+                self.spill,
+                vec!["tsparse".into()],
+            )
+        }
+    }
+
+    /// The bound on the lines of the declaration that is selected.
+    pub(crate) fn lines(&self) -> &'static Bounded {
+        match self.focus {
+            Some(_) => &LINES_AROUND,
+            None => &LINES,
+        }
+    }
+
+    /// The cap of `bounded`, one of the registry's bounded lists. A request
+    /// that cannot give the flag that would show the rest withholds nothing.
     pub(crate) fn cap(&self, bounded: &Bounded) -> Cap<'_> {
-        let limit = match bounded.list {
-            List::LiteralChars => self.literal_limit,
-            _ => self.limit,
+        let (limit, flag) = match bounded.list {
+            List::LiteralChars => (self.literal_limit, FlagId::LiteralLimit),
+            _ => (self.limit, FlagId::Limit),
         };
         let bound = match limit {
             Limit::At(bound) => Some(bound),
             Limit::All => None,
-            Limit::Default if self.spill => None,
+            Limit::Default if self.spill || !self.accepts(flag) => None,
             Limit::Default => Some(bounded.default),
         };
         Cap {
@@ -239,6 +445,11 @@ pub(crate) struct Cap<'a> {
 }
 
 impl Cap<'_> {
+    /// Whether every item is shown, however many there are.
+    pub(crate) fn unbounded(&self) -> bool {
+        self.bound.is_none()
+    }
+
     /// How many of `total` items are shown: the first ones, up to the
     /// bound. Lists cut per part, such as each file's diff, ask it of each.
     pub(crate) fn shown(&self, total: usize) -> usize {
@@ -277,6 +488,53 @@ impl Cap<'_> {
         })
     }
 
+    /// The notice of rows on stdout that show the first `returned` of
+    /// `total` items, and the command that shows every one, unless they show
+    /// them all (`Text::notice`). It begins with `name`, or among several
+    /// selections with theirs, as it was given.
+    pub(crate) fn notice(&self, name: &str, total: usize, returned: usize) -> String {
+        if returned >= total {
+            return String::new();
+        }
+        self.display.mark_cut();
+        let name = self.display.selection.as_deref().unwrap_or(name);
+        format!(
+            "{name}: {total} {}, the first {returned} shown; see all with: {}",
+            self.items(total),
+            command_line::render(&self.reveal())
+        )
+    }
+
+    /// What a `notice` of `line` is about, or `None` for another line.
+    pub(crate) fn noticed(line: &str) -> Option<&str> {
+        let is_count = |text: &str| text.parse::<usize>().is_ok();
+        let (line, _) = line.split_once(" shown; see all with: ")?;
+        let (line, returned) = line.rsplit_once(", the first ")?;
+        let (name, total) = line.rsplit_once(": ")?;
+        let (total, _) = total.split_once(' ')?;
+        (is_count(returned) && is_count(total)).then_some(name)
+    }
+
+    /// What `count` items of the list are called.
+    fn items(&self, count: usize) -> &'static str {
+        let (one, many) = match self.list {
+            List::Occurrences => ("occurrence", "occurrences"),
+            List::Entries => ("entry", "entries"),
+            List::LiteralChars => ("literal character", "literal characters"),
+            List::Candidates => ("candidate", "candidates"),
+            List::Lines => ("line", "lines"),
+            List::DiffLines => ("diff line", "diff lines"),
+            List::Sites => ("site", "sites"),
+            List::Lacks => ("lacking property", "lacking properties"),
+            List::Gaps => ("gap", "gaps"),
+            List::Results => ("result", "results"),
+            List::Unknowns => ("unknown", "unknowns"),
+            List::Steps => ("step", "steps"),
+            List::Declarations => ("declaration", "declarations"),
+        };
+        if count == 1 { one } else { many }
+    }
+
     /// End `text`, which shows `returned` of `total` items, with the line
     /// of its cut, unless it shows every one: `… N more ITEMS[ SCOPE];
     /// [NOTE; ]` and the command that shows every one. Candidates, a
@@ -296,25 +554,9 @@ impl Cap<'_> {
         if returned >= total {
             return;
         }
+        self.display.mark_cut();
         let withheld = total - returned;
-        let (one, many) = match self.list {
-            List::Occurrences => ("occurrence", "occurrences"),
-            List::Entries => ("entry", "entries"),
-            List::LiteralChars => ("literal character", "literal characters"),
-            List::Candidates => ("candidate", "candidates"),
-            List::Lines => ("line", "lines"),
-            List::DiffLines => ("diff line", "diff lines"),
-            List::Sites => ("site", "sites"),
-            List::Lacks => ("lacking property", "lacking properties"),
-            List::Gaps => ("gap", "gaps"),
-            List::Results => ("result", "results"),
-            List::Unknowns => ("unknown", "unknowns"),
-            List::Steps => ("step", "steps"),
-        };
-        let mut line = format!(
-            "\n… {withheld} more {}",
-            if withheld == 1 { one } else { many }
-        );
+        let mut line = format!("\n… {withheld} more {}", self.items(withheld));
         if let Some(scope) = scope {
             line.push(' ');
             line.push_str(scope);
@@ -322,11 +564,6 @@ impl Cap<'_> {
         if let Some(note) = note {
             line.push_str("; ");
             line.push_str(note);
-        }
-        if let Some((total, returned)) = self.entries {
-            let n = total - returned;
-            let noun = if n == 1 { "entry" } else { "entries" };
-            line.push_str(&format!("; {n} more {noun}"));
         }
         let command = command_line::render(&self.reveal());
         let operation = self.display.operation;
@@ -354,12 +591,13 @@ impl Cap<'_> {
             | List::Gaps
             | List::Results
             | List::Unknowns
-            | List::Steps => {
+            | List::Steps
+            | List::Declarations => {
                 line.push_str(&format!("; see all with: {command}"));
                 if !self.display.spill {
                     line.push_str(&format!(
                         ", or write them to a file with {} FILE",
-                        FlagId::Output.flag().aliases[0]
+                        FlagId::Output.short()
                     ));
                 }
             }
@@ -383,6 +621,34 @@ impl Delivered {
 /// Write an outcome as one JSON document, indented when `pretty`.
 pub(crate) type WriteDocument<'a> = Box<dyn FnOnce(&mut dyn Write, bool) -> io::Result<()> + 'a>;
 
+/// An outcome as text.
+#[derive(Default)]
+pub(crate) struct Text {
+    /// What a list on stdout does not say itself, such as that it was cut,
+    /// for stderr, where no filter of the list removes it. It is written
+    /// before the list.
+    pub(crate) notice: String,
+    /// The outcome itself. A result without a line writes none.
+    pub(crate) body: String,
+}
+
+impl From<String> for Text {
+    fn from(body: String) -> Self {
+        Self {
+            notice: String::new(),
+            body,
+        }
+    }
+}
+
+/// Lay an outcome out as text, when that is the form written.
+pub(crate) type WriteText<'a> = Box<dyn FnOnce() -> Text + 'a>;
+
+/// The text of an outcome that has no notice.
+pub(crate) fn text<'a>(lay_out: impl FnOnce() -> String + 'a) -> Option<WriteText<'a>> {
+    Some(Box::new(move || lay_out().into()))
+}
+
 /// One outcome of a valid request, in each form the policy may write. Only
 /// the form the policy selects is rendered, so a form that cannot exist for
 /// this outcome, such as JSON naming a path that is not Unicode, is never
@@ -394,19 +660,330 @@ pub(crate) struct Delivery<'a> {
     /// The outcome as text: a result, or a diagnostic. `None` where a text
     /// request is answered by the document: a reference answer with
     /// `--pretty` (`super::references`).
-    pub(crate) text: Option<Box<dyn FnOnce() -> String + 'a>>,
+    pub(crate) text: Option<WriteText<'a>>,
     /// A result belongs to stdout/output even when partial (exit 1). A
     /// diagnostic belongs to stderr. Exit status alone cannot decide this.
     pub(crate) text_is_result: bool,
 }
 
+impl Delivery<'_> {
+    /// This outcome with its text for stderr alone, where the others stay a
+    /// result without it.
+    pub(crate) fn aside(mut self) -> Self {
+        self.text = self.text.map(|text| -> WriteText {
+            Box::new(move || {
+                let Text { notice, body } = text();
+                Text {
+                    notice: lines([notice, body]),
+                    body: String::new(),
+                }
+            })
+        });
+        self
+    }
+}
+
+/// One selection's outcome in the result of several, under the selector
+/// that asked for it.
+pub(crate) struct Section<'a> {
+    pub(crate) label: &'a str,
+    /// Whether `label` is what the request says; it shows a name that is not
+    /// Unicode in another form, which no document names it by.
+    pub(crate) exact: bool,
+    /// The lines on which a search has hits in it, ascending.
+    pub(crate) hits: &'a [usize],
+    /// Its result is about no declaration: a search for a name found
+    /// nothing that declares it.
+    pub(crate) empty: bool,
+    /// It selects no one declaration, so it failed, even where the source
+    /// of what it lists makes its answer a result (`Delivery::text_is_result`).
+    pub(crate) unselected: bool,
+    pub(crate) delivery: Delivery<'a>,
+    /// What `delivery` lays its outcome out with.
+    pub(crate) display: &'a Display,
+}
+
+/// What became of one of several selections, in a word. A search that found
+/// nothing is a miss only when it was complete.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Found,
+    Partial,
+    NoMatch,
+    Failed,
+}
+
+impl State {
+    const ALL: [Self; 4] = [Self::Found, Self::Partial, Self::NoMatch, Self::Failed];
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Found => "found",
+            Self::Partial => "partial",
+            Self::NoMatch => "no match",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// The lines of a search that name nothing: how many, and the notice that
+/// says so, which is empty for none.
+#[derive(Default)]
+pub(crate) struct Skipped {
+    pub(crate) count: usize,
+    pub(crate) notice: String,
+}
+
+/// The most selections without an answer, of one kind, that the first line
+/// of several names.
+const NAMED: usize = 5;
+
+/// The outcomes of several selections as one result, whatever became of
+/// each, so that a failure hides no other outcome. Its first line counts
+/// those found and names those that need a look, before any of their text:
+/// up to `NAMED` that failed and that match nothing, and each whose answer
+/// is not all there is, partial or cut. Each selection follows, in request
+/// order, as it would be alone, and their notices are the result's; one that
+/// failed and has only a notice is not repeated there. It exits
+/// with the highest code of any, and none is a selection of nothing.
+pub(crate) fn several<'a>(
+    operation: &'static str,
+    sections: Vec<Section<'a>>,
+    skipped: Skipped,
+) -> Delivery<'a> {
+    let Skipped {
+        count: skipped,
+        notice: skipped_notice,
+    } = skipped;
+    let mut code = match sections.is_empty() {
+        true => UNSELECTED,
+        false => 0,
+    };
+    let mut found = 0;
+    let mut selections = Vec::with_capacity(sections.len());
+    let mut documents = Vec::with_capacity(sections.len());
+    let mut texts = Some(Vec::with_capacity(sections.len()));
+    for Section {
+        label,
+        exact,
+        hits,
+        empty,
+        unselected,
+        delivery,
+        display,
+    } in sections
+    {
+        code = code.max(delivery.code);
+        let answered = delivery.text_is_result && !unselected;
+        let state = match (answered, delivery.code) {
+            (false, _) => State::Failed,
+            (true, 0) if empty => State::NoMatch,
+            (true, 0) => State::Found,
+            (true, _) => State::Partial,
+        };
+        found += usize::from(answered && !empty);
+        selections.push((label, state, display));
+        documents.push(Selected {
+            selector: exact.then_some(label),
+            hits,
+            document: delivery.document,
+        });
+        // Any one that a text request answers by its document makes the
+        // result one document.
+        texts = texts.zip(delivery.text).map(|(mut texts, text)| {
+            texts.push(text);
+            texts
+        });
+    }
+    let count = selections.len();
+    Delivery {
+        code,
+        text_is_result: true,
+        document: Box::new(move |writer, pretty| {
+            let counts = Counts {
+                complete: code == 0 && found == count,
+                found,
+                skipped,
+            };
+            write_several(writer, pretty, operation, counts, documents)
+        }),
+        text: texts.map(|texts| -> WriteText {
+            Box::new(move || {
+                let (notices, bodies): (Vec<String>, Vec<String>) = texts
+                    .into_iter()
+                    .map(|text| {
+                        let Text { notice, body } = text();
+                        (notice, body)
+                    })
+                    .unzip();
+                let in_state = |wanted: State| -> Vec<&str> {
+                    let there = |(label, state, _): &(&'a str, State, &Display)| {
+                        (*state == wanted).then_some(*label)
+                    };
+                    selections.iter().filter_map(there).collect()
+                };
+                let cut: Vec<&str> = selections
+                    .iter()
+                    .filter(|(.., display)| display.was_cut())
+                    .map(|(label, ..)| *label)
+                    .collect();
+                let mut text = format!("{found} of {} selections found", selections.len());
+                for (word, named, most) in [
+                    (State::Failed.word(), in_state(State::Failed), NAMED),
+                    (State::NoMatch.word(), in_state(State::NoMatch), NAMED),
+                    (State::Partial.word(), in_state(State::Partial), usize::MAX),
+                    ("cut", cut, usize::MAX),
+                ] {
+                    if named.is_empty() {
+                        continue;
+                    }
+                    let shown = &named[..named.len().min(most)];
+                    text.push_str(&format!("; {word}: {}", shown.join(", ")));
+                    if named.len() > shown.len() {
+                        text.push_str(&format!(" and {} more", named.len() - shown.len()));
+                    }
+                }
+                for ((label, state, _), body) in selections.iter().zip(bodies) {
+                    if *state == State::Failed && body.is_empty() {
+                        continue;
+                    }
+                    text.push_str(&format!("\n\n[{label}] {}\n{body}", state.word()));
+                }
+                Text {
+                    notice: lines([skipped_notice, lines(notices)]),
+                    body: text,
+                }
+            })
+        }),
+    }
+}
+
+/// Whether `line` is one that `several` writes around the outcomes, the count
+/// or a `[SELECTOR] STATE`. A name may hold brackets, `src/[id]/page.ts`, so
+/// the one that ends the selector is the one that closes the first.
+pub(crate) fn is_around_several(line: &str) -> bool {
+    let count = || {
+        let (found, rest) = line.split_once(" of ")?;
+        let (all, rest) = rest.split_once(" selections found")?;
+        let numbers = [found, all].map(|number| number.parse::<usize>().is_ok());
+        Some(numbers == [true; 2] && (rest.is_empty() || rest.starts_with("; ")))
+    };
+    let heading = || {
+        let mut open = 0_usize;
+        let (end, _) = line.char_indices().find(|(_, character)| {
+            match character {
+                '[' => open += 1,
+                ']' => open = open.saturating_sub(1),
+                _ => {}
+            }
+            open == 0
+        })?;
+        let state = line[end..].strip_prefix("] ")?;
+        Some(State::ALL.iter().any(|known| known.word() == state))
+    };
+    [count(), heading()].contains(&Some(true))
+}
+
+/// `parts` below each other, without those that are empty.
+pub(crate) fn lines(parts: impl IntoIterator<Item = String>) -> String {
+    let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    parts.join("\n")
+}
+
+/// What the document of `several` says before its results.
+struct Counts {
+    complete: bool,
+    found: usize,
+    skipped: usize,
+}
+
+/// One result of that document.
+struct Selected<'a> {
+    selector: Option<&'a str>,
+    hits: &'a [usize],
+    document: WriteDocument<'a>,
+}
+
+/// The document of `several`: each result is the document of its selection
+/// alone, with its `selector` first, and its `hits` where they are more than
+/// the line that a selector says.
+fn write_several(
+    writer: &mut dyn Write,
+    pretty: bool,
+    operation: &'static str,
+    counts: Counts,
+    documents: Vec<Selected>,
+) -> io::Result<()> {
+    // Written around the results rather than from a JSON value, which would
+    // hold each of them a second time and order its fields by name.
+    let (line, item, field, space) = if pretty {
+        ("\n  ", "\n    ", "\n      ", " ")
+    } else {
+        ("", "", "", "")
+    };
+    let Counts {
+        complete,
+        found,
+        skipped,
+    } = counts;
+    write!(
+        writer,
+        "{{{line}\"operation\":{space}{},{line}\"outcome\":{space}{},{line}\"found\":{space}{found}",
+        json!(operation),
+        json!(if complete { "ok" } else { "partial" }),
+    )?;
+    if skipped > 0 {
+        write!(writer, ",{line}\"skipped\":{space}{skipped}")?;
+    }
+    write!(writer, ",{line}\"results\":{space}[")?;
+    let none = documents.is_empty();
+    for (index, selected) in documents.into_iter().enumerate() {
+        let Selected {
+            selector,
+            hits,
+            document,
+        } = selected;
+        let mut bytes = Vec::new();
+        document(&mut bytes, pretty)?;
+        // Every document is an object with a field, and a line break in its
+        // text is one of its indentation: strings escape theirs.
+        let text = String::from_utf8(bytes).map_err(io::Error::other)?;
+        let fields = text
+            .strip_prefix('{')
+            .ok_or_else(|| io::Error::other("a document is not an object"))?;
+        if index > 0 {
+            writer.write_all(b",")?;
+        }
+        write!(
+            writer,
+            "{item}{{{field}\"selector\":{space}{},",
+            json!(selector),
+        )?;
+        if hits.len() > 1 {
+            write!(writer, "{field}\"hits\":{space}{},", json!(hits))?;
+        }
+        write!(writer, "{}", fields.replace('\n', item))?;
+    }
+    if pretty && !none {
+        writer.write_all(b"\n  ]\n}")
+    } else {
+        write!(writer, "]{}}}", if pretty { "\n" } else { "" })
+    }
+}
+
 /// Deliver `outcome`, the outcome of a valid request, or the failure that
-/// left none, as `route` asks.
+/// left none, as `route` asks. A reader that left had what it wanted, so the
+/// outcome's own exit code stands.
 pub(crate) fn deliver(route: Route, outcome: Result<Delivery, Failure>) -> Result<(), Delivered> {
-    try_deliver(route, outcome).map_err(|undelivered| match undelivered {
-        Undelivered::Outcome(delivered) => delivered,
-        Undelivered::Write(failure) => fail(route, failure),
-    })
+    let delivery = match outcome {
+        Ok(delivery) => delivery,
+        Err(failure) => return Err(fail(route, failure)),
+    };
+    let code = delivery.code;
+    match send(route, delivery) {
+        Ok(()) | Err(Unwritten::Left(_)) => exited(code),
+        Err(Unwritten::Failed(failure)) => Err(fail(route, failure)),
+    }
 }
 
 /// Why delivery did not end with exit 0.
@@ -422,7 +999,7 @@ pub(crate) enum Undelivered {
 
 /// `deliver`, telling a delivered non-zero outcome from a failed write, for
 /// an outcome whose effect the caller must still report when its form
-/// cannot be written.
+/// cannot be written, also to a reader that left.
 pub(crate) fn try_deliver(
     route: Route,
     outcome: Result<Delivery, Failure>,
@@ -431,35 +1008,50 @@ pub(crate) fn try_deliver(
         Ok(delivery) => delivery,
         Err(failure) => return Err(Undelivered::Outcome(fail(route, failure))),
     };
+    let code = delivery.code;
+    match send(route, delivery) {
+        Ok(()) => exited(code).map_err(Undelivered::Outcome),
+        Err(Unwritten::Left(failure) | Unwritten::Failed(failure)) => {
+            Err(Undelivered::Write(failure))
+        }
+    }
+}
+
+/// Write an outcome where its form goes: a diagnostic to stderr, and a
+/// result or a document to stdout or `-o`.
+fn send(route: Route, delivery: Delivery) -> Result<(), Unwritten> {
     let text = match route.format {
         Format::Text => delivery.text,
         Format::Json => None,
     };
     match (text, delivery.text_is_result) {
         (Some(text), true) => {
-            let text = text();
-            write_to(route.output, route.new_file, |writer| {
-                writer.write_all(text.as_bytes())
+            let Text { notice, body } = text();
+            if !notice.is_empty() {
+                to_stderr(&notice);
+            }
+            write_to(route.output, route.new_file, |writer| match body.as_str() {
+                "" => Ok(()),
+                body => writeln!(writer, "{body}"),
             })
-            .map_err(Undelivered::Write)?;
-            exited(delivery.code)
         }
-        (Some(text), false) => Err(Undelivered::Outcome(diagnostic(delivery.code, &text()))),
-        (None, _) => {
-            write_to(route.output, route.new_file, |writer| {
-                (delivery.document)(writer, route.pretty)
-            })
-            .map_err(Undelivered::Write)?;
-            exited(delivery.code)
+        (Some(text), false) => {
+            let Text { notice, body } = text();
+            to_stderr(&lines([notice, body]));
+            Ok(())
         }
+        (None, _) => write_to(route.output, route.new_file, |writer| {
+            (delivery.document)(writer, route.pretty)?;
+            writeln!(writer)
+        }),
     }
 }
 
 /// The end of a delivered outcome that exits with `code`.
-fn exited(code: u8) -> Result<(), Undelivered> {
+fn exited(code: u8) -> Result<(), Delivered> {
     match code {
         0 => Ok(()),
-        code => Err(Undelivered::Outcome(Delivered(code))),
+        code => Err(Delivered(code)),
     }
 }
 
@@ -514,19 +1106,47 @@ pub(crate) fn fail(route: Route, failure: Failure) -> Delivered {
             route.output
         }
     };
+    let document = failure_document(route.operation, route.fields, &failure);
+    match write_to(output, route.new_file, |writer| {
+        write_document(writer, &document, route.pretty)?;
+        writeln!(writer)
+    }) {
+        Ok(()) | Err(Unwritten::Left(_)) => Delivered(code),
+        Err(Unwritten::Failed(unwritten)) => fail(route, unwritten),
+    }
+}
+
+/// The document of a failure that left no outcome.
+fn failure_document(
+    operation: Option<&'static str>,
+    fields: &[(&'static str, &'static str)],
+    failure: &Failure,
+) -> Value {
     let mut document = json!({ "outcome": "error" });
-    if let Some(operation) = route.operation {
+    if let Some(operation) = operation {
         document["operation"] = json!(operation);
     }
-    for (field, value) in route.fields {
+    for (field, value) in fields {
         document[*field] = json!(value);
     }
     document["error"] = failure.error();
-    match write_to(output, route.new_file, |writer| {
-        write_document(writer, &document, route.pretty)
-    }) {
-        Ok(()) => Delivered(code),
-        Err(unwritten) => fail(route, unwritten),
+    document
+}
+
+/// A failure that left one selection of `operation` without an outcome, in
+/// the forms and with the exit code that `fail` gives it alone.
+pub(crate) fn unanswered<'a>(operation: &'static str, failure: &'a Failure) -> Delivery<'a> {
+    Delivery {
+        code: category_code(failure.category()),
+        text_is_result: false,
+        document: Box::new(move |writer, pretty| {
+            write_document(
+                writer,
+                &failure_document(Some(operation), &[], failure),
+                pretty,
+            )
+        }),
+        text: text(move || failure.text()),
     }
 }
 
@@ -545,7 +1165,8 @@ pub(crate) fn failure_code(error: &AnalysisError) -> u8 {
             | QueryErrorKind::InvalidRequest => 2,
             QueryErrorKind::UnsupportedTarget
             | QueryErrorKind::UnresolvedTarget
-            | QueryErrorKind::UnknownProperty => 1,
+            | QueryErrorKind::UnknownProperty
+            | QueryErrorKind::LineMismatch => 1,
         },
         AnalysisError::Semantic(error) => match error.kind {
             SemanticErrorKind::Internal => 2,
@@ -632,6 +1253,8 @@ pub(crate) enum Base<'a> {
     /// loaded configuration's canonical path instead, which a failure may
     /// not have.
     Project(&'a str),
+    /// Several files, none of which the outcome is about alone.
+    Files,
 }
 
 /// The forms of an analysis failure of `operation`, with the exit code of
@@ -666,7 +1289,7 @@ pub(crate) fn failure_with<'a>(
             let document = failure_json(operation, base, error, fields);
             write_document(writer, &document, pretty)
         }),
-        text: Some(Box::new(move || failure_text(base, error))),
+        text: text(move || failure_text(base, error)),
     }
 }
 
@@ -700,7 +1323,7 @@ pub(crate) fn failure_json(
     // navigated file.
     let named = match base {
         Base::File(file) => Some(error_path.as_deref().unwrap_or(file)),
-        Base::Project(_) => error_path.as_deref(),
+        Base::Project(_) | Base::Files => error_path.as_deref(),
     };
     let message = format!("{message}{}", membership(error, base));
     let message = match named.filter(|path| path.to_str().is_none()) {
@@ -714,6 +1337,7 @@ pub(crate) fn failure_json(
     match base {
         Base::File(_) => document["file"] = json!(named.and_then(Path::to_str)),
         Base::Project(config) => document["project"] = json!(config),
+        Base::Files => {}
     }
     document["error"] = json!({
         "kind": kind,
@@ -736,12 +1360,29 @@ pub(crate) fn failure_json(
     document
 }
 
+/// The diagnostic names its file as every text does (`paths::shown`).
 pub(crate) fn failure_text(base: Base, error: &AnalysisError) -> String {
     let membership = membership(error, base);
+    let error = &shown(error);
     match process_limits::remedy(error) {
         Some(remedy) => format!("{error}{membership}\n  next: {remedy}"),
         None => format!("{error}{membership}"),
     }
+}
+
+/// `error` with its files as text names them.
+fn shown(error: &AnalysisError) -> AnalysisError {
+    let mut error = error.clone();
+    let (path, message) = match &mut error {
+        AnalysisError::Input(error) => (&mut error.path, &mut error.message),
+        AnalysisError::Query(error) => (&mut error.path, &mut error.message),
+        AnalysisError::Semantic(error) => (&mut error.path, &mut error.message),
+    };
+    if let Some(path) = path {
+        *path = paths::shown(path).into();
+    }
+    *message = paths::message(message);
+    error
 }
 
 /// What a failure for a file outside the project adds to its message: the
@@ -754,14 +1395,19 @@ fn membership(error: &AnalysisError, base: Base) -> String {
         (AnalysisError::Query(error), Base::Project(config))
             if error.kind == QueryErrorKind::OutsideProject =>
         {
-            format!(
-                "; the files, include, and exclude of {config}, or of a configuration it extends, decide which files are searched"
-            )
+            searched_by(config)
         }
         (AnalysisError::Input(_) | AnalysisError::Query(_) | AnalysisError::Semantic(_), _) => {
             String::new()
         }
     }
+}
+
+/// What decides that a file or directory is not among the searched files.
+pub(crate) fn searched_by(config: &str) -> String {
+    format!(
+        "; the files, include, and exclude of {config}, or of a configuration it extends, decide which files are searched"
+    )
 }
 
 /// Write `document`, a library result serialized from its struct, with the
@@ -800,40 +1446,142 @@ pub(crate) fn write_document(
     .map_err(io::Error::other)
 }
 
-/// Write one result to `output`, or stdout without one, ending with a
-/// newline. The output file is created only here, after the result exists.
+/// A list written while it is made, so that its first lines wait for none of
+/// the others and no more of it is held than its maker holds: the rows of
+/// `--outline`. Its notices and the diagnostics of what failed go to stderr
+/// as they are found. The `-o` file is created with its first result, so
+/// that a request without any leaves the file as it was.
+pub(crate) struct Stream<'a> {
+    route: Route<'a>,
+    writer: Option<BufWriter<Box<dyn Write>>>,
+    code: u8,
+}
+
+/// The end of a stream that takes no more, as `Stream::end` gives it.
+pub(crate) struct Ended(pub(crate) Result<(), Delivered>);
+
+impl From<Delivered> for Ended {
+    fn from(delivered: Delivered) -> Self {
+        Self(Err(delivered))
+    }
+}
+
+impl<'a> Stream<'a> {
+    pub(crate) fn new(route: Route<'a>) -> Self {
+        Self {
+            route,
+            writer: None,
+            code: 0,
+        }
+    }
+
+    /// Write a notice to stderr, which changes no exit code.
+    pub(crate) fn notice(&mut self, text: &str) {
+        to_stderr(text);
+    }
+
+    /// Write a diagnostic of a part of the request to stderr. The highest
+    /// code of any part is the exit code.
+    pub(crate) fn failed(&mut self, code: u8, text: &str) {
+        self.code = self.code.max(code);
+        to_stderr(text);
+    }
+
+    /// Write a result's `lines`, which may be none, at once: whoever reads
+    /// them waits for nothing else.
+    pub(crate) fn lines(&mut self, lines: &[String]) -> Result<(), Ended> {
+        let writer = match &mut self.writer {
+            Some(writer) => writer,
+            none => match open(self.route.output, self.route.new_file) {
+                Ok(writer) => none.insert(BufWriter::new(writer)),
+                Err(failure) => return Err(Ended(Err(fail(self.route, failure)))),
+            },
+        };
+        let written = lines
+            .iter()
+            .try_for_each(|line| writeln!(writer, "{line}"))
+            .and_then(|()| writer.flush());
+        written.map_err(|error| {
+            Ended(match Unwritten::of(error, self.route.output) {
+                Unwritten::Left(_) => exited(self.code),
+                Unwritten::Failed(failure) => Err(fail(self.route, failure)),
+            })
+        })
+    }
+
+    /// The end of a list that is written whole.
+    pub(crate) fn end(self) -> Result<(), Delivered> {
+        exited(self.code)
+    }
+}
+
+/// Why an outcome was not written.
+enum Unwritten {
+    /// The reader of stdout closed it, as `head` does once it has enough.
+    /// The answer of a query has not failed then. What a reader must know
+    /// has: what an edit did, and what `write_output` writes.
+    Left(Failure),
+    Failed(Failure),
+}
+
+impl Unwritten {
+    fn of(error: io::Error, output: Option<&str>) -> Self {
+        let failure = Failure::new(Code::WriteOutput, error.to_string());
+        if error.kind() == io::ErrorKind::BrokenPipe && output.is_none() {
+            Self::Left(failure)
+        } else {
+            Self::Failed(failure)
+        }
+    }
+}
+
+/// Write one result that is no query's answer to `output`, or stdout without
+/// one, ending with a newline. The output file is created only here, after the result exists.
 pub(crate) fn write_output(
     output: Option<&str>,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> Result<(), Delivered> {
-    write_to(output, false, write).map_err(|failure| fail(Route::TEXT, failure))
+    let written = write_to(output, false, |writer| {
+        write(writer)?;
+        writeln!(writer)
+    });
+    match written {
+        Ok(()) => Ok(()),
+        Err(Unwritten::Left(failure) | Unwritten::Failed(failure)) => {
+            Err(fail(Route::TEXT, failure))
+        }
+    }
+}
+
+/// The `output` file, created only as a new one when `new_file`, or stdout
+/// without one.
+fn open(output: Option<&str>, new_file: bool) -> Result<Box<dyn Write>, Failure> {
+    let Some(path) = output else {
+        return Ok(Box::new(io::stdout().lock()));
+    };
+    let file = if new_file {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    } else {
+        fs::File::create(path)
+    };
+    match file {
+        Ok(file) => Ok(Box::new(file)),
+        Err(error) => Err(Failure::new(Code::WriteOutput, format!("{path}: {error}"))),
+    }
 }
 
 /// `write_output`, creating `output` only as a new file when `new_file`,
-/// or the write failure that left it unwritten.
+/// or why it was left unwritten.
 fn write_to(
     output: Option<&str>,
     new_file: bool,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
-) -> Result<(), Failure> {
-    let unwritten = |message: String| Failure::new(Code::WriteOutput, message);
-    let writer: Box<dyn Write> = match output {
-        Some(path) => {
-            let file = if new_file {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
-            } else {
-                fs::File::create(path)
-            };
-            Box::new(file.map_err(|e| unwritten(format!("{path}: {e}")))?)
-        }
-        None => Box::new(io::stdout().lock()),
-    };
-    let mut writer = BufWriter::new(writer);
-    write(&mut writer).map_err(|e| unwritten(e.to_string()))?;
-    writeln!(writer)
-        .and_then(|_| writer.flush())
-        .map_err(|e| unwritten(e.to_string()))
+) -> Result<(), Unwritten> {
+    let mut writer = BufWriter::new(open(output, new_file).map_err(Unwritten::Failed)?);
+    write(&mut writer)
+        .and_then(|()| writer.flush())
+        .map_err(|error| Unwritten::of(error, output))
 }

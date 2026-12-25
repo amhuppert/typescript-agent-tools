@@ -156,13 +156,13 @@ pub(crate) static CODES: [CodeEntry; Code::COUNT] = [
         Code::Selection,
         Category::Usage,
         "usage.selection",
-        "The request does not select exactly once: both or neither of --at and --name, or a selection where a plan or batch names its own.",
+        "The request does not say once what to select: both or neither of --at and --name, a selector beside either, or a selection where a plan or batch names its own.",
     ),
     code(
         Code::Operands,
         Category::Usage,
         "usage.operands",
-        "The FILE operands do not fit the operation: more than one, stdin where it reads files by name, none where it needs one, or one beside --at FILE:LINE:COLUMN.",
+        "The operands do not fit the operation: more than one FILE, stdin where it reads files by name, none where it needs one, one beside --at FILE:LINE:COLUMN or -, a selector where it takes a FILE, or a search without its files or line numbers.",
     ),
     code(
         Code::Output,

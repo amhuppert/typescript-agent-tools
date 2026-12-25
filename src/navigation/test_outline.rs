@@ -93,7 +93,10 @@ pub(super) fn matching<'a>(
 }
 
 /// The roots of a test chain.
-const ROOTS: &[&str] = &["describe", "it", "test"];
+const ROOTS: &[&str] = &[SUITE, "it", "test"];
+
+/// The root of a chain that groups tests and is none itself.
+const SUITE: &str = "describe";
 
 /// The modifiers of a test chain that are not called: `it.skip(…)`.
 const PLAIN: &[&str] = &[
@@ -154,6 +157,12 @@ pub(super) fn entries(ast: &Ast<'_>, source: &SourceText) -> Vec<TestEntry> {
     }
     found.sort_by_key(|&(start, _)| start);
     found.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// Whether an entry groups others, a `describe` call however modified, and
+/// is neither a test nor a hook.
+pub(super) fn is_suite(entry: &TestEntry) -> bool {
+    entry.call.split('.').next() == Some(SUITE)
 }
 
 /// The call spelling and name of `statement`, when it is a test call. A

@@ -138,7 +138,11 @@ pub(super) fn callback(ast: &Ast<'_>, call: NodeId) -> Option<Rendered> {
         }
     }
     text.push_str(") callback");
-    Some(Rendered { text, literals })
+    Some(Rendered {
+        text,
+        literals,
+        name: None,
+    })
 }
 
 /// TypeScript's `getCallExpressionName`: an identifier or private name, or

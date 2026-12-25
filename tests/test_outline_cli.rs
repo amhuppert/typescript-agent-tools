@@ -40,7 +40,8 @@ fn edge_cases() -> Fixture {
     Fixture::new(&[("edge-cases.test.ts", EDGE_CASES)])
 }
 
-/// The Examples' listing, naming `file`, the sample's absolute path.
+/// The Examples' listing, naming `file` as the sample is named from its
+/// directory.
 fn sample_listing(file: &str) -> String {
     format!(
         "{file}\n\
@@ -81,7 +82,11 @@ fn the_sample_prints_the_examples_listing() {
     let name = file.to_str().unwrap();
     for operand in ["edge-cases.test.ts", name] {
         let output = tsparse(&fixture, &["--test-outline", operand]);
-        assert_eq!(printed(&output), sample_listing(name), "{operand}");
+        assert_eq!(
+            printed(&output),
+            sample_listing("edge-cases.test.ts"),
+            "{operand}"
+        );
     }
 }
 
@@ -162,7 +167,7 @@ fn a_limit_keeps_a_prefix_and_names_the_command_that_shows_every_entry() {
     assert_eq!(
         listing,
         format!(
-            "{name}\n\
+            "edge-cases.test.ts\n\
              3:1 describe Widget.name  --test-path '[\"describe Widget.name\"]'\n\
              \x20 4:3 beforeEach  --test-path '[\"describe Widget.name\",\"beforeEach\"]'\n\
              \x20 5:3 it.each() \"adds %i\"  --test-path '[\"describe Widget.name\",\"it.each() \\\"adds %i\\\"\"]'\n\
@@ -171,7 +176,10 @@ fn a_limit_keeps_a_prefix_and_names_the_command_that_shows_every_entry() {
     );
     let next = next_command(&listing);
     let next: Vec<&str> = next.iter().map(String::as_str).collect();
-    assert_eq!(printed(&tsparse(&fixture, &next)), sample_listing(name));
+    assert_eq!(
+        printed(&tsparse(&fixture, &next)),
+        sample_listing("edge-cases.test.ts")
+    );
     // The document nests the shown prefix and says what it withheld.
     let document = json_output(
         &tsparse(
@@ -216,7 +224,11 @@ fn a_limit_keeps_a_prefix_and_names_the_command_that_shows_every_entry() {
     // `--limit all` and a limit past the count cut nothing.
     for limit in ["all", "11", "12"] {
         let output = tsparse(&fixture, &["--test-outline", name, "--limit", limit]);
-        assert_eq!(printed(&output), sample_listing(name), "{limit}");
+        assert_eq!(
+            printed(&output),
+            sample_listing("edge-cases.test.ts"),
+            "{limit}"
+        );
     }
 }
 
@@ -291,7 +303,7 @@ fn the_default_cap_shows_200_entries_and_o_removes_it() {
     for (file, count) in [("199.ts", 199), ("200.ts", 200), ("201.ts", 201)] {
         let path = fixture.path(file);
         let name = path.to_str().unwrap();
-        let all = format!("{}\n", tests_listing(name, count));
+        let all = format!("{}\n", tests_listing(file, count));
         let complete = json!({
             "entries": tests_entries(count),
             "file": name,
@@ -310,7 +322,7 @@ fn the_default_cap_shows_200_entries_and_o_removes_it() {
                 listing,
                 format!(
                     "{}\n… 1 more entry; see all with: tsparse --test-outline {file} --limit all, or write them to a file with -o FILE\n",
-                    tests_listing(name, 200)
+                    tests_listing(file, 200)
                 )
             );
             let next = next_command(&listing);
@@ -346,8 +358,6 @@ fn the_default_cap_shows_200_entries_and_o_removes_it() {
     // An explicit limit applies in the file too. Its cut names no other
     // file, and the command it names, which keeps `-o`, writes every entry
     // there.
-    let path = fixture.path("201.ts");
-    let name = path.to_str().unwrap();
     let cut = written(
         &fixture,
         &["--test-outline", "201.ts", "-o", "out.txt", "--limit", "5"],
@@ -356,14 +366,14 @@ fn the_default_cap_shows_200_entries_and_o_removes_it() {
         cut,
         format!(
             "{}\n… 196 more entries; see all with: tsparse --test-outline 201.ts -o out.txt --limit all\n",
-            tests_listing(name, 5)
+            tests_listing("201.ts", 5)
         )
     );
     let next = next_command(&cut);
     let next: Vec<&str> = next.iter().map(String::as_str).collect();
     assert_eq!(
         written(&fixture, &next),
-        format!("{}\n", tests_listing(name, 201)),
+        format!("{}\n", tests_listing("201.ts", 201)),
         "{next:?}"
     );
     let document: Value = serde_json::from_str(&written(
@@ -396,7 +406,7 @@ fn the_default_cap_shows_200_entries_and_o_removes_it() {
         document,
         json!({
             "entries": tests_entries(201),
-            "file": name,
+            "file": fixture.path("201.ts"),
             "operation": "test-outline",
             "outcome": "ok",
         }),
@@ -539,9 +549,8 @@ fn recognition() -> (String, String) {
 fn recognition_follows_the_fixed_grammar() {
     let (source, listing) = recognition();
     let fixture = Fixture::new(&[("recognition.test.ts", &source)]);
-    let file = fixture.path("recognition.test.ts");
     let output = tsparse(&fixture, &["--test-outline", "recognition.test.ts"]);
-    assert_eq!(printed(&output), format!("{}\n{listing}", file.display()));
+    assert_eq!(printed(&output), format!("recognition.test.ts\n{listing}"));
 }
 
 const CONTAINMENT: &str = "\
@@ -572,15 +581,13 @@ class Late {
 #[test]
 fn containment_is_syntax_tree_ancestry_and_order_is_position() {
     let fixture = Fixture::new(&[("containment.test.ts", CONTAINMENT)]);
-    let file = fixture.path("containment.test.ts");
     let output = tsparse(&fixture, &["--test-outline", "containment.test.ts"]);
     // A call that is not a test call is transparent, a helper outside every
     // test call is at the top level, and a decorator's test, which the walk
     // reaches after the class's members, is ordered by its position.
     assert_eq!(
         printed(&output),
-        format!(
-            "{}\n\
+        "containment.test.ts\n\
              2:3 it \"inside a transparent call\"  --test-path '[\"it \\\"inside a transparent call\\\"\"]'\n\
              5:3 it \"in a top-level helper\"  --test-path '[\"it \\\"in a top-level helper\\\"\"]'\n\
              7:1 describe \"suite\"  --test-path '[\"describe \\\"suite\\\"\"]'\n\
@@ -590,9 +597,7 @@ fn containment_is_syntax_tree_ancestry_and_order_is_position() {
              \x20 15:3 describe \"inner\"  --test-path '[\"describe \\\"suite\\\"\",\"describe \\\"inner\\\"\"]'\n\
              \x20   16:20 beforeEach  --test-path '[\"describe \\\"suite\\\"\",\"describe \\\"inner\\\"\",\"beforeEach\"]'\n\
              19:19 it \"in a decorator\"  --test-path '[\"it \\\"in a decorator\\\"\"]'\n\
-             21:14 it \"in a method\"  --test-path '[\"it \\\"in a method\\\"\"]'\n",
-            file.display()
-        )
+             21:14 it \"in a method\"  --test-path '[\"it \\\"in a method\\\"\"]'\n"
     );
     let document = json_output(
         &tsparse(
@@ -627,13 +632,11 @@ const NAMES: &str = concat!(
 #[test]
 fn names_are_written_without_line_breaks_and_columns_count_utf16() {
     let fixture = Fixture::new(&[("names.test.ts", NAMES)]);
-    let file = fixture.path("names.test.ts");
     let output = tsparse(&fixture, &["--test-outline", "names.test.ts"]);
     // Only the line breaks are removed: a line continuation keeps its `\`.
     assert_eq!(
         printed(&output),
-        format!(
-            "{}\n\
+        "names.test.ts\n\
              1:1 it `lfname`  --test-path '[\"it `lf\\nname`\"]'\n\
              3:1 it \"continued\\string\"  --test-path '[\"it \\\"continued\\\\\\nstring\\\"\"]'\n\
              5:1 it `crlfname`  --test-path '[\"it `crlf\\r\\nname`\"]'\n\
@@ -641,10 +644,8 @@ fn names_are_written_without_line_breaks_and_columns_count_utf16() {
              9:1 it \"lsname\"  --test-path '[\"it \\\"ls\\u2028name\\\"\"]'\n\
              11:1 it `psname`  --test-path '[\"it `ps\\u2029name`\"]'\n\
              13:1 describe Widget.name  --test-path '[\"describe Widget.\\nname\"]'\n\
-             15:1 it `handles ${{\"x\"}}`  --test-path '[\"it `handles ${{\\\"x\\\"}}`\"]'\n\
-             16:17 it \"after an astral character\"  --test-path '[\"it \\\"after an astral character\\\"\"]'\n",
-            file.display()
-        )
+             15:1 it `handles ${\"x\"}`  --test-path '[\"it `handles ${\\\"x\\\"}`\"]'\n\
+             16:17 it \"after an astral character\"  --test-path '[\"it \\\"after an astral character\\\"\"]'\n"
     );
 }
 
@@ -661,14 +662,10 @@ describe(\"outer\", () => {
 #[test]
 fn a_test_call_in_a_computed_property_name_is_not_listed() {
     let fixture = Fixture::new(&[("computed.test.ts", COMPUTED)]);
-    let file = fixture.path("computed.test.ts");
     let output = tsparse(&fixture, &["--test-outline", "computed.test.ts"]);
     assert_eq!(
         printed(&output),
-        format!(
-            "{}\n1:1 describe \"outer\"  --test-path '[\"describe \\\"outer\\\"\"]'\n  6:3 it \"visible\"  --test-path '[\"describe \\\"outer\\\"\",\"it \\\"visible\\\"\"]'\n",
-            file.display()
-        )
+        "computed.test.ts\n1:1 describe \"outer\"  --test-path '[\"describe \\\"outer\\\"\"]'\n  6:3 it \"visible\"  --test-path '[\"describe \\\"outer\\\"\",\"it \\\"visible\\\"\"]'\n"
     );
     // `--at` there selects the member the computed name names.
     let shown = json_output(
@@ -699,11 +696,10 @@ fn every_listed_position_selects_its_test_statement() {
         "names.test.ts",
         "computed.test.ts",
     ] {
-        let path = fixture.path(file);
         let listing = printed(&tsparse(&fixture, &["--test-outline", file]));
         for line in listing.lines().skip(1) {
             let position = line.trim_start().split(' ').next().unwrap();
-            let at = format!("{}:{position}", path.display());
+            let at = format!("{file}:{position}");
             let shown = json_output(&tsparse(&fixture, &["--show", "--json", "--at", &at]), 0);
             let (line, column) = position.split_once(':').unwrap();
             let anchor = json!({ "line": line.parse::<u64>().unwrap(), "column": column.parse::<u64>().unwrap() });
@@ -728,7 +724,6 @@ fn every_listed_position_takes_an_insertion_after_its_test() {
         ("new-test.ts", "it(\"new test\", () => {});\n"),
     ]);
     let file = fixture.path("edge-cases.test.ts");
-    let name = file.to_str().unwrap();
     let listing = printed(&tsparse(
         &fixture,
         &["--test-outline", "edge-cases.test.ts"],
@@ -736,7 +731,7 @@ fn every_listed_position_takes_an_insertion_after_its_test() {
     let mut followed = 0;
     for line in listing.lines().skip(1) {
         let position = line.trim_start().split(' ').next().unwrap();
-        let at = format!("{name}:{position}");
+        let at = format!("edge-cases.test.ts:{position}");
         let preview = printed(&tsparse(
             &fixture,
             &["--insert-after", "--at", &at, "--from", "new-test.ts"],
@@ -835,10 +830,7 @@ fn a_file_without_test_calls_lists_only_its_path() {
     ]);
     for file in ["plain.ts", "empty.ts"] {
         let output = tsparse(&fixture, &["--test-outline", file]);
-        assert_eq!(
-            printed(&output),
-            format!("{}\n", fixture.path(file).display())
-        );
+        assert_eq!(printed(&output), format!("{file}\n"));
         let document = json_output(&tsparse(&fixture, &["--test-outline", "--json", file]), 0);
         assert_eq!(
             document,
@@ -872,9 +864,13 @@ fn input_failures_are_the_outline_s_with_their_exit_codes() {
         assert_eq!(output.status.code(), Some(code), "{file}");
         assert!(output.stdout.is_empty(), "{file}");
         assert!(!output.stderr.is_empty(), "{file}");
-        // The outline's failure for the same file, as text.
-        let outline = tsparse(&fixture, &["--outline", file]);
-        assert_eq!(output.stderr, outline.stderr, "{file}");
+        // The outline's failure for the same file, as text. An outline
+        // lists a directory, whatever its name.
+        let directory = file == "directory.ts";
+        if !directory {
+            let outline = tsparse(&fixture, &["--outline", file]);
+            assert_eq!(output.stderr, outline.stderr, "{file}");
+        }
         let document = json_output(
             &tsparse(&fixture, &["--test-outline", "--json", file]),
             code,
@@ -887,6 +883,9 @@ fn input_failures_are_the_outline_s_with_their_exit_codes() {
             "{file}"
         );
         assert_eq!(document["error"]["kind"], kind, "{file}");
+        if directory {
+            continue;
+        }
         let mut outline = json_output(&tsparse(&fixture, &["--outline", "--json", file]), code);
         outline["operation"] = json!("test-outline");
         assert_eq!(document, outline, "{file}");
@@ -894,10 +893,7 @@ fn input_failures_are_the_outline_s_with_their_exit_codes() {
     let output = tsparse(&fixture, &["--test-outline", "broken.ts"]);
     assert_eq!(
         text(&output.stderr),
-        format!(
-            "{}:1:7: Expected a binding identifier\n",
-            fixture.path("broken.ts").display()
-        )
+        "broken.ts:1:7: Expected a binding identifier\n"
     );
     // A diagnostic never creates the `-o` file; a document goes there.
     let output = tsparse(&fixture, &["--test-outline", "broken.ts", "-o", "out.txt"]);
@@ -936,10 +932,8 @@ fn input_failures_are_the_outline_s_with_their_exit_codes() {
 #[test]
 fn the_operation_accepts_exactly_its_flags() {
     let fixture = edge_cases();
-    let file = fixture.path("edge-cases.test.ts");
-    let name = file.to_str().unwrap();
     let operand = "edge-cases.test.ts";
-    let listing = sample_listing(name);
+    let listing = sample_listing(operand);
     let help = printed(&tsparse(&fixture, &["--test-outline", "--help"]));
     assert!(help.starts_with("tsparse --test-outline: "), "{help}");
     let version = printed(&tsparse(&fixture, &["--version"]));
@@ -1007,7 +1001,7 @@ fn the_operation_accepts_exactly_its_flags() {
         ),
         (
             &["-"],
-            "usage.operands: --test-outline reads a named FILE, not stdin",
+            "usage.operands: --test-outline reads a named FILE, not stdin; --show - and --outline - read the lines of a search",
         ),
         (&[], "usage.operands: --test-outline requires a FILE"),
         (
@@ -1063,7 +1057,7 @@ fn the_operation_accepts_exactly_its_flags() {
             "error": {
                 "category": "usage",
                 "code": "usage.operands",
-                "message": "--test-outline reads a named FILE, not stdin",
+                "message": "--test-outline reads a named FILE, not stdin; --show - and --outline - read the lines of a search",
             },
         })
     );

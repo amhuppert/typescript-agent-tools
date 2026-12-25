@@ -23,6 +23,7 @@ use super::delivery::{
 use super::failure::Code;
 use super::help;
 use super::navigation;
+use super::paths;
 use super::query;
 use super::registry::{DIFF_LINES, FlagId, OperationId};
 use super::request::{EditAction, EditCommand, EditSource};
@@ -251,7 +252,7 @@ fn prepare(
         Ok(Outcome::Unselected(unselected)) => {
             unselected_delivery(unselected, project_path, display)
         }
-        Ok(Outcome::Rejected(rejection)) => rejected(rejection),
+        Ok(Outcome::Rejected(rejection)) => rejected(rejection, project_path),
         Ok(Outcome::Ready(batch)) => {
             if let Some(plan) = plan
                 && let Err(error) = batch.save(plan)
@@ -397,10 +398,10 @@ fn saved_plan(plan: &Path) -> String {
     match apply_command(plan) {
         Some(argv) => format!(
             "{}; apply it with: {}",
-            plan.display(),
+            paths::shown(plan),
             command_line::render(&argv)
         ),
-        None => plan.display().to_string(),
+        None => paths::shown(plan),
     }
 }
 
@@ -412,14 +413,15 @@ struct Diffs {
 }
 
 impl Diffs {
-    fn new(batch: &PreparedBatch, cap: delivery::Cap) -> Self {
+    /// `name` gives each file's name as results name it, or as text does.
+    fn new(batch: &PreparedBatch, cap: delivery::Cap, name: impl Fn(&str) -> String) -> Self {
         let mut total = 0;
         let mut returned = 0;
         let diffs = batch
             .files()
             .iter()
             .map(|file| {
-                let diff = file.diff();
+                let diff = file.diff_of(&name(file.display()));
                 let lines = diff.split_inclusive('\n').count();
                 let shown = cap.shown(lines);
                 total += lines;
@@ -460,7 +462,7 @@ fn preview<'a>(
         code: 0,
         text_is_result: true,
         document: Box::new(move |writer, pretty| {
-            let diffs = Diffs::new(batch, cap);
+            let diffs = Diffs::new(batch, cap, str::to_owned);
             let files: Vec<Value> = batch
                 .files()
                 .iter()
@@ -498,14 +500,14 @@ fn preview<'a>(
             }
             write_document(writer, &document, pretty)
         }),
-        text: Some(Box::new(move || {
-            let diffs = Diffs::new(batch, cap);
+        text: delivery::text(move || {
+            let diffs = Diffs::new(batch, cap, |file| paths::place(batch.project(), file));
             let mut text = String::new();
             if renamed > 0 {
                 text.push_str(&format!("Verified {renamed} renamed lexical references, 0 remaining in the selected group\n"));
             }
             for file in batch.files() {
-                let place = navigation::place(batch.project(), file.display());
+                let place = paths::place(batch.project(), file.display());
                 for edit in file.edits() {
                     let anchor = edit.site.anchor;
                     text.push_str(&format!(
@@ -562,7 +564,7 @@ fn preview<'a>(
                     let (diff, whole) = diffs.shown(index);
                     text.push_str(diff);
                     if !whole {
-                        cut.push(navigation::place(batch.project(), file.display()));
+                        cut.push(paths::place(batch.project(), file.display()));
                     }
                 }
             }
@@ -577,7 +579,7 @@ fn preview<'a>(
             let note = plan.map(|plan| {
                 format!(
                     "the plan {} holds the complete proposed text",
-                    plan.display()
+                    paths::shown(plan)
                 )
             });
             cap.end(
@@ -588,7 +590,7 @@ fn preview<'a>(
                 note.as_deref(),
             );
             text
-        })),
+        }),
     }
 }
 
@@ -605,6 +607,8 @@ fn unselected_delivery<'a>(
         query: unselected.query.clone(),
         outcome: unselected.outcome.clone(),
         suggestions: Vec::new(),
+        close: Vec::new(),
+        sources: Vec::new(),
     };
     let edit = unselected.edit;
     let document = {
@@ -613,6 +617,10 @@ fn unselected_delivery<'a>(
         document["effect"] = json!("none");
         document["edit"] = json!(edit);
         document
+    };
+    let show = Show {
+        project: project.map(paths::project),
+        ..show
     };
     let text = format!(
         "edit {}: {}",
@@ -623,12 +631,12 @@ fn unselected_delivery<'a>(
         code: delivery::UNSELECTED,
         text_is_result: false,
         document: Box::new(move |writer, pretty| write_document(writer, &document, pretty)),
-        text: Some(Box::new(move || text)),
+        text: delivery::text(move || text),
     }
 }
 
-/// A rejected batch.
-fn rejected(rejection: &Rejection) -> Delivery<'_> {
+/// A rejected batch of edits in files, or in the project `config` names.
+fn rejected<'a>(rejection: &'a Rejection, config: Option<&'a str>) -> Delivery<'a> {
     Delivery {
         text_is_result: false,
         code: delivery::REJECTED,
@@ -641,10 +649,10 @@ fn rejected(rejection: &Rejection) -> Delivery<'_> {
             });
             write_document(writer, &document, pretty)
         }),
-        text: Some(Box::new(move || {
+        text: delivery::text(move || {
             let mut text = String::new();
             if let Some(file) = &rejection.file {
-                text.push_str(file);
+                text.push_str(&paths::place(config.map(paths::project).as_deref(), file));
                 if let Some(position) = rejection.position {
                     text.push_str(&format!(":{}:{}", position.line, position.column));
                 }
@@ -653,7 +661,7 @@ fn rejected(rejection: &Rejection) -> Delivery<'_> {
             if let Some(edit) = rejection.edit {
                 text.push_str(&format!("edit {}: ", edit + 1));
             }
-            text.push_str(&rejection.message);
+            text.push_str(&paths::message(&rejection.message));
             if let Some((position, line)) = &rejection.proposed {
                 text.push_str(&format!(
                     "\n  proposed line {}, column {}: {line}",
@@ -661,7 +669,7 @@ fn rejected(rejection: &Rejection) -> Delivery<'_> {
                 ));
             }
             text
-        })),
+        }),
     }
 }
 
@@ -684,7 +692,8 @@ fn apply(command: &EditCommand, plan: &Path) -> Result<(), Delivered> {
             Some(output) => Err(delivery::diagnostic(
                 delivery::load_failure_code(error.kind),
                 &format!(
-                    "{error}\nthe result is not written to {output}: the plan's file names cannot be read, so it could be one of them{}",
+                    "{}\nthe result is not written to {output}: the plan's file names cannot be read, so it could be one of them{}",
+                    load_text(&error),
                     plan_help_line(&error)
                 ),
             )),
@@ -701,7 +710,7 @@ fn apply(command: &EditCommand, plan: &Path) -> Result<(), Delivered> {
                 Err(Undelivered::Outcome(delivered)) => Err(delivered),
                 Err(Undelivered::Write(failure)) => Err(delivery::fail(
                     route,
-                    unwritten(failure).with_undelivered(error.to_string()),
+                    unwritten(failure).with_undelivered(load_text(&error)),
                 )),
             };
         }
@@ -747,6 +756,15 @@ fn plan_help_line(error: &LoadError) -> String {
     }
 }
 
+/// A plan's load failure as text.
+fn load_text(error: &LoadError) -> String {
+    format!(
+        "{}: {}",
+        paths::shown(&error.path),
+        paths::message(&error.message)
+    )
+}
+
 fn load_failure(error: &LoadError) -> Delivery<'_> {
     Delivery {
         text_is_result: false,
@@ -763,9 +781,7 @@ fn load_failure(error: &LoadError) -> Delivery<'_> {
             }
             write_document(writer, &document, pretty)
         }),
-        text: Some(Box::new(move || {
-            format!("{error}{}", plan_help_line(error))
-        })),
+        text: delivery::text(move || format!("{}{}", load_text(error), plan_help_line(error))),
     }
 }
 
@@ -791,7 +807,7 @@ fn applied_delivery(applied: &Applied) -> Delivery<'_> {
             }
             write_document(writer, &document, pretty)
         }),
-        text: Some(Box::new(move || applied_text(applied))),
+        text: delivery::text(move || applied_text(applied)),
     }
 }
 
@@ -799,7 +815,7 @@ fn applied_delivery(applied: &Applied) -> Delivery<'_> {
 /// retained originals, and leftovers.
 fn applied_text(applied: &Applied) -> String {
     let mut lines: Vec<String> = Vec::new();
-    let path = |path: &Path| path.display().to_string();
+    let path = |path: &Path| paths::shown(path);
     match applied.effect {
         Effect::NoChange => lines.push("no change: the plan leaves every file as it is".into()),
         Effect::Applied => {
@@ -813,7 +829,11 @@ fn applied_text(applied: &Applied) -> String {
         }
         Effect::Unchanged | Effect::RolledBack | Effect::RecoveryRequired => {
             if let Some(failure) = &applied.failure {
-                lines.push(format!("{}: {}", path(&failure.path), failure.message));
+                lines.push(format!(
+                    "{}: {}",
+                    path(&failure.path),
+                    paths::message(&failure.message)
+                ));
             }
             lines.push(match applied.effect {
                 Effect::Unchanged => "no file was changed".into(),
@@ -835,7 +855,7 @@ fn applied_text(applied: &Applied) -> String {
         lines.push(format!(
             "warning: could not remove {}: {}",
             path(&leftover.path),
-            leftover.message
+            paths::message(&leftover.message)
         ));
     }
     lines.join("\n")
@@ -992,7 +1012,7 @@ mod tests {
             false,
             vec!["tsparse".into()],
         );
-        let text = (preview(&batch, Some(plan), &display).text.unwrap())();
+        let text = (preview(&batch, Some(plan), &display).text.unwrap())().body;
         assert!(text.ends_with("\nplan: plan-\u{FFFD}.json"), "{text}");
         let mut document = Vec::new();
         (preview(&batch, Some(plan), &display).document)(&mut document, false).unwrap();

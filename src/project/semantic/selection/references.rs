@@ -60,13 +60,14 @@ pub(in crate::project::semantic) fn select(
             let mut identities = HashSet::new();
             for declaration in project.declaration_name_sites(name, only)? {
                 let candidate = declaration.candidate();
-                let anchor = replay_offset(project, evaluator, declaration.file, candidate.anchor)?
-                    .ok_or_else(|| QueryError {
-                        kind: QueryErrorKind::UnsupportedTarget,
-                        message: "the selected declaration has no reference token role".into(),
-                        path: Some(project.sources.get(declaration.file).path.clone()),
-                        position: Some(candidate.anchor),
-                    })?;
+                let anchor = replay_offset(
+                    project,
+                    evaluator,
+                    declaration.file,
+                    candidate.anchor,
+                    PropertySearch::Member,
+                )?
+                .ok_or_else(|| unsearchable(project, declaration.file, candidate.anchor))?;
                 let seed = at(project, evaluator, declaration.file, anchor)?;
                 let identity = identity(project, evaluator, &seed)?;
                 if identities.insert(identity) {
@@ -88,22 +89,47 @@ pub(in crate::project::semantic) fn select(
     }
 }
 
+/// A declaration that a catalog lists and no reference can name.
+pub(in crate::project) fn unsearchable(
+    project: &Project,
+    file: FileId,
+    anchor: crate::source::SourcePosition,
+) -> QueryError {
+    QueryError {
+        kind: QueryErrorKind::UnsupportedTarget,
+        message: "the selected declaration has no reference token role".into(),
+        path: Some(project.sources.get(file).path.clone()),
+        position: Some(anchor),
+    }
+}
+
+/// Which of the two symbols that a parameter property declares its
+/// declaration is searched for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::project) enum PropertySearch {
+    /// The member, which its dotted name selects.
+    Member,
+    /// The parameter, which its name alone denotes, for a question that
+    /// follows no member.
+    Parameter,
+}
+
 /// The offset whose position selection (`at`) searches the catalog
 /// declaration anchored at `anchor` in `file`, as a selector naming it does,
 /// or `None` when its name has no reference token. The one owner of that
-/// mapping, for dotted selectors and for the members a bare name leaves
-/// unsearched, which it answers for every suggested member. The token
-/// inventory recorded the answer for those when it captured them: a
-/// member's name selects itself, and a parameter property's name selects
-/// the modifier token captured for it (`parameter_property_reference_anchor`),
-/// so they need no syntax capture per request. Any other declaration, such
-/// as a namespace, whose record denotes its innermost name, is answered from
-/// its syntax (`reference_selector_anchor`).
+/// mapping, for dotted selectors, for a line, and for the members a bare name
+/// leaves unsearched, which it answers for every suggested member. The token
+/// inventory recorded the answer when it captured them: a name selects
+/// itself, and a parameter property's name selects the modifier token
+/// captured for it (`parameter_property_reference_anchor`), so they need no
+/// syntax capture per request. A namespace, whose record denotes its innermost
+/// name, is answered from its syntax (`reference_selector_anchor`).
 pub(in crate::project::semantic) fn replay_offset(
     project: &Project,
     evaluator: &mut Evaluator<'_, '_>,
     file: FileId,
     anchor: crate::source::SourcePosition,
+    property: PropertySearch,
 ) -> Result<Option<usize>, AnalysisError> {
     let offset = project.sources.get(file).text.offset(anchor).map_err(|_| {
         super::super::internal("captured reference selector anchor no longer addresses its source")
@@ -112,19 +138,21 @@ pub(in crate::project::semantic) fn replay_offset(
         return Ok(None);
     };
     let facts = project.bindings.reference_token_facts(token);
-    if let ReferenceTokenSource::Syntax(syntax) = facts.source {
-        match syntax.role {
-            ReferenceTokenRole::MemberName => return Ok(Some(facts.selection_span.start)),
-            ReferenceTokenRole::ParameterName => {
-                let control = evaluator.checker_inputs().control;
-                if let Some(modifier) = captured_modifier(project, control, &facts) {
-                    return Ok(Some(modifier));
-                }
-            }
-            _ => {}
+    let role = match facts.source {
+        ReferenceTokenSource::Syntax(syntax) => Some(syntax.role),
+        ReferenceTokenSource::Json { .. } => None,
+    };
+    let captured = match (role, property) {
+        (Some(ReferenceTokenRole::ParameterName), PropertySearch::Member) => {
+            captured_modifier(project, evaluator.checker_inputs().control, &facts)
         }
-    }
-    Ok(Some(evaluator.source().reference_selector_anchor(facts)?))
+        (Some(ReferenceTokenRole::NamespaceName), _) => None,
+        _ => Some(facts.selection_span.start),
+    };
+    Ok(Some(match captured {
+        Some(offset) => offset,
+        None => evaluator.source().reference_selector_anchor(facts)?,
+    }))
 }
 
 /// The modifier token the inventory captured for the parameter property

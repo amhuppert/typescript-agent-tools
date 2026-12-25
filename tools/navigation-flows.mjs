@@ -21,9 +21,11 @@
 //     in the file;
 //   - for a sampled entry with a selector, a project-wide `--show --name`
 //     finds the entry, or is ambiguous with it among the candidates. Then up
-//     to four JSON retries select their declaration again. The text form
-//     lists the first two candidates with a retry on each line. Each
-//     printed location selects its declaration with `--at`.
+//     to four JSON retries select their declaration again, with the
+//     candidate's own `range` and `source` where it has them. The text form
+//     then heads each source with the candidate, on stdout; otherwise it
+//     lists the candidates on stderr, with a retry on each line. The first
+//     two locations printed select their declaration with `--at`.
 // `--direct-sample=N` repeats the first N `--show --at` requests with
 // `--direct`, which must give the service's exit status and bytes.
 // `--request=ARGS` adds one request, its arguments split at spaces and
@@ -47,6 +49,9 @@ import { pathToFileURL } from 'node:url';
 import { lineStarts, sourceText } from './navigation-oracle.mjs';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** Whether `name` is one that `FILE:NAME` can spell (`is_segment` in `src/cli/selector.rs`). */
+const selects = name => Boolean(name) && name.split('.').every((segment, index) =>
+  (index > 0 && /^[0-9]+$/.test(segment)) || /^#?[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}-]*$/u.test(segment));
 
 
 // Outline entries in pre-order, with depth.
@@ -82,6 +87,10 @@ export function samples(entries) {
 // Run the flows; returns the report.
 export function runFlows({ tsparse, config, files = [], requests = [], directSample = 0 }) {
   const root = path.dirname(config);
+  // How text names a file listed relative to the configuration's directory,
+  // which is also every request's working directory: as listed below it, and
+  // absolutely elsewhere (docs/navigation.md, "Paths in text").
+  const textName = file => (file.startsWith('../') ? path.join(root, file) : file);
   const runtime = fs.mkdtempSync(path.join('/tmp', 'tsp-flows-'));
   fs.chmodSync(runtime, 0o700);
   const env = { ...process.env, TSPARSE_SERVICE_DIR: runtime };
@@ -150,7 +159,16 @@ export function runFlows({ tsparse, config, files = [], requests = [], directSam
         // The text form: the same lines, numbered as in the file.
         const text = service(['--show', ...project, '--at', at, file, '--limit', 'all']);
         const lines = text.stdout.split('\n');
-        const header = `${path.join(root, file)}:${at} ${declaration.kind} ${declaration.label}`;
+        // One inside another also has its qualified name, or where `FILE:NAME`
+        // cannot spell that, the nearest name around it that it can.
+        const own = selects(entry.selector);
+        let inside = own && entry.selector !== entry.key ? ` (${entry.selector})` : '';
+        for (let outer = index, { depth } = entry; !own && !inside && --outer >= 0;) {
+          if (entries[outer].depth >= depth) continue;
+          depth = entries[outer].depth;
+          if (selects(entries[outer].selector)) inside = ` in ${entries[outer].selector}`;
+        }
+        const header = `${textName(file)}:${at} ${declaration.kind} ${declaration.label}${inside}`;
         if (text.status !== 0 || lines[0] !== header) fail(file, `text show header at ${at}`, lines[0]);
         const body = lines.slice(1, -1).map(line => line.replace(/^ *(\d+) \|(?: |$)/, '$1|'));
         const expected = document.source.split(/\r\n|\r|\n|\u2028|\u2029/)
@@ -187,18 +205,22 @@ export function runFlows({ tsparse, config, files = [], requests = [], directSam
           if (again.status !== 0 || found.outcome !== 'found' || found.file !== candidate.file
             || !same(found.declaration.anchor, candidate.anchor) || found.declaration.selector !== candidate.selector)
             fail(file, `round trip ${candidate.file}:${candidate.anchor.line}:${candidate.anchor.column}`, again.stdout.slice(0, 200));
+          else if ('source' in candidate && (candidate.source !== found.source || !same(candidate.range, found.declaration.range)))
+            fail(file, `source of ${candidate.file}:${candidate.anchor.line}:${candidate.anchor.column}`, candidate.source.slice(0, 200));
         }
         // Keep paths with spaces or colons whole. Check the printed location
         // and retry prefix without interpreting shell text from the project.
         const textual = service(['--show', ...project, '--name', entry.selector]);
-        const listed = textual.stderr.split('\n');
+        const sourced = result.candidates.every(candidate => 'source' in candidate);
+        const [answered, silent] = sourced ? [textual.stdout, textual.stderr] : [textual.stderr, textual.stdout];
+        const listed = answered.split('\n');
         const printed = result.candidates.slice(0, 2).map(candidate => ({
-          place: `${path.join(base, candidate.file)}:${candidate.anchor.line}:${candidate.anchor.column}`,
-          line: `${path.join(base, candidate.file)}:${candidate.anchor.line}:${candidate.anchor.column} ${candidate.kind} ${candidate.label}`
+          place: `${textName(candidate.file)}:${candidate.anchor.line}:${candidate.anchor.column}`,
+          line: `${textName(candidate.file)}:${candidate.anchor.line}:${candidate.anchor.column} ${candidate.kind} ${candidate.label}`
             + (candidate.selector ? ` (${candidate.selector})` : ''),
         }));
-        const missing = printed.filter(({ line }) => !listed.some(row => row.startsWith(`${line}  tsparse --show --project `)));
-        if (textual.status !== 1 || textual.stdout || missing.length)
+        const missing = printed.filter(({ line }) => !listed.some(row => sourced ? row === line : row.startsWith(`${line}  tsparse --show --project `)));
+        if (textual.status !== 1 || silent || missing.length)
           fail(file, `text candidates for --name ${entry.selector}`, { status: textual.status, missing: missing.map(({ line }) => line) });
         for (const { place } of printed) {
           const again = service(['--show', ...project, '--at', place]);

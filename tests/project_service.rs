@@ -147,6 +147,21 @@ fn service_answers_are_the_bytes_of_direct_answers_for_every_operation() {
     }
 }
 
+/// The text answers of clients in different directories differ only in how
+/// they name files: `output`, printed where no file is under the working
+/// directory, as a client in `directory` gets it. Documents are the same
+/// everywhere.
+fn printed_in(directory: &Path, mut output: Output, args: &[&str]) -> Output {
+    if !args.contains(&"--json") {
+        let below = format!("{}/", directory.display());
+        output.stdout = String::from_utf8(output.stdout)
+            .unwrap()
+            .replace(&below, "")
+            .into_bytes();
+    }
+    output
+}
+
 #[test]
 fn clients_in_other_directories_share_the_service_and_its_answers() {
     let service = service();
@@ -155,59 +170,44 @@ fn clients_in_other_directories_share_the_service_and_its_answers() {
     let root = service.fixture.root.clone();
     let source = service.fixture.path("src");
     let elsewhere = service.fixture.path("other");
-    let from_root: Vec<Output> = [
-        &["--outline", "--json", "src/a.ts"][..],
-        &["--show", "--at", "5:14", "src/a.ts"],
-        &["--show", "--json", "--name", "run", "src/a.ts"],
-        &["--references", "--at", "5:21", "src/a.ts"],
-        &["--show", "--at", "1:99", "src/b.ts"],
-    ]
-    .iter()
-    .map(|args| run(&service, &root, config, args))
-    .collect();
-    for (index, args) in [
-        &["--outline", "--json", "a.ts"][..],
-        &["--show", "--at", "5:14", "a.ts"],
-        &["--show", "--json", "--name", "run", "a.ts"],
-        &["--references", "--at", "5:21", "a.ts"],
-    ]
-    .iter()
-    .enumerate()
-    {
-        same(
-            &run(&service, &source, config, args),
-            &from_root[index],
-            &format!("{args:?} from src"),
-        );
-        // A direct answer resolves its operand by the same rule.
-        same(
-            &run(
-                &service,
-                &source,
-                config,
-                &[*args, &["--direct"][..]].concat(),
-            ),
-            &from_root[index],
-            &format!("{args:?} directly from src"),
-        );
-    }
-    // Absolute operands from an unrelated directory.
     let absolute = service.fixture.path("src/a.ts");
     let absolute = absolute.to_str().unwrap();
-    for (index, args) in [
-        &["--outline", "--json", absolute][..],
-        &["--show", "--at", "5:14", absolute],
-        &["--show", "--json", "--name", "run", absolute],
-        &["--references", "--at", "5:21", absolute],
-    ]
-    .iter()
-    .enumerate()
-    {
-        same(
-            &run(&service, &elsewhere, config, args),
-            &from_root[index],
-            &format!("{args:?} from other"),
-        );
+    let queries = |file: &'static str| {
+        [
+            vec!["--outline", "--json", file],
+            vec!["--show", "--at", "5:14", file],
+            vec!["--show", "--json", "--name", "run", file],
+            vec!["--references", "--at", "5:21", file],
+        ]
+    };
+    // Absolute operands from an unrelated directory, and relative ones from
+    // the project's and from the file's. A direct answer resolves its
+    // operand by the same rule.
+    let from_elsewhere: Vec<Output> = queries("FILE")
+        .iter()
+        .map(|args| {
+            let args: Vec<&str> = args
+                .iter()
+                .map(|arg| if *arg == "FILE" { absolute } else { arg })
+                .collect();
+            run(&service, &elsewhere, config, &args)
+        })
+        .collect();
+    assert!(
+        String::from_utf8_lossy(&from_elsewhere[1].stdout).starts_with(absolute),
+        "{from_elsewhere:?}"
+    );
+    for (directory, file) in [(&root, "src/a.ts"), (&source, "a.ts")] {
+        for (args, expected) in queries(file).iter().zip(&from_elsewhere) {
+            let expected = printed_in(directory, expected.clone(), args);
+            for args in [args.clone(), [&args[..], &["--direct"]].concat()] {
+                same(
+                    &run(&service, directory, config, &args),
+                    &expected,
+                    &format!("{args:?} from {}", directory.display()),
+                );
+            }
+        }
     }
     // Diagnostics that name the operand keep the caller's spelling.
     let output = run(
@@ -231,8 +231,14 @@ fn clients_in_other_directories_share_the_service_and_its_answers() {
         &output,
         "a direct diagnostic names the operand as spelled",
     );
+    let output = run(
+        &service,
+        &root,
+        config,
+        &["--show", "--at", "1:99", "src/b.ts"],
+    );
     assert_eq!(
-        String::from_utf8_lossy(&from_root[4].stderr),
+        String::from_utf8_lossy(&output.stderr),
         "src/b.ts:1:99: column is outside the line\n"
     );
     assert_eq!(service.generation(), 1);
@@ -295,8 +301,15 @@ fn a_removed_working_directory_fails_every_operand_alike_in_both_entries() {
             "{args:?} {diagnostic}"
         );
     }
-    // No operand needs no working directory.
-    let expected = service.run(&["--show", "--name", "Tools.run"]);
+    // No operand needs no working directory. Without one, no file is under
+    // it, so text names each absolutely, as in an unrelated directory.
+    let elsewhere = service.fixture.path("other");
+    let expected = run(
+        &service,
+        &elsewhere,
+        config,
+        &["--show", "--name", "Tools.run"],
+    );
     assert!(expected.status.success(), "{expected:?}");
     let direct = run_in_removed(&["--show", "--name", "Tools.run", "--direct"]);
     same(&direct, &expected, "direct, without an operand");
@@ -319,7 +332,7 @@ fn a_removed_working_directory_fails_every_operand_alike_in_both_entries() {
     ] {
         // The retry preserves the project spelling, including for a
         // client that cannot resolve a relative configuration.
-        let expected = run(&service, &service.fixture.root, config, args);
+        let expected = run(&service, &elsewhere, config, args);
         // Overloaded --show names are Ambiguous (1); their answer must still
         // be identical, rather than becoming a cwd I/O failure (2).
         assert!(

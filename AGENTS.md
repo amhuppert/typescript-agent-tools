@@ -15,7 +15,9 @@ TypeScript 7.0.2 defines expected behavior. `docs/references.md` and `docs/navig
 - Before designing a data structure, algorithm, or optimization, look for an existing solution in tsz, the Rust TypeScript compiler (github.com/tsz-org/tsz; local clone `~/gitlab/tsz`, read only). Take what fits a tool for agents and keeps one owner per decision, and treat tsz's performance claims as hypotheses until measured here.
 
 # Keep agent distribution surfaces current
-When a change adds, removes, or alters a CLI operation, flag, selector rule, output cap, exit/failure code, service behavior, or editing contract, update the external agent surfaces in the same change before finishing:
-- `plugins/tsparse/skills/tsparse/SKILL.md` (and `plugins/tsparse/.claude-plugin/plugin.json` when the version or scope changes; the pre-commit hook regenerates the Codex package in `plugins/codex/tsparse`, so never edit it by hand): workflow guidance, selection/editing rules, and cost or troubleshooting notes.
-- `SHARED_AGENTS_BLOCK.md`: the portable `AGENTS.md` block for downstream TypeScript repositories, including the one-line-per-operation summary list.
-- `COMMANDS.md` and `docs/cli-reference.md` (regenerated from `src/cli/registry.rs` via `cargo test --test cli_registry -- --ignored write_reference`).
+Agents in other repositories have the binary and these pages, not `docs/`. Change a page when what it owns changes:
+- Help owns flags, limits and failures. It comes from `src/cli/registry.rs`, as do `docs/cli-reference.md` and the caps in `COMMANDS.md`: `cargo test --test cli_registry -- --ignored write_reference`.
+- `plugins/tsparse/skills/tsparse/SKILL.md` (8,192 bytes) owns habits, and changes only when a habit does. Each file in `references/` beside it (30,000 characters) owns one task.
+- `SHARED_AGENTS_BLOCK.md` (3,072 bytes) says when to use the tool.
+
+`tests/agent_pages.rs` enforces the sizes, links and names, and runs the commands. After a change to the skill, raise the version in `plugins/tsparse/.claude-plugin/plugin.json`. The pre-commit hook regenerates the Codex package in `plugins/codex/tsparse`, so never edit it by hand.

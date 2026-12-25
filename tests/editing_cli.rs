@@ -95,24 +95,20 @@ fn a_preview_shows_the_site_the_change_and_its_diff_and_writes_nothing() {
     );
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty());
-    let file = fixture.path("host.ts");
-    let file = file.to_str().unwrap();
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{file}:1:17: replace_body function start (start): body 1:25-3:2\n\
+        "host.ts:1:17: replace_body function start (start): body 1:25-3:2\n\
              validated: syntax and edit boundaries; not type-checked\n\
-             --- {file}\n\
-             +++ {file}\n\
+             --- host.ts\n\
+             +++ host.ts\n\
              @@ -1,5 +1,5 @@\n \
-             export function start() {{\n\
+             export function start() {\n\
              -  return 1;\n\
              +  return 2;\n \
-             }}\n \
-             export function start2() {{}}\n \
+             }\n \
+             export function start2() {}\n \
              const shared = 1;\n\
              preview only: save a plan with --plan PLAN to apply it\n"
-        )
     );
     assert_eq!(host(&fixture), HOST);
 }
@@ -143,10 +139,7 @@ fn a_saved_plan_applies_exactly_the_preview() {
     std::fs::write(fixture.path("body.ts"), "{ return 99; }").unwrap();
     let output = tsparse(&fixture, &["--apply", "change.json"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        text(&output.stdout),
-        format!("applied: {} changed\n", fixture.path("host.ts").display())
-    );
+    assert_eq!(text(&output.stdout), "applied: host.ts changed\n");
     assert_eq!(host(&fixture), REPLACED);
     // Applying again finds the file changed.
     let output = tsparse(&fixture, &["--apply", "change.json"]);
@@ -394,13 +387,7 @@ fn a_result_that_cannot_be_written_after_applying_still_reports_the_effect() {
         stderr.starts_with("write.output: the result could not be written: out/result.json: "),
         "{stderr}"
     );
-    assert!(
-        stderr.ends_with(&format!(
-            "\napplied: {} changed\n",
-            fixture.path("host.ts").display()
-        )),
-        "{stderr}"
-    );
+    assert!(stderr.ends_with("\napplied: host.ts changed\n"), "{stderr}");
     assert_eq!(host(&fixture), REPLACED);
 }
 
@@ -1286,10 +1273,7 @@ fn shell(fixture: &Fixture, command: &str) -> Output {
 /// Assert that `output` applied the plan replacing `start`'s body.
 fn applied(fixture: &Fixture, output: &Output) {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        text(&output.stdout),
-        format!("applied: {} changed\n", fixture.path("host.ts").display())
-    );
+    assert_eq!(text(&output.stdout), "applied: host.ts changed\n");
     assert_eq!(host(fixture), REPLACED);
 }
 
@@ -1765,8 +1749,6 @@ fn edge_cases_with(after: usize, line: &str) -> String {
 #[test]
 fn insertion_at_a_statement_site_goes_after_the_whole_statement() {
     let fixture = edge_cases();
-    let file = fixture.path("edge-cases.test.ts");
-    let file = file.to_str().unwrap();
     let preview = |at: &str, from: &str| {
         tsparse(
             &fixture,
@@ -1785,59 +1767,51 @@ fn insertion_at_a_statement_site_goes_after_the_whole_statement() {
     assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{file}:10:3: insert_after statement it.skip(\"skipped one\", () => {{ … }}): after the statement at 10:3-10:36\n\
+        "edge-cases.test.ts:10:3: insert_after statement it.skip(\"skipped one\", () => { … }): after the statement at 10:3-10:36\n\
              validated: syntax and edit boundaries; not type-checked\n\
-             --- {file}\n\
-             +++ {file}\n\
+             --- edge-cases.test.ts\n\
+             +++ edge-cases.test.ts\n\
              @@ -8,6 +8,7 @@\n   \
-             }});\n   \
+             });\n   \
              it.todo(\"writes later\");\n   \
-             it.skip(\"skipped one\", () => {{}});\n\
-             +  it(\"new test\", () => {{}});\n   \
-             test(\"with options\", {{ timeout: 1000 }}, async () => {{}});\n   \
-             it.skipIf(process.env.CI)(\"conditional\", () => {{}});\n   \
-             test.concurrent(\"parallel\", async () => {{}});\n\
+             it.skip(\"skipped one\", () => {});\n\
+             +  it(\"new test\", () => {});\n   \
+             test(\"with options\", { timeout: 1000 }, async () => {});\n   \
+             it.skipIf(process.env.CI)(\"conditional\", () => {});\n   \
+             test.concurrent(\"parallel\", async () => {});\n\
              preview only: save a plan with --plan PLAN to apply it\n"
-        )
     );
     // The hook.
     let output = preview("4:3", "new-hook.ts");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{file}:4:3: insert_after statement beforeEach(() => {{ … }}): after the statement at 4:3-4:24\n\
+        "edge-cases.test.ts:4:3: insert_after statement beforeEach(() => { … }): after the statement at 4:3-4:24\n\
              validated: syntax and edit boundaries; not type-checked\n\
-             --- {file}\n\
-             +++ {file}\n\
+             --- edge-cases.test.ts\n\
+             +++ edge-cases.test.ts\n\
              @@ -2,6 +2,7 @@\n \
-             class Widget {{}}\n \
-             describe(Widget.name, () => {{\n   \
-             beforeEach(() => {{}});\n\
-             +  afterEach(() => {{}});\n   \
-             it.each([1, 2])(\"adds %i\", (n) => {{ expect(n).toBeTruthy(); }});\n   \
-             describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => {{\n     \
-             it(`handles ${{\"x\"}}`, () => {{}});\n\
+             class Widget {}\n \
+             describe(Widget.name, () => {\n   \
+             beforeEach(() => {});\n\
+             +  afterEach(() => {});\n   \
+             it.each([1, 2])(\"adds %i\", (n) => { expect(n).toBeTruthy(); });\n   \
+             describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => {\n     \
+             it(`handles ${\"x\"}`, () => {});\n\
              preview only: save a plan with --plan PLAN to apply it\n"
-        )
     );
     // The statement holding the `it.each` callback, whose anchor `5:30`
     // still selects the callback itself, which insertion refuses.
     let output = preview("5:3", "new-test.ts");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(
-        text(&output.stdout).starts_with(&format!(
-            "{file}:5:3: insert_after statement it.each([1, 2])(\"adds %i\", (n) => {{ … }}): after the statement at 5:3-5:66\n"
-        )),
+        text(&output.stdout).starts_with("edge-cases.test.ts:5:3: insert_after statement it.each([1, 2])(\"adds %i\", (n) => { … }): after the statement at 5:3-5:66\n"),
         "{output:?}"
     );
     let output = preview("5:30", "new-test.ts");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
-        text(&output.stderr).starts_with(&format!(
-            "{file}:5:30: edit 1: <function> cannot have statements inserted after it: this function is not a statement in a statement list"
-        )),
+        text(&output.stderr).starts_with("edge-cases.test.ts:5:30: edit 1: <function> cannot have statements inserted after it: this function is not a statement in a statement list"),
         "{output:?}"
     );
     // The edit document's site is the whole statement site, with its depth:
@@ -1986,7 +1960,7 @@ fn a_statement_outside_a_statement_list_is_shown_but_refuses_insertion() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!("{file}:3:12 statement run()\n3 | run();\n")
+        "unbraced.ts:3:12 statement run()\n3 | run();\n"
     );
     let insert = |at: &str, json: bool| {
         let mut args = vec![
@@ -2022,7 +1996,7 @@ fn a_statement_outside_a_statement_list_is_shown_but_refuses_insertion() {
         assert!(output.stdout.is_empty(), "{at}");
         assert_eq!(
             text(&output.stderr),
-            format!("{file}:{at}: edit 1: {label} {REASON}\n"),
+            format!("unbraced.ts:{at}: edit 1: {label} {REASON}\n"),
             "{at}"
         );
         let document = json(&insert(at, true), 1);
@@ -2074,10 +2048,7 @@ fn body_replacement_at_a_statement_site_is_refused() {
         assert!(output.stdout.is_empty(), "{at}");
         assert_eq!(
             text(&output.stderr),
-            format!(
-                "{}:{at}: edit 1: {label} {REASON}\n",
-                fixture.path(file).display()
-            ),
+            format!("{file}:{at}: edit 1: {label} {REASON}\n"),
             "{at}"
         );
     }
@@ -2097,10 +2068,7 @@ fn body_replacement_at_a_statement_site_is_refused() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
         text(&output.stderr),
-        format!(
-            "{}:1:1: edit 2: export function start() {{ … }} {REASON}\n",
-            fixture.path("functions.ts").display()
-        )
+        format!("functions.ts:1:1: edit 2: export function start() {{ … }} {REASON}\n")
     );
     let document = json(
         &tsparse(&fixture, &["--edit-batch", "edits.json", "--json"]),
@@ -2157,7 +2125,7 @@ fn a_refused_callback_names_the_position_that_selects_its_enclosing_statement() 
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
         text(&output.stderr),
-        format!("{file}:5:30: edit 1: {message}\n")
+        format!("edge-cases.test.ts:5:30: edit 1: {message}\n")
     );
     assert_eq!(
         json(&insert("5:30", true), 1),
@@ -2182,21 +2150,19 @@ fn a_refused_callback_names_the_position_that_selects_its_enclosing_statement() 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stdout),
-        format!(
-            "{file}:5:3: insert_after statement it.each([1, 2])(\"adds %i\", (n) => {{ … }}): after the statement at 5:3-5:66\n\
+        "edge-cases.test.ts:5:3: insert_after statement it.each([1, 2])(\"adds %i\", (n) => { … }): after the statement at 5:3-5:66\n\
              validated: syntax and edit boundaries; not type-checked\n\
-             --- {file}\n\
-             +++ {file}\n\
+             --- edge-cases.test.ts\n\
+             +++ edge-cases.test.ts\n\
              @@ -3,6 +3,7 @@\n \
-             describe(Widget.name, () => {{\n   \
-             beforeEach(() => {{}});\n   \
-             it.each([1, 2])(\"adds %i\", (n) => {{ expect(n).toBeTruthy(); }});\n\
-             +  it(\"new test\", () => {{}});\n   \
-             describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => {{\n     \
-             it(`handles ${{\"x\"}}`, () => {{}});\n   \
-             }});\n\
+             describe(Widget.name, () => {\n   \
+             beforeEach(() => {});\n   \
+             it.each([1, 2])(\"adds %i\", (n) => { expect(n).toBeTruthy(); });\n\
+             +  it(\"new test\", () => {});\n   \
+             describe.each([[\"a\"], [\"b\"]])(\"case %s\", (x) => {\n     \
+             it(`handles ${\"x\"}`, () => {});\n   \
+             });\n\
              preview only: save a plan with --plan PLAN to apply it\n"
-        )
     );
     let output = tsparse(
         &fixture,
@@ -2221,8 +2187,6 @@ fn a_refused_callback_names_the_position_that_selects_its_enclosing_statement() 
     // one of the file, of the `describe` callback, of the `describe.each`
     // callback, and one that begins with `await`.
     let fixture = edge_cases();
-    let file = fixture.path("edge-cases.test.ts");
-    let file = file.to_str().unwrap();
     for (at, label, statement) in [
         ("3:23", "describe() callback", "3:1"),
         ("4:14", "beforeEach() callback", "4:3"),
@@ -2244,7 +2208,7 @@ fn a_refused_callback_names_the_position_that_selects_its_enclosing_statement() 
         assert_eq!(
             text(&output.stderr),
             format!(
-                "{file}:{at}: edit 1: {label} cannot have statements inserted after it: {}{}\n",
+                "edge-cases.test.ts:{at}: edit 1: {label} cannot have statements inserted after it: {}{}\n",
                 outside_a_statement_list("function"),
                 remedy(statement)
             ),
@@ -2263,8 +2227,9 @@ fn a_refused_callback_names_the_position_that_selects_its_enclosing_statement() 
         );
         assert_eq!(output.status.code(), Some(0), "{statement}: {output:?}");
         assert!(
-            text(&output.stdout)
-                .starts_with(&format!("{file}:{statement}: insert_after statement ")),
+            text(&output.stdout).starts_with(&format!(
+                "edge-cases.test.ts:{statement}: insert_after statement "
+            )),
             "{statement}: {output:?}"
         );
     }
@@ -2274,8 +2239,6 @@ fn a_refused_callback_names_the_position_that_selects_its_enclosing_statement() 
 #[test]
 fn a_batch_refusal_at_a_callback_names_the_same_remedy() {
     let fixture = edge_cases();
-    let file = fixture.path("edge-cases.test.ts");
-    let file = file.to_str().unwrap();
     std::fs::write(
         fixture.path("edits.json"),
         r#"{ "edits": [
@@ -2294,7 +2257,7 @@ fn a_batch_refusal_at_a_callback_names_the_same_remedy() {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(
         text(&output.stderr),
-        format!("{file}:5:30: edit 2: {message}\n")
+        format!("edge-cases.test.ts:5:30: edit 2: {message}\n")
     );
     let document = json(
         &tsparse(&fixture, &["--edit-batch", "edits.json", "--json"]),
@@ -2352,14 +2315,12 @@ fn the_remedy_names_any_enclosing_statement_its_first_token_selects() {
         ("remedied.ts", "7:16", "default", "7:1", "7:25"),
         ("assigned.ts", "2:12", "f() callback", "2:1", "2:22"),
     ] {
-        let path = fixture.path(file);
         let output = insert(at, file, false);
         assert_eq!(output.status.code(), Some(1), "{at}: {output:?}");
         assert_eq!(
             text(&output.stderr),
             format!(
-                "{}:{at}: edit 1: {label} cannot have statements inserted after it: {}{}\n",
-                path.display(),
+                "{file}:{at}: edit 1: {label} cannot have statements inserted after it: {}{}\n",
                 outside_a_statement_list("function"),
                 remedy(statement)
             ),
@@ -2459,7 +2420,7 @@ fn other_insertion_refusals_name_no_remedy() {
         let (line, column) = anchor;
         assert_eq!(
             text(&output.stderr),
-            format!("{file}:{line}:{column}: edit 1: {message}\n"),
+            format!("refused.ts:{line}:{column}: edit 1: {message}\n"),
             "{at}"
         );
         let document = json(&insert(true), 1);

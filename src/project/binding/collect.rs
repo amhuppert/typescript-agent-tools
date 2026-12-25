@@ -16,7 +16,9 @@ use crate::analysis::{InputError, InputErrorKind};
 use crate::compiler::node as node_flags;
 use crate::project;
 use crate::source::SourceText;
-use crate::syntax::{child, flag, has_modifier, id as field, ids, is_token, number};
+use crate::syntax::{
+    child, flag, has_modifier, id as field, ids, is_block_scoped_flags, is_token, number,
+};
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, Node, NodeId, Span};
 use std::collections::HashMap;
@@ -2050,8 +2052,7 @@ impl<'a, 's> Collector<'a, 's> {
     }
 
     fn variable_list(&mut self, statement: &Node<'s>, list: &Node<'s>, cx: Cx) -> Result<()> {
-        let block = list.flags & (node_flags::LET | node_flags::CONST | node_flags::USING) != 0;
-        let (kind, lexical) = if block {
+        let (kind, lexical) = if is_block_scoped_flags(list.flags) {
             (DeclKind::Let, cx.scope)
         } else {
             (DeclKind::Var, cx.var_scope)

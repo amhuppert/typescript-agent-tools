@@ -92,35 +92,30 @@ export namespace Outer.Inner { export const run = 1; }
     ]))
 }
 
-fn root(service: &Service) -> String {
-    service.fixture.root.display().to_string()
-}
-
 /// The `run` group of `aliases()`, which `start` and `execute` alias.
-fn run_group(r: &str, number: usize) -> String {
+fn run_group(number: usize) -> String {
     format!(
         "\
-group {number}: run, declared at {r}/api.ts:2:28
-  {r}/api.ts:2:28 declaration, export
-  {r}/api.ts:3:35 use
-  {r}/app.ts:2:20 import (execute)
-  {r}/app.ts:2:41 import (start)
-  {r}/app.ts:3:11 use (start)
-  {r}/barrel.ts:1:20 export
-  {r}/barrel.ts:1:37 export (execute)"
+group {number}: run, declared at api.ts:2:28
+api.ts:2:28 declaration, export run
+api.ts:3:35 use run
+app.ts:2:20 import (execute) run
+app.ts:2:41 import (start) run
+app.ts:3:11 use (start) run
+barrel.ts:1:20 export run
+barrel.ts:1:37 export (execute) run"
     )
 }
 
 #[test]
 fn a_complete_answer_prints_its_groups_and_each_alias_spelling() {
     let service = aliases();
-    let r = &root(&service);
     result(
         both(&service, &["--references", "--at", "app.ts:3:11"]),
         0,
         &format!(
-            "{r}/tsconfig.json: at {r}/app.ts:3:11: 1 group, 7 occurrences in 3 files; coverage lexical, complete\n{}",
-            run_group(r, 1)
+            "tsconfig.json: at app.ts:3:11: 1 group, 7 occurrences in 3 files; coverage lexical, complete\n{}",
+            run_group(1)
         ),
     );
 }
@@ -128,18 +123,17 @@ fn a_complete_answer_prints_its_groups_and_each_alias_spelling() {
 #[test]
 fn a_name_prints_every_group_it_selects() {
     let service = aliases();
-    let r = &root(&service);
     result(
         both(&service, &["--references", "--name", "start"]),
         0,
         &format!(
             "\
-{r}/tsconfig.json: `start` 2 groups, 9 occurrences in 3 files; coverage lexical, complete
+tsconfig.json: `start` 2 groups, 9 occurrences in 3 files; coverage lexical, complete
 {}
-group 2: start, declared at {r}/app.ts:4:40
-  {r}/app.ts:4:40 declaration
-  {r}/app.ts:4:73 use",
-            run_group(r, 1)
+group 2: start, declared at app.ts:4:40
+app.ts:4:40 declaration start
+app.ts:4:73 use start",
+            run_group(1)
         ),
     );
 }
@@ -147,33 +141,31 @@ group 2: start, declared at {r}/app.ts:4:40
 #[test]
 fn a_file_operand_is_stated_as_narrowing_the_candidates() {
     let service = aliases();
-    let r = &root(&service);
     result(
         both(&service, &["--references", "--name", "start", "app.ts"]),
         0,
         &format!(
             "\
-{r}/tsconfig.json: `start` 2 groups, 9 occurrences in 3 files; candidates narrowed to {r}/app.ts; coverage lexical, complete
+tsconfig.json: `start` 2 groups, 9 occurrences in 3 files; candidates narrowed to app.ts; coverage lexical, complete
 {}
-group 2: start, declared at {r}/app.ts:4:40
-  {r}/app.ts:4:40 declaration
-  {r}/app.ts:4:73 use",
-            run_group(r, 1)
+group 2: start, declared at app.ts:4:40
+app.ts:4:40 declaration start
+app.ts:4:73 use start",
+            run_group(1)
         ),
     );
     // No group is not "no references": no candidate is declared there.
     result(
         both(&service, &["--references", "--name", "start", "./api.ts"]),
         0,
-        &format!(
-            "{r}/tsconfig.json: `start` 0 groups, 0 occurrences in 0 files; candidates narrowed to {r}/api.ts; coverage lexical, complete"
-        ),
+        "tsconfig.json: `start` 0 groups, 0 occurrences in 0 files; candidates narrowed to api.ts; coverage lexical, complete",
     );
 }
 
 /// The text a member suggestion's hint names, after `search … with `.
 fn hint(stdout: &str) -> &str {
-    let line = stdout.lines().last().unwrap();
+    let line = stdout.lines().find(|line| line.contains(" not searched; "));
+    let line = line.unwrap_or_else(|| panic!("{stdout}"));
     let (_, flag) = line
         .split_once(" with ")
         .unwrap_or_else(|| panic!("{line}"));
@@ -206,36 +198,33 @@ fn follow(service: &Service, words: &str) -> Answer {
 #[test]
 fn unsearched_members_name_a_selection_that_searches_one() {
     let service = members();
-    let r = &root(&service);
     let suggested = both(&service, &["--references", "--name", "value"]);
     let stdout = suggested.stdout.clone();
     result(
         suggested,
         0,
-        &format!(
-            "\
-{r}/tsconfig.json: `value` 0 groups, 0 occurrences in 0 files; coverage lexical, complete
-2 catalog members named value were not searched; search Box.value with --at {r}/cases.ts:2:36"
-        ),
+        "\
+tsconfig.json: `value` 0 groups, 0 occurrences in 0 files; coverage lexical, complete
+2 catalog members named value were not searched; search Box.value with --at cases.ts:2:36",
     );
     // Followed as printed, it is a member search: a partial one, whose gap
-    // and its cause follow the occurrences.
+    // and its cause precede the occurrences.
     let partial = |selection: &str| {
         format!(
             "\
-{r}/tsconfig.json: {selection} 1 group, 3 occurrences in 1 file; coverage member, partial
-group 1: value, declared at {r}/cases.ts:2:36
-  {r}/cases.ts:2:36 declaration
-  {r}/cases.ts:5:17 use
-  {r}/cases.ts:6:19 use
-gap {r}/cases.ts:28:32: error_type: native non-null checking consumes unknown-type error recovery
-  cause {r}/cases.ts:28:1: error_type: native non-null checking consumes unknown-type error recovery"
+tsconfig.json: {selection} 1 group, 3 occurrences in 1 file; coverage member, partial
+gap cases.ts:28:32: error_type: native non-null checking consumes unknown-type error recovery
+  cause cases.ts:28:1: error_type: native non-null checking consumes unknown-type error recovery
+group 1: value, declared at cases.ts:2:36
+cases.ts:2:36 declaration value
+cases.ts:5:17 use value
+cases.ts:6:19 use value"
         )
     };
     result(
         follow(&service, hint(&stdout)),
         1,
-        &partial(&format!("at {r}/cases.ts:2:36:")),
+        &partial("at cases.ts:2:36:"),
     );
     result(
         both(&service, &["--references", "--name", "Box.value"]),
@@ -260,74 +249,63 @@ fn member_hints() -> Service {
 #[test]
 fn each_member_hint_searches_its_member() {
     let service = member_hints();
-    let r = &root(&service);
     for (file, hint_line, searched) in [
         (
             "anon.ts",
-            format!("search run with --at {r}/anon.ts:1:24"),
-            format!(
-                "\
-{r}/tsconfig.json: at {r}/anon.ts:1:24: 1 group, 2 occurrences in 2 files; coverage member, complete
-group 1: run, declared at {r}/anon.ts:1:24
-  {r}/anon.ts:1:24 declaration
-  {r}/use.ts:4:12 use"
-            ),
+            "search run with --at anon.ts:1:24",
+            "\
+tsconfig.json: at anon.ts:1:24: 1 group, 2 occurrences in 2 files; coverage member, complete
+group 1: run, declared at anon.ts:1:24
+anon.ts:1:24 declaration run
+use.ts:4:12 use run",
         ),
         (
             "both.ts",
-            format!("search Both.run with --at {r}/both.ts:1:28"),
-            format!(
-                "\
-{r}/tsconfig.json: at {r}/both.ts:1:28: 1 group, 2 occurrences in 2 files; coverage member, complete
-group 1: run, declared at {r}/both.ts:1:28
-  {r}/both.ts:1:28 declaration
-  {r}/use.ts:5:6 use"
-            ),
+            "search Both.run with --at both.ts:1:28",
+            "\
+tsconfig.json: at both.ts:1:28: 1 group, 2 occurrences in 2 files; coverage member, complete
+group 1: run, declared at both.ts:1:28
+both.ts:1:28 declaration run
+use.ts:5:6 use run",
         ),
         (
             "parameter.ts",
-            format!("search Parameter.run with --at {r}/parameter.ts:1:38"),
-            format!(
-                "\
-{r}/tsconfig.json: at {r}/parameter.ts:1:38: 1 group, 2 occurrences in 2 files; coverage member, complete
-group 1: run, declared at {r}/parameter.ts:1:45
-  {r}/parameter.ts:1:45 declaration
-  {r}/use.ts:7:18 use"
-            ),
+            "search Parameter.run with --at parameter.ts:1:38",
+            "\
+tsconfig.json: at parameter.ts:1:38: 1 group, 2 occurrences in 2 files; coverage member, complete
+group 1: run, declared at parameter.ts:1:45
+parameter.ts:1:45 declaration run
+use.ts:7:18 use run",
         ),
         (
             "shared.ts",
-            format!("search Shared.run with --at {r}/shared.ts:1:35"),
-            format!(
-                "\
-{r}/tsconfig.json: at {r}/shared.ts:1:35: 1 group, 2 occurrences in 2 files; coverage member, complete
-group 1: run, declared at {r}/shared.ts:1:42
-  {r}/shared.ts:1:42 declaration
-  {r}/use.ts:10:15 use"
-            ),
+            "search Shared.run with --at shared.ts:1:35",
+            "\
+tsconfig.json: at shared.ts:1:35: 1 group, 2 occurrences in 2 files; coverage member, complete
+group 1: run, declared at shared.ts:1:42
+shared.ts:1:42 declaration run
+use.ts:10:15 use run",
         ),
         (
             "anonparam.ts",
-            format!("search run with --at {r}/anonparam.ts:1:36"),
-            format!(
-                "\
-{r}/tsconfig.json: at {r}/anonparam.ts:1:36: 1 group, 2 occurrences in 2 files; coverage member, complete
-group 1: run, declared at {r}/anonparam.ts:1:43
-  {r}/anonparam.ts:1:43 declaration
-  {r}/use.ts:12:18 use"
-            ),
+            "search run with --at anonparam.ts:1:36",
+            "\
+tsconfig.json: at anonparam.ts:1:36: 1 group, 2 occurrences in 2 files; coverage member, complete
+group 1: run, declared at anonparam.ts:1:43
+anonparam.ts:1:43 declaration run
+use.ts:12:18 use run",
         ),
     ] {
         let suggested = both(&service, &["--references", "--name", "run", file]);
         assert_eq!(suggested.code, Some(0), "{file}: {}", suggested.stderr);
         assert!(
-            suggested.stdout.ends_with(&format!(
+            suggested.stdout.contains(&format!(
                 "\n1 catalog member named run was not searched; {hint_line}\n"
             )),
             "{file}: {}",
             suggested.stdout
         );
-        result(follow(&service, hint(&suggested.stdout)), 0, &searched);
+        result(follow(&service, hint(&suggested.stdout)), 0, searched);
     }
 }
 
@@ -381,7 +359,6 @@ fn suggestions_name_the_position_that_searches_each_member() {
 #[test]
 fn a_member_hint_keeps_the_filters() {
     let service = members();
-    let r = &root(&service);
     let suggested = both(
         &service,
         &[
@@ -395,18 +372,14 @@ fn a_member_hint_keeps_the_filters() {
     );
     assert_eq!(suggested.code, Some(0), "{}", suggested.stderr);
     assert!(
-        suggested.stdout.ends_with(&format!(
-            "\n2 catalog members named value were not searched; search Box.value with --at {r}/cases.ts:2:36 --no-tests --file {r}/cases.ts\n"
-        )),
+        suggested.stdout.ends_with("\n2 catalog members named value were not searched; search Box.value with --at cases.ts:2:36 --no-tests --file cases.ts\n"),
         "{}",
         suggested.stdout
     );
     let followed = follow(&service, hint(&suggested.stdout));
     assert_eq!(followed.code, Some(1), "{}", followed.stderr);
     assert!(
-        followed.stdout.starts_with(&format!(
-            "{r}/tsconfig.json: at {r}/cases.ts:2:36: 1 group, 3 occurrences in 1 file; filtered by --no-tests, --file {r}/cases.ts; coverage member, partial\n"
-        )),
+        followed.stdout.starts_with("tsconfig.json: at cases.ts:2:36: 1 group, 3 occurrences in 1 file; filtered by --no-tests, --file cases.ts; coverage member, partial\n"),
         "{}",
         followed.stdout
     );
@@ -415,27 +388,99 @@ fn a_member_hint_keeps_the_filters() {
 #[test]
 fn a_member_without_a_selector_is_named_by_its_anchor() {
     let service = Service::new(&[("a.ts", "export const nested = { 'a.b': { run() {} } };\n")]);
-    let r = &root(&service);
     let suggested = both(&service, &["--references", "--name", "run"]);
     let stdout = suggested.stdout.clone();
     result(
         suggested,
         0,
-        &format!(
-            "\
-{r}/tsconfig.json: `run` 0 groups, 0 occurrences in 0 files; coverage lexical, complete
-1 catalog member named run was not searched; search it with --at {r}/a.ts:1:34"
-        ),
+        "\
+tsconfig.json: `run` 0 groups, 0 occurrences in 0 files; coverage lexical, complete
+1 catalog member named run was not searched; search it with --at a.ts:1:34",
     );
     result(
         follow(&service, hint(&stdout)),
         0,
-        &format!(
-            "\
-{r}/tsconfig.json: at {r}/a.ts:1:34: 1 group, 1 occurrence in 1 file; coverage member, complete
-group 1: run, declared at {r}/a.ts:1:34
-  {r}/a.ts:1:34 declaration"
+        "\
+tsconfig.json: at a.ts:1:34: 1 group, 1 occurrence in 1 file; coverage member, complete
+group 1: run, declared at a.ts:1:34
+a.ts:1:34 declaration run",
+    );
+}
+
+/// Each row stands on its own: its place, its roles, how an alias spells the
+/// symbol, and the symbol, so that a filter of several groups still tells
+/// them apart. What the answer leaves out precedes the first row.
+#[test]
+fn a_row_ends_with_its_symbol_after_all_that_is_left_out() {
+    let service = Service::new(&[
+        (
+            "api.ts",
+            "export function run() {}\nexport class Box { run() {} }\n",
         ),
+        ("barrel.ts", "export { run as execute } from \"./api\";\n"),
+        (
+            "use.ts",
+            "import { execute as run } from \"./barrel\";\nrun();\nfunction f(run: number) { return run; }\n",
+        ),
+    ]);
+    let answer = both(&service, &["--references", "--name", "run"]);
+    result(
+        answer,
+        0,
+        "\
+tsconfig.json: `run` 2 groups, 8 occurrences in 3 files; coverage lexical, complete
+1 catalog member named run was not searched; search Box.run with --at api.ts:2:20
+group 1: run, declared at api.ts:1:17
+api.ts:1:17 declaration, export run
+barrel.ts:1:10 export run
+barrel.ts:1:17 export (execute) run
+use.ts:1:10 import (execute) run
+use.ts:1:21 import run
+use.ts:2:1 use run
+group 2: run, declared at use.ts:3:12
+use.ts:3:12 declaration run
+use.ts:3:34 use run",
+    );
+}
+
+/// A name that holds a line break, which a string or a module may, is
+/// written with its escape, as in the rows of an outline.
+#[test]
+fn a_row_is_one_line_whatever_its_name_holds() {
+    let service = Service::new(&[
+        (
+            "a.d.ts",
+            "declare module \"a\\nb\" { export const q: 1; }\n",
+        ),
+        (
+            "b.ts",
+            "import * as n from \"a\\nb\";\nn;\nclass C { \"x\\u2028\\ty\"() {} }\n",
+        ),
+    ]);
+    result(
+        both(&service, &["--references", "--at", "b.ts:2:1"]),
+        0,
+        "\
+tsconfig.json: at b.ts:2:1: 1 group, 2 occurrences in 1 file; coverage lexical, complete
+group 1: a\\u000Ab, declared at a.d.ts:1:16
+b.ts:1:13 import (n) a\\u000Ab
+b.ts:2:1 use (n) a\\u000Ab",
+    );
+    result(
+        both(&service, &["--references", "--at", "b.ts:3:11"]),
+        0,
+        "\
+tsconfig.json: at b.ts:3:11: 1 group, 1 occurrence in 1 file; coverage member, complete
+group 1: x\\u2028\ty, declared at b.ts:3:11
+b.ts:3:12 declaration x\\u2028\ty",
+    );
+    result(
+        both(&service, &["--definition", "--at", "b.ts:2:1"]),
+        0,
+        "\
+tsconfig.json: at b.ts:2:1: 1 group, 1 declaration
+group 1: a\\u000Ab
+  a.d.ts:1:16",
     );
 }
 
@@ -443,67 +488,54 @@ group 1: run, declared at {r}/a.ts:1:34
 #[test]
 fn filters_are_stated_with_the_counts() {
     let service = aliases();
-    let r = &root(&service);
     result(
         both(
             &service,
             &["--references", "--name", "run", "--calls", "--no-tests"],
         ),
         0,
-        &format!(
-            "\
-{r}/tsconfig.json: `run` 1 group, 1 occurrence in 1 file; filtered by --calls, --no-tests; coverage lexical, complete
-group 1: run, declared at {r}/api.ts:2:28
-  {r}/app.ts:3:11 use (start)"
-        ),
+        "\
+tsconfig.json: `run` 1 group, 1 occurrence in 1 file; filtered by --calls, --no-tests; coverage lexical, complete
+group 1: run, declared at api.ts:2:28
+app.ts:3:11 use (start) run",
     );
 }
 
 #[test]
 fn ambiguous_and_missing_selections_name_the_selection() {
     let service = selections();
-    let r = &root(&service);
     unselected(
         both(&service, &["--references", "--name", "Both.run"]),
-        &format!(
-            "\
-{r}/tsconfig.json: `Both.run` matches 2 symbols; select one with --at FILE:LINE:COLUMN
-  {r}/cases.ts:7:10 Both.run
-  {r}/cases.ts:8:3 Both.run"
-        ),
+        "\
+tsconfig.json: `Both.run` matches 2 symbols; select one with --at FILE:LINE:COLUMN
+  cases.ts:7:10 Both.run
+  cases.ts:8:3 Both.run",
     );
     unselected(
         both(&service, &["--references", "--name", "Both.run", "cases.ts"]),
-        &format!(
-            "\
-{r}/tsconfig.json: `Both.run` matches 2 symbols; candidates narrowed to {r}/cases.ts; select one with --at FILE:LINE:COLUMN
-  {r}/cases.ts:7:10 Both.run
-  {r}/cases.ts:8:3 Both.run"
-        ),
+        "\
+tsconfig.json: `Both.run` matches 2 symbols; candidates narrowed to cases.ts; select one with --at FILE:LINE:COLUMN
+  cases.ts:7:10 Both.run
+  cases.ts:8:3 Both.run",
     );
     unselected(
         both(&service, &["--references", "--name", "Absent.run"]),
-        &format!("{r}/tsconfig.json: no declaration matches `Absent.run`"),
+        "tsconfig.json: no declaration matches `Absent.run`",
     );
     unselected(
         both(
             &service,
             &["--references", "--name", "Absent.run", "cases.ts"],
         ),
-        &format!(
-            "{r}/tsconfig.json: no declaration matches `Absent.run`; candidates narrowed to {r}/cases.ts"
-        ),
+        "tsconfig.json: no declaration matches `Absent.run`; candidates narrowed to cases.ts",
     );
     // A candidate's location selects it.
-    let candidate = both(
-        &service,
-        &["--references", "--at", &format!("{r}/cases.ts:8:3")],
-    );
+    let candidate = both(&service, &["--references", "--at", "cases.ts:8:3"]);
     assert_eq!(candidate.code, Some(0), "{}", candidate.stderr);
     assert!(
         candidate
             .stdout
-            .starts_with(&format!("{r}/tsconfig.json: at {r}/cases.ts:8:3: 1 group,")),
+            .starts_with("tsconfig.json: at cases.ts:8:3: 1 group,"),
         "{}",
         candidate.stdout
     );

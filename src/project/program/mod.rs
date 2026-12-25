@@ -232,6 +232,28 @@ pub(super) fn compatibility(config: &Path, disk: &disk::Disk) -> Result<String, 
     selection.describe(version::REFERENCE, disk)
 }
 
+/// `findConfigFile` (internal/execute/tsc.go) of `tsconfig.json`: the one
+/// in the directory of `file` or the nearest directory above it, whose paths
+/// are lexical, or `None` where no directory has one. A directory of that
+/// name is none (`Disk::file_exists`). One that cannot be looked for is the
+/// failure, since it may be the nearest.
+pub(super) fn nearest_config(
+    file: &Path,
+    disk: &disk::Disk,
+) -> Result<Option<PathBuf>, InputError> {
+    let path = std::path::absolute(file).map_err(|error| io_error(file, &error))?;
+    let path = paths::normalize(&paths::from_path(&path)?);
+    for directory in paths::ancestors(paths::parent(&path)) {
+        let config = paths::combine(directory, "tsconfig.json");
+        match disk.file_exists(&config) {
+            Ok(true) => return Ok(Some(config.into())),
+            Ok(false) => {}
+            Err(error) => return Err(io_error(Path::new(&config), &error)),
+        }
+    }
+    Ok(None)
+}
+
 /// `load` with the standard library declarations in `library_dir` in place
 /// of the dialect's directory, for a test that removes data from a copy of
 /// the vendored declarations.

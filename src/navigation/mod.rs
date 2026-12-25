@@ -28,16 +28,25 @@
 //! owns which syntax is a declaration, its kind, name, containment, ranges, and
 //! signature; the catalog (`catalog`) owns selection and pairs its records
 //! with the captured source they describe; `file` owns the complete file
-//! operation, from reading the file to its parsing policy. The test view is
+//! operation, from reading the file to its parsing policy; `line` owns what
+//! a whole line selects; `hit` when several hits of a search are one
+//! selection, and whether each is still on its line; `directory` owns which files a directory stands
+//! for; `recovery` owns when a read that selects no one
+//! declaration gives source all the same. The test view is
 //! no declaration catalog: `test_outline` owns which statements are test
 //! calls, a question TypeScript does not ask, and answers from the syntax
 //! tree. See `docs/navigation.md` for the contract and its differences from
 //! TypeScript's document symbols.
 
 mod catalog;
+mod directory;
 mod file;
+mod hit;
+mod line;
 mod names;
+mod needle;
 mod projection;
+mod recovery;
 mod signature;
 mod test_outline;
 
@@ -46,12 +55,21 @@ pub(crate) fn name_key(ast: &crate::Ast<'_>, name: crate::NodeId) -> Option<Stri
     names::declared(ast, name).key
 }
 
-pub(crate) use catalog::{Catalog, Index, SiteSyntax, Syntax, outcome};
-pub use file::{outline_file, show_file, show_files, test_outline_file};
+pub(crate) use catalog::{Catalog, Index, Reads, SiteSyntax, Syntax, outcome};
+pub(crate) use directory::path_order;
+pub use directory::{DirectoryFiles, directory_files};
+pub use file::{
+    FileAnswer, FileQuestion, answer_files, hits_in_file, outline_file, show_file, show_file_lines,
+    show_files, test_outline_file,
+};
+pub use hit::{FileHits, Hit, HitSelection, LineText};
+pub use needle::Needle;
+pub use recovery::{DeclarationSource, LineFilter, UNSELECTED_LINES};
+pub(crate) use recovery::{Listed, sources};
 pub use test_outline::TestPath;
 
 use crate::analysis::{InputError, InputErrorKind, QueryError};
-use crate::input::InputKind;
+use crate::input::{Case, InputKind};
 use crate::source::PositionError;
 use crate::source::SourcePosition;
 use serde::{Deserialize, Serialize};
@@ -192,6 +210,28 @@ pub struct Outline {
     /// Carried only on outline replies, never in the project index or plans.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     literals: Vec<(usize, Vec<std::ops::Range<usize>>)>,
+    /// Each entry's own name in its signature or label, carried as
+    /// `literals` are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    names: Vec<Option<std::ops::Range<usize>>>,
+    /// Sparse, by entry: what an import or a re-export names after `from`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    modules: Vec<(usize, String)>,
+    /// Sparse, by entry: the exact text of its module where the literal in
+    /// `modules` escapes some of it, unless the literal stands for it
+    /// (`module_name`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    module_names: Vec<(usize, String)>,
+    /// Sparse, by entry: its `position` where that is not its anchor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    positions: Vec<(usize, SourcePosition)>,
+    /// The entries the file exports, ascending (`exported`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exports: Vec<usize>,
+    /// The entries whose `selector` selects others of the file too, such as
+    /// overloads, ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared: Vec<usize>,
 }
 
 impl Outline {
@@ -202,6 +242,63 @@ impl Outline {
             Ok(at) => &self.literals[at].1,
             Err(_) => &[],
         }
+    }
+
+    /// The bytes of the declared name in this entry's signature, or in its
+    /// label when it has no signature. `None` for an entry whose own syntax
+    /// declares no name, such as a callback, a constructor, `export =`, or a
+    /// function that only the assignment around it names.
+    pub fn name_range(&self, index: usize) -> Option<std::ops::Range<usize>> {
+        self.names.get(index).cloned().flatten()
+    }
+
+    /// Where every operation finds what this entry declares: its anchor,
+    /// except for a parameter property, whose anchor finds the parameter and
+    /// whose first modifier finds the member, and for `namespace A.B`, whose
+    /// anchor finds `A` and whose last segment finds the entry.
+    pub fn position(&self, index: usize) -> SourcePosition {
+        match self.positions.binary_search_by_key(&index, |row| row.0) {
+            Ok(at) => self.positions[at].1,
+            Err(_) => self.entries[index].anchor,
+        }
+    }
+
+    /// Whether the file itself exports this entry: its declaration has an
+    /// `export` modifier, an `export { … }` or `export default` of the module
+    /// it is in lists its name, or it is an export itself. Read from syntax
+    /// alone, so an assignment to `module.exports` exports nothing, and a
+    /// member of an exported declaration is not exported.
+    pub fn exported(&self, index: usize) -> bool {
+        self.exports.binary_search(&index).is_ok()
+    }
+
+    /// The name that selects this entry and no other of the file: its
+    /// `selector`, unless another entry's qualified name ends with it too.
+    pub fn unique_name(&self, index: usize) -> Option<&str> {
+        let name = self.entries[index].selector.as_deref()?;
+        self.shared.binary_search(&index).is_err().then_some(name)
+    }
+
+    /// The module this entry is imported or re-exported from, as a string
+    /// literal in double quotes. `None` for every other entry, such as a
+    /// name of `export { … }` without `from`.
+    pub fn module(&self, index: usize) -> Option<&str> {
+        let at = self.modules.binary_search_by_key(&index, |row| row.0);
+        at.ok().map(|at| &*self.modules[at].1)
+    }
+
+    /// The exact name of that module. One that is not Unicode has none, and
+    /// is given as its literal, quotes included, as a declared name is. So is
+    /// one that begins with a quote, which would otherwise read as such a
+    /// literal: distinct modules keep distinct names.
+    pub fn module_name(&self, index: usize) -> Option<&str> {
+        let literal = self.module(index)?;
+        let exact = self.module_names.binary_search_by_key(&index, |row| row.0);
+        Some(match exact {
+            Ok(at) => &self.module_names[at].1,
+            Err(_) if literal.contains('\\') => literal,
+            Err(_) => &literal[1..literal.len() - 1],
+        })
     }
 }
 
@@ -269,14 +366,18 @@ impl From<String> for NameSelector {
 
 /// What `show` selects: an exact name, optionally qualified by containment
 /// (`a.b.c`), or the anchor or name token at a position, or, where there is
-/// none, the statement whose first token is there. A file read also
-/// accepts the complete path of a test statement.
+/// none, the statement whose first token is there; or a whole line. A file
+/// read also accepts the complete path of a test statement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Selector {
     At(SourcePosition),
     /// A file-only selector from the test outline.
     TestPath(TestPath),
+    /// A one-based line, as a text search prints one: the smallest
+    /// declaration, test or hook of several lines around it, or without one
+    /// its own (`line`).
+    Line(usize),
     #[serde(untagged)]
     Name(NameSelector),
 }
@@ -294,6 +395,24 @@ pub enum ShowQuery<N = String> {
         file: PathBuf,
         position: SourcePosition,
     },
+}
+
+/// A `ShowQuery` and the lines its reader asked for, which decide whether a
+/// query that selects no one declaration gives source (`Show::sources`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowRequest {
+    pub query: ShowQuery<NameSelector>,
+    #[serde(default)]
+    pub lines: LineFilter,
+}
+
+impl From<ShowQuery<NameSelector>> for ShowRequest {
+    fn from(query: ShowQuery<NameSelector>) -> Self {
+        Self {
+            query,
+            lines: LineFilter::default(),
+        }
+    }
 }
 
 /// One file selection in a batch. A failure still identifies the
@@ -316,16 +435,28 @@ pub struct Show {
     pub file: Option<String>,
     pub query: Selector,
     pub outcome: ShowOutcome,
-    /// Exact alternative sites for a missed position. Never selected implicitly.
+    /// Exact alternative sites for a missed position or line. Never selected
+    /// implicitly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<Candidate>,
+    /// The declarations of `file` whose names are close to a missed name, at
+    /// most three, the closest kind first. Never selected implicitly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub close: Vec<CloseName>,
+    /// What a reader would be shown next, where that is short
+    /// (`UNSELECTED_LINES`): the source of each ambiguous candidate, in
+    /// their order, or only that of the declaration that contains a missed
+    /// position or line, which is the last of `suggestions`. Empty
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<DeclarationSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowOutcome {
     /// Exactly one declaration matched.
-    Found(Found),
+    Found(Box<Found>),
     /// Several matched, ordered by file and then source position; none is
     /// chosen.
     Ambiguous(Vec<Candidate>),
@@ -359,6 +490,10 @@ pub struct Found {
     pub declaration: Declaration,
     /// The exact source slice of `declaration.range`.
     pub source: String,
+    /// The `selector` of each declaration around it that has one, the nearest
+    /// first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enclosing: Vec<String>,
 }
 
 impl Found {
@@ -394,6 +529,24 @@ pub struct Candidate {
     pub anchor: SourcePosition,
 }
 
+/// A declaration whose name is close to one that its file does not declare.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseName {
+    pub candidate: Candidate,
+    /// Whether the candidate's selector selects it alone in its file. Its
+    /// anchor always does.
+    pub unique: bool,
+}
+
+/// Whether navigation reads a file of this name: one with a TypeScript or
+/// JavaScript extension, under the file system's case policy.
+pub fn is_input_name(name: &str) -> bool {
+    match InputKind::of(name, Case::detect()) {
+        InputKind::TypeScript | InputKind::JavaScript => true,
+        InputKind::Json | InputKind::Other => false,
+    }
+}
+
 /// The failure for navigating a program input that is not TypeScript, such
 /// as a JSON module, whether a file or a project names it.
 pub(crate) fn not_navigation_input(kind: InputKind, path: &Path) -> InputError {
@@ -414,6 +567,10 @@ pub(crate) fn invalid_position(
 ) -> QueryError {
     let position = match selector {
         Selector::At(position) => Some(*position),
+        Selector::Line(line) => Some(SourcePosition {
+            line: *line,
+            column: 1,
+        }),
         Selector::Name(_) | Selector::TestPath(_) => None,
     };
     QueryError::invalid_position(error, file, position)

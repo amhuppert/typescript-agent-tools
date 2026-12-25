@@ -70,6 +70,27 @@ impl FileLookup {
             .and_then(|&(file, searched)| searched.then_some(file)))
     }
 
+    /// The searched files that lie in `directory`, at any depth, matched
+    /// lexically as `find` matches one, by any spelling the project has of
+    /// them, in no order. A directory that is not Unicode has none.
+    pub(crate) fn within(&self, directory: &Path) -> Result<Vec<FileId>, InputError> {
+        if directory.as_os_str().is_empty() {
+            return Ok(Vec::new());
+        }
+        let directory = self.case.key(&from_path(&Self::absolute(directory)?)?);
+        let mut files: Vec<FileId> = self
+            .files
+            .iter()
+            .filter(|&(path, &(_, searched))| {
+                searched && path != &directory && self.case.contains(&directory, path)
+            })
+            .map(|(_, &(file, _))| file)
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
+    }
+
     /// A query path made absolute against the working directory, without
     /// resolving `..` or links: every operation's rule, which a request
     /// applies before another process answers it. An empty path stays

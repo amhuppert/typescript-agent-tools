@@ -84,6 +84,7 @@ fn name_member_searches(
             evaluator,
             file,
             member.anchor.position,
+            super::selection::references::PropertySearch::Member,
         )?
         .map(|offset| ReferenceAnchor {
             file: member.anchor.file.clone(),

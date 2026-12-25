@@ -7,6 +7,7 @@
 use crate::analysis::{InputError, InputErrorKind};
 use std::borrow::Cow;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// A path's exact text, the only spelling by which it names a file. A path
 /// that is not Unicode, possible on Linux, would change under a lossy
@@ -48,8 +49,14 @@ impl Case {
     /// TypeScript's `isFileSystemCaseSensitive` (`vfs/osvfs`): the file
     /// system is case-insensitive when the running executable is also
     /// reachable with its letters' case swapped. Its Windows answer has no
-    /// counterpart, as the crate builds only on macOS and Linux.
+    /// counterpart, as the crate builds only on macOS and Linux. Like
+    /// TypeScript's, it is found once for the process.
     pub(crate) fn detect() -> Self {
+        static CASE: OnceLock<Case> = OnceLock::new();
+        *CASE.get_or_init(Self::of_executable)
+    }
+
+    fn of_executable() -> Self {
         let Ok(executable) = std::env::current_exe() else {
             return Self::Sensitive;
         };

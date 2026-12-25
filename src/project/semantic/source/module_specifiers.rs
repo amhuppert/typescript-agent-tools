@@ -25,7 +25,7 @@ impl Source<'_, '_> {
         let ast = &captured.ast;
         let node = ast.node(declaration.node);
         let parent = |node: crate::NodeId| captured.parents[node.index()];
-        let module_specifier = |node| id(ast.node(node), "moduleSpecifier");
+        let module_name = |node| syntax::external_module_name(ast, node);
         let literal = match node.syntax_kind {
             K::VariableDeclaration | K::BindingElement => {
                 let mut current = id(node, "initializer");
@@ -39,20 +39,17 @@ impl Source<'_, '_> {
                 }
                 literal
             }
-            K::ImportDeclaration | K::ExportDeclaration => module_specifier(declaration.node),
-            K::ImportEqualsDeclaration => id(node, "moduleReference")
-                .filter(|&node| ast.node(node).syntax_kind == K::ExternalModuleReference)
-                .and_then(|node| id(ast.node(node), "expression")),
-            K::ImportClause | K::NamespaceExport => {
-                parent(declaration.node).and_then(module_specifier)
+            K::ImportDeclaration | K::ExportDeclaration | K::ImportEqualsDeclaration => {
+                module_name(declaration.node)
             }
+            K::ImportClause | K::NamespaceExport => parent(declaration.node).and_then(module_name),
             K::NamespaceImport | K::ExportSpecifier => parent(declaration.node)
                 .and_then(parent)
-                .and_then(module_specifier),
+                .and_then(module_name),
             K::ImportSpecifier => parent(declaration.node)
                 .and_then(parent)
                 .and_then(parent)
-                .and_then(module_specifier),
+                .and_then(module_name),
             K::ImportType => syntax::literal_import_type_specifier(ast, node),
             _ => None,
         };

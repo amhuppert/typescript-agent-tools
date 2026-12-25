@@ -150,7 +150,7 @@ impl Project {
             Operation::RenameSymbol => Ok(refused(
                 "select a lexical declaration, members cannot be renamed as local bindings",
             )),
-            Operation::MoveDeclaration => self.move_declaration(file, found, group, id, &fragment),
+            Operation::MoveDeclaration => self.move_declaration(file, *found, group, id, &fragment),
             _ => Ok(refused("select a public project edit")),
         }
     }

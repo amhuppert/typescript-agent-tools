@@ -626,11 +626,14 @@ fn every_query(file: &Path) -> Vec<ProjectRequest> {
     let file = file.to_path_buf();
     vec![
         ProjectRequest::Outline { file: file.clone() },
-        ProjectRequest::Show(name("value", Some(&file))),
-        ProjectRequest::Show(ShowQuery::At {
-            file: file.clone(),
-            position: at(1, 14),
-        }),
+        ProjectRequest::Show(name("value", Some(&file)).into()),
+        ProjectRequest::Show(
+            ShowQuery::At {
+                file: file.clone(),
+                position: at(1, 14),
+            }
+            .into(),
+        ),
         ProjectRequest::References(ReferenceQuery::At {
             file: file.clone(),
             position: at(1, 14),
@@ -894,7 +897,7 @@ fn session_show(
     query: ShowQuery<navigation::NameSelector>,
 ) -> Result<Show, AnalysisError> {
     session
-        .execute(ProjectRequest::Show(query))
+        .execute(ProjectRequest::Show(query.into()))
         .map(|response| match response {
             ProjectResponse::Show(show) => *show,
             other => panic!("a show request answered {other:?}"),
@@ -1033,7 +1036,7 @@ fn the_snapshot_dispatches_every_request_without_refreshing() {
     };
     assert_eq!(labels(&outline), ["captured"]);
     let ProjectResponse::Show(shown) = project
-        .execute(ProjectRequest::Show(name("captured", None)))
+        .execute(ProjectRequest::Show(name("captured", None).into()))
         .unwrap()
     else {
         panic!("a show request answers a selection");
@@ -1051,4 +1054,47 @@ fn the_snapshot_dispatches_every_request_without_refreshing() {
         )),
         Ok(ProjectResponse::References(result)) if result.groups.len() == 1
     ));
+}
+
+/// The source beside an ambiguous name, and of the declaration around a
+/// missed position, is of the text the selection was made in, whatever the
+/// file holds since.
+#[test]
+fn an_unselected_source_is_the_captured_one() {
+    let fixture = Fixture::new(&[
+        ("tsconfig.json", support::CONFIG),
+        (
+            "a.ts",
+            "export class A {\n  run() {}\n}\nexport class B {\n  run(): void {}\n}\n",
+        ),
+        ("b.ts", "export const run = 1;\n"),
+    ]);
+    let project = fixture.load();
+    let a = fixture.path("a.ts");
+    std::fs::write(&a, "export {};\n").unwrap();
+    std::fs::remove_file(fixture.path("b.ts")).unwrap();
+    let sources = |query| {
+        let shown = show(&project, query);
+        assert!(!matches!(shown.outcome, ShowOutcome::Found(_)));
+        shown
+            .sources
+            .into_iter()
+            .map(|given| given.source)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sources(name("run", None)),
+        ["run() {}", "run(): void {}", "export const run = 1;"]
+    );
+    assert_eq!(
+        sources(name("run", Some(&a))),
+        ["run() {}", "run(): void {}"]
+    );
+    assert_eq!(
+        sources(ShowQuery::At {
+            file: a,
+            position: at(5, 16)
+        }),
+        ["run(): void {}"]
+    );
 }

@@ -12,15 +12,10 @@ use support::Fixture;
 
 /// An invocation each operation accepts, by name, in registry order.
 const INVOCATIONS: &[(&str, &[&str])] = &[
-    ("parse", &[]),
+    ("show", &["--show", "--name", "run", "app.ts"]),
     ("outline", &["--outline", "app.ts"]),
     ("test-outline", &["--test-outline", "app.ts"]),
-    ("show", &["--show", "--name", "run", "app.ts"]),
     ("show-batch", &["--show-batch", "reads.json"]),
-    (
-        "type",
-        &["--type", "--project", "tsconfig.json", "--name", "run"],
-    ),
     (
         "references",
         &[
@@ -40,6 +35,10 @@ const INVOCATIONS: &[(&str, &[&str])] = &[
             "--name",
             "run",
         ],
+    ),
+    (
+        "type",
+        &["--type", "--project", "tsconfig.json", "--name", "run"],
     ),
     (
         "constructs",
@@ -97,6 +96,7 @@ const INVOCATIONS: &[(&str, &[&str])] = &[
     ),
     ("edit-batch", &["--edit-batch", "edits.json"]),
     ("apply", &["--apply", "plan.json"]),
+    ("parse", &[]),
     (
         "references-status",
         &["--references-status", "--project", "tsconfig.json"],
@@ -315,7 +315,7 @@ fn a_flag_out_of_scope_names_exactly_the_operations_that_accept_it() {
     usage(
         &output,
         "usage.flag_scope",
-        "--json applies to: --outline, --test-outline, --show, --show-batch, --type, --references, --definition, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch, --apply, --references-status, --doctor",
+        "--json applies to: --show, --outline, --test-outline, --show-batch, --references, --definition, --type, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch, --apply, --references-status, --doctor",
         &["--json"],
     );
 }
@@ -474,8 +474,8 @@ fn references_direct_is_an_unknown_option() {
 #[test]
 fn a_service_action_refuses_the_flags_it_does_not_take() {
     let fixture = Fixture::new(&[]);
-    let pretty = "--pretty applies to: parse mode (no operation flag), --outline, --test-outline, --show, --show-batch, --type, --references, --definition, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch, --apply, --references-status, --doctor";
-    let output = "--output applies to: parse mode (no operation flag), --outline, --test-outline, --show, --show-batch, --type, --references, --definition, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch, --apply, --references-status";
+    let pretty = "--pretty applies to: --show, --outline, --test-outline, --show-batch, --references, --definition, --type, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch, --apply, parse mode (no operation flag), --references-status, --doctor";
+    let output = "--output applies to: --show, --outline, --test-outline, --show-batch, --references, --definition, --type, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch, --apply, parse mode (no operation flag), --references-status";
     for action in ["--references-stop", "--references-serve"] {
         for (flags, message) in [
             (&["--pretty"][..], pretty),
