@@ -26,6 +26,76 @@ impl Code {
     /// TS2307, `Cannot find module '{0}' or its corresponding type
     /// declarations.`
     pub(crate) const MODULE_NOT_FOUND: Self = Self(2307);
+    /// TS2882, a side-effect import whose module cannot be found.
+    pub(crate) const SIDE_EFFECT_NOT_FOUND: Self = Self(2882);
+    /// TS2304, `Cannot find name '{0}'.`
+    pub(crate) const NAME_NOT_FOUND: Self = Self(2304);
+    /// TS2552, the same with a name spelled almost like it.
+    pub(crate) const NAME_NOT_FOUND_BUT: Self = Self(2552);
+    /// TS2503, `Cannot find namespace '{0}'.`
+    pub(crate) const NAMESPACE_NOT_FOUND: Self = Self(2503);
+    /// TS2833, the same with a name spelled almost like it.
+    pub(crate) const NAMESPACE_NOT_FOUND_BUT: Self = Self(2833);
+    /// TS18004, a shorthand property without a value of its name.
+    pub(crate) const SHORTHAND_NAME: Self = Self(18004);
+    /// TS2311, `await` outside an async function, read as a name.
+    pub(crate) const AWAIT_NAME: Self = Self(2311);
+    /// TS2583, a global of a later `lib`.
+    pub(crate) const LATER_NAME: Self = Self(2583);
+    /// TS2584, a global of the `dom` library.
+    pub(crate) const DOM_NAME: Self = Self(2584);
+    /// The names that a type package declares: the code where `types` has `*`,
+    /// and that where it lists the packages.
+    pub(crate) const NODE_NAME: (Self, Self) = (Self(2580), Self(2591));
+    pub(crate) const JQUERY_NAME: (Self, Self) = (Self(2581), Self(2592));
+    pub(crate) const TEST_NAME: (Self, Self) = (Self(2582), Self(2593));
+    pub(crate) const BUN_NAME: (Self, Self) = (Self(2867), Self(2868));
+    /// TS2662, a name that is a static member of the class around it.
+    pub(crate) const STATIC_MEMBER_MEANT: Self = Self(2662);
+    /// TS2663, a name that is a member of `this`.
+    pub(crate) const INSTANCE_MEMBER_MEANT: Self = Self(2663);
+    /// TS2693, a type used as a value.
+    pub(crate) const TYPE_AS_VALUE: Self = Self(2693);
+    /// TS2585, the same of a type whose value a later `lib` has.
+    pub(crate) const LATER_TYPE_AS_VALUE: Self = Self(2585);
+    /// TS2689, a class that extends an interface.
+    pub(crate) const EXTENDED_INTERFACE: Self = Self(2689);
+    /// TS2749, a value used as a type.
+    pub(crate) const VALUE_AS_TYPE: Self = Self(2749);
+    /// TS2702, a type used as a namespace.
+    pub(crate) const TYPE_AS_NAMESPACE: Self = Self(2702);
+    /// TS2713, the same with a property of the type.
+    pub(crate) const MEMBER_OF_TYPE_MEANT: Self = Self(2713);
+    /// TS2708, a namespace used as a value.
+    pub(crate) const NAMESPACE_AS_VALUE: Self = Self(2708);
+    /// TS2709, a namespace used as a type.
+    pub(crate) const NAMESPACE_AS_TYPE: Self = Self(2709);
+    /// TS1361, a value use of what `import type` imports.
+    pub(crate) const IMPORTED_AS_TYPE: Self = Self(1361);
+    /// TS1362, a value use of what `export type` exports.
+    pub(crate) const EXPORTED_AS_TYPE: Self = Self(1362);
+    /// TS2305, `Module '{0}' has no exported member '{1}'.`
+    pub(crate) const NOT_EXPORTED: Self = Self(2305);
+    /// TS2724, the same with an export spelled almost like it.
+    pub(crate) const NOT_EXPORTED_BUT: Self = Self(2724);
+    /// TS2614, the same of a module with a default export.
+    pub(crate) const NOT_EXPORTED_BUT_DEFAULT: Self = Self(2614);
+    /// TS2459, the same of a name that the module declares.
+    pub(crate) const NOT_EXPORTED_BUT_DECLARED: Self = Self(2459);
+    /// TS2460, the same of one that it exports by another name.
+    pub(crate) const EXPORTED_BY_ANOTHER_NAME: Self = Self(2460);
+    /// TS2694, a qualified name that its namespace does not export.
+    pub(crate) const NOT_IN_NAMESPACE: Self = Self(2694);
+    /// TS1192, a default import of a module without a default export.
+    pub(crate) const NO_DEFAULT_EXPORT: Self = Self(1192);
+    /// TS2613, the same where the module exports the name.
+    pub(crate) const NO_DEFAULT_EXPORT_BUT: Self = Self(2613);
+    /// TS6133, a declaration whose value is never read.
+    pub(crate) const UNUSED_IMPORT: Self = Self(6133);
+    /// TS6196, a type declaration that is never used.
+    pub(crate) const UNUSED_TYPE_IMPORT: Self = Self(6196);
+    /// TS6192, an import statement none of whose names is used.
+    pub(crate) const UNUSED_IMPORTS: Self = Self(6192);
     /// TS7016, an import of an untyped module under `noImplicitAny`.
     pub(crate) const UNTYPED_MODULE: Self = Self(7016);
     /// TS2665, an augmentation of an untyped module.

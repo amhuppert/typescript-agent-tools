@@ -23,6 +23,8 @@ inputs](#javascript-inputs), and the library and JSX-runtime entries in
 ```sh
 tsparse --references --project ./tsconfig.json src/api.ts:run --no-tests
 tsparse --references --project ./tsconfig.json src/api.ts:run,stop src/app.ts:12
+rg -n -w run src | tsparse --references --project ./tsconfig.json --no-tests -
+tsparse --references --summary --project ./tsconfig.json src/api.ts src/app.ts:start
 tsparse --references --project ./tsconfig.json --at 12:8 src/app.ts
 tsparse --references --project ./tsconfig.json --at src/app.ts:12:8
 tsparse --references --project ./tsconfig.json --name run
@@ -46,7 +48,8 @@ text prints, names the file without a FILE operand; it is read from the right,
 so FILE may contain `:`, and giving both is a usage error, as is a selector
 beside either flag. A bare NAME selects
 lexical declarations and aliases. A dotted NAME such as `RunHost.observe`
-selects by declaration containment, with explicit not-found/ambiguous results;
+selects by declaration containment, and otherwise [through a
+type](#members-through-a-type), with explicit not-found/ambiguous results;
 `--at` also selects supported semantic member tokens. Argument paths are relative to
 the working directory. Without `--json` an answer is [text](#result); `--json`
 writes its document instead, and `--pretty` indents that document, alone
@@ -73,12 +76,31 @@ or calling its `.call`, `.apply` or `.bind` member does not count as a call to
 that function. Implicit decorator calls and JSX tags are excluded; explicit
 `@factory()` calls are included. Declaration metadata survives an empty filter.
 
-`--no-tests` removes occurrences in exact case-sensitive directory segments
-`test`, `tests`, `__tests__`, or basenames ending `.test` or `.spec` followed by
-`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` or `.cjs`, on normalized
-project-relative `/` paths.
-Selection, loading, dependencies and declaration metadata still include those
-files. `fixtures`, `spec`, `Tests`, and `.TEST.ts` are retained.
+`-` reads one selection a line from stdin, such as the hits of `rg`, the messages of
+`tsc`, a stack trace, selectors, or rows of `tsparse`, and answers a symbol that several
+lines name once: [input from a search](navigation.md#who-uses-what-a-search-names).
+
+`--summary` prints [one row for each symbol](#counts) in place of its occurrences, and
+takes a bare FILE for the names that it exports.
+
+`--no-tests` removes occurrences in tests and stories, and the header names both. The
+path of a file gives it one of four classes, the first that it matches:
+
+| Class | A file |
+| --- | --- |
+| `tests` | in a directory `test`, `tests` or `__tests__`, or whose name ends in `.test` or `.spec` before its extension |
+| `stories` | in a directory `.storybook`, or whose name ends in `.stories` or `.story` before its extension |
+| `scripts` | in a directory `scripts` |
+| `production` | any other |
+
+The directories count at any depth of the project-relative path, and the case is exact.
+The extension is `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` or `.cjs`. So
+`stories.ts`, `src/stories/x.ts`, `fixtures/x.ts`, `Tests/x.ts`, `a.TEST.ts` and
+`a.test.d.ts` are production.
+Selection, loading, dependencies and declaration metadata still include the files that
+are left out: a symbol that a test or a story declares is found, without its uses there.
+`--constructs` leaves out the literals in the same files, and `--outline` the files
+themselves, [of a directory or a list](navigation.md#directories).
 
 `--file FILE` keeps only occurrences in FILE. FILE is named as the FILE
 operand is, relative to the working directory and never `-`, and compared as
@@ -93,10 +115,85 @@ keeps declaration metadata and the selected group, and a member search does
 not establish candidates outside FILE. The filters are echoed in the result
 (`filters.file` names FILE as locations name files, and is present only when
 given) and rejected on service-administration commands.
-Results identify their coverage as `lexical` or `member`. Bare-name lexical
-results list matching catalog members in `unsearchedMembers`. Both searches
+Results identify their coverage as `lexical` or `member`. A bare name that some
+declaration, import or export has is a lexical search, whose result lists the
+members of that name in `unsearchedMembers`; one that only members have is a
+[search of the member, or a miss](#misses). Both searches
 report `complete` or `partial` coverage and located gaps. Member searches
-keep unrelated properties with the same spelling separate. See [types.md](types.md) for semantic selection,
+keep unrelated properties with the same spelling separate. Every token spelled
+like the member is a candidate, and TypeScript's symbol for it decides:
+
+- Syntax that has no symbol in TypeScript is no reference and no gap: a tuple
+  label, such as `id` in `[id: string]`, which `find all references` skips too.
+- An intrinsic JSX tag, such as `<summary>`, is a reference of its member of
+  `JSX.IntrinsicElements` (`getIntrinsicTagSymbol`). The `JSX` namespace is the
+  one TypeScript finds from the tag (`getJsxNamespaceAt`): the export of the
+  file's automatic runtime module, else of the name its element factory starts
+  with (`React` unless an option or `@jsx` names another), else the global one.
+  A tag with no member there, or only an index signature, is a reference of no
+  member. So a search of a component's `summary` leaves the tags out, and a
+  search of a project's own `JSX.IntrinsicElements.widget` lists each
+  `<widget>`. A tag still cannot be selected itself
+  ([lexical selection](#lexical-selection)).
+- A member of a union or intersection of module namespaces is the export behind
+  its re-exports, and has the answer of that: with `export {foo as field}
+  from "./v"`, a search of `field` lists `foo` in `v.ts` and its importers. Where
+  the modules export two symbols by the name, each has its group. A re-export of
+  nothing, by a cycle, a missing name or a missing module, is a located failure;
+  TypeScript lists the links it can name.
+- A module whose value has properties, by `export = api` or `module.exports = api`, gives
+  a named import one of them: `live` in `import { live } from "./a"` is `api.live`. Such an
+  import, and `export { live } from "./a"`, is a gap of the property, and a position on the
+  name selects nothing. TypeScript checks these names, and lists none of them as a reference.
+- A key of an assignment pattern, `run` in `({ run: fn } = api)`, reads the property, as in
+  a declaration, and declares none. TypeScript misses it where an object literal declares
+  the property.
+- A key in quotes, `"run"` in `const { "run": fn } = api`, reads the property as the key
+  without quotes does. TypeScript does not search there. Nor does it find `"run"` in
+  `api?.["run"]` where `api` may be `undefined` or `null`, which reads the property too.
+- A default export that has a local name is searched by that name, from a use of
+  the member too, where TypeScript lists the keyword `default` and the importers
+  instead. No occurrence of this tool has that keyword. The group of a default
+  export without a name says that it is declared there.
+- A candidate whose symbol needs what this tool does not support, such as a JSX
+  attribute, or what the program lacks, such as a tag whose runtime module is
+  missing in a `@ts-nocheck` file, is a located gap, and the answer is partial.
+
+A lexical search follows a name through imports, exports and `ns.name`. A name that is
+read from a **module object** is no such name, and the checker finds it: `run` in
+`(await import("./a")).run()`, in `const { run } = await import("./a")`, below a
+parameter of type `typeof import("./a")`, and below a variable that holds a namespace.
+These are uses of the export, and a position on one selects the export: it has the same
+answer by its name, by an import and by such a use. The search asks about them only where a
+file has a module that exports the symbol as such an object: by `import * as ns`,
+`export * as ns`, `import ns = require()` or `import()`, or a namespace that the text
+declares.
+
+A module object is followed only where the text says what is read of it: a member, a key in
+quotes, a pattern of names in a declaration or an assignment, `typeof ns.run`,
+`.then((m) => …)`, a variable or a parameter that holds it, and a module that exports it
+again, with `export = ns` only by a name.
+**Every other use** of it is a gap with
+the reason `module_object`, for each export of the module, whatever other uses that has:
+`register(await import("./a"))`, `lazy(() => import("./view"))`,
+`Promise.all([import("./a")])`, a spread, a return, a property, an assignment, a key that is
+not in the text, `const api: Api = ns`, `ns as Api`, `export default ns`. `ns satisfies Api`
+is a gap too, since `Api` may ask for any export, and what is read of its value is followed.
+A value whose type is `typeof ns` or `typeof import("./a")` is such an object too, by
+whatever way it came:
+`require("./a") as typeof import("./a")`. Where the text does not say which value has the
+type, the type is the gap: `importOriginal<typeof import("./a")>()`, a member of an
+interface, a return type, `keyof typeof ns`. So an export that only such an object reaches
+is never unused with a complete answer. Two forms are not seen, as TypeScript does not
+resolve them: `import(path)` whose argument is no literal, and `require("./a")` in a
+TypeScript file, both without such a type.
+
+The pinned compiler finds the same uses, but where a third file reads a namespace that a
+variable holds. `Project::find_references`
+stays lexical and leaves these uses out.
+
+A broken invariant of this tool is none of these: it ends the search as an
+internal failure (exit 2). See [types.md](types.md) for semantic selection,
 partial results, and process limits. Final delivery validation is tracked in
 [the completion checkpoint](types-completion-correctness-2026-10-13.md).
 
@@ -134,11 +231,21 @@ search lost coverage. It cannot tell whether a caller exists beyond it.
   position or name. Narrow a broad `--name` with FILE or `--at` to follow
   just one known import.
 - **References** keep the groups they can establish. In text, read the
-  header and gaps on stdout. In JSON, check `outcome` and
+  header and gaps on stdout, where a missing module is [one line](#gaps)
+  however many files import it. In JSON, check `outcome` and
   `coverage.status` before using the counts. A module gap has reason
-  `unresolved_symbol`, a location spanning the specifier, and a message
-  naming the path. If the selection itself is blocked and no symbol was
+  `unresolved_symbol`, a location spanning the specifier, a message
+  naming the path, and the missing file or package in `module`. If the
+  selection itself is blocked and no symbol was
   established, the command returns the selection error.
+- **`--show` and `--outline`** with `--project` read syntax alone, so they
+  answer as in a project that lacks nothing, with exit 0 and no note. `--show
+  --uses` marks the row of an import that leads nowhere
+  ([what a declaration uses](navigation.md#what-a-declaration-uses)).
+- **`--type`** answers with exit 0 and no note where the type needs nothing of the
+  missing module, and [names the module](types.md#a-missing-module) where it does.
+- **`--constructs`** has a gap for each missing module, as `--references` has, since
+  a literal that builds the target may depend on it.
 - **Coverage** starts at searched files allowed by `--file` and `--no-tests`
   and follows captured dependencies through any intermediate file, even
   a test. A reported missing import in that set conservatively affects the
@@ -169,8 +276,9 @@ which may have several consumers.
 
 Direct and service requests use the same decision. The service validates
 failed file probes along with other inputs, so creating the missing file
-can restore complete coverage on the next query. Explicit `Project::load`
-and project operations other than definitions, references and load checks still reject
+can restore complete coverage on the next query. `ProjectRequest::import_policy`
+decides which requests accept a missing import. Explicit `Project::load`,
+`--value-flow` and edits still reject
 reported missing imports, even if navigation already loaded a generation.
 Configuration, syntax, binding, I/O and resource failures retain their
 existing behavior. This recovery applies only to absent explicit modules.
@@ -274,8 +382,9 @@ The `project load` check reports one of three outcomes.
 - **Partial coverage** means navigation has a usable snapshot. For example,
   `main.ts -> bridge.ts -> "./draft"` points to an unresolved re-export in
   `bridge.ts`. Known definitions remain usable. Check each reference search
-  for gaps. Operations requiring a complete load still reject reported
-  missing imports.
+  for gaps. `--type` fails only where a type needs the missing module, and
+  `--constructs` is partial. Operations requiring a complete load
+  (`--value-flow` and edits) still reject reported missing imports.
 - **Unavailable coverage** means the check could not get a usable snapshot.
   Read the failing stage and diagnostic. A failed load publishes no generation.
 
@@ -286,6 +395,22 @@ number of unresolved requests in `unresolved` and shows the first one with
 importer. The service reuses the summary while the captured inputs still
 match. After creating `draft.ts`, retry the original query without restarting
 the service.
+
+A type definition file that a `types` entry or a `/// <reference types="…" />`
+names and nothing supplies fails every load, as it fails `tsc` (TS2688). The
+finding then says what to do, in `next` (`remedy` in a document):
+
+- Neither the package of that name nor its `@types` package is installed:
+  install the project's packages.
+- One of them is, but has no such file: correct the name there, or install a
+  version that has it.
+- One of them has the file, but `typeRoots` keeps the entries of `types` to its own
+  directories: remove `typeRoots`, or name the file with a
+  `/// <reference types="…" />` in a source file instead.
+- The name is a path: correct it, or supply the file.
+- Nothing names the package, and TypeScript includes it because it is installed
+  under `@types`: reinstall it, or list the packages that the project needs in
+  `compilerOptions.types`.
 
 ### Runtime directory
 
@@ -430,7 +555,7 @@ See [the design](reference-service-design.md) for ownership and consistency limi
 returns either `ProjectResponse::References` with the usual result or an
 `analysis::AnalysisError` (`AnalysisError::Input` / `AnalysisError::Query`).
 Every operation refreshes through this method, in both the CLI's direct
-queries and the service. Use the session for definitions or reference
+queries and the service. Use the session for definitions, types, construction or reference
 searches that need [missing import recovery](#missing-imports). Configuration
 paths are fixed at construction; relative query paths use the caller's current
 directory. `session.generation()` counts successful publications. Failed refreshes
@@ -512,25 +637,87 @@ src/app.ts:2:1 use (start) run
 The header is `CONFIG: SELECTION N groups, M occurrences in K files; coverage
 BASELINE, STATUS`, the selection being `` `NAME` `` or `at FILE:LINE:COLUMN:`.
 When a FILE operand narrowed a name's candidates it adds `; candidates
-narrowed to FILE`, so no groups there does not read as no references, and the
-filters given add `; filtered by --calls, --no-tests, --file FILE`, so a count
-they bounded does not read as every occurrence.
+narrowed to FILE`, and the
+filters given add `; filtered by --calls, --no-tests (tests and stories), --file FILE`, so a count
+they bounded does not read as every occurrence. A header with zero occurrences
+is always about a symbol that was found: a name or a position that selects
+nothing is a [miss](#misses).
 
-What the answer leaves out comes next, before any group. A partial result
-prints each gap as `gap FILE:LINE:COLUMN:
-REASON: MESSAGE`, each located cause under it as `  cause FILE:LINE:COLUMN:
-REASON: MESSAGE`, and `  … N more causes` for causes it omits. When a bare
-name left catalog members unsearched, one line counts them, `N catalog
-members named NAME were not searched`, and names the search of one of them,
-`; search SELECTOR with --at FILE:LINE:COLUMN`, followed by the request's
-`--calls`, `--no-tests`, and `--file FILE`. The member is the first
-suggestion with a selector (`search one with`, or `search it with`, when none
-has one), and the position is its `search` (below), which selects that member
-alone: a selector may name a static and an instance member alike, and a
-parameter property's anchor is its lexical parameter. Followed as printed
-after the same `--references --project CONFIG`, it searches that member with
-the same filters. A suggestion without a `search` is not offered, and when
-none has one the line names no search.
+When members have the same name as the declarations, imports and exports that a
+bare name selected, the header counts them after the files, `; N members named
+NAME not searched`, and the line below it gives the search of one of them, with
+the request's filters:
+
+```text
+tsconfig.json: `run` 1 group, 4 occurrences in 2 files; 2 members named run not searched; coverage lexical, complete
+  search Host.run with: tsparse --references --project tsconfig.json --at src/api.ts:3:3
+```
+
+They change no exit code, which depends on the coverage of the search that was
+made. The member is the first suggestion with a selector (`search one with`, or
+`search it with`, when none has one), and the position is its [`search`](#the-document),
+which selects that member alone: a selector may name a static and an instance
+member alike, and a parameter property's anchor is its lexical parameter.
+`--json` suggests a search for [each of them](#the-document).
+
+A shorthand property, such as that of `{ launch }`, is a member too, and calls
+through it, as `api.launch()`, are not among the uses of the value. No position on
+it selects it, since its name is [a use of the value](#definition-differences-from-typescript-702)
+(K8), so its line gives its place and the search of the first whose object has a
+name, [through the type](#members-through-a-type) of that object:
+
+```text
+tsconfig.json: `launch` 1 group, 2 occurrences in 1 file; 1 member named launch not searched; coverage lexical, complete
+  a shorthand property declares launch at src/api.ts:2:22; search api.launch with: tsparse --references --project tsconfig.json src/api.ts:api.launch
+```
+
+The object of `return { launch }` has none. Where no object among the first three has
+one that selects its property, the line ends in `; a position on a use of it, such as
+x.launch, searches it`.
+
+Four kinds of members are not counted. No search selects two of them: the property
+that an assignment such as `f.label = "x"` adds to a function, and a JSX attribute,
+which TypeScript declares as a property of its element. The other two are not written
+as the name: a computed key such as `[key]`, where `key` is a constant that holds the
+name, which its bracket or a position on a use of the member still finds, and a
+signed number, `[-1]`. A binding pattern declares no member: `{ ["length"]: size }`
+reads `length` and declares `size`.
+
+#### Gaps
+
+What the answer could not judge comes next, before any group. A gap is a place
+that has the name and could not be judged, or an import that leads nowhere, and
+gaps with one cause are one line, in `--constructs` and `--call-paths` too:
+
+```text
+gap: cannot resolve "src/lib/build-info/build-info.generated" (14 imports: scripts/bind-editor-fixtures.ts:27:28, scripts/build-agentd.test.ts:19:28, scripts/build-agentd.ts:5:28, …)
+gap: cannot resolve package "zod/v4" (src/config.ts:3:19)
+gap: jsx_typing_required: JSX result types require deferred JSX typing (122 places: src/a.tsx:3:5, src/b.tsx:9:1, src/c.tsx:4:2, …)
+gap: error_type: native non-null checking consumes unknown-type error recovery (src/a.ts:28:32)
+```
+
+- **A missing module is one cause however its importers spell it**: relative to
+  different directories, through `paths`, or through a package's `imports`. It has
+  the name of the first file that TypeScript looks for, without its extension, quoted
+  as a JSON string, or after `package` that of a package which is not installed, as
+  its importers spell it. A file in the directory of the configuration is `./NAME`. A
+  line never stands for two modules. Two lines can stand
+  for one, where its importers have TypeScript look for different files first, such
+  as `./draft.mjs` and `./draft.mts`, or start from different `rootDirs`.
+- **Other gaps are one cause** when their reason and message are the same. What such
+  gaps depend on stands indented below, as `cause: REASON: MESSAGE (PLACES)`: up to
+  three that say something else than the gap, and the number of the others.
+- **The first three places are named**, the first ones in the order of the
+  files, so that a few can be checked by hand.
+- **Ten lines are shown**, missing modules first and then those with the most
+  places. One [notice on stderr](#display-limit) says when lines or places were left
+  out, with the command that shows both.
+  `--limit` sets the number of lines and of places, and `--limit all` prints all.
+
+`--json` has every gap in `coverage.gaps`, whatever the limit is, each with its
+`location`, `reason`, `message` and `causes`, and for an import that leads nowhere
+`module`: `{"path": "src/lib/draft"}`, relative to the configuration's directory
+as every `file` is, or `{"package": "zod"}`.
 
 Each group follows as `group N: NAME, declared at FILE:LINE:COLUMN, …`, named by
 its first declaration, then its occurrences, one row each,
@@ -546,12 +733,185 @@ searched file is a selector there; a declaration in an installed package or a
 standard library is printed where it is, though no query selects a position
 there.
 
-A dotted name that selects no declaration, or several, exits 1 with a
-diagnostic on stderr: ``CONFIG: no declaration matches `NAME` ``, or ``CONFIG:
-`NAME` matches N symbols; select one with --at FILE:LINE:COLUMN`` followed by
-each candidate's anchor and selector, each anchor selecting its symbol. Each
-adds `; candidates narrowed to FILE` after the name when a FILE operand
-narrowed the candidates.
+#### Misses
+
+A selection of no symbol, or of several, exits 1 with a diagnostic on stderr,
+never with an empty result, which would read as "no uses". The outcome is
+`not_found` or `ambiguous`, with or without filters.
+
+**A bare name that only members have** selects by them. Where they are one
+symbol, as overloads, a getter and its setter, or a property of merged interfaces
+are, that member is searched, and the header says so. Where they are several, as a
+static and an instance method are, each is listed by a position that selects it:
+
+```text
+tsconfig.json: `promptCount` names one member, Plain.promptCount at src/api.ts:7:26: 1 group, 2 occurrences in 2 files; coverage member, complete
+```
+
+```text
+tsconfig.json: `run` matches 2 symbols; select one with --at FILE:LINE:COLUMN
+  src/api.ts:3:3 Host.run
+  src/api.ts:4:10 Host.run
+```
+
+The list has the form of a dotted name that several symbols have. It is cut at
+[50 candidates](#display-limit), and the count is exact. A property of an object
+literal that has a declared type is searched as the member of that type, from any
+position, as TypeScript does: the handle selects what it names, and its declaration
+is in the answer. So the handles of several such properties can print one search. A
+shorthand property has no handle, and its row says `(shorthand property:
+src/api.ts:api.run selects it)`, or `a position on a use of it, such as x.run, selects
+it` where its object has no name. The first line then ends in `, or as its row says`, and
+where no row has a handle, in `each row says what selects it`. Where shorthand properties
+are the only members of the name, the miss counts them and says the same.
+
+What a diagnostic prints to select a declaration works in the operation that prints it.
+It is `FILE:NAME`, or `--name NAME FILE` where that form cannot hold the name, as with a
+space, a comma or a `:` in it, or else a position. Where nothing selects a declaration
+in that operation, only its place is given.
+
+**A name that nothing declares**, but that the searched files have, such as a
+member of a library's type, gives the number of those places and the search of the
+symbol at the first. A FILE operand is asked first, and the command without FILE
+follows where another file declares the name:
+
+```text
+tsconfig.json: no declaration, import, or export matches `toUpperCase`, which is spelled at 1 place in the searched files
+  search the symbol at the first with: tsparse --references --project tsconfig.json --at src/app.ts:6:8
+```
+
+```text
+tsconfig.json: no declaration, import, or export matches `promptCount`; candidates narrowed to src/app.ts; the name is spelled at 1 place there
+  search the symbol at the first with: tsparse --references --project tsconfig.json --at src/app.ts:5:7
+  another file declares it; search without src/app.ts with: tsparse --references --project tsconfig.json --name promptCount
+```
+
+Only a name that no searched file has reads `, and no name in the searched files is
+spelled so`. Comments and the text of strings are no names. The place in the command
+is the first one that has a symbol of that name. A place has none where the receiver
+is `any`, for example, and a shorthand property is passed over, since a search there
+is one of its value. At most 50 places are tried, and when there are more and none of
+the 50 has one, the miss says so:
+
+```text
+tsconfig.json: no declaration, import, or export matches `toUpperCase`, which is spelled at 1204 places in the searched files
+  the first 50 of 1204 places select no symbol
+```
+
+**A position in no name** (whitespace, a comment, punctuation, a keyword, the
+text of a string) says that nothing was searched. A position past the end of its
+line stays an `InvalidPosition` (exit 2).
+
+**A dotted name** that selects nothing says how far it was found, as [members through a
+type](#members-through-a-type) describes. Any of these adds `; candidates narrowed to
+FILE` after the name when a FILE operand narrowed the candidates.
+
+#### Members through a type
+
+`HEAD.a.b` is the property `b` of the type of the property `a` of the type that `HEAD`
+names. A declaration that contains the whole name decides first. Otherwise `HEAD` is the
+longest part of the name that a declaration has, or in `FILE:NAME` an import of FILE too,
+and only the rest is asked of types. `--references` and `--type` accept such names:
+
+```text
+$ tsparse --references --project tsconfig.json Conversation.promptCount
+tsconfig.json: `Conversation.promptCount` 1 group, 2 occurrences in 2 files; coverage member, complete
+group 1: promptCount, declared at schema.ts:6:53
+schema.ts:6:53 declaration promptCount
+use.ts:3:47 use promptCount
+```
+
+The answer is that of `--at` on a use of the member: the same groups, coverage and exit
+code. A member of a union has the groups that it has at a use.
+
+**A name asks for all that it names, a position for one thing.** One name can be a type and
+a value, as an `interface Model` beside a `const Model` is. `Model`, `FILE:Model` and
+`ns.Model` each give the groups of both, since whoever deletes or renames it needs both. A
+position on a use gives the group of the one that is used there, so the answer by name is
+that of the declaration's own `FILE:NAME`, and the union of the groups at its uses. `--type`
+has one answer, and so has a member below the name: there the type comes first, as the next
+rule says.
+
+- A head that has several meanings is asked for its type first, then for the exports of
+  the namespace, and then for its value: a type alias comes before the constant of the
+  same name, and the instance side of a class before the exports of a namespace that
+  merges with it and before its static side. Inherited members are found. A miss, its
+  command and its place are those of the side that was asked: the type, unless only the
+  value has the segments before the missing one.
+- Where a part of the name is a module or a namespace, the next segment is one of its
+  exports, found as a use of `ns.name` finds it: `z.object` by `import { z } from "zod"`,
+  `lib.default` by `import * as lib`, a renamed export, and one through `export *`. The
+  answer has the groups of a use, with the imports and re-exports that lead to the export.
+  One that nothing uses has its declarations and no occurrences. The value of `export
+  default EXPRESSION` is the export `default` itself, not a member of it. Where `export *`
+  leads to a missing module, an export that no other one supplies is a located failure, as
+  at a use, and is never a miss.
+- Where only some alternatives of a union have the member, the answer is that of those,
+  and the first line counts them: `` `Shape.r` in 1 of 2 alternatives ``. So too where a
+  middle segment is one, each part with its own count: `` `Item.cell.name` in 2 of 3
+  alternatives, `Item.cell` in 1 of 2 alternatives ``. `null` and `undefined` are no
+  alternatives. One that has no member at all, as `{}`, lacks it.
+- Where the type of the longest part lacks the member, the next shorter part that a
+  declaration has is tried, down to the first segment. A part whose type cannot be
+  established ends the search as a failure, since a shorter one may have another member.
+- `null` and `undefined` are removed between two segments, as `a?.b` reads them. Arrays,
+  promises and what a function returns are not entered: `ReturnType<typeof f>` with a name
+  is a head, and `f` is not.
+- Every declaration of the head gives its member. One member from several heads is one
+  answer. Different ones are [ambiguous](#misses), each listed by the position that selects
+  it, or by the `FILE:NAME` that does where no position on a declaration can: a shorthand
+  property has none, and a position on a name that is a type and a value selects one of
+  the two.
+- A type that has an unsupported part, or needs a missing module, is a located failure
+  with exit 1, and is never a missing member. One such declaration of the head fails the
+  whole name, so FILE narrows it to another. So is a name that no declared member has in a
+  `noLib` project without the global `Object` or `Function`, whose members every type has:
+  `--at` on a use of it fails the same way.
+- A member that an assignment such as `f.label = "x"` adds to a function is a located
+  failure at that assignment, by name and by position, whatever leads to the function and
+  whichever library has a member of that name, such as `toString`. Its places are no uses of
+  another member with that name, and no gaps in the search of one. `f["label"] = 1` and
+  `f[KEY] = 1` with a constant key add one too.
+- A type made from all members of such a function, as `Readonly<typeof f>`, a spread or
+  `keyof typeof f`, fails for every name that it takes from the function, since the member
+  cannot be left out of it. So does one for which TypeScript compares the member with
+  another, as that of `memo(f)` where the parameter has an optional `label`. What else is
+  combined with the function is found: `Root` of `Object.assign(f, { Root })`.
+- TypeScript adds a member only to a function declaration, or to a `const` without a type
+  that holds a function, in the same scope (`bindDeferredExpandoAssignment`). It adds none
+  by `ns.f.label = 1`, where `ns` is only a namespace, and reports that assignment as an
+  error: `ns.f.label` is then a miss, and `ns.f.toString` the member of the library.
+
+A miss names the declaration, the segment that its type lacks, the command that lists the
+members, and up to three declarations with the last name: those in the file of the head
+first, and then those whose container shares the most words with the one asked for.
+
+```text
+tsconfig.json: no declaration matches `conversationStateSchema.promptCount`; the type of conversationStateSchema, at src/schemas.ts:576:14, has no member promptCount
+  see its members with: tsparse --type --expand --project tsconfig.json --at src/schemas.ts:576:14
+  315 declarations have the name promptCount, among them:
+  src/schemas.ts:461:3 conversationStateFieldsSchema.promptCount
+  src/export.test.ts:604:7 world.conversation.state.promptCount
+  src/sidebar.test.tsx:528:7 createdConversationState.promptCount
+```
+
+The count is of members, also where two have one selector, as a static and an instance
+member can. The head is the longest part of the name that has a declaration. Of several
+declarations of it, the miss names the first that has the most of the name. A namespace
+lacks a member itself, also one that has only types, and its command shows the namespace:
+
+```text
+tsconfig.json: no declaration matches `Types.Missing`; Types, at src/a.ts:8:18, has no member Missing
+  see its declaration with: tsparse --show --project tsconfig.json --at src/a.ts:8:18
+```
+
+A type that is `any`, `unknown` or `never` has no members to find, and the miss says so.
+An index signature declares no member, and the miss names one that a use would read.
+
+`--show --project` reads no types. A miss there with such a name gives the
+`--references` command and does not say whether there is such a member.
+
+#### The document
 
 With `--json`, or indented with `--pretty` alone, the answer is its document:
 
@@ -571,15 +931,35 @@ With `--json`, or indented with `--pretty` alone, the answer is its document:
 }
 ```
 
+A bare name answered for the one member that has it adds `selectedMember`, in the
+form of a suggestion of `unsearchedMembers`.
+
 `selection` echoes the request's selection, tagged `name` (`name`, and the
 FILE operand or `null`) or `at` (`{"at": {"file": "src/app.ts", "position":
 {"line": 12, "column": 8}}}`). Its file is named as every location's `file`
 is, relative to the configuration's directory, so the echo is the same from
-any working directory and through the service. A dotted name that selects
-nothing or several answers `{"operation", "project", "selection", "outcome":
+any working directory and through the service. A [selection of no symbol or of
+several](#misses) answers `{"operation", "project", "selection", "outcome":
 "not_found" | "ambiguous", "candidates"}`, whose `selection` is the same
-echo; before the text form, it was tagged `Name` or `At` and named the file
-as the request spelled it, made absolute.
+echo, with `filters` when the request gives one. A miss adds `spelled` when a
+searched file has the name (`count`, `search`, the position to search next,
+`tried`, the number of places tried when more are left and none of those selects a
+symbol, and `file` when only those of the FILE operand are counted),
+`declaredElsewhere: true` when another file than the operand declares it,
+`unsearchedMembers` when shorthand properties alone have the name, for a dotted name
+`member`, and in `next` the first of the commands that text prints. `member` has the
+`head` that was found (`name`, `anchor`, the `count` of its declarations, `found`, the
+part of the name that it has, `missing`, the segment after that, `noMembers`, such as
+`"any"`, `indexed`, `members`, what a `--type` query selects the type by, and for a
+namespace `namespace: true` with its `declaration`), the
+`declared` members of the last name and their `declaredCount`, and `elsewhere`, the part
+that another file than the operand declares, with `elsewhereLacks: true` where a search
+without FILE is known to find nothing either. Where that search fails, `next` has it, since
+it leads to the located failure. Each of `declared` has the `search`, the position that
+selects it in this operation, or may have `named`, the name in its file that does. A
+candidate without `anchor` may have `named` too, which selects all that the candidate
+stands for. Before misses were told apart, these were answered with an
+empty `groups` and exit 0.
 
 Each group is one underlying symbol. `declarations` lists all of its
 declarations, including merged declarations and declarations in installed
@@ -602,34 +982,31 @@ It does not establish receiver/member identity, infer types, or certify all
 TypeScript semantic references. Lexical queries produce no semantic coverage gaps and do not demand receiver or
 member types. The shared request boundary still performs checker initialization.
 
-For a bare name, `unsearchedMembers.selectors` lists matching method, accessor,
-property and enum-member declarations from the captured Q2 catalog. FILE narrows
-these declarations; `--calls` and `--no-tests` do not hide them. A position query
-has an empty advisory. Each suggestion has `file`, `selector`,
-`anchor: {file,line,column}`, and `search: {file,line,column}`, the position
-whose position query searches that member, as a dotted selector naming it
-alone would: the anchor, or for a parameter property its first
-property-producing modifier, since its name selects the lexical parameter.
-`search` comes from the selection owner (`reference_selector_anchor`), the
-position ambiguity candidates' `anchor`s also name. Answers of
-`Project::references`, and so of the CLI and its service, carry it;
-`Project::find_references`, which makes no semantic request, leaves it out, as
-it does for a member whose name has no reference token. It is the one field
-these documents gained beside `selection`, by the run owner's decision
-(question 37f47364) as an exception to keeping step 4's documents unchanged.
-The key match is exact decoded text, including
+For a bare name that a declaration, import or export has, `unsearchedMembers`
+holds the members of that name: methods, accessors, properties and enum members,
+those in a type alias and the properties of JSON modules among them. `count` is
+the number of symbols that TypeScript makes of their declarations: overloads, an
+accessor pair and merged interfaces are one, a static and an instance member two.
+The binder's facts give it, with no type and no parse. FILE narrows
+the declarations; `--calls` and `--no-tests` do not hide them. A position query
+and a name that only members have
+have an empty advisory. The match is exact decoded text, including
 empty and normalized numeric keys; it is distinct from selector containment.
-Computed/unkeyed sites and inferred members absent from Q2 are not enumerated.
+Inferred members that nothing declares are not enumerated.
 
-Suggestions are ordered by exact file, selector (null before strings), then
-anchor. Entries with one file/selector share the earliest Q2 anchor, including
-overload, accessor, merged and static/instance display duplicates. An
-unspellable key or ancestor keeps `selector:null` and is deduplicated by
-file/anchor instead; distinct anchors remain visible. `count` equals the emitted
-suggestions. These are catalog suggestions, not a semantic identity merge.
-Their anchors replay `--show --at`. In particular, a parameter property's Q2
-name anchor still selects its lexical parameter for reference queries;
-its first property-producing modifier is a semantic member anchor.
+`selectors` suggests how to search them, ordered by exact file, selector (null
+before strings), then anchor. Members of one file that share a selector are one
+suggestion, the first of them, since a search of that selector lists each; so
+`count` can be more than the suggestions. One whose selector is `null` has no
+spellable key or ancestor, or no outline lists it, as in a type alias, and each of
+these has its own. A suggestion has `file`, `selector`,
+`anchor: {file,line,column}`, and `search: {file,line,column}`, the position
+whose position query searches that member: the anchor, or for a parameter property
+its first property-producing modifier, since its name selects the lexical
+parameter, and for a computed name its text inside the brackets. A shorthand
+property has no `search`. An ambiguity candidate's `anchor` is such a position too,
+and a shorthand property among the candidates has none. The anchors replay `--show --at`
+where an outline lists the declaration.
 
 ### Display limit
 
@@ -642,7 +1019,7 @@ so the file holds the complete result. The result itself is complete, and a
 cut changes no outcome, coverage, gap, filter, member suggestion, or exit
 code: the header still counts every group, occurrence, and file, every group
 and its declarations are printed (a group whose occurrences the cut withholds
-prints its header alone), each gap and the member hint are printed, and a partial
+prints its header alone), the member hint is printed, and a partial
 result still exits 1. A cut text is announced on stderr, before the result and
 also with `-o`, where no filter of the rows removes it:
 
@@ -676,14 +1053,181 @@ same command:
 `display` is present only when something was withheld, so every answer that
 shows all its occurrences is the document it always was. The command names
 no transport: it leaves out `--direct`, since the service and a direct
-load answer alike, so a cut answer is the same bytes from both. Ambiguous and missing dotted names list
-their candidates in full.
+load answer alike, so a cut answer is the same bytes from both.
+
+`--limit` bounds two more lists of the text, each with its own default: the 10 lines
+of [gaps](#gaps), with 3 places each, whose cut is a notice on stderr too, and the 50
+candidates of an [ambiguous name](#misses), whose cut ends the list. A cut of the
+places alone is the `…` in the line. The document has every gap, and `display`
+names a cut of its candidates.
 
 Declarations that have no identifier use an anchor: an anonymous default export
 (`export default function () {}`, `export default 42`) is named `default` at the
 `default` keyword, `export = expression` is named `export=` at its `=`, a module file used as a namespace (`import * as ns`, `import x =
 require()`, `export * as ns`) is named by its path at line 1, column 1, and an
 ambient module (`declare module "x"`) is named `x` at its string literal.
+
+### Counts
+
+`--references --summary` answers who uses many symbols in one call. It loads the project
+once and prints one row for each symbol:
+
+```text
+tsconfig.json: 4 symbols: 2 without uses, 1 not found; coverage lexical, complete
+src/a.ts:9:17 toRow  6 uses: 2 own, 3 production, 1 tests; 2 imports, 1 re-export
+src/a.ts:3:17 parseRow  no uses; 1 import; 1 member named parseRow not searched: src/a.ts:Table.parseRow
+src/index.ts:2:10 begin  no uses; 2 re-exports; re-exports src/b.ts:4:14
+src/a.ts:gone  not found: no declaration, import, or export matches `gone`; candidates narrowed to src/a.ts
+```
+
+**What is counted.** The rows count the occurrences that the same search lists without
+`--summary`, each once. The declarations of the symbol are not counted.
+
+| Count | Occurrences |
+| --- | --- |
+| `own` | uses in a file that declares the symbol, whatever its class is |
+| `production`, `tests`, `stories`, `scripts` | uses in the other files, by the [class of the file](#command) |
+| `imports` | names in an import. `import { a as b }` has two |
+| `re-exports` | names in an `export { … }`, with or without `from`. `export { a as b }` has two |
+| `literals` | keys of object literals that give a member its value: deleting the member breaks them. A key of an assignment pattern reads the member, and is a use |
+
+A count of zero is left out of the text. An import alone is no use, and neither is a
+re-export: `no uses; 1 import` is a name that a file imports and does not need.
+
+**Three kinds of none.** Only the first says that nothing uses the symbol:
+
+| Text | `outcome` | |
+| --- | --- | --- |
+| `no uses` | `no_uses` | every file was searched, and every place was judged |
+| `no uses found, partial` | `no_uses_found` | a [gap](#gaps) may hide one |
+| `no uses; tests, stories not searched` | `no_uses_in_scope` | `--no-tests` or `--file` left files out, or a package declares the symbol, whose files are never searched (`own file not searched`) |
+
+Where the filters leave no file to search, there is no count at all:
+`no file searched: --no-tests leaves out src/a.test.ts`, with `not_searched` in JSON.
+`--file` named that file, and `--no-tests` is why it was not read. Such a row counts as
+`not searched` on the first line.
+
+Uses in code that TypeScript does not see are in none of them: a package that imports the
+file, a name in a string, a file that the configuration leaves out.
+
+With `--calls` only calls are counted: `3 calls: …`, `no calls`, and `no_calls…` in JSON.
+A function that is passed on has uses and no calls.
+
+**The selections** are those of every search: [selectors](navigation.md#selectors), `--at`,
+`--name`, and `-` for the [lines of a search](navigation.md#who-uses-what-a-search-names). A
+bare FILE stands for the names that the file exports: declarations with `export`,
+`export { … }`, `export default`, and re-exports by name. `export *` names nothing. It has no
+row, and one notice on stderr counts them. A file without exports fails with exit 1.
+
+- The rows stand in the order of the selections, and those of a FILE in the order of its
+  text. A symbol that several selections name has one row, for the first of them, and a
+  notice on stderr names the others. A name that is a type and a value has a row for each,
+  and one that is already there is not repeated.
+- A row begins with a position and a name, which together select the symbol that the row
+  counts. That is the declaration in the selected file, so `export { hidden as shown }` has
+  the row of `hidden`. A default export without a name is `default`, at that word, which
+  `FILE:default` selects. A name in quotes has its exact spelling, `src/a.ts:9:25 can run`.
+- A member has the name through its object, class or type: `src/a.ts:4:20 api.run`. The
+  position alone can denote something else. That of a shorthand property is a use of its
+  value (K8), and that of a parameter property is the parameter. So a row is read with its
+  name: `constructor(readonly id: string)` has a row `id` for the parameter and `Box.id` for
+  the property, both at one position.
+- A name that the selected file only exports again has the position and the name there, and
+  the row ends in `re-exports FILE:LINE:COLUMN`, the declaration. Its counts are those of
+  the symbol in the whole project, not of the ways through this file.
+  A file that exports a type and a value of one name exports two symbols at that position,
+  and their rows have the positions of the declarations.
+- A symbol that a package or a library declares has the position of its import or first use
+  in a searched file, and the row ends in `declared at FILE:LINE:COLUMN`:
+  `src/use.ts:1:10 make  3 uses: …; declared at node_modules/pkg/index.d.ts:1:25`. Where no
+  searched file names it, `-` stands for the position, as in a
+  [member table](types.md#the-members-of-a-type). So it does for one of a type and a value
+  that a package declares by one name, where each name of it in the project is one of the
+  other too: that row says `no position selects it alone`. A row with `-` selects nothing.
+- `N members named NAME not searched: SELECTOR` says what the first line of the search
+  without `--summary` does: members of the same name are other symbols, and none of their
+  uses is counted. A bare NAME counts those of all files, and any other selection those of
+  the row's file. SELECTOR searches one of them, and `, …` stands for the others. A
+  shorthand property that no operand selects has its place instead.
+- A selection that fails has a row that says why, and the others are answered. So has one
+  that a memory or time limit left [without a search](navigation.md#who-uses-what-a-search-names):
+  `src/a.ts:P.id  not searched: a limit ended the request first`. Exit 0 needs every
+  selection found and complete coverage. A symbol without a use is no failure.
+
+**The first line** counts the rows, those without a use and those that failed. It states
+the coverage that the most rows have, and the lines below it are the gaps of that. A row
+with another coverage says so: `no uses found, partial; 2 gaps, the first at src/x.ts:4:5`.
+
+`--jsonl` prints each row as one flat object, always with every field:
+
+```json
+{"file":"src/a.ts","line":3,"column":17,"name":"parseRow","selector":"src/a.ts:parseRow","outcome":"no_uses","coverage":"complete","own":0,"production":0,"tests":0,"stories":0,"scripts":0,"imports":1,"reExports":0,"literals":0,"reExportOf":null,"declaredAt":null,"unsearchedMembers":1,"unsearchedMember":"src/a.ts:Table.parseRow"}
+```
+
+`null` stands for what was not searched, never 0: `tests` and `stories` with `--no-tests`,
+the classes that `--file` leaves out, `own` for a declaration in a package, `imports`,
+`reExports` and `literals` with `--calls`, and every count with `not_searched`. `selector`
+is an operand that selects the symbol alone: `FILE:NAME` where that does, and otherwise its
+position. It is `null` where nothing does, and `file`, `line` and `column` are where the text
+has `-`. `reExportOf` and `declaredAt` are what the text calls
+`re-exports` and `declared at`. Failed selections are on stderr, and so are the first line
+and the gaps of a partial answer. `--limit` counts rows, 200 without it, and a cut is a
+notice on stderr. `--summary` has no `--json` and no `--pretty`.
+
+The text is input for `--show -` and `--references -`, whole or filtered, and so is the
+`selector` of each line of JSON. A row read back has the same row again. `--show -` prints
+the declaration, also of a row that ends in `re-exports` or `declared at`, or the one that
+contains it. With `--project` it says that a declaration in a package is in no searched
+file. This prints the source of everything that nothing uses:
+
+```sh
+tsparse --references --summary --project tsconfig.json src/a.ts | rg '  no uses($|;)' | tsparse --show -
+```
+
+### Unused exports from `knip`
+
+`knip` lists exports that no other file imports, and leaves open who still uses each: its
+own file, a test, a story, a script, or nobody. One call answers that for the whole report:
+
+```sh
+jq -r '.issues[] | .file as $f | ((.exports // []) + (.types // []))[]
+  | "\($f):\(if .name == "default" then "default" else "\(.line):\(.col)" end)"' knip.json |
+  tsparse --references --summary --project tsconfig.json -
+```
+
+`knip.json` is the output of `knip --reporter json`, whose paths are relative to the
+directory that it ran in. Its position of a default export without a name is that of the
+expression, which can be another symbol, as `wrap` in `export default wrap(1)`, so the
+recipe selects it by `FILE:default`. Read the rows so:
+
+- `N uses: N own`: the `export` can go, and the declaration stays.
+- `N uses: … tests`: only a test needs it.
+- `no uses`: the declaration can go, with its imports and re-exports. For a member, let the
+  compiler check it, as below.
+- `no uses; N literals`: the same, and the keys of the literals go with the member.
+- `no uses; own file not searched`: the re-export can go. The package that declares the
+  symbol may use it.
+- `no uses found, partial`: repair the missing import first, or check the gaps by hand.
+
+**A member's name in a string is not found.** The TypeScript language server does not find it
+either. So a member with `no uses` can still be needed by `"live"` in `Pick<Api, "live">` or
+`Omit<Api, "live">`, by one of type `keyof Api`, also as an argument, or by a key that is
+computed, as in `api[key]`. Look for the name in quotes, or delete the member and let the
+compiler check the project:
+
+```sh
+rg -n "[\"'\`]live[\"'\`]" src
+npx tsc --noEmit -p tsconfig.json
+```
+
+The compiler reports nothing for `Omit`, whose second argument may be any string. A key in
+quotes that reads the member is a use, and is found: `api["live"]`, `Api["live"]`,
+`api?.["live"]`, `const { "live": one } = api`.
+
+A type that asks for a member of the same name is no use of this one either. After
+`const checked: { live(): number } = api`, a call `checked.live()` uses the member of the type
+in the annotation, and `api.live` has `no uses`. Without `live`, `api` no longer fits that type,
+which only the compiler reports.
 
 ## Go to definition
 
@@ -774,17 +1318,19 @@ group and declaration is printed; nothing is cut, so the operation takes no
 ```text
 tsconfig.json: at src/app.ts:1:10: 1 group, 1 declaration
 group 1: formatTitle
-  src/lib.ts:1:17
+src/lib.ts:1:17 declaration formatTitle
 ```
 
 With `--name` the header names the selection as `` `NAME` `` and ends
-`; candidates narrowed to FILE` when FILE narrowed it. A group is named by its
-first declaration; a declaration spelled otherwise shows its spelling in
-parentheses: a namespace import of `src/lib.ts`, which `src/augment.ts`
+`; candidates narrowed to FILE` when FILE narrowed it. A declaration is one row,
+`FILE:LINE:COLUMN declaration NAME`, as `--references` prints it, so
+[`--show -`](navigation.md#input-from-a-search) reads the code of each. A group is
+named by its first declaration; a declaration spelled otherwise shows its spelling
+in parentheses: a namespace import of `src/lib.ts`, which `src/augment.ts`
 augments with `declare module "./lib"`, lists `group 1: ./lib`, the
-augmentation, then `src/lib.ts:1:1 (src/lib.ts)`. Files are named
-[from the working directory](navigation.md#paths-in-text), so each line is a
-selector there; a declaration
+augmentation, then `src/lib.ts:1:1 declaration (src/lib.ts) ./lib`. Files are named
+[from the working directory](navigation.md#paths-in-text), so each row begins with
+a selector there; a declaration
 at a name token is also one for `--show`, one at a synthetic anchor
 (`default`, `export=`, a module's `1:1`) is not. `--json` writes the document
 instead, files relative to the configuration's directory:
@@ -793,8 +1339,8 @@ instead, files relative to the configuration's directory:
 {"operation":"definition","outcome":"complete","project":"/work/tsconfig.json","selection":{"at":{"file":"src/app.ts","position":{"line":1,"column":10}}},"groups":[{"declarations":[{"name":"formatTitle","location":{"file":"src/lib.ts","start":{"line":1,"column":17},"end":{"line":1,"column":28}}}]}]}
 ```
 
-A **missing selection** exits 1, never an empty success, unlike
-`--references`, which answers no groups: an agent must not read "no groups"
+A **missing selection** exits 1, never an empty success, as for
+`--references`: an agent must not read "no groups"
 as "no declaration exists". The text is a diagnostic on stderr,
 
 ```text
@@ -826,11 +1372,9 @@ semantic limit or report partial coverage, as any member search can. When
 selecting the member fails, that failure is the answer and no search is
 named: a member with no symbol, such as a property of `any`, is
 ``UnresolvedTarget`` (`` `foo` has no reference symbol at this site ``,
-exit 1); a JSX attribute is `UnsupportedSemantic` with reason
-`jsx_typing_required` (exit 1); and any character of a JSX namespaced
-attribute such as `xlink:href` fails today with `Internal` (`canonical
-semantic declaration association is not retained`, exit 2), as
-`--references --at` does there.
+exit 1), and so is a JSX namespaced attribute such as `xlink:href`, at any of
+its characters, where TypeScript finds no symbol either; a JSX attribute is
+`UnsupportedSemantic` with reason `jsx_typing_required` (exit 1).
 
 Every other failure is delivered as a reference query's is: a refused token
 (a label, `import.meta`, `new.target`, `arguments`, `undefined`,
@@ -868,7 +1412,9 @@ denotes after following import and export aliases. TypeScript 7.0.2 answers
   a namespace keep the reference model's anchors (`default` at the `default`
   keyword, `export=` at the `=`, the module's path at `1:1`), where
   TypeScript starts at the declaration's first token, and at a file's first
-  token after leading trivia. The declaration is the same.
+  token after leading trivia. The declaration is the same. `--references` selects
+  an anonymous default export by `FILE:default`, at that keyword, and where the
+  exported expression begins; `--definition` follows no keyword (K5).
 - **K3. Unresolved modules.** TypeScript answers the import specifier itself.
   Here a selected alias that needs a [missing import](#missing-imports)
   fails with `UnresolvedImport` at the reported module literal, or
@@ -880,8 +1426,9 @@ denotes after following import and export aliases. TypeScript 7.0.2 answers
   string or numeric literal member name or key, a parameter property's
   modifier, and an index signature. Here every position the reference
   selection sends to its member path answers `member`, or the failure of
-  selecting the member, and a qualified member in a type position
-  (`let x: E.A`) is `UnsupportedTarget`, as `--references --at` reports it.
+  selecting the member. An enum's member is one in a type position too
+  (`let x: E.A`). An export that is read from a
+  [module object](#command) is no member, and is followed.
 - **K5. Keywords and labels.** TypeScript answers `this`, `super`, `return`,
   `await`, `yield`, `case`, `default`, `override`, and labels, maps a keyword
   before a declaration's name (`function`, `class`, an `export`, the `import`
@@ -890,11 +1437,10 @@ denotes after following import and export aliases. TypeScript 7.0.2 answers
   parameter property's modifier (K4), and a label is `UnsupportedTarget`
   (`label`). Neither compiler answers the `import` of an import declaration,
   nor does TypeScript 7.0.2 answer the `static` of a class static block.
-- **K6. File references and string names.** TypeScript answers a module
-  specifier, the argument of a type's `import("./m")`, and a
-  `/// <reference>` with their files, and a string-literal specifier name
-  (`export { "f-g" } from`) with its target. Here each is a missing
-  selection.
+- **K6. File references.** TypeScript answers a module specifier, the argument
+  of a type's `import("./m")`, and a `/// <reference>` with their files. Here
+  each is a missing selection. A name in quotes, `export { "f-g" } from`, is no
+  such string: it is followed to its target, as by TypeScript.
 - **K7. The lexical model's differences.** Every difference of the lexical
   model applies unchanged ([loading and lexical
   differences](#loading-and-lexical-differences-from-typescript-702)), such as
@@ -907,7 +1453,9 @@ denotes after following import and export aliases. TypeScript 7.0.2 answers
   shorthand property name TypeScript answers the name's own declarations
   without resolving an alias, then the contextual type's property, so `{ b }`
   typed `Shape` adds `Shape.b`, and `{ formatTitle }` of an imported name
-  answers the import specifier. Here a shorthand name is a use of its value:
+  answers the import specifier. Here a shorthand name is a use of its value,
+  and the name of its object selects the property
+  ([`api.launch`](#members-through-a-type)):
   it answers the value's declarations, and an imported one follows its alias
   to the original declaration, as every other use of the import does. A use
   of such a binding, and a rest element's name, answer the same in both.
@@ -1185,9 +1733,9 @@ own value, after its own inheritance, is a list supplies it.
 Roots follow TypeScript's selection: `files`, `include` and `exclude` globs,
 `foo.ts` hiding `foo.d.ts`, and default excludes of `outDir` and
 `declarationDir`. Program inputs add every resolved import, re-export,
-`import = require`, import type, dynamic `import("literal")`, module
-augmentation, `/// <reference path>`, `/// <reference types>`, and `types`
-entry, JSON files included, plus the automatic JSX runtime of each `.tsx` or `.jsx` file under `jsx`
+`import = require`, import type, dynamic `import("literal")` or
+`import.defer("literal")`, module augmentation, `/// <reference path>`,
+`/// <reference types>`, and `types` entry, JSON files included, plus the automatic JSX runtime of each `.tsx` or `.jsx` file under `jsx`
 `react-jsx` or `react-jsxdev`, from `jsxImportSource` or a block-comment
 `@jsxImportSource` pragma (`@jsxRuntime classic` turns it off). Searched files are the roots and their local dependencies; files reached
 through packages or type packages are program inputs whose declarations
@@ -1494,7 +2042,10 @@ manifest, and a dangling link. Links on the way are followed. Any TypeScript 5 r
 configuration rules and tables are 5.6.3's; no package, or any other major
 version (4, 6, 7, 8), selects TypeScript 7, whose rules the rest of this
 document describes. Only 5.6.3 is validated: another 5.x release is read with
-5.6.3's rules, and `--doctor` says `validated for 5.6.3 only`. TypeScript 7.0.2
+5.6.3's rules, except that its own standard libraries are followed to the
+libraries they reference, even those 5.6.3 does not have
+([standard libraries](#standard-libraries-and-program-order)), and `--doctor`
+says `validated for 5.6.3 only`. TypeScript 7.0.2
 stays the semantic authority in both dialects: checking, types, and every
 query follow it. Selection reads metadata only and never runs a compiler.
 
@@ -1722,6 +2273,21 @@ a library only (`getLibFileNameFromLibReference`), lowered as 5.6.3's
 'lib.es2015.promise.d.ts'. Did you mean 'es2018.promise'?`) and an unknown
 name without a suggestion TS2726.
 
+The libraries of a TypeScript 5 release later than 5.6.3 reference some it does
+not name: 5.9.3's `lib.esnext.d.ts` references `es2024`, which references
+`es2023` and so on, down to `ErrorOptions` and `Array.prototype.at`. So where the
+installed compiler is any TypeScript 5 but 5.6.3, a `/// <reference lib="NAME" />`
+in one of its own libraries whose NAME the catalog lacks selects the
+`lib.NAME.d.ts` of its `lib` directory, NAME lowered the same way. A file is one
+of its own libraries if a `lib.d.ts` or `lib.*.d.ts` of that directory is that
+file, by its place or through a link; whether a `path` directive, an import or a
+library name reached it first makes no difference. The selected file is a library
+like any other: absent or unreadable, it is an `Io` failure naming it, and a
+`@typescript/lib-*` package replaces it. The catalog gives it no position, so it
+is ordered after the catalog's libraries. A project file, a dependency, and a
+replacement package keep 5.6.3's names and its diagnostics, as do `lib` entries:
+`"lib": ["es2024"]` is still TS6046.
+
 A `@typescript/lib-*` package replaces every library `pathForLibFile`
 locates, without `libReplacement`, which 5.6.3 does not know: each `lib`
 entry and each library a `/// <reference lib>` names, but not the target's
@@ -1935,8 +2501,7 @@ and it declares its own `module` and `exports` (`declareCommonJSVariable`),
 which references find, declared at the file's start, in place of a global
 of that name. A TypeScript default import of it is its synthetic default,
 `name`, unless `name`'s type has an `__esModule` member
-(`canHaveSyntheticDefault`; see [Compatibility limits](#compatibility-limits)
-for one spelled as an identifier). References to `name` reach that import,
+(`canHaveSyntheticDefault`). References to `name` reach that import,
 its uses, and the assignment's operand, as a use. `import("...")` types follow
 the `export=`, and a type qualifier that `name` does not export is looked
 up among the module's own exports (`getTypeFromImportTypeNode`), which have
@@ -2221,12 +2786,6 @@ JavaScript (TS8010, TS8011). Tests are in `tests/javascript_refusals.rs` (R),
 - File and directory names must be Unicode. On a file system that allows
   other names, such a name that file selection or `"types": ["*"]` would use
   is `Unsupported` rather than converted to a different name.
-- A member declared by an identifier that begins with `__`, such as `__x:`
-  or `__esModule:`, is keyed by TypeScript 6's escaped spelling (`___x`), in
-  every file kind, while a string-literal member or access uses the name
-  itself: such a type displays the escaped spelling, and `o["__x"]`, `o.__y`
-  for a member `"__y"`, and `canHaveSyntheticDefault`'s `__esModule` marker
-  written as an identifier are not found, where TypeScript 7 finds them.
 - Lexical searches do not infer receiver/member identity. Semantic member
   searches are a separate coverage baseline; their failures and deliberate
   differences are described below and in [types.md](types.md).
@@ -2248,6 +2807,11 @@ canonical path, as this tool does, unless `preserveSymlinks` is set.
   reports one group for the underlying symbol. TypeScript also creates a
   temporary symbol for each `import * as ns`; groups are identified by their
   declarations instead.
+- TypeScript follows a name directly inside the expression of `export default`,
+  such as `foo` in `export default (foo)`, `export default wrap(foo)` or
+  `export default foo.bar`, to the importers of that default export
+  (`getImportOrExportSymbol`). They are uses of another symbol, so a lexical
+  search of `foo` leaves them out here; a member search follows TypeScript.
 - A value use of a type-only alias is unresolved here; TypeScript reports an
   error but still resolves it. When star re-exports reach one declaration by
   both a type-only and an ordinary route, the ordinary route makes it a value
@@ -2289,8 +2853,9 @@ canonical path, as this tool does, unless `preserveSymlinks` is set.
 - `undefined`, `arguments`, and `globalThis` are built-in non-reference
   targets. A missing export of a namespace, module, or `globalThis` qualifier is
   unresolved; any other unresolved `a.b` name is a property. Receiver types are
-  not inferred, so `value.member` is a property even where TypeScript resolves
-  it through a variable's `typeof namespace` type.
+  not inferred by the binder, so `value.member` is a property even where TypeScript
+  resolves it through a variable's `typeof namespace` type. `--references` asks the
+  [checker](#command) about those.
 - A named import from a shorthand ambient module (`declare module "x";`)
   denotes the module, as in TypeScript; a member reached through one is
   unresolved. Such an import resolves in a type position too, where
@@ -2455,7 +3020,8 @@ records the current validation status; this section is not a delivery-complete c
 - Coverage names its operation: existing lexical search versus semantic member
   search. A complete lexical result does not promise all receiver/property
   occurrences in the compiler's broader reference operation. Bare-name results
-  disclose matching catalog member selectors that were not searched.
+  disclose matching catalog member selectors that were not searched, and a bare
+  name that one member alone has is a search of that member.
 - Member candidates use exact decoded keys instead of 7.0.2's raw-text bounded
   substring optimization, covering escaped and equivalent numeric spellings.
   Compiler syntax/meaning eligibility still applies; arbitrary computed-key

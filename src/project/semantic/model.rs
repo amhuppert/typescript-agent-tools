@@ -1361,13 +1361,53 @@ struct DemandErrorPayload {
     /// complete provenance carried by SemanticError. Invalid failures can
     /// have an exact source range and still must remain whole Q4 errors.
     issue: Option<TypeIssue>,
+    lacks: Lacks,
+}
+
+/// What a list of members lacks which a failure came beside. Several failures
+/// are joined into one, in which equal causes are one too, so that the causes
+/// alone do not tell.
+#[derive(Clone, Default)]
+enum Lacks {
+    /// Some members, as those of a base type that cannot be resolved; and of a
+    /// failure that is not about a list, all that was asked for.
+    #[default]
+    Members,
+    /// The types of members that are in the list all the same, and members only
+    /// for this other failure.
+    Types(Option<DemandError>),
 }
 
 impl DemandError {
     pub(super) fn new(error: AnalysisError, issue: Option<TypeIssue>) -> Self {
         Self {
-            payload: Box::new(DemandErrorPayload { error, issue }),
+            payload: Box::new(DemandErrorPayload {
+                error,
+                issue,
+                lacks: Lacks::Members,
+            }),
             failed_property: None,
+        }
+    }
+
+    /// This, as the failure of the type of a member that is listed.
+    pub(super) fn of_listed_type(mut self) -> Self {
+        self.payload.lacks = Lacks::Types(None);
+        self
+    }
+
+    /// This, as the failure of a type that is asked for, whatever list failed
+    /// on the way to it.
+    pub(super) fn of_type(mut self) -> Self {
+        self.payload.lacks = Lacks::Members;
+        self
+    }
+
+    /// The part of this for which a list may be without some members.
+    pub(super) fn of_missing_members(&self) -> Option<Self> {
+        match &self.payload.lacks {
+            Lacks::Members => Some(self.clone()),
+            Lacks::Types(others) => others.clone(),
         }
     }
 
@@ -1396,6 +1436,16 @@ impl DemandError {
         if failure.is_whole_operation_failure() {
             return failure;
         }
+        let lacks = match (&self.payload.lacks, &failure.payload.lacks) {
+            (Lacks::Members, Lacks::Members) => Lacks::Members,
+            (Lacks::Types(_), _) | (_, Lacks::Types(_)) => {
+                let (first, next) = (self.of_missing_members(), failure.of_missing_members());
+                Lacks::Types(match (first, next) {
+                    (Some(first), Some(next)) => Some(first.append_failure(next)),
+                    (first, next) => first.or(next),
+                })
+            }
+        };
         let AnalysisError::Semantic(semantic) = failure.error() else {
             unreachable!("acquired semantic cause");
         };
@@ -1405,7 +1455,13 @@ impl DemandError {
         if let Err(error) = error.append_dependency(semantic) {
             return error.into();
         }
+        self.payload.lacks = lacks;
         self
+    }
+
+    /// `SemanticError::is_of_the_program_alone`.
+    pub(super) fn is_of_the_program_alone(&self) -> bool {
+        matches!(self.error(), AnalysisError::Semantic(error) if error.is_of_the_program_alone())
     }
 
     /// Semantic failures may collect later, ordered diagnostic dependencies.

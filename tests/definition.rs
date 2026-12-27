@@ -547,8 +547,9 @@ fn a_member_position_answers_member_and_its_reference_search_selects_it() {
 }
 
 /// K4: selecting a member can itself fail, and that failure is the answer:
-/// a JSX attribute's deferred typing, and, today, the `Internal` failure
-/// at every character of a JSX namespaced attribute, its colon included.
+/// a JSX attribute's deferred typing, and the missing symbol at every
+/// character of a JSX namespaced attribute, its colon included, where
+/// TypeScript 7.0.2 answers no definition and no reference either.
 #[test]
 fn a_member_whose_selection_fails_answers_that_failure() {
     let (fixture, project) = probe();
@@ -566,16 +567,39 @@ fn a_member_whose_selection_fails_answers_that_failure() {
         )
     );
     for position in ["jsx.tsx:5:26", "jsx.tsx:5:31", "jsx.tsx:5:32"] {
-        let AnalysisError::Semantic(error) =
-            definition(&project, at(&fixture, position)).unwrap_err()
-        else {
-            panic!("{position}: expected a semantic failure");
-        };
-        assert_eq!(error.kind, SemanticErrorKind::Internal, "{position}");
+        let error = support::query_error(definition(&project, at(&fixture, position)));
+        assert_eq!(error.kind, QueryErrorKind::UnresolvedTarget, "{position}");
         assert_eq!(
-            error.message, "canonical semantic declaration association is not retained",
+            error.message, "`xlink:href` has no reference symbol at this site",
             "{position}"
         );
+    }
+}
+
+/// A name in quotes in an import or an export is followed as any other is.
+#[test]
+fn a_name_in_quotes_is_followed() {
+    let (fixture, project) = probe();
+    // At the quote, and in the name, `"f-g"`.
+    for position in ["kw.ts:24:10", "kw.ts:24:11", "strings.ts:2:16"] {
+        let answer = definition(&project, at(&fixture, position)).unwrap();
+        let DefinitionAnswer::Selected(result) = answer else {
+            panic!("{position}: {answer:?}");
+        };
+        let declared: Vec<_> = result
+            .groups
+            .iter()
+            .flat_map(|group| &group.declarations)
+            .map(|declared| {
+                (
+                    &*declared.name,
+                    &*declared.location.file,
+                    declared.location.start,
+                )
+            })
+            .collect();
+        let start = SourcePosition { line: 1, column: 7 };
+        assert_eq!(declared, [("fg", "src/strings.ts", start)], "{position}");
     }
 }
 
@@ -600,11 +624,9 @@ fn a_position_in_no_identifier_answers_not_found() {
         // The `import` of `import eq = require()` and of a declaration.
         "app.ts:7:1",
         "app.ts:1:1",
-        // A module specifier, a type's `import("./lib")` argument, and a
-        // string specifier name.
+        // A module specifier, and a type's `import("./lib")` argument.
         "app.ts:1:41",
         "short.ts:6:32",
-        "kw.ts:24:11",
         // Whitespace, an empty line, punctuation, and a comment.
         "app.ts:1:9",
         "app.ts:11:1",
@@ -673,11 +695,11 @@ fn a_refused_or_unresolved_target_fails_with_its_kind() {
     );
 }
 
-/// K4: a qualified member in a type position is refused as `--references
-/// --at` refuses it, and a member with no symbol fails while it is
-/// selected, naming no search.
+/// K4: an enum's member is a member in a type position too, as it is in an
+/// expression, and one with no symbol fails while it is selected, naming no
+/// search.
 #[test]
-fn type_position_members_and_members_without_a_symbol_fail() {
+fn a_member_with_no_symbol_fails_and_one_in_a_type_is_a_member() {
     let fixture = Fixture::new(&[
         ("tsconfig.json", CONFIG),
         (
@@ -698,13 +720,13 @@ fn type_position_members_and_members_without_a_symbol_fail() {
             format!("{file}:2:20: `foo` has no reference symbol at this site")
         )
     );
-    assert_eq!(
-        failure("a.ts:4:17"),
-        (
-            QueryErrorKind::UnsupportedTarget,
-            format!("{file}:4:17: `A` is not a supported reference target (enum member)")
-        )
-    );
+    match definition(&project, at(&fixture, "a.ts:4:17")) {
+        Ok(DefinitionAnswer::Unselected(selection)) => assert_eq!(
+            selection.outcome,
+            DefinitionSelectionFailure::Member { name: "A".into() }
+        ),
+        other => panic!("expected a member: {other:?}"),
+    }
 }
 
 /// The request's own errors: a file that is not searched, a position

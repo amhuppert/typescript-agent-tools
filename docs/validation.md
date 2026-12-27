@@ -371,6 +371,8 @@ their receipts against the preview.
 
 Find references is checked against the TypeScript 7.0.2 language service through its unstable sync API, separately from the syntax oracles above. `tools/semantic-oracle.mjs` classifies every identifier in a project's searched files and normalizes TypeScript's symbols to the tool's documented model (see [find references](references.md#loading-and-lexical-differences-from-typescript-702)). `tools/semantic-conformance.mjs markers` checks that marker comments in fixture projects agree with the oracle, including marked roles.
 
+`fixtures/symbol-uses.json` has a small project for each kind of declaration, with `^` at every use. `tools/symbol-uses-oracle.test.mjs` checks these marks against the pinned language server, and `tests/symbol_uses.rs` asks this tool about each of them by name and by position: the counts of `--summary` are those of plain `--references`, no use is missing from an answer that says `complete`, and each use leads to the symbol's one row. Each row, as text and by its JSON `selector`, is read back by `--references --summary -` as itself and by `--show -` as the declaration. A complete `no uses` has to survive a deletion: `«…»` stands around the declaration, `breaks` lists the files in which the pinned compiler has an error without it, which the oracle checks, and a row that breaks any must have a use or a gap here. `unseen` is the documented reason of one that has neither. Add a row there for a new kind of declaration or a new way to reach an export.
+
 `compare` drives the Rust query API through `examples/reference_batch.rs`. It issues a position query at every oracle token, which must return the token's groups, with the same occurrence names and syntactic roles, or the expected `UnsupportedTarget` or `UnresolvedTarget`. It then issues one name query for each distinct spelling among the name candidates (declaration names, local import names, and exported alias names). A name query must return the union of its candidates' groups or, when a candidate is unsupported or unresolved, fail with that candidate's error kind at its location. Differences are reported by kind, including repeated occurrences or declarations within a group.
 
 ```sh
@@ -909,8 +911,10 @@ TSPARSE=$PWD/target/release/tsparse TYPE_SCRIPT_NATIVE=/path/to/typescript-7/tsc
 | A large test (`workflow-manager.test.ts`, 10,043 lines): a helper's body and an inserted helper | 2 | 0.69 s | 13.0 s | 106 ms | 13.2 s | 0.61 s |
 | Two files: a function inserted after a factory and a factory's body | 2 | 0.61 s | 13.3 s | 53 ms | 13.0 s | 0.60 s |
 
-Preparation through a warm service costs about what a warm show does; a
-direct preview loads the project. Applying takes milliseconds. The first query
+In that run preparation through a warm service cost about what a warm show
+does; a direct preview loads the project. Since then every preview with
+`--project` also loads the project with the proposed text, for its
+[new name problems](editing.md#new-name-problems). Applying takes milliseconds. The first query
 after applying reloads the project, as after any edit: editing does not
 remove the rebuild cost. Diffs are minimal (3 to 10 changed lines per file).
 

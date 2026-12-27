@@ -2,6 +2,7 @@
 //! declaration graph. Loading and semantic queries run this same task machine;
 //! only their cache storage and immutable source-fact projections differ.
 
+mod failed;
 pub(in crate::project) mod names;
 
 pub(super) use super::inputs::{BindingFiles as Files, BindingInputs as Inputs, ProjectedHosts};
@@ -268,16 +269,16 @@ impl<'a> Inputs<'a> {
         file: FileId,
         request: RequestId,
     ) -> Result<ModuleId, ResolutionFailure> {
+        let requested = &self.file(file).requests()[request.index()];
         let (reason, missing) = match self.store.request(file, request) {
             RequestTarget::Module(module) => return Ok(module),
-            RequestTarget::Script => ("imported file is not a module", None),
-            RequestTarget::Ignored => ("module is not resolved", None),
-            RequestTarget::Missing(id) => ("module is not resolved", Some(id)),
+            RequestTarget::Script => ("imported file is not a module".into(), None),
+            RequestTarget::Ignored => (requested.unresolved(), None),
+            RequestTarget::Missing(id) => (requested.unresolved(), Some(id)),
         };
-        let span = self.file(file).requests()[request.index()].span;
         Err(ResolutionFailure {
-            reason: reason.into(),
-            dependency: Some((file, span)),
+            reason,
+            dependency: Some((file, requested.span)),
             missing,
         })
     }

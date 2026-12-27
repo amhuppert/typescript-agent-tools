@@ -4,15 +4,27 @@
 //! (`super::delivery::Cap`).
 
 use super::delivery::{self, Delivery, Display, write_displayed, write_document};
+use super::member_table;
+use super::missed_members::{self, Following};
+use super::navigation::on_one_line;
 use super::paths;
 use super::registry::{CANDIDATES, FlagId};
-use std::{collections::HashMap, fmt::Write};
+use super::selector;
+use std::{collections::HashMap, fmt::Write, path::Path};
+use typescript_parser::references::{MissedMember, NamedLocation, ReferenceFilters};
 use typescript_parser::types::{
-    SelectionFailure, TypeAnswer, TypeDescription, TypeKey, TypeMembers, TypeNodeData, TypeOutcome,
-    TypeParameter, TypeRef, TypeResult, TypeSignature,
+    SelectionFailure, TypeAnswer, TypeCandidate, TypeDescription, TypeKey, TypeMembers,
+    TypeNodeData, TypeOutcome, TypeParameter, TypeQuery, TypeRef, TypeResult, TypeSelection,
+    TypeSignature, TypeTarget,
 };
 
-pub(crate) fn answer<'a>(answer: &'a TypeAnswer, display: &'a Display) -> Delivery<'a> {
+/// `config` is the request's `--project` spelling, which the commands of a miss
+/// repeat.
+pub(crate) fn answer<'a>(
+    answer: &'a TypeAnswer,
+    config: &'a str,
+    display: &'a Display,
+) -> Delivery<'a> {
     let cap = display.cap(&CANDIDATES);
     let code = match answer {
         TypeAnswer::Selected(result) => match result.outcome {
@@ -37,48 +49,153 @@ pub(crate) fn answer<'a>(answer: &'a TypeAnswer, display: &'a Display) -> Delive
                     }
                     write_displayed(writer, &shown, Some(display), pretty)
                 }
-                SelectionFailure::NotFound { .. } => write_document(writer, answer, pretty),
+                SelectionFailure::NotFound { .. } => {
+                    let absolute = |file: &str| {
+                        paths::absolute(Some(&selection.project), file)
+                            .display()
+                            .to_string()
+                    };
+                    let argv = missed(selection, config).and_then(|(member, following)| {
+                        let commands = missed_members::commands(member, &following, absolute);
+                        Some(commands.into_iter().next()?.1)
+                    });
+                    #[derive(serde::Serialize)]
+                    struct Next<'a> {
+                        #[serde(flatten)]
+                        selection: &'a TypeSelection,
+                        #[serde(skip_serializing_if = "Option::is_none")]
+                        next: Option<serde_json::Value>,
+                    }
+                    let next = argv.map(|argv| serde_json::json!({ "argv": argv }));
+                    write_document(writer, &Next { selection, next }, pretty)
+                }
             },
             TypeAnswer::Selected(_) => write_document(writer, answer, pretty),
         }),
-        text: delivery::text(move || match answer {
+        text: Some(Box::new(move || match answer {
             TypeAnswer::Selected(result) => {
+                if let Some(table) = &result.description.table {
+                    return member_table::text(
+                        result,
+                        table,
+                        some_alternatives(result),
+                        config,
+                        display,
+                    );
+                }
                 if result.description.is_truncated() {
                     display.mark_cut();
                 }
-                text(result)
+                text(result).into()
             }
-            TypeAnswer::Unselected(selection) => match &selection.outcome {
-                SelectionFailure::NotFound { .. } => format!(
-                    "{}: no type target matches the selection",
-                    paths::shown(&selection.project)
-                ),
-                SelectionFailure::Ambiguous { candidates } => {
-                    let returned = cap.shown(candidates.len());
-                    let mut text = format!(
-                        "{}: selection matches {} type targets; select one with {} FILE:LINE:COLUMN",
-                        paths::shown(&selection.project),
-                        candidates.len(),
-                        FlagId::At
-                    );
-                    for candidate in &candidates[..returned] {
-                        let anchor = &candidate.anchor;
-                        write!(
-                            text,
-                            "\n  {}:{}:{} {}",
-                            paths::place(Some(&selection.project), &anchor.file),
-                            anchor.line,
-                            anchor.column,
-                            candidate.selector.as_deref().unwrap_or("(position only)")
-                        )
-                        .unwrap();
-                    }
-                    cap.end(&mut text, candidates.len(), returned, None, None);
-                    text
-                }
-            },
-        }),
+            TypeAnswer::Unselected(selection) => unselected(selection, config, display).into(),
+        })),
     }
+}
+
+/// The diagnostic of a selection of nothing or of several.
+fn unselected(selection: &TypeSelection, config: &str, display: &Display) -> String {
+    let cap = display.cap(&CANDIDATES);
+    match &selection.outcome {
+        SelectionFailure::NotFound { .. } => format!(
+            "{}: {}",
+            paths::shown(&selection.project),
+            match missed(selection, config) {
+                Some((member, following)) => missed_members::text(member, &following),
+                None => "no type target matches the selection".to_owned(),
+            }
+        ),
+        SelectionFailure::Ambiguous { candidates } => {
+            let returned = cap.shown(candidates.len());
+            let placed = candidates.iter().filter(|one| one.anchor.is_some());
+            let mut text = format!(
+                "{}: selection matches {} type targets; {}",
+                paths::shown(&selection.project),
+                candidates.len(),
+                missed_members::select_one(placed.count(), candidates.len()),
+            );
+            for candidate in &candidates[..returned] {
+                write!(
+                    text,
+                    "\n  {} {}",
+                    candidate_place(&selection.project, candidate),
+                    match (&candidate.selector, &candidate.anchor) {
+                        (Some(selector), _) => selector.clone(),
+                        (None, Some(_)) => "(position only)".to_owned(),
+                        (None, None) => {
+                            let first = candidate.declarations.first();
+                            let name = first.map_or("member", |first| &first.name);
+                            let named = missed_members::in_file(candidate.named.as_ref());
+                            format!(
+                                "(no position on it: {})",
+                                missed_members::selects(&selection.project, named, name)
+                            )
+                        }
+                    }
+                )
+                .unwrap();
+            }
+            cap.end(&mut text, candidates.len(), returned, None, None);
+            text
+        }
+    }
+}
+
+/// What was found of a dotted name, and the request that missed it.
+fn missed<'a>(
+    selection: &'a TypeSelection,
+    config: &'a str,
+) -> Option<(&'a MissedMember, Following<'a>)> {
+    static UNFILTERED: ReferenceFilters = ReferenceFilters {
+        calls: false,
+        exclude_tests: false,
+        exclude_stories: false,
+        file: None,
+    };
+    let SelectionFailure::NotFound {
+        member: Some(member),
+        ..
+    } = &selection.outcome
+    else {
+        return None;
+    };
+    let TypeQuery::Name { name, file } = &selection.selection else {
+        return None;
+    };
+    let following = Following {
+        operation: FlagId::Type,
+        project: &selection.project,
+        config,
+        name,
+        file: file.as_deref(),
+        filters: &UNFILTERED,
+    };
+    Some((member, following))
+}
+
+/// Where `candidate` is, by the position that selects it if one does.
+pub(super) fn candidate_place(project: &Path, candidate: &TypeCandidate) -> String {
+    match &candidate.anchor {
+        Some(anchor) => format!(
+            "{}:{}:{}",
+            paths::place(Some(project), &anchor.file),
+            anchor.line,
+            anchor.column
+        ),
+        None => match candidate.declarations.first() {
+            Some(NamedLocation { location, .. }) => {
+                selector::at(&paths::place(Some(project), &location.file), location.start)
+            }
+            None => paths::place(Some(project), &candidate.file),
+        },
+    }
+}
+
+/// How many alternatives of a union have the member that was asked for, by
+/// its name.
+fn some_alternatives(result: &TypeResult) -> Option<String> {
+    let some = missed_members::some("", &result.alternatives)?;
+    Some(some.trim_start_matches(", ").to_owned())
 }
 
 /// Render already admitted graph records in their document order. A graph ID
@@ -89,14 +206,26 @@ fn text(result: &TypeResult) -> String {
         TypeOutcome::Found => "TYPE",
         TypeOutcome::Partial => "PARTIAL TYPE — unsupported details",
     };
-    let location = &result.target.location;
-    let mut text = format!(
-        "{header}\n{}:{}:{}\n{}",
-        paths::place(Some(&result.project), &location.file),
-        location.start.line,
-        location.start.column,
-        result.description.summary
-    );
+    let header = match some_alternatives(result) {
+        Some(some) => format!("{header} — {some}"),
+        None => header.to_owned(),
+    };
+    let TypeTarget {
+        location,
+        undeclared,
+        ..
+    } = &result.target;
+    let place = match undeclared {
+        // It has no position; `location` is where its name begins.
+        Some(name) => format!("- {}", on_one_line(name)),
+        None => format!(
+            "{}:{}:{}",
+            paths::place(Some(&result.project), &location.file),
+            location.start.line,
+            location.start.column
+        ),
+    };
+    let mut text = format!("{header}\n{place}\n{}", result.description.summary);
     structure(&mut text, &result.description);
     for issue in &result.issues {
         write!(

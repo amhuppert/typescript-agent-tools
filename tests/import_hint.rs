@@ -236,7 +236,7 @@ fn follow(service: &Service, line: &str) -> Output {
 /// with one declaration.
 fn one_declaration(at: &str, name: &str, declaration: &str) -> String {
     format!(
-        "tsconfig.json: at src/{at}: 1 group, 1 declaration\ngroup 1: {name}\n  src/{declaration}\n"
+        "tsconfig.json: at src/{at}: 1 group, 1 declaration\ngroup 1: {name}\nsrc/{declaration} declaration {name}\n"
     )
 }
 
@@ -403,19 +403,6 @@ fn a_file_miss_without_a_configuration_keeps_the_placeholder() {
     );
 }
 
-/// Stops the service of another spelling of the configuration on drop.
-struct Spelled<'a>(&'a Service, &'a str);
-
-impl Drop for Spelled<'_> {
-    fn drop(&mut self) {
-        let _ = self
-            .0
-            .command()
-            .args(["--references-stop", "--project", self.1])
-            .output();
-    }
-}
-
 /// The command keeps the request's own `--project` spelling, quoted where
 /// a shell needs it, and names no transport.
 #[test]
@@ -446,12 +433,11 @@ src/app.ts:3:16 property title (page.title)  tsparse --show --project './my dir/
         search("'./my dir/tsconfig.json'", "formatTitle")
     );
     diagnostic(&output, 1, &expected);
-    let _stop = Spelled(&service, spelling);
     let followed = follow(&service, printed(hint.trim_end()));
     assert_eq!(followed.status.code(), Some(0), "{followed:?}");
     assert_eq!(
         stdout(&followed),
-        "my dir/tsconfig.json: at src/app.ts:1:10: 1 group, 1 declaration\ngroup 1: formatTitle\n  src/lib.ts:1:17\n"
+        "my dir/tsconfig.json: at src/app.ts:1:10: 1 group, 1 declaration\ngroup 1: formatTitle\nsrc/lib.ts:1:17 declaration formatTitle\n"
     );
 }
 
@@ -649,11 +635,32 @@ fn each_non_matching_form_misses_without_a_hint() {
         // Exact names: case, and an escape that is not decoded.
         ("named.ts", "FormatTitle"),
         ("escaped.ts", "caf\\u00e9"),
-        // A dotted name.
-        ("named.ts", "formatTitle.x"),
     ] {
         plain_miss(&service, file, name);
     }
+    // A dotted name is no specifier's, but in a project a member of the type of
+    // what FILE imports is searched by it.
+    let args = ["--name", "formatTitle.x", "src/named.ts"];
+    let miss = "src/named.ts: no declaration matches `formatTitle.x`\n";
+    let command = "tsparse --references --project tsconfig.json src/named.ts:formatTitle.x";
+    diagnostic(
+        &project_mode(&service, &args),
+        1,
+        &format!(
+            "{miss}`formatTitle` is declared; ask its type for the rest with: {command}\n{}",
+            search("tsconfig.json", "formatTitle.x")
+        ),
+    );
+    diagnostic(
+        &file_mode(&service, &args),
+        1,
+        &format!("{miss}{}", search_nearest("formatTitle.x")),
+    );
+    let followed = stderr(&follow(&service, command));
+    assert!(
+        followed.contains("the type of formatTitle, at ") && followed.contains(" has no member x"),
+        "{followed}"
+    );
     for (file, name, kind) in [
         ("renamed_import.ts", "fmt", "import"),
         ("renamed_export.ts", "renamed", "export"),

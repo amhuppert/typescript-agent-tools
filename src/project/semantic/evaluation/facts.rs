@@ -305,7 +305,7 @@ impl Evaluator<'_, '_> {
                 return Ok(false);
             }
             let members = sequence
-                .read(self.structured_type_members_completion(ty, consumer))?
+                .read(self.members_to_look_in_completion(ty, consumer))?
                 .ok_or_else(|| {
                     super::super::internal("function object question requires structured type")
                 })?;

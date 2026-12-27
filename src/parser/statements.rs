@@ -476,8 +476,14 @@ impl<'src> Parser<'src> {
                             p.binding_name()?
                         } else {
                             if p.nodes[property.0].syntax_kind != Identifier
-                                || matches!(p.nodes[property.0].field("escapedText"), Some(Value::Text(text)) if reserved_word(text))
-                            { return Err(p.error("Expected ':' and a binding name after property name")); }
+                                || p.nodes[property.0]
+                                    .identifier_name()
+                                    .is_some_and(reserved_word)
+                            {
+                                return Err(
+                                    p.error("Expected ':' and a binding name after property name")
+                                );
+                            }
                             property
                         }
                     } else {
@@ -1135,7 +1141,7 @@ impl<'src> Parser<'src> {
             let mut type_only = false;
             let mut can_parse_as = true;
             if self.nodes[name.0].syntax_kind == Identifier
-                && matches!(self.nodes[name.0].field("escapedText"), Some(Value::Text(text)) if text == "type")
+                && self.nodes[name.0].identifier_name() == Some("type")
             {
                 if self.at("as") {
                     let first_as = self.identifier()?;

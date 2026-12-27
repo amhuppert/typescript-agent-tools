@@ -41,6 +41,39 @@ tsparse --show src/host.ts:13           # method launch (RunHost.launch)
 tsparse --show src/host.ts:RunHost      # the class around it
 ```
 
+## What a declaration uses
+
+```sh
+tsparse --show --uses src/host.ts:RunHost.start
+tsparse --show --uses --project tsconfig.json src/host.ts:checkRun
+```
+
+Below the source there is a row for each declaration of the file that it uses directly, and for
+each imported name, with its length. Pass on the ones that matter, or name them in the next call.
+With `--project` an imported name has the row of its declaration in its own file.
+
+- `not declared in this file: fetch`: a global, or a mistake. Only `--project` can tell, and
+  then says `unresolved`.
+- Members that are read from a value, as `this.store`, are not in the list.
+
+## An old revision
+
+`--rev REV` reads files as they were in a commit, with any selector, in place of `git show REV:FILE`
+and a range of lines:
+
+```sh
+tsparse --show --rev HEAD src/store.ts:createStore
+tsparse --outline --rev HEAD src/store.ts
+```
+
+The operand is the path in that commit, also of a file that no longer exists. `--rev` takes no
+directory and no `--project`. To see what changed in one declaration, compare both without
+line numbers:
+
+```sh
+diff <(tsparse --show --compact --rev HEAD src/store.ts:createStore) <(tsparse --show --compact src/store.ts:createStore) # exit 1: they differ
+```
+
 ## One of several with the same name
 
 `FILE:Parent.name` picks by what contains it, at any depth: `src/store.ts:Cache.read`.
@@ -108,15 +141,8 @@ two default levels hide.
 - `export *` and imports for side effects have no row. Search for them with `rg`.
 - A directory lists the TypeScript and JavaScript files that git tracks or would
   track. Name an ignored or generated file itself.
-- To leave the tests out of a directory, filter the rows by their file, as below. A filter for
-  `.test.` anywhere in the row also removes production code that names a test file. Take all rows
-  with `--limit all`, or the limit of 200 is spent on tests.
+- `tsparse --outline src --no-tests` leaves the tests and stories out.
 - Add `--depth 1` when variables and properties inside functions fill the list.
-
-```sh
-set -o pipefail
-tsparse --outline src --match 'claim' --limit all | rg -v '^[^:]*(\.(test|spec)\.[mc]?[jt]sx?:|/(tests?|__tests__)/)'
-```
 
 ## A question about structure
 
@@ -155,7 +181,7 @@ a declaration, whatever path they import it by, ask `--references`.
 | `FILE` | `rg -l`: the rows of each file |
 | `FILE(LINE,COLUMN): error TS…` | `tsc --pretty false` |
 | a selector with a file | `jq -r .selector`, or a list that you write |
-| a row that begins with a file | `tsparse --outline`, also after a filter: the declaration; `tsparse --references`: the code around the use |
+| a row that begins with a file | `tsparse --outline`, `--type --expand`, `--references --summary` and `--show --uses`: the declaration; `tsparse --references`: the code around the use |
 
 - `rg` leaves out the file when it searches one file. Use `rg -nH` then.
 - Do not pipe in `rg -c`, or `rg -o` without line numbers: a count or a match is read as a

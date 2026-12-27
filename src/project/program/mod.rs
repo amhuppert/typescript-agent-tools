@@ -21,9 +21,11 @@ mod files;
 pub(in crate::project) mod jsx;
 mod libraries;
 mod manifest;
+pub(super) mod missing_types;
 mod module_semantics;
 pub(in crate::project) mod paths;
 mod resolve;
+mod single;
 pub(in crate::project) mod specifier_environment;
 pub(in crate::project) mod specifiers;
 /// The compiler a test project installs, shared with the integration tests'
@@ -43,15 +45,18 @@ use crate::analysis::Parser;
 use crate::analysis::{InputError, InputErrorKind};
 use crate::checking::Code;
 use crate::input::Case;
+use crate::references::MissingModule;
 use crate::source::SourcePosition;
 use config::{Config, Detection};
 use diagnostics::{Checking, FileOrigin, Unchecked};
 use directives::Directive;
 use libraries::Library;
+pub use missing_types::{MissingTypes, TypesProvider};
 use resolve::{
     Admission, FileFormat, NotAdmitted, PackageId, Resolved, Resolver, TypeReferenceOrigin,
 };
-use std::collections::{HashMap, VecDeque};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 pub(super) use config::Resolution as ModuleResolutionKind;
@@ -329,6 +334,7 @@ fn load_program(
             navigated: Vec::new(),
             depths: Vec::new(),
             library_ids: HashMap::new(),
+            own_libraries: None,
             program_only: Vec::new(),
             jsx_bases: Vec::new(),
             captures,
@@ -520,12 +526,7 @@ fn load_program(
             if let Some(refusal) = loaded.facts.javascript_refusal(javascript)
                 && !diagnostics.tolerates_unsupported_input()
             {
-                return Err(InputError {
-                    kind: InputErrorKind::Unsupported,
-                    message: refusal.message(),
-                    path: Some(source.path.clone()),
-                    position: Some(text.position(refusal.span.start)),
-                });
+                return Err(refusal.error(text, &source.path));
             }
             if let Some(error) = loaded.unsupported {
                 if !diagnostics.tolerates_unsupported_input() {
@@ -724,7 +725,10 @@ struct Loader<'a> {
     navigated: Vec<bool>,
     /// Each library file's id once captured, and how `pathForLibFile`
     /// located it: its cache.
-    library_ids: HashMap<&'static str, (FileId, Library, Option<InputError>)>,
+    library_ids: HashMap<Cow<'static, str>, (FileId, Library, Option<InputError>)>,
+    /// The identity keys of the libraries in `library_dir`, once asked for
+    /// (`is_own_library`).
+    own_libraries: Option<HashSet<String>>,
     /// By id: the fewest package lookups any route so far took to reach
     /// it, TypeScript's `lowestDepth`; its own subtasks are one deeper per
     /// lookup when it is loaded (`filesParser.start`).
@@ -1009,30 +1013,34 @@ impl Loader<'_> {
     /// replaces it (`libraries::Catalog::replacement`). Replacement files
     /// are still libraries: never searched and never external.
     fn library(&mut self, request: libraries::Request) -> Result<(FileId, Library), InputError> {
-        let file = request.file;
-        if let Some((id, library, failure)) = self.library_ids.get(file).cloned() {
+        if let Some((id, library, failure)) = self.library_ids.get(&request.file).cloned() {
             // The replacement lookup's failure belongs to every request it
             // answers (`Resolver::isolated`).
             self.resolver.relatch(failure.as_ref());
             return Ok((id, library));
         }
         let outer = self.resolver.begin_isolation();
-        let replacement = self.replacement(request);
+        let replacement = self.replacement(&request);
         let failure = self.resolver.end_isolation(outer);
         let replacement = replacement?;
         let replaced = replacement.is_some();
+        let file = request.file;
         // The program names a replacement by its resolved file name, as
         // `pathForLibFile` does; a link it was reached through is another
         // spelling of it.
         let (path, spelled) =
-            replacement.unwrap_or_else(|| (paths::combine(self.library_dir, file), None));
-        let library = Library { file, replaced };
+            replacement.unwrap_or_else(|| (paths::combine(self.library_dir, &file), None));
+        let library = Library {
+            file: file.clone(),
+            replaced,
+        };
         // A library route never takes a package lookup.
-        let id = self.enqueue_as(&path, Some(library), false, 0)?;
+        let id = self.enqueue_as(&path, Some(library.clone()), false, 0)?;
         if let Some(spelled) = spelled {
             self.spell(id, &spelled);
         }
-        self.library_ids.insert(file, (id, library, failure));
+        self.library_ids
+            .insert(file, (id, library.clone(), failure));
         Ok((id, library))
     }
 
@@ -1041,7 +1049,7 @@ impl Loader<'_> {
     /// through, when that differs.
     fn replacement(
         &mut self,
-        request: libraries::Request,
+        request: &libraries::Request,
     ) -> Result<Option<(String, Option<String>)>, InputError> {
         let catalog = self.config.options.compiler.dialect().libraries();
         let Some((package, resolved)) = catalog.replacement(
@@ -1072,7 +1080,7 @@ impl Loader<'_> {
                 original_path,
                 ..
             } => return Ok(Some((path, original_path))),
-            Resolved::Missing => return Ok(None),
+            Resolved::Missing(_) => return Ok(None),
             Resolved::TooDeep => format!(
                 "follows more than {} package imports redirects",
                 resolve::MAX_IMPORTS_CHAIN
@@ -1084,6 +1092,33 @@ impl Loader<'_> {
             path: Some(PathBuf::from(&self.config.file)),
             position: None,
         })
+    }
+
+    /// Whether the input whose identity is `path` is one of the installed
+    /// compiler's own libraries: a library in `library_dir` is that file, by
+    /// its place or through a link, whatever route reached the input first. A
+    /// replacement package's file is no file of that directory.
+    fn is_own_library(&mut self, path: &str) -> Result<bool, InputError> {
+        let own = match self.own_libraries.take() {
+            Some(own) => own,
+            None => {
+                let mut own = HashSet::new();
+                for file in files::entries(self.library_dir, self.disk)?.0 {
+                    // No directive spells a name that is not Unicode, so it
+                    // names no library.
+                    if let Ok(file) = file
+                        && libraries::is_library_file(&file)
+                    {
+                        let identity = self.identity(&paths::combine(self.library_dir, &file))?;
+                        own.insert(self.case.key(&identity));
+                    }
+                }
+                own
+            }
+        };
+        let is_own = own.contains(&self.case.key(path));
+        self.own_libraries = Some(own);
+        Ok(is_own)
     }
 
     /// An input's identity path: its real path unless `preserveSymlinks` is
@@ -1300,10 +1335,7 @@ impl Loader<'_> {
                 None,
                 TypeReferenceOrigin::Inferred,
             ) else {
-                return Err(origin.error(
-                    InputErrorKind::UnresolvedImport,
-                    format!("Cannot find type definition file for '{name}'"),
-                ));
+                return Err(missing_types::error(origin, &name));
             };
             // An automatic type directive's subtask, one lookup deep when
             // external.
@@ -1416,6 +1448,7 @@ impl Loader<'_> {
                 emit_mode: None,
                 resolution_mode: None,
                 resolved_path: None,
+                missing: None,
             });
         }
         // Both dialects collect implicit imports only in TSX and JSX files
@@ -1434,6 +1467,7 @@ impl Loader<'_> {
                 emit_mode: None,
                 resolution_mode: None,
                 resolved_path: None,
+                missing: None,
             });
         }
         let transform =
@@ -1450,7 +1484,7 @@ impl Loader<'_> {
                         self.jsx_bases.push((id, target));
                         jsx::Base::Outside
                     }
-                    Resolved::Missing => jsx::Base::Outside,
+                    Resolved::Missing(_) => jsx::Base::Outside,
                     // A limit of this tool, kept until an element needs the
                     // base (`jsx::Base::Unsupported`).
                     Resolved::TooDeep => jsx::Base::Unsupported(format!(
@@ -1461,7 +1495,13 @@ impl Loader<'_> {
             }
             _ => jsx::Base::Unneeded,
         };
-        let jsx = jsx::FileJsx { transform, base };
+        let jsx = jsx::FileJsx {
+            transform,
+            base,
+            namespace: facts
+                .jsx
+                .map(|_| jsx::element_namespace(self.jsx_options(), source.as_str())),
+        };
         let options = &self.config.options;
         for request in &mut facts.requests {
             request.emit_mode =
@@ -1622,13 +1662,17 @@ impl Loader<'_> {
             };
             // TypeScript's loader resolves no empty module name.
             let resolved = if request.specifier.is_empty() {
-                Resolved::Missing
+                Resolved::Missing(MissingModule::Package(String::new()))
             } else {
                 self.resolver.module(&request.specifier, path, mode)
             };
-            let resolved_path = match &resolved {
-                Resolved::File { path, .. } => Some(path.clone()),
-                Resolved::Missing | Resolved::TooDeep => None,
+            let (resolved_path, missing) = match &resolved {
+                Resolved::File { path, .. } => (Some(path.clone()), None),
+                Resolved::Missing(MissingModule::Path(path)) => {
+                    (None, Some(MissingModule::Path(self.display(path))))
+                }
+                Resolved::Missing(package) => (None, Some(package.clone())),
+                Resolved::TooDeep => (None, None),
             };
             modules[index] = match resolved {
                 Resolved::File {
@@ -1723,7 +1767,7 @@ impl Loader<'_> {
                         }
                     }
                 }
-                Resolved::Missing => unresolved(ModuleResolution::Missing),
+                Resolved::Missing(_) => unresolved(ModuleResolution::Missing),
                 // A limit of this tool, not an unsupported input: no file's
                 // diagnostic policy may tolerate it.
                 Resolved::TooDeep => {
@@ -1740,6 +1784,7 @@ impl Loader<'_> {
                 }
             };
             facts.requests[index].resolved_path = resolved_path;
+            facts.requests[index].missing = missing.map(Box::new);
         }
         Ok(Subtasks {
             edges: targets,
@@ -1794,6 +1839,7 @@ impl Loader<'_> {
             jsx: jsx::FileJsx {
                 transform: jsx::Transform::Off,
                 base: jsx::Base::Unneeded,
+                namespace: None,
             },
             modules: Vec::new(),
             missing: Vec::new(),
@@ -1936,26 +1982,28 @@ impl Loader<'_> {
         let config = self.config;
         let options = &config.options;
         match directive {
-            Directive::Lib(name) => match options
-                .compiler
-                .dialect()
-                .libraries()
-                .reference(options, &name)
-            {
-                libraries::Reference::Ignored => Ok(Followed::Nothing),
-                libraries::Reference::File(request) => {
-                    let (id, library) = self.library(request)?;
-                    Ok(Followed::Edge(
-                        id,
-                        false,
-                        libraries::Route::Library(library),
-                        None,
-                    ))
+            Directive::Lib(name) => {
+                match options
+                    .compiler
+                    .dialect()
+                    .libraries()
+                    .reference(options, &name, || self.is_own_library(path))?
+                {
+                    libraries::Reference::Ignored => Ok(Followed::Nothing),
+                    libraries::Reference::File(request) => {
+                        let (id, library) = self.library(request)?;
+                        Ok(Followed::Edge(
+                            id,
+                            false,
+                            libraries::Route::Library(library),
+                            None,
+                        ))
+                    }
+                    libraries::Reference::Unknown(message) => Ok(Followed::Missing(
+                        origin.error(InputErrorKind::UnresolvedImport, message),
+                    )),
                 }
-                libraries::Reference::Unknown(message) => Ok(Followed::Missing(
-                    origin.error(InputErrorKind::UnresolvedImport, message),
-                )),
-            },
+            }
             Directive::Types(name, mode) => {
                 let mode = mode.or_else(|| self.resolver.type_directive_mode(format));
                 let Some(found) = self.resolver.type_reference(
@@ -1964,10 +2012,7 @@ impl Loader<'_> {
                     mode,
                     TypeReferenceOrigin::Source,
                 ) else {
-                    return Ok(Followed::Missing(origin.error(
-                        InputErrorKind::UnresolvedImport,
-                        format!("Cannot find type definition file for '{name}'"),
-                    )));
+                    return Ok(Followed::Missing(missing_types::error(origin, &name)));
                 };
                 let id = self.enqueue(found.reached_path(), depth + usize::from(found.external))?;
                 self.record_package(id, found.package.as_ref());
@@ -2216,7 +2261,7 @@ impl Loader<'_> {
             })
         });
         walk.placements[id.index()] = walk.catalog.ordering(
-            self.libraries[id.index()],
+            self.libraries[id.index()].as_ref(),
             identity(id),
             route,
             from.as_deref(),

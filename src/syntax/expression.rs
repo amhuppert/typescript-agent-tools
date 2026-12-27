@@ -1,6 +1,6 @@
 //! Compiler expression classification over final-tree parent links.
 
-use super::{id, number};
+use super::{id, ids, number};
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId};
 
@@ -363,11 +363,20 @@ fn in_expression_context(ast: &Ast<'_>, parents: &[Option<NodeId>], node: NodeId
 fn name_expression_context(ast: &Ast<'_>, parents: &[Option<NodeId>], node: NodeId) -> bool {
     use SyntaxKind::*;
     parents[node.index()].is_some_and(|parent| {
+        matches!(
+            ast.node(parent).syntax_kind,
+            TypeQuery | JSDocLink | JSDocLinkCode | JSDocLinkPlain | JSDocNameReference
+        )
+    }) || is_jsx_tag_name(ast, parents, node)
+}
+
+/// TypeScript `IsJsxTagName`: the name of an opening, closing or self-closing
+/// element.
+pub(crate) fn is_jsx_tag_name(ast: &Ast<'_>, parents: &[Option<NodeId>], node: NodeId) -> bool {
+    use SyntaxKind::*;
+    parents[node.index()].is_some_and(|parent| {
         let parent = ast.node(parent);
         matches!(
-            parent.syntax_kind,
-            TypeQuery | JSDocLink | JSDocLinkCode | JSDocLinkPlain | JSDocNameReference
-        ) || matches!(
             parent.syntax_kind,
             JsxOpeningElement | JsxClosingElement | JsxSelfClosingElement
         ) && id(parent, "tagName") == Some(node)
@@ -503,4 +512,18 @@ pub(crate) fn is_import_call(ast: &Ast<'_>, node: NodeId) -> bool {
         || is_import_meta_property(expression_node)
             && id(expression_node, "name")
                 .is_some_and(|name| ast.identifier_name(name) == Some("defer"))
+}
+
+/// The specifier by which an import call names its module: its first argument
+/// where that is a string literal (`IsStringLiteralLike`). An import call with
+/// another argument, as `import(name)` or `import(("./a"))`, names no module.
+/// It is the condition both of TypeScript's `ForEachDynamicImportOrRequireCall`,
+/// which finds the modules the loader follows, and of
+/// `resolveExternalModuleNameWorker`, which gives the call its type, so every
+/// call with a specifier has a retained module request.
+pub(crate) fn import_call_specifier(ast: &Ast<'_>, call: NodeId) -> Option<NodeId> {
+    is_import_call(ast, call)
+        .then(|| ids(ast.node(call), "arguments").first().copied())
+        .flatten()
+        .filter(|&argument| super::is_string_literal_like(ast, argument))
 }

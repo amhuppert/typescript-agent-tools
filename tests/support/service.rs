@@ -110,57 +110,48 @@ impl Service {
         status
     }
 
-    /// A guard that stops, when dropped, the service of `config` as spelled
-    /// from `directory` in this service's runtime directory: one a test's
-    /// requests start for another spelling, which this fixture's drop, for
-    /// `tsconfig.json` in the project directory, does not reach. Create it
-    /// before the first such request, so that a failed assertion stops that
-    /// service too.
-    pub fn stops(&self, directory: impl Into<PathBuf>, config: &str) -> Stops<'_> {
-        Stops {
-            service: self,
-            directory: directory.into(),
-            config: config.to_owned(),
-        }
-    }
-
     /// The number of generations the running service has published, or 0.
     pub fn generation(&self) -> u64 {
         self.status()["generation"].as_u64().unwrap()
+    }
+
+    /// Stops the services of this runtime directory. Each spelling of a
+    /// configuration has its own, and only that spelling stops it, so those a
+    /// test asked for other than as `tsconfig.json` in the project directory
+    /// are found among the processes, whose arguments name a configuration
+    /// below the project's directory.
+    fn stop(&self) {
+        let _ = self.run(&["--references-stop"]);
+        // A stopped service has removed its socket.
+        let runs = std::fs::read_dir(&self.runtime).is_ok_and(|entries| {
+            let mut paths = entries.flatten().map(|entry| entry.path());
+            paths.any(|path| path.extension().is_some_and(|kind| kind == "sock"))
+        });
+        if !runs {
+            return;
+        }
+        let Ok(processes) = Command::new("ps").args(["-Aww", "-o", "args="]).output() else {
+            return;
+        };
+        let project = self.fixture.root.file_name().unwrap().to_str().unwrap();
+        let below = format!("/{project}/");
+        for process in String::from_utf8_lossy(&processes.stdout).lines() {
+            if let Some((_, config)) = process.split_once(" --references-serve --project ")
+                && config.contains(&below)
+            {
+                let mut stop = self.command();
+                let _ = stop
+                    .args(["--references-stop", "--project", config])
+                    .output();
+            }
+        }
     }
 }
 
 impl Drop for Service {
     fn drop(&mut self) {
-        let _ = self.run(&["--references-stop"]);
+        self.stop();
         let _ = std::fs::remove_dir_all(&self.runtime);
-    }
-}
-
-/// See `Service::stops`. Declared after its `Service`, it drops first,
-/// while the runtime directory still exists.
-pub struct Stops<'s> {
-    service: &'s Service,
-    directory: PathBuf,
-    config: String,
-}
-
-impl Stops<'_> {
-    /// `args` for this configuration, from its directory.
-    pub fn run(&self, args: &[&str]) -> Output {
-        self.service
-            .command()
-            .current_dir(&self.directory)
-            .args(args)
-            .args(["--project", &self.config])
-            .output()
-            .unwrap()
-    }
-}
-
-impl Drop for Stops<'_> {
-    fn drop(&mut self) {
-        let _ = self.run(&["--references-stop"]);
     }
 }
 

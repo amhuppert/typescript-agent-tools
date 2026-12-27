@@ -431,9 +431,12 @@ fn rename_checks_the_rebound_project_and_keeps_aliases_comments_and_shadows() {
         "import { launch } from './lib'; launch();"
     );
     let remaining = service.both(&["--references", "--name", "run", "lib.ts", "--json"]);
+    assert_eq!(remaining.status.code(), Some(1), "{remaining:?}");
     let answer: Value = serde_json::from_slice(&remaining.stdout).unwrap();
-    assert_eq!(answer["outcome"], "complete");
-    assert_eq!(answer["groups"], json!([]));
+    assert_eq!(answer["outcome"], "not_found");
+    assert_eq!(answer["candidates"], json!([]));
+    // Only the parameter of `shadow` still has the name.
+    assert_eq!(answer["declaredElsewhere"], true);
 }
 
 #[test]
@@ -880,6 +883,37 @@ fn a_same_spelled_default_or_explicit_alias_is_independent() {
             "import {run} from './barrel'; run();"
         );
     }
+}
+
+/// A name in quotes is a use of the export (`fixtures/symbol-uses.json`). A
+/// rename edits none, so it is refused where one would no longer resolve.
+#[test]
+fn a_rename_never_breaks_an_export_that_is_named_in_quotes() {
+    let edit = json!({"operation":"rename_symbol","file":"lib.ts","at":"1:17","to":"launch"});
+    for other in [
+        "export { \"run\" } from './lib';",
+        "export { \"run\" as other } from './lib';",
+        "import { \"run\" as run } from './lib'; run();",
+    ] {
+        let svc = support::service::Service::new(&[
+            ("lib.ts", "export function run() {}"),
+            ("other.ts", other),
+        ]);
+        let refused = project_preview(&svc, edit.clone(), 1);
+        assert!(refused.to_string().contains("lose references"), "{refused}");
+    }
+    // The export keeps its own name, which the others import.
+    let svc = support::service::Service::new(&[
+        ("lib.ts", "function run() {} export { run as \"run\" };"),
+        ("other.ts", "import { \"run\" as run } from './lib'; run();"),
+    ]);
+    let edit = json!({"operation":"rename_symbol","file":"lib.ts","at":"1:10","to":"launch"});
+    project_preview(&svc, edit, 0);
+    run(&svc.fixture, &["--apply", "plan.json"], 0);
+    assert_eq!(
+        std::fs::read_to_string(svc.fixture.path("lib.ts")).unwrap(),
+        "function launch() {} export { launch as \"run\" };"
+    );
 }
 
 #[test]

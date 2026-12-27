@@ -42,7 +42,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use typescript_parser::analysis::AnalysisError;
-use typescript_parser::project::{LoadsFreeing, ProjectRequest, ProjectResponse, ProjectSession};
+use typescript_parser::project::{
+    LoadsFreeing, Progress, ProjectRequest, ProjectResponse, ProjectSession,
+};
 use typescript_parser::selections::{Question, SelectionsRequest};
 
 const STARTUP_WAIT: Duration = Duration::from_secs(10);
@@ -1646,9 +1648,10 @@ impl Answered {
                 | ProjectRequest::References(_)
                 | ProjectRequest::ReferenceSearch(_)
                 | ProjectRequest::Selections(SelectionsRequest {
-                    question: Question::References(_),
+                    question: Question::References(_) | Question::Uses(_),
                     ..
                 })
+                | ProjectRequest::Uses(_)
         );
         move |loaded| {
             if freed_much || loaded {
@@ -1861,6 +1864,7 @@ fn handle(
         Ok(Request { action, .. }) => match action {
             Action::Query(request) => {
                 let answered = Answered::after(&request);
+                let progress = Progress::default();
                 let generation = session.generation();
                 let result = crate::process_limits::run(
                     environment,
@@ -1871,7 +1875,11 @@ fn handle(
                         let error = failure.into_error(&environment.limits(), Context::Service);
                         // The process exits as the query it answers does.
                         let code = delivery::failure_code(&error);
-                        let response = Response::Query(Err(error));
+                        // A list keeps what it has answered.
+                        let response = Response::Query(match progress.stopped(&error) {
+                            Some(answers) => Ok(ProjectResponse::Selections(answers)),
+                            None => Err(error),
+                        });
                         if serde_json::to_writer(&mut writer, &response).is_ok() {
                             let _ = writer.flush();
                         }
@@ -1884,7 +1892,7 @@ fn handle(
                         let mut sent = None;
                         let cleanup =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                session.execute_then(request, |answer| {
+                                session.execute_with(request, &progress, |answer| {
                                     sent = Some(finish().map(|()| {
                                         let result =
                                             write_response(&stream, Response::Query(answer));
@@ -3420,6 +3428,7 @@ mod tests {
             ProjectRequest::Selections(SelectionsRequest {
                 question,
                 selections: vec![shape.clone(), shape],
+                once: false,
             })
         };
         let mut asked = Vec::new();

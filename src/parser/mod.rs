@@ -1,3 +1,4 @@
+use crate::ast::escape_leading_underscores;
 use crate::compiler::{node as node_flags, script, target, token as token_flags, variant};
 use crate::lexer::{Kind, Lexer, Token};
 use crate::resources::{Control, Stop};
@@ -387,6 +388,8 @@ impl<'src> Parser<'src> {
             return Ok(false);
         }
         if kind == Identifier {
+            // The fields of a node not built yet, so not `identifier_name`;
+            // `await` is a name the leading-underscore escape leaves alone.
             return Ok(
                 matches!(fields.iter().find(|(key, _)| *key == "escapedText"),
                 Some((_, Value::Text(text))) if text == "await"),
@@ -933,21 +936,11 @@ impl<'src> Parser<'src> {
                 end: token.end,
             },
         )?;
-        let escaped = if text.starts_with("__") {
-            {
-                let mut escaped = String::new();
-                escaped.push('_');
-                escaped.push_str(&text);
-                escaped.into()
-            }
-        } else {
-            text
-        };
         let id = self.make(
             kind,
             token.full_start,
             token.end,
-            fields![("escapedText", Value::Text(escaped))],
+            fields![("escapedText", escape_leading_underscores(text))],
         )?;
         // The syntax API's flag, which TypeScript 7 has no node flag for: its
         // parser's `createIdentifier` records an extended escape on every
@@ -1252,6 +1245,23 @@ impl<'src> Parser<'src> {
 struct JsdocSite {
     full_start: usize,
     start: usize,
+}
+
+/// `Node.Text()` of the name that `token` spells: an identifier, a private
+/// one, or a literal without a substitution. `None` for another token, and
+/// for a name that is no Unicode text.
+pub(crate) fn name_text(token: Token<'_>) -> Option<String> {
+    use crate::lexer::Kind;
+    match token.kind {
+        Kind::Word | Kind::Private => decode_identifier_text(token.raw),
+        Kind::Number => Some(numeric_text(token.raw, None).ok()?.ok()?.into_owned()),
+        Kind::String | Kind::NoSubstitutionTemplate if token.error.is_none() => {
+            let decoded = literals::decode(literals::token_body(token)).ok()?;
+            let is_exact = decoded.error.is_none();
+            is_exact.then(|| String::from_utf8(decoded.bytes.into_owned()).ok())?
+        }
+        _ => None,
+    }
 }
 
 /// An identifier token's decoded name, or `None` where its escapes are not a

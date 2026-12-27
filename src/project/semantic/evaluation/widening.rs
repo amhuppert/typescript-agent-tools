@@ -497,7 +497,8 @@ impl Evaluator<'_, '_> {
     }
 
     /// `getWidenedProperty` only widens actual Property symbols. Accessor and
-    /// method values keep their original symbol identity.
+    /// method values keep their original symbol identity. What the type of the
+    /// property lacks stays with it, as in `checkObjectLiteral`.
     fn widened_property(
         &mut self,
         property: Property,
@@ -512,33 +513,31 @@ impl Evaluator<'_, '_> {
         if !is_property {
             return Ok(NativeCompletion::clean(property));
         }
-        self.widening_property_type(&property, consumer)?
-            .and_then(|original| {
-                let child_context = if let Some(parent) = context {
-                    let name = self.property_key(&property, consumer)?;
-                    Some(if let Some(&child) = contexts[parent].children.get(&name) {
-                        child
-                    } else {
-                        let child = contexts.len();
-                        contexts.push(Context {
-                            parent: Some(parent),
-                            property: Some(name.clone()),
-                            ..Context::new()
-                        });
-                        contexts[parent].children.insert(name, child);
-                        child
-                    })
-                } else {
-                    None
-                };
-                self.widened_type_with_context(original, child_context, contexts, consumer)?
-                    .and_then_value(|widened| {
-                        if widened == original {
-                            return Ok(property);
-                        }
-                        self.property_with_widened_type(property, widened, false, consumer)
-                    })
+        let original = self.widening_property_type(&property, consumer)?;
+        let ty = *original.value();
+        let child_context = if let Some(parent) = context {
+            let name = self.property_key(&property, consumer)?;
+            Some(if let Some(&child) = contexts[parent].children.get(&name) {
+                child
+            } else {
+                let child = contexts.len();
+                contexts.push(Context {
+                    parent: Some(parent),
+                    property: Some(name.clone()),
+                    ..Context::new()
+                });
+                contexts[parent].children.insert(name, child);
+                child
             })
+        } else {
+            None
+        };
+        let widened = self.widened_type_with_context(ty, child_context, contexts, consumer)?;
+        if widened.clean_value() == Some(&ty) {
+            return Ok(NativeCompletion::clean(property));
+        }
+        let widened = original.and_then(|_| Ok(widened))?;
+        self.property_with_widened_type(property, widened, false, consumer)
     }
 
     /// `getUndefinedProperty` shares its first clone by exact native name.
@@ -556,7 +555,10 @@ impl Evaluator<'_, '_> {
         } else {
             self.model.special(SpecialName::Undefined)
         };
-        let property = self.property_with_widened_type(property, ty, true, consumer)?;
+        let ty = NativeCompletion::clean(ty);
+        let property = self
+            .property_with_widened_type(property, ty, true, consumer)?
+            .admit()?;
         self.widening
             .undefined_properties
             .insert(name.clone(), property.clone());
@@ -566,21 +568,25 @@ impl Evaluator<'_, '_> {
     fn property_with_widened_type(
         &mut self,
         mut property: Property,
-        ty: TypeId,
+        ty: NativeCompletion<TypeId>,
         optional: bool,
         consumer: &Location,
-    ) -> Result<Property, DemandError> {
+    ) -> NativeResult<Property> {
         if let Some(symbol) = property.symbol {
             let symbol = self.create_property_with_type(symbol, Some(ty), optional, consumer)?;
-            return self.project_property_symbol(symbol, consumer);
+            return self
+                .project_property_symbol(symbol, consumer)
+                .map(NativeCompletion::clean);
         }
         // Eager literal/JSON factories already expose complete value facts but
         // have no actual symbol producer. Preserve that absent association;
         // later native symbol questions still fail through their shared owner.
-        property.read_type = TypeDemand::Known(ty);
-        property.display = PropertyDisplayDemand::Value(property.read_type);
-        property.optional |= optional;
-        Ok(property)
+        Ok(ty.map(|ty| {
+            property.read_type = TypeDemand::Known(ty);
+            property.display = PropertyDisplayDemand::Value(property.read_type);
+            property.optional |= optional;
+            property
+        }))
     }
 
     fn widening_property_type(

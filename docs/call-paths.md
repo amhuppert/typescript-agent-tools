@@ -42,6 +42,7 @@ within the authored call model. Usage or input errors exit 2.
 
 The JSON lists `paths`, `other_callers` and `branches` share a 200-edge
 budget in that order. `--limit N` adjusts display budgets and `--limit all`
-shows every record. A display cut leaves reachability and status unchanged.
+shows every record. In text, gaps with one cause are
+[one line](references.md#gaps), at most 10; JSON has every gap. A display cut leaves reachability and status unchanged.
 Each expression shows up to 512 UTF-8 bytes and its prefix up to 128,
 with an ellipsis at a cut. The location covers the full expression.

@@ -15,12 +15,14 @@
 use super::compatibility::CompilerSelection;
 use super::config::{Config, Options, Resolution};
 use super::manifest::{Kind, PackageInfo, Value};
+use super::missing_types::TypesProvider;
 use super::paths;
 use super::version::{self, Version};
 use super::{disk, io_error};
 use crate::analysis::InputError;
 use crate::input::{self, Case};
 use crate::project::binding::ResolutionMode;
+use crate::references::MissingModule;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -213,7 +215,8 @@ pub(super) enum Resolved {
         /// (`ResolvedModule.PackageId`).
         package: Option<PackageId>,
     },
-    Missing,
+    /// No file: what was looked for, a path of it absolute (`Resolver::sought_by`).
+    Missing(MissingModule),
     /// A package `imports` chain longer than `MAX_IMPORTS_CHAIN`.
     TooDeep,
 }
@@ -766,6 +769,13 @@ pub(super) struct Resolver<'a> {
     /// declaration form (`Extension::Arbitrary`).
     arbitrary: HashSet<String>,
     too_deep: bool,
+    /// What the module resolution in progress looked for first and did not
+    /// find.
+    sought: Option<MissingModule>,
+    /// The directories that the type reference lookup of `types_provider`
+    /// would find a definition in, or beside: each of the name's path with a
+    /// separator, whether or not it is there.
+    types_sought: Option<Vec<String>>,
     symlink_resolutions: Vec<(String, String)>,
     reuse: Option<reuse::State<'a>>,
 }
@@ -802,6 +812,8 @@ impl<'a> Resolver<'a> {
             active: HashSet::new(),
             arbitrary: HashSet::new(),
             too_deep: false,
+            sought: None,
+            types_sought: None,
             symlink_resolutions: Vec::new(),
             reuse: None,
         }
@@ -927,10 +939,15 @@ impl<'a> Resolver<'a> {
         self.hops.clear();
         self.arbitrary.clear();
         self.too_deep = false;
+        self.sought = None;
         let found = self.node_like(&state, specifier, directory);
         let resolved = match found {
             _ if self.too_deep => Resolved::TooDeep,
-            None => Resolved::Missing,
+            None => Resolved::Missing(
+                self.sought
+                    .take()
+                    .expect("a lookup that fails says of what"),
+            ),
             Some((found, _)) => {
                 let external = paths::has_node_modules(&found.path);
                 let resolve_symlink = external && !is_relative_name(specifier);
@@ -1014,7 +1031,7 @@ impl<'a> Resolver<'a> {
         match self.node_modules(&state, package, paths::parent(from)) {
             // Unreachable while `imports` is off, but a limit stays a failure.
             _ if self.too_deep => Resolved::TooDeep,
-            None => Resolved::Missing,
+            None => Resolved::Missing(MissingModule::Package(package.to_owned())),
             // `pathForLibFile` keeps only the file: a standard library is
             // never deduplicated as a package.
             Some(found) => {
@@ -1113,10 +1130,13 @@ impl<'a> Resolver<'a> {
         // packages only.
         let explicit = self.options.type_roots.is_some();
         for root in self.type_roots() {
+            let candidate = type_root_candidate(&root, name);
+            if let Some(sought) = &mut self.types_sought {
+                sought.push(format!("{candidate}/"));
+            }
             if !self.host.directory_exists(&root) {
                 continue;
             }
-            let candidate = type_root_candidate(&root, name);
             let found = if explicit {
                 self.load_from_file(&state, &candidate)
                     .map(|path| self.in_containing_package(path))
@@ -1131,14 +1151,74 @@ impl<'a> Resolver<'a> {
         if explicit && origin == TypeReferenceOrigin::Inferred {
             return None;
         }
-        let found = if is_relative_name(name) {
-            self.load_relative(&state, &relative_candidate(directory, name), true)
-        } else {
-            self.node_modules(&state, name, directory)
-        };
-        found
-            .filter(|found| input::is_typescript(&found.path))
+        self.type_reference_outside_roots(&state, name, directory)
             .map(|found| self.type_reference_file(found))
+    }
+
+    /// `secondaryLookup`: the definitions `name` where a module of that name
+    /// would be.
+    fn type_reference_outside_roots(
+        &mut self,
+        state: &State,
+        name: &str,
+        directory: &str,
+    ) -> Option<Found> {
+        let found = if is_relative_name(name) {
+            self.load_relative(state, &relative_candidate(directory, name), true)
+        } else {
+            self.node_modules(state, name, directory)
+        };
+        found.filter(|found| input::is_typescript(&found.path))
+    }
+
+    /// The package that would have the definitions `name`, which
+    /// `type_reference` does not find: of those that it looks for, the first
+    /// that is there. Where explicit `typeRoots` end the lookup, it may be
+    /// one that has them, outside those roots.
+    pub(super) fn types_provider(
+        &mut self,
+        name: &str,
+        directory: &str,
+        origin: TypeReferenceOrigin,
+    ) -> TypesProvider {
+        if is_relative_name(name) {
+            return TypesProvider::Project;
+        }
+        self.types_sought = Some(Vec::new());
+        self.type_reference_worker(name, directory, None, origin);
+        let sought = self.types_sought.take().unwrap_or_default();
+        if self.options.type_roots.is_some() && origin == TypeReferenceOrigin::Inferred {
+            let state = self.state(None, DTS);
+            let found = self.type_reference_outside_roots(&state, name, directory);
+            if let Some((_, package)) = found.as_ref().and_then(|found| package_of(&found.path)) {
+                return TypesProvider::OutsideTypeRoots(package.to_owned());
+            }
+        }
+        let mut packages: Vec<(&str, &str)> = sought
+            .iter()
+            .filter_map(|path| package_of(path))
+            // The name of a package under `@types` is looked for as that of
+            // any other, and no package describes it.
+            .filter(|(_, package)| !package.starts_with("@types/types__"))
+            .collect();
+        // The package itself before the one that describes it.
+        packages.sort_by_key(|(_, package)| package.starts_with("@types/"));
+        let installed = packages
+            .iter()
+            .find(|(directory, _)| self.host.directory_exists(directory));
+        if let Some((_, package)) = installed {
+            return TypesProvider::Installed((*package).to_owned());
+        }
+        packages.dedup_by_key(|(_, package)| *package);
+        match packages.is_empty() {
+            true => TypesProvider::Project,
+            false => TypesProvider::Absent(
+                packages
+                    .into_iter()
+                    .map(|(_, package)| package.to_owned())
+                    .collect(),
+            ),
+        }
     }
 
     /// `createResolvedTypeReferenceDirective`: the file with its package id
@@ -1471,6 +1551,83 @@ impl<'a> Resolver<'a> {
 
     /// The located file and whether it came from a `node_modules` lookup.
     fn node_like(&mut self, state: &State, name: &str, dir: &str) -> Option<(Found, bool)> {
+        let found = self.lookups(state, name, dir);
+        if found.is_none() && self.sought.is_none() {
+            self.sought = Some(self.sought_by(state, name, dir));
+        }
+        found
+    }
+
+    /// What `name` in `dir` asks for, when its lookups find nothing: what every
+    /// other name for the same missing module asks for too. It is the first
+    /// place that they look in for a file of the project, and otherwise the
+    /// package. An `imports` target says for itself (`string_target`).
+    ///
+    /// It may tell one module apart from itself, never two modules as one, as a
+    /// reader would take the second for found once the first is. A file that
+    /// two names reach at different places of their lookups, such as `./x.mjs`
+    /// and `./x.mts`, or a name relative to a second of `rootDirs` and a mapped
+    /// path into it, is two then, which says the same thing twice.
+    fn sought_by(&mut self, state: &State, name: &str, dir: &str) -> MissingModule {
+        let options = self.options;
+        let mapping = options.paths.as_ref();
+        let matched = mapping
+            .filter(|_| !paths::is_relative(name))
+            .and_then(|mapping| {
+                let (index, star) = best_pattern(&mapping.patterns, name)?;
+                Some((mapping, &mapping.patterns[index], star))
+            });
+        // `*` maps every name, so like `baseUrl` it tells nothing about one.
+        let mut everything: Vec<(&str, &str)> = Vec::new();
+        if let Some((mapping, (pattern, substitutions), star)) = &matched {
+            if pattern == "*" {
+                let base = mapping.base.as_str();
+                everything.extend(substitutions.iter().map(|path| (base, path.as_str())));
+            } else if let Some(first) = substitutions.first() {
+                let path = self.rules().substitution(first, star.as_deref());
+                return MissingModule::Path(one_module(&paths::resolve(&mapping.base, &path)));
+            }
+        }
+        if is_relative_name(name) {
+            let candidate = relative_candidate(dir, name);
+            let path = match (self.root_of(&candidate), options.root_dirs.first()) {
+                (Some((_, suffix)), Some(first)) => paths::combine(first, suffix),
+                _ => candidate,
+            };
+            return MissingModule::Path(one_module(&path));
+        }
+        if name.contains(':') || state.imports && name.starts_with('#') {
+            return MissingModule::Package(name.to_owned());
+        }
+        everything.extend(options.base_url.as_deref().map(|base| (base, "*")));
+        if let Some((first, _)) = name.split_once('/') {
+            for (base, substitution) in everything {
+                let under = |star| self.rules().substitution(substitution, Some(star));
+                let (directory, path) = (under(first), under(name));
+                if self
+                    .host
+                    .directory_exists(&paths::resolve(base, &directory))
+                {
+                    return MissingModule::Path(one_module(&paths::resolve(base, &path)));
+                }
+            }
+        }
+        let (package, subpath) = split_package_name(name);
+        let is_there = !subpath.is_empty()
+            && (self
+                .host
+                .scope(dir)
+                .is_some_and(|own| own.name.as_deref() == Some(package))
+                || paths::ancestors(dir).any(|ancestor| {
+                    let modules = paths::combine(ancestor, "node_modules");
+                    self.host
+                        .directory_exists(&paths::combine(&modules, package))
+                }));
+        MissingModule::Package(if is_there { name } else { package }.to_owned())
+    }
+
+    /// The lookups of `node_like`, in their order.
+    fn lookups(&mut self, state: &State, name: &str, dir: &str) -> Option<(Found, bool)> {
         if let Some(found) = self.optional_settings(state, name, dir) {
             return Some((found, false));
         }
@@ -1570,34 +1727,31 @@ impl<'a> Resolver<'a> {
         self.options.compiler.dialect().resolution()
     }
 
+    /// The longest root directory that `candidate` is under, and its path there.
+    fn root_of<'c>(&self, candidate: &'c str) -> Option<(&'a String, &'c str)> {
+        let options = self.options;
+        let under = |root: &'a String| {
+            let suffix = candidate.strip_prefix(root.as_str())?;
+            // The separator keeps `/src` from matching `/src-other`.
+            let suffix = match root.ends_with('/') {
+                true => suffix,
+                false => suffix.strip_prefix('/')?,
+            };
+            Some((root, suffix))
+        };
+        let roots = options.root_dirs.iter().filter_map(under);
+        roots.min_by_key(|(_, suffix)| suffix.len())
+    }
+
     /// A relative name under the longest matching root directory, tried in
     /// place and then under each other root directory.
     fn root_dirs(&mut self, state: &State, name: &str, dir: &str) -> Option<Found> {
         let options = self.options;
-        if options.root_dirs.is_empty() {
-            return None;
-        }
         let candidate = paths::resolve(dir, name);
-        let mut matched: Option<(&String, String)> = None;
-        for root in &options.root_dirs {
-            // The separator keeps `/src` from matching `/src-other`.
-            let mut prefix = root.clone();
-            if !prefix.ends_with('/') {
-                prefix.push('/');
-            }
-            if candidate.starts_with(&prefix)
-                && matched
-                    .as_ref()
-                    .is_none_or(|(_, longest)| longest.len() < prefix.len())
-            {
-                matched = Some((root, prefix));
-            }
-        }
-        let (matched_root, prefix) = matched?;
+        let (matched_root, suffix) = self.root_of(&candidate)?;
         if let Some(found) = self.load_relative(state, &candidate, true) {
             return Some(found);
         }
-        let suffix = &candidate[prefix.len()..];
         for root in &options.root_dirs {
             if root == matched_root {
                 continue;
@@ -1885,6 +2039,11 @@ impl<'a> Resolver<'a> {
                     continue;
                 }
                 let modules = paths::combine(ancestor, "node_modules");
+                if let Some(sought) = &mut self.types_sought {
+                    for name in [name, &types_package_name(name)] {
+                        sought.push(format!("{modules}/{name}/"));
+                    }
+                }
                 if !self.host.directory_exists(&modules) {
                     continue;
                 }
@@ -2142,6 +2301,9 @@ impl<'a> Resolver<'a> {
         } else {
             format!("{resolved}{subpath}")
         });
+        if imports && self.sought.is_none() {
+            self.sought = Some(MissingModule::Path(one_module(&final_path)));
+        }
         if let Some(found) = self.input_for_output(state, scope, &final_path) {
             return found.map(|found| Found::in_package(found, Some(scope.clone())));
         }
@@ -2336,6 +2498,17 @@ fn relative_candidate(dir: &str, name: &str) -> String {
     candidate
 }
 
+/// `path` as every name for the module there has it. The extensions left out
+/// are those that stand for each other (`Resolver::try_adding_extensions`).
+fn one_module(path: &str) -> String {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    match paths::known_extension(path) {
+        Some(".ts" | ".tsx" | ".d.ts" | ".js" | ".jsx") => paths::remove_file_extension(path),
+        _ => path,
+    }
+    .to_owned()
+}
+
 fn type_root_candidate(root: &str, name: &str) -> String {
     if root.ends_with("/node_modules/@types") {
         paths::resolve(root, &mangle_scoped(name))
@@ -2356,6 +2529,14 @@ fn mangle_scoped(name: &str) -> String {
 /// mangling owner for symlink-cache runtime dependency probes too.
 pub(super) fn types_package_name(name: &str) -> String {
     format!("@types/{}", mangle_scoped(name))
+}
+
+/// The directory of the installed package that `path` is in, or would be, and
+/// the package's name.
+fn package_of(path: &str) -> Option<(&str, &str)> {
+    let directory = package_id::package_directory(path)?;
+    let (_, name) = directory.rsplit_once("/node_modules/")?;
+    Some((directory, name))
 }
 
 /// `@scope/name/rest` or `name/rest`, split after the package name.

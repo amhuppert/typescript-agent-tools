@@ -69,7 +69,7 @@ fn check(recovery: bool) {
             }
             for row in rows {
                 let name = row["name"].as_str().unwrap();
-                let dependencies = dependencies(name, profile);
+                let dependencies = dependencies(name);
                 let nullable_pattern = name == "emptyObjectNull" && profile != "loose";
                 if recovery != (nullable_pattern || !dependencies.is_empty()) {
                     continue;
@@ -211,7 +211,7 @@ fn check(recovery: bool) {
     }
 }
 
-fn dependencies(name: &str, profile: &str) -> Vec<SourcePosition> {
+fn dependencies(name: &str) -> Vec<SourcePosition> {
     let markers: &[&str] = match name {
         "primaryRecovery" => &["primaryAnnotation", "primaryInitializer"],
         "primaryReportDisplay" => &["primaryDisplay"],
@@ -226,14 +226,6 @@ fn dependencies(name: &str, profile: &str) -> Vec<SourcePosition> {
         "bodylessAnnotation" => &["bodylessParameter", "bodylessReturn"],
         "literalMembers" => &["propertyFirst", "propertyLast"],
         "secondaryDisplay" => &["secondaryDisplay"],
-        // Child binding checks precede the parent bodyless exit. Under strict
-        // null checking they acquire the initializer in the parent type owner.
-        "bodylessPatternSkip" if profile != "loose" => {
-            return vec![position(
-                SOURCE,
-                SOURCE.find("MissingSkippedPattern").unwrap(),
-            )];
-        }
         "primaryValid"
         | "primaryMismatch"
         | "objectValid"

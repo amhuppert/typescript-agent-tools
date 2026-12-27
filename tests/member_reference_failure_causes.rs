@@ -276,7 +276,10 @@ fn missing_module_dependency_keeps_its_original_module_literal_range() {
     let result = query(&fixture, source, "tsconfig.json");
     let gap = &result.coverage.gaps[0];
     assert_eq!(gap.reason, SemanticFailureReason::UnresolvedSymbol);
-    assert_eq!(gap.causes.len(), 1, "{gap:?}");
+    // As above, each acquisition of the receiver keeps its causes, a cache hit
+    // included. All of them are the one import.
+    assert_eq!(gap.causes.len(), 4, "{gap:?}");
+    assert!(gap.causes.iter().all(|cause| *cause == gap.causes[0]));
     assert_eq!(
         gap.causes[0].reason,
         SemanticFailureReason::UnresolvedSymbol

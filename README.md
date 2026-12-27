@@ -49,9 +49,11 @@ The Codex package in `plugins/codex/tsparse` is generated from `plugins/tsparse`
 ./target/release/tsparse --references --project ./tsconfig.json --name run --pretty
 ```
 
-The answer is text: a header with the selection, its counts and coverage, then
-each group with its declarations and its occurrences by file, and any coverage
-gaps; `--json` writes the result document instead. The
+The answer is text: a header with the selection, its counts and coverage, any coverage
+gaps, one line for each cause, then
+each group with its declarations and its occurrences by file; `--json` writes the
+result document instead. A name or position that selects nothing exits 1 and says
+what to search, never that there are no uses. The
 [CLI reference](docs/cli-reference.md#references) lists its flags and filters.
 
 A project whose nearest installed `typescript` package is a 5.x release has
@@ -116,18 +118,20 @@ compatibility limits, and the [CLI reference](docs/cli-reference.md#references) 
 ## Inspect types and member references
 
 ```sh
-./target/release/tsparse --type --project tsconfig.json --name createRunHost --expand --json
+./target/release/tsparse --type --project tsconfig.json --name RunHost --expand
 ./target/release/tsparse --type --project tsconfig.json --at src/runs/host.ts:42:10 --expand --depth 3
 ./target/release/tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests
 ```
 
-Type queries report a summary and, with `--expand`, a bounded graph.
+Type queries report a summary and, with `--expand`, a row for each member with its
+position and type, or with `--depth` too a bounded graph.
 `--name` or a declaration anchor asks for the declaration's type. At a use,
 `--at` follows TypeScript's control-flow narrowing. Member searches
 (`--references`) and object literal searches (`--constructs`) use the same
 narrowing for receivers and contextual types. Member references match
 resolved receiver and member identities. Bare reference names
-keep their lexical search and disclose matching members that were not searched.
+keep their lexical search and disclose matching members that were not searched;
+one that a single member has alone searches that member.
 Partial results exit 1. Check the reported gaps or issues before ruling
 out a match. See the
 [type and member query guide](docs/types.md) for selection, limits, and failures.

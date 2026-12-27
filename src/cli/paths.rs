@@ -1,12 +1,15 @@
 //! How text names a file: the one owner of that decision for every
 //! operation. A file under the working directory is named relative to it and
 //! any other absolutely, so a printed name is short and is an operand from
-//! the directory the command ran in. JSON keeps absolute names, and names
-//! relative to a project's configuration (`super::navigation`), so
-//! documents never depend on the working directory.
+//! the directory the command ran in. One that is read at a commit says that
+//! first (`named`), but not in a command, whose `--rev` does (`operand`). JSON
+//! keeps absolute names, and names relative to a project's configuration
+//! (`super::navigation`), so documents never depend on the working directory.
 
+use super::revisions;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+use typescript_parser::types::at_commit;
 
 /// A result file's absolute name: the project's directory joined with a
 /// project result's relative file, whose `..` segments are resolved
@@ -16,30 +19,56 @@ pub(crate) fn absolute(project: Option<&Path>, file: &str) -> PathBuf {
     let Some(directory) = project.and_then(Path::parent) else {
         return PathBuf::from(file);
     };
-    let mut path = PathBuf::new();
-    for component in directory.join(file).components() {
+    resolved(&directory.join(file))
+}
+
+/// `path` with its `.` and `..` segments resolved lexically.
+pub(crate) fn resolved(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
         match component {
             Component::ParentDir
-                if matches!(path.components().next_back(), Some(Component::Normal(_))) =>
+                if matches!(
+                    resolved.components().next_back(),
+                    Some(Component::Normal(_))
+                ) =>
             {
-                path.pop();
+                resolved.pop();
             }
             Component::CurDir => {}
-            component => path.push(component),
+            component => resolved.push(component),
         }
     }
-    path
+    resolved
 }
 
 /// A result file as text names it (`absolute`, then `shown`).
 pub(crate) fn place(project: Option<&Path>, file: &str) -> String {
-    shown(&absolute(project, file))
+    named(&operand(project, file))
 }
 
-/// `path` as text names it: relative to the working directory where it is
-/// under it, and as given otherwise. A name that would begin with `-` begins
-/// with `./` instead, as every command reads a leading `-` as an option.
+/// `path` as text names it.
 pub(crate) fn shown(path: &Path) -> String {
+    named(&spelled(path))
+}
+
+/// A result file as a command names it, whose own flags say where it is read.
+pub(crate) fn operand(project: Option<&Path>, file: &str) -> String {
+    spelled(&absolute(project, file))
+}
+
+/// `file`, an operand, as text names it: with the commit that it is read at.
+pub(crate) fn named(file: &str) -> String {
+    match revisions::current() {
+        Some(revision) => at_commit(revision.short(), file),
+        None => file.to_owned(),
+    }
+}
+
+/// `path` relative to the working directory where it is under it, and as given
+/// otherwise. A name that would begin with `-` begins with `./` instead, as
+/// every command reads a leading `-` as an option.
+fn spelled(path: &Path) -> String {
     match directories()
         .iter()
         .find_map(|under| below(Path::new(under), path))

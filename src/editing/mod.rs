@@ -53,7 +53,9 @@ mod seam;
 mod transfer;
 
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
+use crate::name_check::{NamesBefore, NewNames};
 use crate::navigation::{Declaration, Selector, ShowOutcome, ShowQuery};
+use crate::project::{Project, verify_refactoring};
 use crate::source::SourcePosition;
 use crate::{Span, analysis};
 use serde::{Deserialize, Serialize};
@@ -176,6 +178,8 @@ pub struct Selection {
     pub files: Vec<SelectedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) check: Option<ReferenceCheck>,
+    /// What does not resolve in the project before the edits.
+    pub(crate) names: NamesBefore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,11 +305,31 @@ pub enum Outcome<T> {
     Rejected(Rejection),
 }
 
+impl<T> Outcome<T> {
+    /// The outcome with `make` of what is ready.
+    pub fn map<U>(self, make: impl FnOnce(T) -> U) -> Outcome<U> {
+        match self {
+            Self::Ready(ready) => Outcome::Ready(make(ready)),
+            Self::Unselected(unselected) => Outcome::Unselected(unselected),
+            Self::Rejected(rejection) => Outcome::Rejected(rejection),
+        }
+    }
+}
+
 /// Preparing edits of files on disk: an applicable batch.
 pub type Prepared = Outcome<PreparedBatch>;
 
 /// Selecting edits in a project: a selection, which `bind` prepares.
 pub type Selected = Outcome<Selection>;
+
+/// A project's selection prepared by `bind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    pub batch: PreparedBatch,
+    /// What the proposed text does to the names of the project, or why the
+    /// project with that text does not load, which refuses no batch.
+    pub names: Result<NewNames, AnalysisError>,
+}
 
 /// A prepared batch: the exact original and proposed bytes of each changed
 /// file, its identity, and the edits that make the change. Only preparation
@@ -392,6 +416,20 @@ impl PreparedFile {
     /// Whether applying changes this file.
     pub fn changes(&self) -> bool {
         self.proposed != self.captured.image()
+    }
+
+    /// Where the proposed text has what stands at `offset` in the original,
+    /// unless an edit replaces it.
+    pub(crate) fn proposed_offset(&self, offset: usize) -> Option<usize> {
+        let mut proposed = offset;
+        for change in self.edits().iter().flat_map(|edit| &edit.changes) {
+            if change.span.end <= offset {
+                proposed = proposed + change.text.len() - (change.span.end - change.span.start);
+            } else if change.span.start <= offset {
+                return None;
+            }
+        }
+        Some(proposed)
     }
 
     /// A unified diff of the file's original and proposed text, labeled
@@ -595,13 +633,15 @@ pub fn prepare(request: &EditRequest) -> Result<Prepared, AnalysisError> {
 
 /// Prepare a project's selected edits against the files on disk: capture
 /// each file here, require its analyzed text to be the text the project
-/// selected in, and prepare its edits once, as named files are.
-pub fn bind(selection: &Selection) -> Result<Prepared, AnalysisError> {
+/// selected in, and prepare its edits once, as named files are. Then load the
+/// project with the proposed text in memory, which decides whether a
+/// refactoring is sound and which names the edits leave unresolved.
+pub fn bind(selection: &Selection) -> Result<Outcome<Bound>, AnalysisError> {
     let mut targets = Vec::with_capacity(selection.files.len());
     for file in &selection.files {
         let captured = file::capture(&file.path).map_err(AnalysisError::Input)?;
         if captured.text()? != file.text {
-            return Ok(Prepared::Rejected(Rejection {
+            return Ok(Outcome::Rejected(Rejection {
                 kind: RejectionKind::Stale,
                 message: "the file changed after the project read it; prepare the edit again"
                     .into(),
@@ -627,13 +667,22 @@ pub fn bind(selection: &Selection) -> Result<Prepared, AnalysisError> {
             expected: None,
         });
     }
-    let prepared = construct(Some(selection.project.clone()), targets)?;
-    if let Outcome::Ready(batch) = &prepared
-        && let Some(rejection) = crate::project::verify_refactoring(selection, batch)?
-    {
+    let batch = match construct(Some(selection.project.clone()), targets)? {
+        Outcome::Ready(batch) => batch,
+        Outcome::Unselected(unselected) => return Ok(Outcome::Unselected(unselected)),
+        Outcome::Rejected(rejection) => return Ok(Outcome::Rejected(rejection)),
+    };
+    let proposed = (!batch.is_empty()).then(|| Project::preview(&selection.project, batch.files()));
+    if let Some(rejection) = verify_refactoring(selection, &batch, proposed.as_ref())? {
         return Ok(Outcome::Rejected(rejection));
     }
-    Ok(prepared)
+    let names = match proposed {
+        Some(proposed) => {
+            proposed.and_then(|proposed| proposed.new_names(&selection.names, batch.files()))
+        }
+        None => Ok(NewNames::default()),
+    };
+    Ok(Outcome::Ready(Bound { batch, names }))
 }
 
 /// The edits to one captured file, with the text they must give when they

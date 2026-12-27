@@ -685,3 +685,69 @@ fn other_unresolved_inputs_still_fail_the_generation() {
         }
     }
 }
+
+/// `--show` and `--outline` read the syntax of a project's files, so an
+/// import that leads nowhere changes nothing that they say: they answer as
+/// they do once its file is there, with no note, in text and as a document.
+#[test]
+fn reading_source_needs_no_import_to_resolve() {
+    let service = example(&[
+        (
+            "extra.ts",
+            "import {ok} from './draft'\nexport const extra = ok\nexport function own() {\n  return extra\n}\n",
+        ),
+        ("again.ts", "import {ok} from './draft'\nexport {ok}\n"),
+        ("sub/part.ts", "export const part = 1\n"),
+    ]);
+    let reads: &[&[&str]] = &[
+        &["--show", "own"],
+        &["--show", "extra.ts:own"],
+        &["--show", "extra.ts:4"],
+        &["--show", "extra.ts:3:17"],
+        &["--show", "--name", "stable"],
+        &["--show", "stable", "extra.ts:2", "own"],
+        &["--show", "extra.ts"],
+        &["--outline", "extra.ts"],
+        &["--outline", "extra.ts", "lib.ts"],
+        &["--outline", "."],
+        &["--outline", ".", "--match", "own"],
+    ];
+    let answers = || -> Vec<_> {
+        let document = |read: &[&str]| match read {
+            ["--outline", ..] => "--jsonl",
+            _ => "--json",
+        };
+        reads
+            .iter()
+            .flat_map(|read| [read.to_vec(), [read, &[document(read)][..]].concat()])
+            .map(|args| {
+                let output = service.both(&args);
+                assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+                let streams = [output.stdout, output.stderr];
+                (args, streams.map(|bytes| String::from_utf8(bytes).unwrap()))
+            })
+            .collect()
+    };
+    let broken = answers();
+    // The questions that need every import refuse the project as before,
+    // whatever the service answered from it.
+    std::fs::write(service.fixture.path("body.txt"), "{ return x }").unwrap();
+    for args in [
+        &["--value-flow", "--name", "stable", "--sinks"][..],
+        &["--replace-body", "--name", "stable", "--from", "body.txt"],
+    ] {
+        let result = document(&service, args, 1);
+        assert_eq!(
+            result["error"]["kind"], "UnresolvedImport",
+            "{args:?}: {result}"
+        );
+    }
+
+    std::fs::write(service.fixture.path("draft.ts"), "export const ok = 1\n").unwrap();
+    for ((args, broken), (_, whole)) in broken.iter().zip(answers()) {
+        // The directory has one more file now.
+        if !args.contains(&".") {
+            assert_eq!(*broken, whole, "{args:?}");
+        }
+    }
+}

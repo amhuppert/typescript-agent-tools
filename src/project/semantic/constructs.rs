@@ -69,6 +69,7 @@ pub(super) fn search(
         &ReferenceFilters {
             calls: false,
             exclude_tests: request.filters.exclude_tests,
+            exclude_stories: request.filters.exclude_stories,
             file: request.filters.file.clone(),
         },
     )?;
@@ -129,7 +130,9 @@ pub(super) fn search(
             })
         });
     }
-    let gaps = gaps.finish();
+    let mut gaps = gaps.finish();
+    // A literal of a file that a missing module has is among no candidates.
+    references::add_module_gaps(project, filters, &mut gaps);
     let outcome = if gaps.is_empty() {
         ConstructsOutcome::Complete
     } else {
@@ -147,6 +150,7 @@ pub(super) fn search(
         },
         filters: ConstructsFilters {
             exclude_tests: request.filters.exclude_tests,
+            exclude_stories: request.filters.exclude_stories,
             file: filters.echo(project).file,
             missing: request.filters.missing.clone(),
             all_literals: request.filters.all_literals,
@@ -302,7 +306,10 @@ fn unselected(
         outcome: if ambiguous {
             SelectionFailure::Ambiguous { candidates }
         } else {
-            SelectionFailure::NotFound { candidates }
+            SelectionFailure::NotFound {
+                candidates,
+                member: None,
+            }
         },
     })
 }

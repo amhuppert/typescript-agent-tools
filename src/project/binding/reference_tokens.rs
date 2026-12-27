@@ -10,6 +10,9 @@ use crate::project::sources::FileId;
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId, Span};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::project) struct ReferenceToken {
     pub(super) file: FileId,
@@ -290,6 +293,11 @@ pub(super) fn capture<'a>(
         && grandparent.is_some_and(|owner| owner.syntax_kind == K::IndexedAccessType);
     let binding = parent.syntax_kind == K::BindingElement
         && crate::syntax::id(parent, "propertyName") == Some(id);
+    // `IsLiteralComputedPropertyDeclarationName`, but where the declaration is
+    // a binding element: `{ ["a"]: b }` declares `b`, and only reads `a`.
+    let computed_member = computed
+        && literal
+        && grandparent.is_some_and(|owner| owner.syntax_kind != K::BindingElement);
     if literal
         && !binding
         && !crate::syntax::is_valid_reference_position(ast, |node| parents[node.index()], id)
@@ -309,6 +317,8 @@ pub(super) fn capture<'a>(
                 | K::JsxClosingElement
                 | K::JsxSelfClosingElement
                 | K::NamedTupleMember
+                | K::MetaProperty
+                | K::ImportAttribute
         );
     let role = if shorthand {
         R::Shorthand
@@ -335,9 +345,25 @@ pub(super) fn capture<'a>(
     } else {
         R::Name
     };
-    let roles = if shorthand {
+    // A property of an assignment pattern is one of what is assigned: the text
+    // reads it there and declares none, as the checker's `IsAssignmentTarget`
+    // asks of an object literal.
+    let in_pattern = || {
+        let above = |node: NodeId| parents[node.index()];
+        let property = if computed {
+            above(parent_id)?
+        } else {
+            parent_id
+        };
+        let object = above(property)?;
+        let is_literal = ast.node(object).syntax_kind == K::ObjectLiteralExpression;
+        crate::syntax::assignment_target(ast, above, object).filter(|_| is_literal)
+    };
+    let roles = if (shorthand || declared || computed_member) && in_pattern().is_some() {
+        super::collect::USE
+    } else if shorthand {
         super::collect::DECLARATION | super::collect::USE
-    } else if declared || computed && literal || declaration {
+    } else if declared || computed_member || declaration {
         super::collect::DECLARATION
     } else {
         super::collect::USE
@@ -356,6 +382,44 @@ pub(super) fn capture<'a>(
             roles,
             traversal_header: crate::syntax::is_reference_traversal_header(ast, parents, id),
         },
+    })
+}
+
+/// A name that a declaration has, and where a row says that it is.
+pub(crate) struct DeclaredName<'a> {
+    /// The whole name, with its quotes and its brackets, where the declaration
+    /// is said to be.
+    pub(crate) written: Span,
+    /// What is in the quotes, where an occurrence of it is.
+    pub(crate) occurrence: Span,
+    pub(crate) name: std::borrow::Cow<'a, str>,
+}
+
+/// The name that is declared where `id` is its token: what `capture` gives the
+/// role of a declaration, whether or not a project searches it. A name that is
+/// no Unicode text has no row, since a search for it fails.
+pub(crate) fn declared_name<'a>(
+    ast: &'a Ast<'_>,
+    parents: &[Option<NodeId>],
+    id: NodeId,
+) -> Option<DeclaredName<'a>> {
+    let CapturedReferenceToken { key, syntax } = capture(ast, parents, id)?;
+    let name = key.ok()?;
+    if syntax.roles & super::collect::DECLARATION == 0 {
+        return None;
+    }
+    let bracketed = parents[id.index()]
+        .filter(|&parent| ast.node(parent).syntax_kind == SyntaxKind::ComputedPropertyName);
+    let occurrence = syntax.occurrence_span;
+    let written = match syntax.role {
+        // The modifier stands for the name after it.
+        ReferenceTokenRole::ParameterPropertyModifier => occurrence,
+        _ => ast.token_span(bracketed.unwrap_or(id)),
+    };
+    Some(DeclaredName {
+        written,
+        occurrence,
+        name,
     })
 }
 

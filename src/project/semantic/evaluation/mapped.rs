@@ -989,6 +989,12 @@ impl Evaluator<'_, '_> {
     ) -> NativeResult<()> {
         let mut sequence = NativeSequence::new();
         let result = (|| -> Result<(), DemandError> {
+            if self.model.is_error_type(ty) {
+                // TypeScript goes on with the index signature of `any`. No key
+                // is known here, as none is to `keyof` (`index_type_ex`).
+                let failure = self.node_type_error(consumer);
+                return sequence.read(NativeCompletion::recovered((), failure));
+            }
             let include =
                 TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL | TypeFlags::UNIQUE_SYMBOL;
             for property in sequence.read(self.properties_of_type_completion(ty, consumer))? {

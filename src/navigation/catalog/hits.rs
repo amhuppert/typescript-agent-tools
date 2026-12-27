@@ -1,6 +1,7 @@
 //! What several hits of a search select in one catalog, each declaration
 //! once (`crate::navigation::hit`).
 
+use super::members::Members;
 use super::{Catalog, SelectedSite};
 use crate::Span;
 use crate::analysis::AnalysisError;
@@ -38,8 +39,11 @@ impl Catalog {
         let mut lines: FastMap<usize, usize> = FastMap::default();
         for (index, hit) in hits.iter().enumerate() {
             let checked = self.checked(hit, path);
-            let line = match hit.selector {
-                Selector::Line(line) if checked.is_ok() => Some(line),
+            let selector = &hit.selector;
+            // What a line selects depends on it alone, unless a row says which
+            // of its places is asked for.
+            let line = match *selector {
+                Selector::Line(line) if checked.is_ok() && !hit.has_column() => Some(line),
                 _ => None,
             };
             if let Some(&at) = line.and_then(|line| lines.get(&line)) {
@@ -47,8 +51,16 @@ impl Catalog {
                 continue;
             }
             let selected = match &checked {
-                Ok(()) => self.select(&hit.selector).map(|selection| selection.0),
+                Ok(()) => self.select(selector).map(|selection| selection.0),
                 Err(_) => Ok(Vec::new()),
+            };
+            let around = match &selected {
+                Ok(sites) if checked.is_ok() && sites.len() != 1 => self.around_row(hit),
+                Ok(_) | Err(_) => None,
+            };
+            let selected = match around {
+                Some(site) => Ok(vec![site]),
+                None => selected,
             };
             let source = match selected.as_deref() {
                 Ok(&[site]) => Some((self.listed(site).range, site)),
@@ -58,7 +70,7 @@ impl Catalog {
                 (Some((Span { start, end }, _)), _) => Same::Source { start, end },
                 (None, Ok(sites)) if !sites.is_empty() => Same::Several(sites),
                 (None, Ok(_) | Err(_)) => Same::Nothing {
-                    selector: format!("{:?}", hit.selector),
+                    selector: format!("{selector:?}"),
                     failed: checked.is_err(),
                 },
             };
@@ -84,7 +96,10 @@ impl Catalog {
             sources.push(source);
             selections.push(HitSelection {
                 hits: vec![index],
-                answer: checked.and_then(|()| self.show(file, path, &hit.selector, filter)),
+                answer: checked.and_then(|()| match around {
+                    Some(site) => Ok(self.found_at(site, file, selector.clone())),
+                    None => self.show(file, path, selector, filter),
+                }),
                 entry: None,
                 within: None,
             });
@@ -114,11 +129,50 @@ impl Catalog {
         selections
     }
 
-    /// Fail when the text of `hit` is not on its line.
+    /// The declaration around what the row `hit` says is at its position, where
+    /// that position selects none itself, or its line not one: a row of an answer
+    /// may name a member that no outline lists, or what is in one of several
+    /// declarations of a line. It must be at that very position still, and
+    /// nothing near it stands for it.
+    fn around_row(&self, hit: &Hit) -> Option<SelectedSite> {
+        let source = &self.index.source;
+        let offset = match (&hit.selector, &hit.row, &hit.text) {
+            (Selector::At(position), Some(row), _) if hit.names_declared() => {
+                let offset = source.offset(*position).ok()?;
+                self.members().is_row_at(offset, row).then_some(offset)?
+            }
+            // `checked` found it there.
+            (Selector::Line(line), None, Some(text)) => text.offset(source, *line)?,
+            _ => return None,
+        };
+        self.lines().innermost_at(offset).or_else(|| {
+            self.innermost_statement(offset)
+                .map(SelectedSite::Statement)
+        })
+    }
+
+    fn members(&self) -> &Members {
+        self.members.as_ref().expect("members in file read hits")
+    }
+
+    /// Fail when the text of `hit` is not on its line, what its row calls a
+    /// declaration not declared there, or the position of a row not in the file.
     pub(crate) fn checked(&self, hit: &Hit, path: &Path) -> Result<(), AnalysisError> {
+        let source = &self.index.source;
         match (&hit.text, &hit.selector) {
-            (Some(text), Selector::Line(line)) => {
-                Ok(text.check(&self.index.source, *line, path)?)
+            (Some(text), Selector::Line(line)) if text.is_declared() => {
+                let offset = text.offset(source, *line);
+                let members = self.members();
+                match offset.is_some_and(|offset| members.is_declared(offset, text)) {
+                    true => Ok(()),
+                    false => Err(crate::navigation::hit::gone(*line, path).into()),
+                }
+            }
+            (Some(text), Selector::Line(line)) => Ok(text.check(source, *line, path)?),
+            (_, Selector::At(position))
+                if hit.row.is_some() && source.offset(*position).is_err() =>
+            {
+                Err(crate::navigation::hit::gone(position.line, path).into())
             }
             (Some(_), Selector::At(_) | Selector::Name(_) | Selector::TestPath(_)) | (None, _) => {
                 Ok(())
@@ -143,6 +197,7 @@ impl Catalog {
             outcome: ShowOutcome::Found(Box::new(self.selected(site, file))),
             suggestions: Vec::new(),
             close: Vec::new(),
+            head: None,
             sources: Vec::new(),
         }
     }

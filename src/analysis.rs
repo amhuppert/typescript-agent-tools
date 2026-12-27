@@ -360,6 +360,17 @@ impl SemanticError {
         }
     }
 
+    /// Whether this and every cause of it is an error of the program, for which
+    /// TypeScript goes on with its error type, and none is a form that this
+    /// tool does not support.
+    pub(crate) fn is_of_the_program_alone(&self) -> bool {
+        let invalid = SemanticErrorKind::InvalidSemantic;
+        self.kind == invalid
+            && self.cause_kinds.only(invalid)
+            && (self.omitted_causes.unwrap_or(0) == 0 || self.cause_kinds.0 != 0)
+            && self.causes.iter().all(|cause| cause.kind == Some(invalid))
+    }
+
     pub(crate) fn permits_unsupported_leaf(&self) -> bool {
         self.kind == SemanticErrorKind::UnsupportedSemantic
             && self
@@ -490,6 +501,9 @@ pub enum SemanticFailureReason {
     SubtypeComplexityLimit,
     RelationDepthLimit,
     RelationComplexityLimit,
+    /// A module object is a value here, and what reads it need not name what
+    /// it reads.
+    ModuleObject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

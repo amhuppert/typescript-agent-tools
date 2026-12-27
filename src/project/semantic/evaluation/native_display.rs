@@ -9,6 +9,7 @@ use super::super::model::{
 };
 use super::super::source::DeclarationIdentity;
 use super::{Evaluator, ReferenceDisplay};
+use crate::printer::property_name;
 use crate::project::binding::{NativeNodeIdentity, NativeSymbolIdentity};
 use crate::references::Location;
 use crate::types::{PrimitiveName, TypeKey};
@@ -71,6 +72,12 @@ pub(in crate::project::semantic) struct PropertyDisplayPreparation {
 impl PropertyDisplayPreparation {
     pub(in crate::project::semantic) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// `getNonMissingTypeOfSymbol`, which every kind of property is written
+    /// with.
+    pub(in crate::project::semantic) fn read(&self) -> Option<TypeId> {
+        self.read
     }
 }
 
@@ -1862,7 +1869,7 @@ impl Evaluator<'_, '_> {
                             {
                                 return Ok(Some(format!("[{value}]")));
                             }
-                            return Ok(Some(diagnostic_literal_name(
+                            return Ok(Some(property_name(
                                 value,
                                 single_quote,
                                 string_named,
@@ -1898,7 +1905,7 @@ impl Evaluator<'_, '_> {
                 let name = self.property_lookup_key(symbol, consumer)?;
                 let value = super::super::model::LiteralValue::from_property_key(&name);
                 let name = self.literal_scalar_text(&value, consumer)?;
-                Ok(Some(diagnostic_literal_name(
+                Ok(Some(property_name(
                     name,
                     single_quote,
                     string_named,
@@ -2133,46 +2140,8 @@ impl Evaluator<'_, '_> {
 /// declaration or nameType acquisition. Partial displays also retain this key.
 pub(in crate::project::semantic) fn property_key_name(key: &TypeKey) -> String {
     match key {
-        TypeKey::String { name } => diagnostic_literal_name(name, false, false, false),
+        TypeKey::String { name } => property_name(name, false, false, false),
         TypeKey::Private { name, .. } | TypeKey::Symbol { name, .. } => name.clone(),
-    }
-}
-
-/// `classifyPropertyName` is shared by fresh names and existing-node reuse.
-fn diagnostic_property_name_kind(
-    name: &str,
-    string_named: bool,
-    method: bool,
-) -> crate::syntax_kind::SyntaxKind {
-    use crate::syntax_kind::SyntaxKind as K;
-    if method && name == "new" {
-        return K::StringLiteral;
-    }
-    if crate::lexer::is_identifier_text(name) {
-        return K::Identifier;
-    }
-    if !string_named
-        && crate::numbers::numeric_literal_name_value(name).is_some_and(|value| value >= 0.0)
-    {
-        K::NumericLiteral
-    } else {
-        K::StringLiteral
-    }
-}
-
-/// `createPropertyNameNodeForIdentifierOrLiteral` prints the classified node.
-fn diagnostic_literal_name(
-    name: &str,
-    single_quote: bool,
-    string_named: bool,
-    method: bool,
-) -> String {
-    if diagnostic_property_name_kind(name, string_named, method)
-        == crate::syntax_kind::SyntaxKind::StringLiteral
-    {
-        crate::printer::quoted_text(name, if single_quote { '\'' } else { '"' })
-    } else {
-        name.to_owned()
     }
 }
 

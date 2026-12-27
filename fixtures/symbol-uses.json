@@ -1,0 +1,790 @@
+{
+  "config": {
+    "compilerOptions": {
+      "target": "es2022",
+      "module": "esnext",
+      "moduleResolution": "bundler",
+      "strict": true,
+      "lib": [
+        "es2022"
+      ],
+      "types": []
+    },
+    "include": [
+      "src"
+    ]
+  },
+  "rows": [
+    {
+      "kind": "function",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "export function ^run() {}\n^run();\n",
+        "src/b.ts": "import { ^run } from \"./a\";\n^run();\n",
+        "src/renamed.ts": "import { ^run as ^other } from \"./a\";\n^other();\n",
+        "src/whole.ts": "import * as ns from \"./a\";\nns.^run();\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nheld.^run();\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^run();\nconst { ^run: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^run);\n",
+        "src/a.test.ts": "import { ^run } from \"./a\";\n^run();\n"
+      }
+    },
+    {
+      "kind": "class",
+      "select": "src/a.ts:Box",
+      "at": [
+        "src/a.ts:1:14"
+      ],
+      "files": {
+        "src/a.ts": "export class ^Box { static One = 1; }\nnew ^Box();\n",
+        "src/b.ts": "import { ^Box } from \"./a\";\nnew ^Box();\n",
+        "src/renamed.ts": "import { ^Box as ^other } from \"./a\";\nnew ^other();\n",
+        "src/whole.ts": "import * as ns from \"./a\";\nnew ns.^Box();\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nnew held.^Box();\n",
+        "src/late.ts": "const late = await import(\"./a\");\nnew late.^Box();\nconst { ^Box: picked } = late;\nnew picked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^Box);\n",
+        "src/a.test.ts": "import { ^Box } from \"./a\";\nnew ^Box();\n"
+      }
+    },
+    {
+      "kind": "variable",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:14"
+      ],
+      "files": {
+        "src/a.ts": "export const ^run = () => 1;\n^run();\n",
+        "src/b.ts": "import { ^run } from \"./a\";\n^run();\n",
+        "src/renamed.ts": "import { ^run as ^other } from \"./a\";\n^other();\n",
+        "src/whole.ts": "import * as ns from \"./a\";\nns.^run();\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nheld.^run();\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^run();\nconst { ^run: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^run);\n",
+        "src/a.test.ts": "import { ^run } from \"./a\";\n^run();\n"
+      }
+    },
+    {
+      "kind": "enum",
+      "select": "src/a.ts:Kind",
+      "at": [
+        "src/a.ts:1:13"
+      ],
+      "files": {
+        "src/a.ts": "export enum ^Kind { One, Two }\n^Kind.One;\n",
+        "src/b.ts": "import { ^Kind } from \"./a\";\n^Kind.One;\n",
+        "src/renamed.ts": "import { ^Kind as ^other } from \"./a\";\n^other.One;\n",
+        "src/whole.ts": "import * as ns from \"./a\";\nns.^Kind.One;\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nheld.^Kind.One;\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^Kind.One;\nconst { ^Kind: picked } = late;\npicked.One;\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^Kind);\n",
+        "src/a.test.ts": "import { ^Kind } from \"./a\";\n^Kind.One;\n"
+      }
+    },
+    {
+      "kind": "overloads",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "export function ^run(): void;\nexport function ^run(a: number): void;\nexport function ^run(a?: number) { a; }\n^run();\n",
+        "src/b.ts": "import { ^run } from \"./a\";\n^run();\n",
+        "src/renamed.ts": "import { ^run as ^other } from \"./a\";\n^other();\n",
+        "src/whole.ts": "import * as ns from \"./a\";\nns.^run();\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nheld.^run();\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^run();\nconst { ^run: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^run);\n",
+        "src/a.test.ts": "import { ^run } from \"./a\";\n^run();\n"
+      }
+    },
+    {
+      "kind": "type",
+      "select": "src/a.ts:Shape",
+      "at": [
+        "src/a.ts:1:13"
+      ],
+      "files": {
+        "src/a.ts": "export type ^Shape = { a: number };\nexport type List = ^Shape[];\n",
+        "src/b.ts": "import type { ^Shape } from \"./a\";\nexport const shape = (s: ^Shape) => s;\n",
+        "src/renamed.ts": "import { type ^Shape as ^Other } from \"./a\";\nexport type Both = ^Other | null;\n",
+        "src/whole.ts": "import * as ns from \"./a\";\nexport type Whole = ns.^Shape;\n",
+        "src/inline.ts": "export type Inline = import(\"./a\").^Shape;\n",
+        "src/index.ts": "export type { ^Shape } from \"./a\";\n"
+      }
+    },
+    {
+      "kind": "interface",
+      "select": "src/a.ts:Shape",
+      "at": [
+        "src/a.ts:1:18"
+      ],
+      "files": {
+        "src/a.ts": "export interface ^Shape { a: number }\nexport interface ^Shape { b: number }\nexport type List = ^Shape[];\n",
+        "src/b.ts": "import type { ^Shape } from \"./a\";\nexport const shape = (s: ^Shape) => s;\n",
+        "src/renamed.ts": "import { type ^Shape as ^Other } from \"./a\";\nexport type Both = ^Other | null;\n",
+        "src/whole.ts": "import * as ns from \"./a\";\nexport type Whole = ns.^Shape;\n",
+        "src/inline.ts": "export type Inline = import(\"./a\").^Shape;\n",
+        "src/index.ts": "export type { ^Shape } from \"./a\";\n"
+      }
+    },
+    {
+      "kind": "enum member",
+      "select": "src/a.ts:Kind.One",
+      "at": [
+        "src/a.ts:1:20"
+      ],
+      "files": {
+        "src/a.ts": "export enum Kind { ^One, Two }\nKind.^One;\n",
+        "src/b.ts": "import { Kind } from \"./a\";\nKind.^One;\nexport type First = Kind.^One;\nKind[\"^One\"];\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nheld.Kind.^One;\n",
+        "src/late.ts": "const { Kind } = await import(\"./a\");\nKind.^One;\nexport {};\n"
+      }
+    },
+    {
+      "kind": "default export with a name",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:25"
+      ],
+      "files": {
+        "src/a.ts": "export default function ^run() {}\n^run();\n",
+        "src/b.ts": "import ^start from \"./a\";\n^start();\n",
+        "src/named.ts": "import { ^default as ^begin } from \"./a\";\n^begin();\n",
+        "src/index.ts": "export { ^default } from \"./a\";\n",
+        "src/public.ts": "export { ^default as ^open } from \"./a\";\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default export with a name, imported late alone",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:25"
+      ],
+      "files": {
+        "src/a.ts": "export default function ^run() {}\n^run();\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default export of a name",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:7"
+      ],
+      "files": {
+        "src/a.ts": "const ^run = () => 1;\nexport default ^run;\n",
+        "src/b.ts": "import ^start from \"./a\";\n^start();\n",
+        "src/named.ts": "import { ^default as ^begin } from \"./a\";\n^begin();\n",
+        "src/index.ts": "export { ^default } from \"./a\";\n",
+        "src/public.ts": "export { ^default as ^open } from \"./a\";\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.default();\nconst { default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default export of a name, imported late alone",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:7"
+      ],
+      "files": {
+        "src/a.ts": "const ^run = () => 1;\nexport default ^run;\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.default();\nconst { default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default export by a list",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:10"
+      ],
+      "files": {
+        "src/a.ts": "function ^run() {}\nexport { ^run as ^default };\n",
+        "src/b.ts": "import ^start from \"./a\";\n^start();\n",
+        "src/named.ts": "import { ^default as ^begin } from \"./a\";\n^begin();\n",
+        "src/index.ts": "export { ^default } from \"./a\";\n",
+        "src/public.ts": "export { ^default as ^open } from \"./a\";\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default export by a list, imported late alone",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:10"
+      ],
+      "files": {
+        "src/a.ts": "function ^run() {}\nexport { ^run as ^default };\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default function without a name",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default function () {}\n",
+        "src/b.ts": "import ^start from \"./a\";\n^start();\n",
+        "src/named.ts": "import { ^default as ^begin } from \"./a\";\n^begin();\n",
+        "src/index.ts": "export { ^default } from \"./a\";\n",
+        "src/public.ts": "export { ^default as ^open } from \"./a\";\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default function without a name, imported late alone",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default function () {}\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default arrow without a name",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default () => 42;\n",
+        "src/b.ts": "import ^start from \"./a\";\n^start();\n",
+        "src/named.ts": "import { ^default as ^begin } from \"./a\";\n^begin();\n",
+        "src/index.ts": "export { ^default } from \"./a\";\n",
+        "src/public.ts": "export { ^default as ^open } from \"./a\";\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default arrow without a name, imported late alone",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default () => 42;\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default();\nconst { ^default: picked } = late;\npicked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default class without a name",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default class {}\n",
+        "src/b.ts": "import ^start from \"./a\";\nnew ^start();\n",
+        "src/named.ts": "import { ^default as ^begin } from \"./a\";\nnew ^begin();\n",
+        "src/index.ts": "export { ^default } from \"./a\";\n",
+        "src/public.ts": "export { ^default as ^open } from \"./a\";\n",
+        "src/late.ts": "const late = await import(\"./a\");\nnew late.^default();\nconst { ^default: picked } = late;\nnew picked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default class without a name, imported late alone",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default class {}\n",
+        "src/late.ts": "const late = await import(\"./a\");\nnew late.^default();\nconst { ^default: picked } = late;\nnew picked();\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default object without a name",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default { a: 1 };\n",
+        "src/b.ts": "import ^start from \"./a\";\n^start.a;\n",
+        "src/named.ts": "import { ^default as ^begin } from \"./a\";\n^begin.a;\n",
+        "src/index.ts": "export { ^default } from \"./a\";\n",
+        "src/public.ts": "export { ^default as ^open } from \"./a\";\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default.a;\nconst { ^default: picked } = late;\npicked.a;\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "default object without a name, imported late alone",
+      "select": "src/a.ts:default",
+      "at": [
+        "src/a.ts:1:8"
+      ],
+      "files": {
+        "src/a.ts": "export ^default { a: 1 };\n",
+        "src/late.ts": "const late = await import(\"./a\");\nlate.^default.a;\nconst { ^default: picked } = late;\npicked.a;\n",
+        "src/later.ts": "export const later = import(\"./a\").then((m) => m.^default);\n",
+        "src/typed.ts": "export type Typed = typeof import(\"./a\")[\"default\"];\n"
+      }
+    },
+    {
+      "kind": "renamed re-export",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "export function ^run() {}\n",
+        "src/index.ts": "export { ^run as ^go } from \"./a\";\n",
+        "src/b.ts": "import { ^go } from \"./index\";\n^go();\n",
+        "src/whole.ts": "import * as ns from \"./index\";\nns.^go();\n",
+        "src/held.ts": "import * as ns from \"./index\";\nconst held = ns;\nheld.^go();\n",
+        "src/late.ts": "(await import(\"./index\")).^go();\nexport {};\n"
+      }
+    },
+    {
+      "kind": "export *",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "export function ^run() {}\n",
+        "src/index.ts": "export * from \"./a\";\n",
+        "src/b.ts": "import { ^run } from \"./index\";\n^run();\n",
+        "src/held.ts": "import * as ns from \"./index\";\nconst held = ns;\nheld.^run();\n",
+        "src/late.ts": "(await import(\"./index\")).^run();\nexport {};\n"
+      }
+    },
+    {
+      "kind": "export * as",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "export function ^run() {}\n",
+        "src/index.ts": "export * as all from \"./a\";\n",
+        "src/b.ts": "import { all } from \"./index\";\nall.^run();\n",
+        "src/whole.ts": "import * as ns from \"./index\";\nns.all.^run();\n",
+        "src/held.ts": "import { all } from \"./index\";\nconst held = all;\nheld.^run();\n",
+        "src/late.ts": "(await import(\"./index\")).all.^run();\nexport {};\n"
+      }
+    },
+    {
+      "kind": "namespace export",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:41"
+      ],
+      "files": {
+        "src/a.ts": "export namespace Space { export function ^run() {} }\nSpace.^run();\n",
+        "src/b.ts": "import { Space } from \"./a\";\nSpace.^run();\nconst held = Space;\nheld.^run();\n",
+        "src/late.ts": "(await import(\"./a\")).Space.^run();\nexport {};\n"
+      }
+    },
+    {
+      "kind": "type and value",
+      "select": "src/a.ts:Shape",
+      "at": [
+        "src/a.ts:1:13",
+        "src/a.ts:2:14"
+      ],
+      "files": {
+        "src/a.ts": "export type ^Shape = { a: number };\nexport const ^Shape = { a: 1 };\n",
+        "src/b.ts": "import { ^Shape } from \"./a\";\nexport const shape: ^Shape = ^Shape;\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nheld.^Shape;\nexport type Whole = ns.^Shape;\n"
+      }
+    },
+    {
+      "kind": "method",
+      "select": "src/a.ts:Box.open",
+      "at": [
+        "src/a.ts:3:3"
+      ],
+      "files": {
+        "src/a.ts": "export class Box {\n  size = 1;\n  ^open() { return this.size; }\n}\n",
+        "src/b.ts": "import { Box } from \"./a\";\nconst box = new Box();\nbox.^open();\nbox.size;\nconst { size: wide } = box;\n",
+        "src/a.test.ts": "import * as ns from \"./a\";\nnew ns.Box().^open();\nexport const opened = [new ns.Box()].map((box) => box.size);\n"
+      }
+    },
+    {
+      "kind": "property",
+      "select": "src/a.ts:Box.size",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export class Box {\n  ^size = 1;\n  open() { return this.^size; }\n}\n",
+        "src/b.ts": "import { Box } from \"./a\";\nconst box = new Box();\nbox.open();\nbox.^size;\nconst { ^size: wide } = box;\n",
+        "src/a.test.ts": "import * as ns from \"./a\";\nnew ns.Box().open();\nexport const opened = [new ns.Box()].map((box) => box.^size);\n"
+      }
+    },
+    {
+      "kind": "interface member",
+      "select": "src/a.ts:Shape.size",
+      "at": [
+        "src/a.ts:1:26"
+      ],
+      "files": {
+        "src/a.ts": "export interface Shape { ^size: number; other?: Shape }\n",
+        "src/b.ts": "import type { Shape } from \"./a\";\nexport const made: Shape = { ^size: 1 };\nmade.^size;\nmade.other?.^size;\nexport const read = ({ ^size: wide }: Shape) => wide;\nexport const boxed: Partial<Shape> = {};\nboxed.^size;\nexport type Size = Shape[\"^size\"];\n"
+      }
+    },
+    {
+      "kind": "shorthand",
+      "select": "src/a.ts:api.run",
+      "at": [
+        "src/a.ts:3:5"
+      ],
+      "files": {
+        "src/a.ts": "function run() {}\nexport const api = { ^run };\napi.^run();\n",
+        "src/b.ts": "import { api } from \"./a\";\napi.^run();\napi[\"^run\"]();\nconst { ^run: go } = api;\ngo();\n",
+        "src/held.ts": "import * as ns from \"./a\";\nconst held = ns;\nheld.api.^run();\n"
+      }
+    },
+    {
+      "kind": "parameter property",
+      "select": "src/a.ts:Box.id",
+      "at": [
+        "src/a.ts:1:39"
+      ],
+      "files": {
+        "src/a.ts": "export class Box { constructor(public ^id: number) {} }\nnew Box(1).^id;\n",
+        "src/b.ts": "import { Box } from \"./a\";\nnew Box(2).^id;\n"
+      }
+    },
+    {
+      "kind": "member of an inferred type",
+      "select": "src/a.ts:make.size",
+      "at": [
+        "src/a.ts:1:42"
+      ],
+      "files": {
+        "src/a.ts": "export const make = () => ({ kind: \"a\", ^size: 1 });\nmake().^size;\n",
+        "src/b.ts": "import { make } from \"./a\";\nconst made = make();\nmade.^size;\n[made].map((one) => one.^size);\nexport const read = (one: ReturnType<typeof make>) => one.^size;\n"
+      }
+    },
+    {
+      "kind": "member of an object",
+      "select": "src/a.ts:config.size",
+      "at": [
+        "src/a.ts:1:25"
+      ],
+      "files": {
+        "src/a.ts": "export const config = { ^size: 1, nested: { deep: 1 } };\nconfig.^size;\n",
+        "src/b.ts": "import { config } from \"./a\";\nconfig.^size;\nconfig[\"^size\"];\nexport const copy = { ...config };\ncopy.^size;\n",
+        "src/late.ts": "(await import(\"./a\")).config.^size;\nexport {};\n"
+      }
+    },
+    {
+      "kind": "member of a type alias",
+      "select": "src/a.ts:Config.size",
+      "at": [
+        "src/a.ts:1:24"
+      ],
+      "files": {
+        "src/a.ts": "export type Config = { ^size: number };\n",
+        "src/b.ts": "import type { Config } from \"./a\";\nexport const made: Config = { ^size: 1 };\nmade.^size;\nexport const read = ({ ^size: wide }: Config) => wide;\n"
+      }
+    },
+    {
+      "kind": "export of a package",
+      "select": "src/b.ts:start",
+      "at": [
+        "src/b.ts:1:10"
+      ],
+      "files": {
+        "node_modules/pkg/package.json": "{ \"name\": \"pkg\", \"types\": \"index.d.ts\" }",
+        "node_modules/pkg/index.d.ts": "export declare function ^start(): void;\n",
+        "src/b.ts": "import { ^start } from \"pkg\";\n^start();\n",
+        "src/held.ts": "import * as ns from \"pkg\";\nconst held = ns;\nheld.^start();\n",
+        "src/late.ts": "(await import(\"pkg\")).^start();\nexport {};\n",
+        "src/index.ts": "export { ^start as ^begin } from \"pkg\";\n"
+      }
+    },
+    {
+      "kind": "export of an ambient module",
+      "select": "src/m.d.ts:amb.live",
+      "at": [
+        "src/m.d.ts:1:40"
+      ],
+      "files": {
+        "src/m.d.ts": "declare module \"amb\" { export function ^live(): void; }\n",
+        "src/b.ts": "import { ^live } from \"amb\";\n^live();\n",
+        "src/held.ts": "import * as ns from \"amb\";\nns.^live();\nconst held = ns;\nheld.^live();\n",
+        "src/late.ts": "(await import(\"amb\")).^live();\nexport {};\n"
+      }
+    },
+    {
+      "kind": "quoted export name",
+      "select": "src/a.ts:run",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "export function ^run() {}\n",
+        "src/words.ts": "export { ^run as \"^can run\" } from \"./a\";\n",
+        "src/own.ts": "function two() {}\nexport { two as \"two words\" };\n",
+        "src/b.ts": "import { \"^can run\" as ^go } from \"./words\";\n^go();\n",
+        "src/again.ts": "export { \"^can run\" as ^start } from \"./words\";\n"
+      }
+    },
+    {
+      "kind": "shorthand in an object without a name",
+      "select": "src/b.ts:api.run",
+      "at": [
+        "src/b.ts:2:5"
+      ],
+      "files": {
+        "src/a.ts": "function run() {}\nexport default { ^run };\n",
+        "src/b.ts": "import api from \"./a\";\napi.^run();\n",
+        "src/c.ts": "import other from \"./a\";\nother.^run();\n"
+      }
+    },
+    {
+      "kind": "parameter property of a class without a name",
+      "select": "src/b.ts:box.id",
+      "at": [
+        "src/b.ts:3:5"
+      ],
+      "files": {
+        "src/a.ts": "export default class { constructor(public ^id: number) {} }\n",
+        "src/b.ts": "import Box from \"./a\";\nconst box = new Box(1);\nbox.^id;\n"
+      }
+    },
+    {
+      "kind": "member of a package's type",
+      "select": "src/b.ts:made.size",
+      "at": [
+        "src/b.ts:3:6"
+      ],
+      "files": {
+        "node_modules/pkg/package.json": "{ \"name\": \"pkg\", \"types\": \"index.d.ts\" }",
+        "node_modules/pkg/index.d.ts": "export interface Made { ^size: number }\nexport declare function make(): Made;\n",
+        "src/b.ts": "import { make } from \"pkg\";\nconst made = make();\nmade.^size;\n"
+      }
+    },
+    {
+      "kind": "export that `satisfies` asks a module for",
+      "select": "src/a.ts:live",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "«export function ^live() {\n  return 1;\n}»\nexport const rest = 1;",
+        "src/b.ts": "import * as ns from \"./a\";\nexport const checked = ns satisfies { live(): number };"
+      },
+      "breaks": [
+        "src/b.ts"
+      ]
+    },
+    {
+      "kind": "export that an assignment pattern reads",
+      "select": "src/a.ts:live",
+      "at": [
+        "src/a.ts:1:17"
+      ],
+      "files": {
+        "src/a.ts": "«export function ^live() {\n  return 1;\n}»\nexport const rest = 1;",
+        "src/b.ts": "import * as ns from \"./a\";\nconst held = ns;\nlet fn;\n({ ^live: fn } = held);\nfn();"
+      },
+      "breaks": [
+        "src/b.ts"
+      ]
+    },
+    {
+      "kind": "member of an object that an assignment pattern reads",
+      "select": "src/a.ts:api.run",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "shorthands": [
+        "src/b.ts:4:4"
+      ],
+      "files": {
+        "src/a.ts": "export const api = {\n  «^run() {\n    return 1;\n  },»\n  rest: 1,\n};",
+        "src/b.ts": "import { api } from \"./a\";\nlet run;\nlet fn;\n({ run } = api);\n({ run: fn } = api);\nrun();\nfn();"
+      },
+      "breaks": [
+        "src/b.ts"
+      ]
+    },
+    {
+      "kind": "member of an object that a quoted key reads",
+      "select": "src/a.ts:api.live",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export const api = {\n  «^live: 1,»\n  rest: 1,\n};",
+        "src/b.ts": "import { api } from \"./a\";\nexport const { \"live\": one } = api;"
+      },
+      "breaks": [
+        "src/b.ts"
+      ]
+    },
+    {
+      "kind": "member that a key in quotes reads of what may be undefined",
+      "select": "src/a.ts:Shape.size",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export interface Shape {\n  «^size: number;»\n  rest: number;\n}",
+        "src/b.ts": "import type { Shape } from \"./a\";\nexport const read = (shape?: Shape) => shape?.[\"size\"];"
+      },
+      "breaks": [
+        "src/b.ts"
+      ]
+    },
+    {
+      "kind": "member of an object that is a module",
+      "select": "src/a.ts:api.live",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "options": {
+        "module": "preserve",
+        "allowJs": true,
+        "checkJs": true
+      },
+      "files": {
+        "src/a.ts": "const api = {\n  «^live() {\n    return 1;\n  },»\n  rest: 1,\n};\nexport = api;",
+        "src/b.ts": "import { live } from \"./a\";\nlive();"
+      },
+      "breaks": [
+        "src/b.ts"
+      ]
+    },
+    {
+      "kind": "type and value behind a re-export",
+      "select": "src/barrel.ts:T",
+      "at": [
+        "src/a.ts:1:13",
+        "src/a.ts:2:14"
+      ],
+      "files": {
+        "src/a.ts": "export type ^T = string;\n«export const ^T = 1;»",
+        "src/barrel.ts": "export { ^T } from \"./a\";",
+        "src/b.ts": "import { ^T } from \"./barrel\";\nexport const text: ^T = \"ok\";"
+      },
+      "breaks": []
+    },
+    {
+      "kind": "type and value of a package that no position tells apart",
+      "select": "src/b.ts:T",
+      "at": [
+        "src/b.ts:1:10"
+      ],
+      "files": {
+        "node_modules/pkg/package.json": "{ \"name\": \"pkg\", \"types\": \"index.d.ts\" }",
+        "node_modules/pkg/index.d.ts": "export type ^T = string;\nexport declare const ^T: number;",
+        "src/b.ts": "export { ^T } from \"pkg\";"
+      }
+    },
+    {
+      "kind": "quoted member of a type alias",
+      "select": "src/a.ts:Headers.content-type",
+      "at": [
+        "src/a.ts:1:25"
+      ],
+      "files": {
+        "src/a.ts": "export type Headers = { «\"^content-type\": string;» rest: string };"
+      },
+      "breaks": []
+    },
+    {
+      "kind": "quoted member of an interface with uses",
+      "select": "src/a.ts:Headers.content-type",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export interface Headers {\n  «\"^content-type\": string;»\n  rest: string;\n}",
+        "src/b.ts": "import type { Headers } from \"./a\";\nexport const made: Headers = { \"^content-type\": \"text\", rest: \"\" };\nexport const read = made[\"^content-type\"];\nexport const { \"content-type\": other } = made;"
+      },
+      "breaks": [
+        "src/b.ts"
+      ]
+    },
+    {
+      "kind": "quoted property of an object",
+      "select": "src/a.ts:api.run-it",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export const api = {\n  «\"^run-it\": 1,»\n  rest: 1,\n};"
+      },
+      "breaks": []
+    },
+    {
+      "kind": "quoted property of an object in brackets",
+      "select": "src/a.ts:api.run-it",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export const api = {\n  «[\"run-it\"]: 1,»\n  rest: 1,\n};"
+      },
+      "breaks": []
+    },
+    {
+      "kind": "member that `Pick` names in a string",
+      "select": "src/a.ts:Shape.live",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export interface Shape {\n  «^live: number;»\n  rest: number;\n}",
+        "src/b.ts": "import type { Shape } from \"./a\";\nexport type Part = Pick<Shape, \"live\">;"
+      },
+      "breaks": [
+        "src/b.ts"
+      ],
+      "unseen": "a name written as a string"
+    },
+    {
+      "kind": "member that another type asks of its object",
+      "select": "src/a.ts:api.live",
+      "at": [
+        "src/a.ts:2:3"
+      ],
+      "files": {
+        "src/a.ts": "export const api = {\n  «^live() {\n    return 1;\n  },»\n  rest: 1,\n};",
+        "src/b.ts": "import { api } from \"./a\";\nexport const made: { live(): number } = api;"
+      },
+      "breaks": [
+        "src/b.ts"
+      ],
+      "unseen": "an object that is checked against another type"
+    }
+  ]
+}

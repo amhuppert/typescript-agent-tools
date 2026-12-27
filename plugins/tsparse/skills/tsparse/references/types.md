@@ -1,17 +1,44 @@
 # Types, and the literals that build one
 
-How to ask for the type of an expression or a declaration, and how to find every
-object literal that builds a type, for example after you add a property to it. Both
-questions load a project, so each takes `--project` with the `tsconfig.json` that
-includes the files. An import that does not resolve, anywhere in the project, fails
-both with exit 1. The message names the import. The paths and names in the commands are
-examples. `tsparse --type --help` and `tsparse --constructs --help` list every flag.
+How to list the members of a type, how to ask for the type of an expression or a declaration,
+and how to find every object literal that builds a type, for example after you add a property
+to it. These questions load a project, so each takes `--project` with the `tsconfig.json` that
+includes the files. The paths and names in the commands are examples. `tsparse --type --help` and
+`tsparse --constructs --help` list every flag.
+
+## The members of a type
+
+```sh
+tsparse --type --expand --project tsconfig.json src/types.ts:Job
+```
+
+```text
+src/types.ts:6:18 interface Job: Job
+src/types.ts:7:3 property id: string
+src/types.ts:8:3 property state: "claimed" | "done"
+```
+
+Use it where the source does not show the members: a type that is inferred from a schema
+(`z.infer`), a `Pick`, an `Omit`, an intersection, an inherited member, the result of a function.
+To see what one interface declares, `--show` is cheaper.
+
+- Each row stands alone and begins with the place where the member is declared, so filter it
+  with `rg` and pass it on. A member that only a library declares has `-`.
+
+```sh
+set -o pipefail
+tsparse --type --expand --project tsconfig.json src/types.ts:Job | rg ' state' | tsparse --references --summary --project tsconfig.json -
+tsparse --type --project tsconfig.json src/types.ts:Job.state      # the type of one member
+```
+
+- A union has a row for each alternative, with its members below.
+- A long type is cut in its row. The whole one: ask for the member by its name, as above.
+- `--depth N` prints the type as a graph of N levels instead, for the types inside the types.
 
 ## The type at a place
 
 ```sh
 tsparse --type --project tsconfig.json src/host.ts:8:11 src/store.ts:createStore
-tsparse --type --project tsconfig.json src/types.ts:Job --expand --depth 1
 ```
 
 - `FILE:LINE:COLUMN` on a use gives the type there, after narrowing: inside
@@ -19,21 +46,14 @@ tsparse --type --project tsconfig.json src/types.ts:Job --expand --depth 1
   declaration, gives the declared type.
 - To ask for the result of a call or an element access, give the position of its closing
   `)` or `]`. A position on the name of the method gives the method's type.
-- For an interface, a class or a type alias the short answer is its name. `--expand`
-  prints the members. `--depth` says how many types deep, 3 by default. To see what an
-  interface declares, `--show` is cheaper; use `--expand` for what TypeScript computes,
-  such as a mapped type, an intersection, or an inherited or inferred member.
-- A type label is TypeScript's own short form, so an alias may stand for a large type.
-  `omitted (Depth)` in the graph marks what was not followed. Ask again with a larger
-  `--depth`, or for that member.
-- An intersection that nothing satisfies is printed as `never`, also inside another
-  type. `--expand` shows its parts.
 - `FILE:LINE` asks for the innermost declaration around the line, not for an expression
   on it.
+- An intersection that nothing satisfies is printed as `never`, also inside another
+  type. `--expand` shows its parts.
 - An ambiguous name exits 1 and lists each declaration with its position.
-- Exit 1 with a printed type is partial. The located issues say which parts are unknown.
-  Exit 1 without one names the declaration that has no answer. It is never answered as
-  `any`.
+- Exit 1 with a printed type is partial, and the row or the issue says which part is unknown
+  and why. Exit 1 without one names what has no answer. It is never answered as `any`. An
+  import that leads nowhere matters only where the type needs it.
 
 This is not a type check of the project. Run `tsc --noEmit` for that.
 

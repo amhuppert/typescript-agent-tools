@@ -95,6 +95,50 @@ impl<'src> Node<'src> {
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value)
     }
+
+    /// The name of an identifier or private identifier exactly as the source
+    /// spells it, escapes decoded; `None` for another node. It is the only
+    /// reader of `escapedText`, whose name for `__x` is `___x`: this is
+    /// TypeScript's `unescapeLeadingUnderscores` of that field. TypeScript 7
+    /// has no such escape: its `Identifier.Text` is the name.
+    pub fn identifier_name(&self) -> Option<&str> {
+        match self.field("escapedText") {
+            Some(Value::Text(text)) if text.starts_with("___") => Some(&text[1..]),
+            Some(Value::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// TypeScript 7's `Node.Text()` of an identifier, a private identifier or
+    /// a literal: a name as `identifier_name` reads it, or a literal's value.
+    pub(crate) fn text(&self) -> Option<NodeText<'_>> {
+        if let Some(name) = self.identifier_name() {
+            return Some(NodeText::Text(name));
+        }
+        match self.field("text") {
+            Some(Value::Text(text)) => Some(NodeText::Text(text)),
+            Some(Value::Utf16(units)) => Some(NodeText::Utf16(units)),
+            _ => None,
+        }
+    }
+}
+
+/// `Node::text`: a literal with an unpaired UTF-16 surrogate has no `str`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeText<'n> {
+    Text(&'n str),
+    Utf16(&'n [u16]),
+}
+
+/// TypeScript's `escapeLeadingUnderscores`, which `createIdentifier` applies
+/// to every name it stores: the `escapedText` of an identifier named `name`,
+/// which `Node::identifier_name` reads back.
+pub(crate) fn escape_leading_underscores(name: Cow<'_, str>) -> Value<'_> {
+    Value::Text(if name.starts_with("__") {
+        Cow::Owned(format!("_{name}"))
+    } else {
+        name
+    })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -287,15 +331,9 @@ impl<'src> Ast<'src> {
             end: token.end.min(node.span.end),
         })
     }
-    /// An identifier's name. The compiler's `escapedText` field writes a name
-    /// that begins with two underscores with a third; this undoes that.
-    /// `None` for a node without `escapedText`.
+    /// `Node::identifier_name` of the node `id`.
     pub fn identifier_name(&self, id: NodeId) -> Option<&str> {
-        match self.node(id).field("escapedText") {
-            Some(Value::Text(text)) if text.starts_with("___") => Some(&text[1..]),
-            Some(Value::Text(text)) => Some(text),
-            _ => None,
-        }
+        self.node(id).identifier_name()
     }
     /// The tokens of the final tree whose text is literal content rather
     /// than trivia, sorted by start: string, template, regular expression,

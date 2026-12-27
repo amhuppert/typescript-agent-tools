@@ -457,35 +457,38 @@ fn a_session_refreshes_commonjs_and_hosted_type_edits_as_a_fresh_load_does() {
 /// `canHaveSyntheticDefault` for a `module.exports` module, whose external
 /// module indicator is absent or, under `moduleDetection: force`, the file
 /// itself: a synthetic default unless the exported value has an
-/// `__esModule` member. Both compilers report TS1192 for the marked module
-/// and type its import as the error type, and answer `{ a: number; }` for
-/// the other, under either detection. The marker is a string-literal
-/// member: this tool keys a member declared by an identifier that begins
-/// with `__` by TypeScript 6's escaped spelling (docs/references.md), in
-/// every file kind, so it does not find one spelled `__esModule:`.
+/// `__esModule` member, written as an identifier or as a string literal.
+/// Both compilers report TS1192 for the marked module and type its import as
+/// the error type, and answer the exported type for the other, under either
+/// detection: a member `___esModule` is no marker.
 #[test]
 fn a_synthetic_default_needs_no_es_module_marker() {
     let use_ts = "import m from \"./marked.js\";\nimport p from \"./plain.js\";\nexport const t1 = m;\nexport const t2 = p;\n";
-    for detection in ["auto", "force"] {
+    for (detection, marker, other) in [
+        ("auto", "__esModule", "___esModule"),
+        ("force", "__esModule", "\"___esModule\""),
+        ("auto", "\"__esModule\"", "\"___esModule\""),
+        ("force", "\"__esModule\"", "___esModule"),
+    ] {
+        let module = |member: &str| {
+            format!(
+                "/** @type {{{{ {member}: true, a: number }}}} */\nconst c = {{ {member}: true, a: 1 }};\nmodule.exports = c;\n"
+            )
+        };
+        let (marked, plain) = (module(marker), module(other));
         let config = format!(
             r#"{{ "compilerOptions": {{ "allowJs": true, "strict": true, "noEmit": true, "lib": ["es2017"], "types": [], "target": "es2017", "module": "esnext", "moduleResolution": "bundler", "esModuleInterop": true, "moduleDetection": "{detection}" }}, "include": ["src"] }}"#
         );
         let fixture = Fixture::new(&[
             ("tsconfig.json", &config),
-            (
-                "src/marked.js",
-                "/** @type {{ \"__esModule\": true, a: number }} */\nconst c = { \"__esModule\": true, a: 1 };\nmodule.exports = c;\n",
-            ),
-            (
-                "src/plain.js",
-                "/** @type {{ a: number }} */\nconst p = { a: 1 };\nmodule.exports = p;\n",
-            ),
+            ("src/marked.js", &marked),
+            ("src/plain.js", &plain),
             ("src/use.ts", use_ts),
         ]);
         let project = fixture.load();
         assert_eq!(
             fixture.summary_at(&project, "src/use.ts", 4, 14),
-            "{ a: number; }",
+            "{ ___esModule: true; a: number; }",
             "{detection}"
         );
         // The import has no default (TS1192 at 1:8): the import's own type

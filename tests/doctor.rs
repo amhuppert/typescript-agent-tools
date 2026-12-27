@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+use support::Fixture;
 use support::service::{IDLE_SECS, Service, json as document};
 
 /// The build stamp `build.rs` compiles into this package's targets.
@@ -157,6 +158,250 @@ fn load_reports_a_parse_failure_without_publishing_a_generation() {
     assert_eq!(service.generation(), 1);
 }
 
+/// A type definition file that is missing stops every operation, so the check
+/// says what to do about it: install the packages, where none that could have
+/// it is there, and otherwise correct what names it. TypeScript 7.0.2 reports
+/// each of these as TS2688, that of a directive at the same place, and that of
+/// the configuration without one.
+#[test]
+fn load_says_what_to_do_for_a_missing_type_definition_file() {
+    let config = |options: &str| {
+        format!(
+            r#"{{"compilerOptions": {{"strict": true, "noLib": true, "module": "esnext", "moduleResolution": "bundler", {options}}}, "include": ["src"]}}"#
+        )
+    };
+    let reference = |name: &str| format!("/// <reference types=\"{name}\" />\nexport {{}};\n");
+    let none = r#""types": []"#;
+    let manifest = |name: &str| format!(r#"{{"name": "{name}", "version": "1.0.0"}}"#);
+    let absent =
+        |names: &str| format!("install the project's packages: {names} the file; then retry");
+    let neither = |names: &str| {
+        absent(&format!(
+            "neither {names} is installed, one of which should have"
+        ))
+    };
+    let lacks = |name: &str| {
+        format!(
+            "correct the name there, or install a version of {name} that has the file: the one installed has none for it; then retry"
+        )
+    };
+    let own =
+        "correct the name there, or supply the file that it stands for; then retry".to_owned();
+    let vite = ("node_modules/vite/package.json", manifest("vite"));
+    let node = (
+        "node_modules/@types/node/package.json",
+        manifest("@types/node"),
+    );
+    let client = ("node_modules/vite/client.d.ts", "export {};\n".to_owned());
+    let index = (
+        "node_modules/@types/node/index.d.ts",
+        "export {};\n".to_owned(),
+    );
+    let outside = |package: &str, name: &str| {
+        format!(
+            "{package} has the file, but compilerOptions.typeRoots keeps compilerOptions.types to its own directories: remove typeRoots, or name the file with /// <reference types=\"{name}\" /> in a source file instead; then retry"
+        )
+    };
+    for (options, source, files, place, name, remedy) in [
+        // A directive in a source file.
+        (
+            none,
+            reference("vite/client"),
+            vec![],
+            "src/env.ts:1:23",
+            "vite/client",
+            neither("vite nor @types/vite"),
+        ),
+        (
+            none,
+            reference("@a/b/c"),
+            vec![],
+            "src/env.ts:1:23",
+            "@a/b/c",
+            neither("@a/b nor @types/a__b"),
+        ),
+        (
+            none,
+            reference("vite/client"),
+            vec![vite.clone()],
+            "src/env.ts:1:23",
+            "vite/client",
+            lacks("vite"),
+        ),
+        (
+            none,
+            reference("node/x"),
+            vec![node.clone()],
+            "src/env.ts:1:23",
+            "node/x",
+            lacks("@types/node"),
+        ),
+        (
+            none,
+            reference("./own"),
+            vec![],
+            "src/env.ts:1:23",
+            "./own",
+            own.clone(),
+        ),
+        // A name in `types` of the configuration.
+        (
+            r#""types": ["node"]"#,
+            String::new(),
+            vec![],
+            "tsconfig.json",
+            "node",
+            neither("node nor @types/node"),
+        ),
+        (
+            r#""types": ["@types/node"]"#,
+            String::new(),
+            vec![],
+            "tsconfig.json",
+            "@types/node",
+            absent("@types/node is not installed, which should have"),
+        ),
+        (
+            r#""types": ["node"]"#,
+            String::new(),
+            vec![node.clone()],
+            "tsconfig.json",
+            "node",
+            lacks("@types/node"),
+        ),
+        (
+            r#""types": ["*"]"#,
+            String::new(),
+            vec![node.clone()],
+            "tsconfig.json",
+            "node",
+            lacks("@types/node"),
+        ),
+        // The project's own directory of definitions, where no package is
+        // looked for, unless a directive names it.
+        (
+            r#""typeRoots": ["./typings"], "types": ["own"]"#,
+            String::new(),
+            vec![],
+            "tsconfig.json",
+            "own",
+            own.clone(),
+        ),
+        (
+            r#""typeRoots": ["./typings"], "types": []"#,
+            reference("own"),
+            vec![],
+            "src/env.ts:1:23",
+            "own",
+            neither("own nor @types/own"),
+        ),
+        // Explicit type roots end the lookup of a name of the configuration,
+        // which a package outside them has.
+        (
+            r#""typeRoots": ["./node_modules/@types"], "types": ["vite/client"]"#,
+            String::new(),
+            vec![vite.clone(), client.clone()],
+            "tsconfig.json",
+            "vite/client",
+            outside("vite", "vite/client"),
+        ),
+        (
+            r#""typeRoots": ["./typings"], "types": ["node"]"#,
+            String::new(),
+            vec![node.clone(), index],
+            "tsconfig.json",
+            "node",
+            outside("@types/node", "node"),
+        ),
+        // The same where no package has the file: the type roots are all that
+        // is looked in.
+        (
+            r#""typeRoots": ["./node_modules/@types"], "types": ["vite/client"]"#,
+            String::new(),
+            vec![vite.clone()],
+            "tsconfig.json",
+            "vite/client",
+            absent("@types/vite is not installed, which should have"),
+        ),
+        (
+            r#""typeRoots": ["./typings"], "types": ["node"]"#,
+            String::new(),
+            vec![node.clone()],
+            "tsconfig.json",
+            "node",
+            own.clone(),
+        ),
+    ] {
+        let config = config(options);
+        // An entry of the configuration is the last thing in its options.
+        let place = match place {
+            "tsconfig.json" => {
+                let column = config.find(options).unwrap() + options.rfind("[\"").unwrap() + 2;
+                format!("tsconfig.json:1:{column}")
+            }
+            place => place.to_owned(),
+        };
+        let mut all = vec![("tsconfig.json", &*config), ("src/env.ts", &source)];
+        all.extend(files.iter().map(|(name, text)| (*name, &**text)));
+        let service = Service::of(Fixture::new(&all));
+        let finding = load_check(&service, 1);
+        let case = format!("{options} {source}: {finding}");
+        assert_eq!(finding["coverage"], "unavailable", "{case}");
+        let detail = finding["detail"].as_str().unwrap();
+        let message = format!("{place}: Cannot find type definition file for '{name}'");
+        assert!(detail.ends_with(&message), "{case}");
+        assert_eq!(finding["remedy"], remedy, "{case}");
+        let text = report(&project_doctor(&service, &["--load"], &[]), 1);
+        assert!(text.contains(&format!("\n  next: {remedy}\n")), "{text}");
+        assert!(text.contains(&message), "{text}");
+    }
+    // Once the package is installed, nothing is missing.
+    let service = Service::of(Fixture::new(&[
+        ("tsconfig.json", &*config(none)),
+        ("src/env.ts", &reference("vite/client")),
+    ]));
+    load_check(&service, 1);
+    std::fs::create_dir_all(service.fixture.path("node_modules/vite")).unwrap();
+    for (name, text) in [
+        ("package.json", &*manifest("vite")),
+        ("client.d.ts", "export {};\n"),
+    ] {
+        let path = service.fixture.path("node_modules/vite").join(name);
+        std::fs::write(path, text).unwrap();
+    }
+    assert_eq!(load_check(&service, 0)["status"], "pass");
+}
+
+/// Without `types`, TypeScript 5.6 loads every package in `node_modules/@types`,
+/// so nothing in the configuration names one that has no file.
+#[test]
+fn load_says_how_to_leave_out_a_type_package_that_nothing_names() {
+    let config = r#"{"compilerOptions": {"strict": true, "noLib": true, "target": "es2022", "module": "esnext", "moduleResolution": "bundler", "esModuleInterop": true}, "include": ["src"]}"#;
+    let service = Service::of(Fixture::with_dialect(
+        support::Dialect::TypeScript56,
+        &[
+            ("tsconfig.json", config),
+            ("src/a.ts", "export {};\n"),
+            (
+                "node_modules/@types/stub/package.json",
+                r#"{"name": "@types/stub", "version": "1.0.0"}"#,
+            ),
+        ],
+    ));
+    let finding = load_check(&service, 1);
+    assert!(
+        finding["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("tsconfig.json: Cannot find type definition file for 'stub'"),
+        "{finding}"
+    );
+    assert_eq!(
+        finding["remedy"],
+        "reinstall @types/stub, or list the packages that the project needs in compilerOptions.types, which leaves out the others; then retry"
+    );
+}
+
 #[test]
 fn load_requires_an_explicit_project() {
     let service = service();
@@ -184,7 +429,7 @@ fn load_distinguishes_strict_failures_from_usable_navigation() {
             "export * from './draft'; export * from './other';",
         ),
     ]);
-    let strict = ["--outline", "main.ts", "--json"];
+    let strict = ["--value-flow", "--name", "stable", "--sources", "--json"];
     let before = service.both(&strict);
     assert_eq!(before.status.code(), Some(1), "{before:?}");
     assert_eq!(service.generation(), 0);

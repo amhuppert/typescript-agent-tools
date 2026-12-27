@@ -149,15 +149,19 @@ fn is_literal_name_of_property_declaration_or_index_access(
     }
 }
 
-/// TypeScript `IsStringOrNumericLiteralLike`, including a template with no
-/// substitutions. Signed numbers are expressions, not this literal family.
-pub(crate) fn is_string_or_numeric_literal_like(ast: &Ast<'_>, node: NodeId) -> bool {
+/// TypeScript `IsStringLiteralLike`, including a template with no
+/// substitutions. A parenthesized literal is another expression.
+pub(crate) fn is_string_literal_like(ast: &Ast<'_>, node: NodeId) -> bool {
     matches!(
         ast.node(node).syntax_kind,
-        SyntaxKind::StringLiteral
-            | SyntaxKind::NoSubstitutionTemplateLiteral
-            | SyntaxKind::NumericLiteral
+        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
     )
+}
+
+/// TypeScript `IsStringOrNumericLiteralLike`. Signed numbers are expressions,
+/// not this literal family, and neither is a bigint.
+pub(crate) fn is_string_or_numeric_literal_like(ast: &Ast<'_>, node: NodeId) -> bool {
+    is_string_literal_like(ast, node) || ast.node(node).syntax_kind == SyntaxKind::NumericLiteral
 }
 
 /// TypeScript `IsBindableStaticNameExpression` and its static property/element

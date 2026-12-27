@@ -593,15 +593,16 @@ fn property_names_have_value_questions_and_distinct_canonical_source_candidates(
         assert_eq!(candidate.declarations.len(), 1);
         assert_eq!(candidate.declarations[0].name, "title");
         assert_eq!(candidate.declarations[0].location, origin);
-        assert_eq!(candidate.anchor.file, "types.ts");
-        assert_eq!(candidate.anchor.line, origin.start.line);
-        assert_eq!(candidate.anchor.column, origin.start.column);
+        let anchor = candidate.anchor.as_ref().unwrap();
+        assert_eq!(anchor.file, "types.ts");
+        assert_eq!(anchor.line, origin.start.line);
+        assert_eq!(anchor.column, origin.start.column);
         let TypeAnswer::Selected(replayed) = project
             .type_of(TypeRequest::new(TypeQuery::At {
-                file: fixture.0.join(&candidate.anchor.file),
+                file: fixture.0.join(&anchor.file),
                 position: SourcePosition {
-                    line: candidate.anchor.line,
-                    column: candidate.anchor.column,
+                    line: anchor.line,
+                    column: anchor.column,
                 },
             }))
             .unwrap()

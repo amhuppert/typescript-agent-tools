@@ -12,6 +12,8 @@ rg -n 'claim' src | tsparse --show -                                # the code a
 tsparse --outline src --match 'claim|launch'                        # find declarations in a directory
 tsparse --test-outline src/store.test.ts                            # the tests of a file
 tsparse --references --project tsconfig.json src/store.ts:createStore --no-tests  # who uses it
+tsparse --references --summary --project tsconfig.json src/store.ts # is each of its exports used?
+tsparse --check --project tsconfig.json                             # after an edit: do all names resolve?
 ```
 
 - Ask for everything you already know you need in one call.
@@ -21,7 +23,8 @@ tsparse --references --project tsconfig.json src/store.ts:createStore --no-tests
   Center with `cctl skill read tsparse/tsparse`. It is short, and names a reference for uses,
   types, value flow, editing and failures.
 - `tsparse --help` lists every operation, and `tsparse --OP --help` explains one.
-- `tsparse` does not check types. After an edit, run the type checker of the project.
+- `--check --project` finds a forgotten import or a missing export in seconds, and checks no
+  types. Run the type checker of the project before you finish.
 
 Do not work around a problem with `tsparse` silently. In your final response, report any bug,
 misleading message, stale or wrong result, or missing capability that made you fall back to text

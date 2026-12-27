@@ -643,28 +643,33 @@ fn a_missing_import_refresh_serves_navigation_but_no_strict_operation() {
         format!("// @ts-ignore\n\u{a0}\nimport {{ gone }} from \"./gone\";\n{source}"),
     )
     .unwrap();
-    for strict in [
-        &["--outline", "src/a.ts"][..],
+    // Neither reading syntax nor a type that is known without the missing
+    // module needs the import, so these answer from the new state.
+    for reading in [
+        &["--outline", "src/b.ts"][..],
         &["--show", "--name", "Tools.run"],
-        &["--type", "--name", "run"],
-        &["--constructs", "--name", "run"],
-        &["--value-flow", "--name", "run", "--sources"],
+        &["--type", "--name", "run", "src/a.ts"],
     ] {
-        let output = service.both(strict);
-        assert_eq!(output.status.code(), Some(1), "{strict:?}: {output:?}");
-        assert!(output.stdout.is_empty());
-        assert!(
-            String::from_utf8(output.stderr)
-                .unwrap()
-                .contains("b.ts:3:22: ")
-        );
-        let output = service.both(&references);
-        assert_eq!(output.status.code(), Some(1));
-        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(doc["outcome"], "partial");
-        assert_eq!(doc["coverage"]["gaps"][0]["location"]["start"]["line"], 3);
-        assert_eq!(service.generation(), generation + 1);
+        let output = service.both(reading);
+        assert_eq!(output.status.code(), Some(0), "{reading:?}: {output:?}");
+        assert!(!output.stdout.is_empty(), "{reading:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{reading:?}: {output:?}");
     }
+    let strict = ["--value-flow", "--name", "run", "--sources"];
+    let output = service.both(&strict);
+    assert_eq!(output.status.code(), Some(1), "{strict:?}: {output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("b.ts:3:22: ")
+    );
+    let output = service.both(&references);
+    assert_eq!(output.status.code(), Some(1));
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["outcome"], "partial");
+    assert_eq!(doc["coverage"]["gaps"][0]["location"]["start"]["line"], 3);
+    assert_eq!(service.generation(), generation + 1);
     let plan = service.both(&[&edit[..], &["--plan", "preview.json"]].concat());
     assert_eq!(plan.status.code(), Some(1), "{plan:?}");
     assert!(

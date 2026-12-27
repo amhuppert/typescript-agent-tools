@@ -1,6 +1,6 @@
 //! Refreshable project ownership for long-lived callers.
 
-use super::{ImportPolicy, Project, ProjectRequest, ProjectResponse, program::disk};
+use super::{ImportPolicy, Progress, Project, ProjectRequest, ProjectResponse, program::disk};
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,9 +62,10 @@ impl Prepared {
         project: &Project,
         request: &ProjectRequest,
         superseded: Option<&Arc<AtomicBool>>,
+        progress: &Progress,
     ) -> Self {
         let mut state = None;
-        let answer = project.execute_unless(request.clone(), superseded, &mut state);
+        let answer = project.execute_unless(request.clone(), superseded, &mut state, progress);
         Self { answer, state }
     }
 }
@@ -78,12 +79,13 @@ fn answered(
     answering: std::io::Result<std::thread::ScopedJoinHandle<'_, Prepared>>,
     project: &Project,
     request: &ProjectRequest,
+    progress: &Progress,
 ) -> Prepared {
     match answering {
         Ok(answering) => answering
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        Err(_) => Prepared::new(project, request, None),
+        Err(_) => Prepared::new(project, request, None, progress),
     }
 }
 
@@ -137,16 +139,28 @@ impl ProjectSession {
         request: ProjectRequest,
         deliver: impl FnOnce(Result<ProjectResponse, AnalysisError>) -> T,
     ) -> T {
-        let Prepared { answer, state } = self.prepare(request);
+        self.execute_with(request, &Progress::default(), deliver)
+    }
+
+    /// Like [Self::execute_then], keeping in `progress` what a list has
+    /// answered, for a caller that may end the process before the last.
+    pub fn execute_with<T>(
+        &mut self,
+        request: ProjectRequest,
+        progress: &Progress,
+        deliver: impl FnOnce(Result<ProjectResponse, AnalysisError>) -> T,
+    ) -> T {
+        let Prepared { answer, state } = self.prepare(request, progress);
         let result = deliver(answer);
         drop(state);
         result
     }
 
-    fn prepare(&mut self, request: ProjectRequest) -> Prepared {
-        if let Some(answer) = self.answer_if_current(&request) {
+    fn prepare(&mut self, request: ProjectRequest, progress: &Progress) -> Prepared {
+        if let Some(answer) = self.answer_if_current(&request, progress) {
             return answer;
         }
+        progress.restart();
         if let Err(error) = self.reload(request.import_policy()) {
             return Prepared {
                 answer: Err(error),
@@ -156,11 +170,13 @@ impl ProjectSession {
         let Some((Load::Bound(project), _)) = &self.current else {
             unreachable!("successful reload publishes a complete generation");
         };
+        progress.confirm();
         std::thread::scope(|scope| {
             answered(
-                self.answering(scope, project, &request, None),
+                self.answering(scope, project, &request, None, progress),
                 project,
                 &request,
+                progress,
             )
         })
     }
@@ -173,6 +189,7 @@ impl ProjectSession {
         project: &'scope Project,
         request: &'scope ProjectRequest,
         superseded: Option<&'scope Arc<AtomicBool>>,
+        progress: &'scope Progress,
     ) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, Prepared>> {
         #[cfg(test)]
         let fails = superseded.is_some() && self.tests.panic_answering == Some(self.generation);
@@ -193,7 +210,7 @@ impl ProjectSession {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             }
-            Prepared::new(project, request, superseded)
+            Prepared::new(project, request, superseded, progress)
         })
     }
 
@@ -201,7 +218,7 @@ impl ProjectSession {
     /// unchanged. The answer is prepared while the inputs are validated; an
     /// answer from a generation that validation does not confirm is stopped
     /// as soon as some input differs, and discarded, never delivered.
-    fn answer_if_current(&self, request: &ProjectRequest) -> Option<Prepared> {
+    fn answer_if_current(&self, request: &ProjectRequest, progress: &Progress) -> Option<Prepared> {
         let (load, observations) = self.current.as_ref()?;
         let project = match load {
             Load::Bound(project) => project,
@@ -216,7 +233,7 @@ impl ProjectSession {
         };
         let superseded = Arc::new(AtomicBool::new(false));
         std::thread::scope(|scope| {
-            let speculative = self.answering(scope, project, request, Some(&superseded));
+            let speculative = self.answering(scope, project, request, Some(&superseded), progress);
             // An unreadable input belonged to the previous program. Current
             // configuration/imports may no longer select it, so it means a
             // reload, which decides which inputs are required and reports
@@ -243,13 +260,17 @@ impl ProjectSession {
                 if let Ok(answering) = speculative {
                     let _ = answering.join();
                 }
+                progress.restart();
+                progress.confirm();
                 return Some(answered(
-                    self.answering(scope, project, request, None),
+                    self.answering(scope, project, request, None, progress),
                     project,
                     request,
+                    progress,
                 ));
             }
-            Some(answered(speculative, project, request))
+            progress.confirm();
+            Some(answered(speculative, project, request, progress))
         })
     }
 
@@ -322,6 +343,7 @@ impl ProjectSession {
 mod tests {
     use super::super::{Project, ProjectRequest, ProjectResponse};
     use super::ProjectSession;
+    use crate::project::Progress;
     use crate::references::ReferenceQuery;
 
     /// Faults a test makes a session commit.
@@ -536,13 +558,19 @@ mod tests {
             }))
         };
         let superseded = Arc::new(AtomicBool::new(true));
-        let stopped = project.execute_unless(request(), Some(&superseded), &mut None);
+        let stopped = project.execute_unless(
+            request(),
+            Some(&superseded),
+            &mut None,
+            &Progress::default(),
+        );
         assert!(
             matches!(&stopped, Err(AnalysisError::Semantic(error)) if error.kind == SemanticErrorKind::Internal),
             "{stopped:?}"
         );
         let wanted = Arc::new(AtomicBool::new(false));
-        let answered = project.execute_unless(request(), Some(&wanted), &mut None);
+        let answered =
+            project.execute_unless(request(), Some(&wanted), &mut None, &Progress::default());
         assert!(
             matches!(&answered, Ok(ProjectResponse::Type(answer)) if matches!(**answer, TypeAnswer::Selected(_))),
             "{answered:?}"

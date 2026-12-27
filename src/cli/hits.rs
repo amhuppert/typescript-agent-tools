@@ -1,9 +1,10 @@
-//! `--show -` and `--outline -`: the answer to the lines of a search on
-//! stdin (`super::search_line`). Every selection comes from one state of the
-//! files it reads: a project gives their captured text in one request, and
-//! each is projected here, once for all its hits, as a file without a
-//! project is. So the service, a project loaded here, and file mode answer
-//! alike, whatever the search found.
+//! `--show -`, `--outline -` and `--references -`: the answer to the lines of a
+//! search on stdin (`super::search_line`). Every selection comes from one
+//! state of the files it reads: a project gives their captured text in one
+//! request, and each is projected here, once for all its hits, as a file
+//! without a project is. So the service, a project loaded here, and file mode
+//! answer alike, whatever the search found. References alone are searched by
+//! the project, as those of several operands are (`super::selections`).
 //!
 //! What the hits of `--show -` select is printed whole while it is short
 //! (`UNSELECTED_LINES`), and otherwise as rows, from which the reader
@@ -15,28 +16,31 @@ use super::command_line;
 use super::delivery::{self, Base, Delivered, Display, Ended, Format, Section, Skipped, Stream};
 use super::failure::Code;
 use super::navigation::{self, Depth, Layout, first_level, row_of};
-use super::outlines;
+use super::outlines::{self, LeftOut};
 use super::paths;
 use super::query;
-use super::registry::{FlagId, HITS};
-use super::request::{Asked, Outlines, Query, Search, Wanted, has_lines};
+use super::registry::{FlagId, HITS, OperationId};
+use super::request::{
+    Asked, Lines, Outlines, Query, Search, Selections, Wanted, has_lines, no_symbol,
+};
+use super::revisions;
 use super::search_line::{self, Lacks};
 use super::selections;
 use super::selector::Selection;
 use crate::process_limits::Environment;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Read};
-use std::iter;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::{iter, mem};
 use typescript_parser::analysis::{AnalysisError, InputError, InputErrorKind};
 use typescript_parser::navigation::{
     FileHits, Hit, HitSelection, LineFilter, ShowOutcome, SourceRange, UNSELECTED_LINES,
     hits_in_file,
 };
 use typescript_parser::project::{CapturedFiles, FilesOf, ProjectResponse};
-use typescript_parser::selections::{Choice, Site};
+use typescript_parser::selections::{Choice, Question, Site};
 
 /// The most bytes of a search that are read: far more than a reader of its
 /// answer could use, and few enough to hold.
@@ -47,28 +51,46 @@ pub(super) fn run(
     search: &Search,
     environment: &Environment,
 ) -> Result<(), Delivered> {
-    let found = input(&search.wanted)
+    let mut found = input(&search.wanted)
         .and_then(|input| named(&input, &search.wanted))
         .map_err(|failure| delivery::fail(query.route(), failure))?;
-    let skipped = Skipped {
-        count: found.skipped,
-        notice: skipped(found.lines, found.skipped),
-    };
-    let nothing = found.selections.is_empty() && found.unnamable.is_empty();
-    if nothing && query.format == Format::Text {
-        return Err(delivery::diagnostic(
-            delivery::UNSELECTED,
-            &nothing_named(found.lines, &search.wanted),
-        ));
+    let mut names = revisions::Names::new(&query.display);
+    for (at, selection) in found.selections.iter_mut().enumerate() {
+        names
+            .select(selection, found.said.contains(&at))
+            .map_err(|failure| delivery::fail(query.route(), failure))?;
     }
+    let given = found.lines;
+    let nothing = || nothing(given, search.wanted.id());
+    let is_text = query.format == Format::Text;
     let (lines, by) = match &search.wanted {
-        Wanted::Outlines => return outlines_of(query, search, found, &skipped, environment),
+        &Wanted::Outlines { no_tests } => {
+            unsaid(&mut found);
+            if is_text && found.selections.is_empty() && found.unnamable.is_empty() {
+                return Err(nothing());
+            }
+            return outlines_of(query, search, found, no_tests, environment);
+        }
+        Wanted::References(question) => {
+            let selections = of_references(search, question, found);
+            return selections::run(query, &selections, environment);
+        }
         Wanted::Source { lines, by } => (lines, *by),
     };
+    for (at, declared) in mem::take(&mut found.declared) {
+        found.selections[at] = declared;
+    }
     for selection in &found.selections {
         has_lines(selection, by).map_err(|failure| delivery::fail(query.route(), failure))?;
     }
-    let mut answered = answered(query, search, lines, found, environment)?;
+    let (mut answered, skipped) = answered(query, search, lines, found, environment)?;
+    if is_text && answered.is_empty() {
+        return Err(nothing());
+    }
+    let skipped = Skipped {
+        count: skipped,
+        notice: self::skipped(given, skipped),
+    };
     answered.sort_by_key(|one| one.order);
     // A reason why one failed is as long as a line, and so is the heading of
     // one without a line that the filter asks for. No limit of the request
@@ -80,7 +102,8 @@ pub(super) fn run(
         let around = around(query, &answered, short);
         return printed(query, folded(answered, &around), skipped);
     }
-    match listed(query, &answered, by.is_some(), &skipped) {
+    let filtered = by.is_some_and(|flag| flag != FlagId::Uses);
+    match listed(query, &answered, filtered, &skipped) {
         Ok(stream) => stream.end(),
         Err(Ended(end)) => end,
     }
@@ -120,10 +143,19 @@ fn input(wanted: &Wanted) -> Result<Vec<u8>, Failure> {
 /// A command whose output the operation reads.
 fn piped(wanted: &Wanted) -> String {
     let search = match wanted {
-        Wanted::Source { .. } => "rg -n",
-        Wanted::Outlines => "rg -l",
+        Wanted::Source { .. } | Wanted::References(_) => "rg -n",
+        Wanted::Outlines { .. } => "rg -l",
     };
-    format!("{search} PATTERN DIR | tsparse {} -", wanted.operation())
+    format!("{search} PATTERN DIR | {}", reader(wanted.id()))
+}
+
+/// The command of `operation` that reads a search.
+fn reader(operation: OperationId) -> String {
+    let project = match operation {
+        OperationId::References => format!(" {} TSCONFIG", FlagId::Project),
+        _ => String::new(),
+    };
+    format!("tsparse {}{project} -", operation.operation())
 }
 
 /// What the lines name, or the flag that their search lacks.
@@ -165,7 +197,7 @@ fn quoted(line: &str) -> String {
     serde_json::to_string(&start).expect("a string serializes")
 }
 
-fn skipped(lines: usize, skipped: usize) -> String {
+pub(super) fn skipped(lines: usize, skipped: usize) -> String {
     let (name, were) = match skipped {
         0 => return String::new(),
         1 => ("names", "was"),
@@ -176,8 +208,10 @@ fn skipped(lines: usize, skipped: usize) -> String {
     )
 }
 
-/// Why input without a selection has none, and what to pipe in.
-fn nothing_named(lines: usize, wanted: &Wanted) -> String {
+/// Why input without a selection has none, and what to pipe in. A list of names
+/// alone is none, since a word of a message reads as one: a search for
+/// references takes those as operands.
+pub(super) fn nothing(lines: usize, operation: OperationId) -> Delivered {
     let why = match lines {
         0 => "the input is empty".to_owned(),
         1 => "its one line names nothing in a TypeScript or JavaScript file".to_owned(),
@@ -185,14 +219,56 @@ fn nothing_named(lines: usize, wanted: &Wanted) -> String {
             format!("none of its {lines} lines names anything in a TypeScript or JavaScript file")
         }
     };
-    format!(
-        "-: nothing is selected: {why}; pipe in a search, as in rg -n PATTERN DIR | tsparse {} -",
-        wanted.operation()
-    )
+    let reader = reader(operation);
+    let mut why = format!(
+        "-: nothing is selected: {why}; pipe in a search, as in rg -n PATTERN DIR | {reader}"
+    );
+    if lines > 0
+        && operation == OperationId::References
+        && let Some(command) = reader.strip_suffix('-')
+    {
+        why.push_str(&format!(
+            "; names go on the command line, as in {command}NAME…"
+        ));
+    }
+    // Lines of a source are such an input.
+    let operation = operation.operation();
+    if lines > 0 && operation.accepts(FlagId::Rev) {
+        why.push_str(&format!(
+            "; to read a file of a commit, tsparse {operation} {} REV FILE",
+            FlagId::Rev
+        ));
+    }
+    delivery::diagnostic(delivery::UNSELECTED, &why)
+}
+
+/// What a search asks for the references of. A whole file is no symbol, and
+/// stands for its exports where they are counted.
+fn of_references(search: &Search, question: &Question, found: search_line::Search) -> Selections {
+    let asked = |Selection { label, choice }| Asked {
+        choice: match choice {
+            Choice::File(file) if !matches!(question, Question::Uses(_)) => {
+                Err(no_symbol(question, &file.to_string_lossy()))
+            }
+            choice => Ok(choice),
+        },
+        label,
+    };
+    Selections {
+        question: question.clone(),
+        project: search.project.clone(),
+        asked: found.selections.into_iter().map(asked).collect(),
+        lines: Some(Lines {
+            count: found.lines,
+            skipped: found.skipped,
+            said: found.said,
+            unnamable: found.unnamable,
+        }),
+    }
 }
 
 /// The failure of a file name that no request can spell.
-fn unnamable(file: &[u8]) -> AnalysisError {
+pub(super) fn unnamable(file: &[u8]) -> AnalysisError {
     AnalysisError::Input(InputError {
         kind: InputErrorKind::Unsupported,
         message: "the file name is not Unicode, so it cannot be named exactly".into(),
@@ -206,28 +282,46 @@ fn is_unnamable(asked: &Asked) -> bool {
     matches!(&asked.choice, Ok(Choice::File(file)) if file.to_str().is_none())
 }
 
+/// Skip in `found` what lines of an answer may name (`said`). An outline is of
+/// a file, whatever is on its lines, so nothing shows that one is a hit.
+fn unsaid(found: &mut search_line::Search) {
+    let selections = mem::take(&mut found.selections).into_iter();
+    let of_hits = selections
+        .enumerate()
+        .filter(|(index, _)| !found.said.contains(index));
+    found.selections = of_hits.map(|(_, selection)| selection).collect();
+    found.skipped += mem::take(&mut found.said).len();
+}
+
 /// The outline of each file that a line names, once, in the order of its
-/// first line.
+/// first line, but for those that `no_tests` leaves out.
 fn outlines_of(
     query: &Query,
     search: &Search,
     found: search_line::Search,
-    skipped: &Skipped,
+    no_tests: bool,
     environment: &Environment,
 ) -> Result<(), Delivered> {
+    let skipped = skipped(found.lines, found.skipped);
+    let mut files = by_file(found.selections);
+    let left_out = LeftOut::of(no_tests, &mut files, |file| {
+        outlines::class_of(search.project.as_ref(), &file.name)
+    });
     let name = |file: &InFile| {
         let name = file.name.to_str().expect("a line's file is text");
         name.to_owned()
     };
     let outlines = Outlines {
         project: search.project.clone(),
-        operands: by_file(found.selections).iter().map(name).collect(),
+        operands: files.iter().map(name).collect(),
         searched: true,
+        no_tests,
     };
     outlines::run_after(query, &outlines, environment, |stream| {
-        if !skipped.notice.is_empty() {
-            stream.notice(&skipped.notice);
+        if !skipped.is_empty() {
+            stream.notice(&skipped);
         }
+        left_out.say(stream, "-");
         for file in &found.unnamable {
             let error = unnamable(file);
             stream.failed(
@@ -287,16 +381,19 @@ struct Answered {
     within: Option<usize>,
 }
 
-/// The answer to each selection of `found`, each declaration once, and what
-/// keeps a file from being read once for all its hits.
+/// The answer to each selection of `found`, each declaration once, and how
+/// many lines name nothing, or what keeps a file from being read once for all
+/// its hits. A line that an answer may have (`said`) names nothing unless its
+/// text is on its line, which a file that fails does not show.
 fn answered(
     query: &Query,
     search: &Search,
     lines: &LineFilter,
     found: search_line::Search,
     environment: &Environment,
-) -> Result<Vec<Answered>, Delivered> {
+) -> Result<(Vec<Answered>, usize), Delivered> {
     let count = found.selections.len();
+    let mut skipped = found.skipped;
     let files = by_file(found.selections);
     let captured = match &search.project {
         Some(project) if !files.is_empty() => {
@@ -311,10 +408,14 @@ fn answered(
         let hits: Vec<Hit> = file
             .asked
             .iter()
-            .filter_map(|(_, selection)| selections::hit(&selection.choice))
+            .filter_map(|(order, selection)| {
+                let hit = selections::hit(&selection.choice)?;
+                let row = found.rows.get(order).cloned();
+                Some(Hit { row, ..hit })
+            })
             .collect();
         let read = query::limited(query, environment, || match &captured {
-            None => hits_in_file(&file.name, &hits, lines),
+            None => hits_in_file(&file.name, &hits, lines, revisions::current()),
             Some(CapturedFiles { project, operands }) => match &operands[index] {
                 Ok(files) => {
                     let [captured] = &files[..] else {
@@ -325,7 +426,7 @@ fn answered(
                 Err(error) => Err(error.clone()),
             },
         })?;
-        in_file(query, file, read, lines, &mut answered);
+        skipped += in_file(query, file, read, lines, &found.said, &mut answered);
     }
     let unnamable = found.unnamable.into_iter().zip(count..);
     answered.extend(unnamable.map(|(file, order)| Answered {
@@ -340,17 +441,19 @@ fn answered(
         row: String::new(),
         within: None,
     }));
-    Ok(answered)
+    Ok((answered, skipped))
 }
 
-/// Add to `answered` what `file` was `read` to answer.
+/// Add to `answered` what `file` was `read` to answer, and count the selections
+/// among those `said` that are no hits.
 fn in_file(
     query: &Query,
     file: InFile,
     read: Result<FileHits, AnalysisError>,
     lines: &LineFilter,
+    said: &HashSet<usize>,
     answered: &mut Vec<Answered>,
-) {
+) -> usize {
     let asked = |selection: &Selection| Asked {
         label: selection.label.clone(),
         choice: Ok(selection.choice.clone()),
@@ -361,17 +464,22 @@ fn in_file(
     } = match read {
         Ok(read) => read,
         Err(error) => {
-            let (order, first) = &file.asked[0];
-            answered.push(Answered {
-                asked: asked(first),
-                answer: Err(error),
-                order: *order,
-                hits: hit_lines(file.asked.iter().map(|(_, selection)| selection)),
-                length: 0,
-                row: String::new(),
-                within: None,
-            });
-            return;
+            let (no_hits, hits): (Vec<_>, Vec<_>) = file
+                .asked
+                .iter()
+                .partition(|(order, _)| said.contains(order));
+            if let Some((order, first)) = hits.first() {
+                answered.push(Answered {
+                    asked: asked(first),
+                    answer: Err(error),
+                    order: *order,
+                    hits: hit_lines(hits.iter().map(|(_, selection)| selection)),
+                    length: 0,
+                    row: String::new(),
+                    within: None,
+                });
+            }
+            return no_hits.len();
         }
     };
     let (whole, places): (Vec<_>, Vec<_>) = file
@@ -387,13 +495,20 @@ fn in_file(
         .iter()
         .map(|selection| places[selection.hits[0]].0)
         .collect();
-    for (selection, &order) in selections.into_iter().zip(&orders) {
+    let mut skipped = 0;
+    for selection in selections {
         let HitSelection {
-            hits,
+            mut hits,
             answer,
             entry,
             within,
         } = selection;
+        if matches!(&answer, Err(error) if selections::is_mismatch(error)) {
+            let all = hits.len();
+            hits.retain(|&hit| !said.contains(&places[hit].0));
+            skipped += all - hits.len();
+        }
+        let Some(&first) = hits.first() else { continue };
         let count =
             |range: SourceRange, source: &str| lines.count(source, range.start.line, usize::MAX);
         let (length, row) = match &answer {
@@ -411,9 +526,9 @@ fn in_file(
             Err(_) => (0, String::new()),
         };
         answered.push(Answered {
-            asked: asked(&places[hits[0]].1),
+            asked: asked(&places[first].1),
             answer: answer.map(|show| ProjectResponse::Show(Box::new(show))),
-            order,
+            order: places[first].0,
             hits: hit_lines(hits.iter().map(|&hit| &places[hit].1)),
             length,
             row,
@@ -432,6 +547,7 @@ fn in_file(
             within: None,
         });
     }
+    skipped
 }
 
 /// The lines that `selections` name, ascending, each once.
@@ -439,7 +555,9 @@ fn hit_lines<'a>(selections: impl Iterator<Item = &'a Selection>) -> Vec<usize> 
     let mut lines: Vec<usize> = selections
         .filter_map(|selection| match &selection.choice {
             Choice::Line { line, .. } => Some(*line),
-            Choice::Site(Site::At { position, .. }) => Some(position.line),
+            Choice::Row { position, .. } | Choice::Site(Site::At { position, .. }) => {
+                Some(position.line)
+            }
             Choice::Site(Site::Name { .. }) | Choice::File(_) => None,
         })
         .collect();
@@ -514,7 +632,8 @@ fn printed(query: &Query, answered: Vec<Answered>, skipped: Skipped) -> Result<(
             }
         })
         .collect();
-    let several = delivery::several(query.target.operation(), sections, skipped);
+    let operation = query.target.operation();
+    let several = delivery::several(operation, sections, skipped, String::new());
     delivery::deliver(query.route(), Ok(several))
 }
 

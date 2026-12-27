@@ -115,6 +115,12 @@ fn pipe(directory: &Path, args: &[&str], input: impl AsRef<[u8]>) -> Output {
     piped(command(directory).args(args), input.as_ref())
 }
 
+/// `pipe` in a project, whose service `service` stops: one that `pipe` starts
+/// outlives the test.
+fn pipe_in(service: &Service, args: &[&str], input: impl AsRef<[u8]>) -> Output {
+    piped(service.command().args(args), input.as_ref())
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
@@ -388,7 +394,10 @@ export function main() {
     // The whole answer of `--references`, with its header, gap and groups.
     let output = service.both(&["--references", "src/store.ts:createStore"]);
     let uses = streams(&output, 1).0;
-    for part in ["gap src/app.ts:2:", "group 1: createStore, declared at "] {
+    for part in [
+        "gap: cannot resolve \"src/",
+        "group 1: createStore, declared at ",
+    ] {
         assert!(uses.contains(part), "{uses}");
     }
     let (stdout, stderr) = streams(&pipe(root, &["--show", "-"], &uses), 0);
@@ -416,10 +425,83 @@ export function main() {
     assert!(stdout.contains("[src/a.ts:2] found"), "{stdout}");
 }
 
-/// An answer of `--references` selects what its rows alone do, whatever was
-/// asked: its headings, gaps, failures and notices are skipped and counted.
+/// Why a hit fails whose text is not on its line.
+const STALE: &str = "the text that the search printed is not on this line: the file changed after the search, or the tool splits lines differently";
+
+/// Both streams of `output`, as `2>&1` joins them.
+fn merged(output: &Output) -> String {
+    format!("{}{}", text(&output.stderr), text(&output.stdout))
+}
+
+/// The answer of `asked`, both of its streams as `2>&1` joins them, selects
+/// what its rows alone do: everything else that it says is skipped and counted.
+/// Each of `parts` is there, so that the case has the lines it is about.
+fn selects_what_its_rows_do(service: &Service, asked: &[&str], parts: &[&str]) {
+    let root = &service.fixture.root;
+    let output = service.run(asked);
+    let answer = format!("\n{}", merged(&output));
+    for part in parts {
+        assert!(answer.contains(part), "{asked:?} lacks {part}: {answer}");
+    }
+    // `FILE:LINE:COLUMN` and a space, at the start of a line. That of an
+    // outline or a file shown names its declaration, and any other the code
+    // around its line.
+    let place = |line: &str| {
+        let (file, rest) = line.split_once(".ts:")?;
+        let (place, _) = rest.split_once(' ')?;
+        let (number, column) = place.split_once(':')?;
+        let is_number = |text: &str| text.parse::<u32>().is_ok();
+        let is_row = is_number(number) && is_number(column);
+        let is_row = is_row && root.join(format!("{file}.ts")).is_file();
+        is_row.then(|| match asked[0] {
+            "--outline" | "--show" => format!("{file}.ts:{place}"),
+            _ => format!("{file}.ts:{number}"),
+        })
+    };
+    let rows: Vec<String> = answer.lines().filter_map(place).collect();
+    assert!(!rows.is_empty(), "{asked:?}: {answer}");
+    let expected = result(&pipe(root, &["--show", "-"], rows.join("\n")), 0);
+    let (stdout, stderr) = streams(&pipe(root, &["--show", "-"], &answer), 0);
+    assert_eq!(stdout, expected, "{asked:?}: {answer}");
+    let total = answer.lines().count();
+    assert_eq!(
+        stderr,
+        format!(
+            "-: {} of {total} lines name nothing in a TypeScript or JavaScript file and were skipped\n",
+            total - rows.len()
+        ),
+        "{asked:?}: {answer}"
+    );
+}
+
+/// The answer of `asked`, which has `part` and no row, selects nothing.
+fn selects_nothing(service: &Service, asked: &[&str], part: &str) {
+    let answer = merged(&service.run(asked));
+    assert!(answer.contains(part), "{asked:?} lacks {part}: {answer}");
+    let root = &service.fixture.root;
+    let message = diagnostic(&pipe(root, &["--show", "-"], &answer), 1);
+    assert!(
+        message.starts_with("-: nothing is selected: "),
+        "{asked:?}: {answer}{message}"
+    );
+    let output = pipe(root, &["--show", "-", "--json"], &answer);
+    assert_eq!(
+        document(&output, 1),
+        json!({
+            "operation": "show",
+            "outcome": "partial",
+            "found": 0,
+            "skipped": answer.lines().count(),
+            "results": []
+        }),
+        "{asked:?}: {answer}"
+    );
+}
+
+/// An answer of `--references` or `--definition`, whatever was asked: its
+/// headings, gaps, misses, commands, failures and notices are no rows.
 #[test]
-fn a_whole_answer_of_references_selects_what_its_rows_do() {
+fn a_whole_answer_selects_what_its_rows_do() {
     let store = "\
 export class Cache {
   read(id: string) {
@@ -434,25 +516,82 @@ export class Disk {
 export function createStore(limit: number) {
   return new Cache().read(\"a\") + limit;
 }
+export class Shop {
+  createStore() {}
+  only() {}
+}
 ";
     let app = "\
 import { createStore } from \"./store\";
 import { gone } from \"./gone\";
-export const app = createStore(1) + gone;
+import { lost } from \"some words (src/a.ts:3:4)\";
+export const app = createStore(1) + gone + lost;
+const text = \"absent\";
+declare const some: unknown;
+some.only;
 ";
-    let service = Service::new(&[("src/store.ts", store), ("src/app.ts", app)]);
-    let root = &service.fixture.root;
+    // Without these globals no class can be said to lack a member.
+    let globals = "\
+interface Object {}
+interface Function {}
+interface CallableFunction extends Function {}
+interface NewableFunction extends Function {}
+";
+    let service = Service::new(&[
+        ("src/store.ts", store),
+        ("src/app.ts", app),
+        ("src/globals.d.ts", globals),
+    ]);
     for (asked, parts) in [
         (
             &["src/store.ts:11:17"][..],
-            &["tsconfig.json: at src/store.ts:11:17: 1 group, "][..],
+            &[
+                "tsconfig.json: at src/store.ts:11:17: 1 group, ",
+                "\ngap: cannot resolve package \"some words (src/a.ts:3:4)\" (src/app.ts:3:22)\n",
+                "\ngap: cannot resolve \"src/gone\" (src/app.ts:2:22)\n",
+            ][..],
+        ),
+        (
+            &["createStore"],
+            &[
+                "; 1 member named createStore not searched; ",
+                "\n  search Shop.createStore with: tsparse --references ",
+            ],
+        ),
+        (
+            &["only"],
+            &[
+                "tsconfig.json: `only` names one member, Shop.only at src/store.ts:16:3: 1 group",
+                "\ngap: error_type: ",
+            ],
         ),
         (
             &["read", "createStore"],
             &[
-                "1 of 2 selections found; partial: read, createStore",
-                "[read] partial",
-                "2 catalog members named read were not searched; search ",
+                "1 of 2 selections found; failed: read",
+                "tsconfig.json: `read` matches 2 symbols; select one with --at FILE:LINE:COLUMN\n",
+                "\n  src/store.ts:2:3 Cache.read\n",
+            ],
+        ),
+        (
+            &["read", "createStore", "--limit", "1"],
+            &["\n… 1 more candidate; narrow with "],
+        ),
+        (
+            &[
+                "createStore",
+                "text",
+                "src/app.ts:5:16",
+                "src/app.ts:Shop",
+                "absence",
+                "src/app.ts:only",
+            ],
+            &[
+                "tsconfig.json: no name is at src/app.ts:5:16, so nothing was searched; ",
+                "tsconfig.json: no declaration, import, or export matches `Shop`; candidates narrowed to src/app.ts\n",
+                "\n  another file declares it; search without src/app.ts with: tsparse ",
+                "tsconfig.json: no declaration, import, or export matches `absence`, and no name ",
+                "[src/app.ts:only] no match",
             ],
         ),
         (
@@ -464,19 +603,23 @@ export const app = createStore(1) + gone;
                 "createStore",
             ],
             &[
-                "3 of 5 selections found; failed: src/store.ts:Cache.nope, ",
+                "3 of 5 selections found; failed: src/nope.ts:1:1; no match: src/store.ts:Cache.nope; ",
                 "[src/store.ts:11:17] partial",
-                "[src/store.ts:Cache.nope] failed",
-                "; candidates narrowed to src/store.ts\n",
+                "[src/nope.ts:1:1] failed",
             ],
         ),
         (
             &["createStore", "--limit", "1", "--file", "src/store.ts"],
-            &["1 occurrence in 1 file; filtered by --file src/store.ts; "],
+            &[
+                "1 occurrence in 1 file; 1 member named createStore not searched; filtered by --file src/store.ts; ",
+            ],
         ),
         (
             &["createStore", "--limit", "1"],
-            &["tsconfig.json: 3 occurrences, the first 1 shown; "],
+            &[
+                "tsconfig.json: 3 occurrences, the first 1 shown; ",
+                "tsconfig.json: 2 gap lines, the first 1 shown; ",
+            ],
         ),
         (
             &[
@@ -491,31 +634,588 @@ export const app = createStore(1) + gone;
                 "\nsrc/store.ts:11:17: 3 occurrences, the first 1 shown; ",
                 "\nsrc/store.ts:createStore: 3 occurrences, the first 1 shown; ",
                 "\ncreateStore: 3 occurrences, the first 1 shown; ",
+                "\ncreateStore: 2 gap lines, the first 1 shown; ",
             ],
         ),
     ] {
-        let config = ["--references", "--project", "tsconfig.json"];
-        let output = service.run(&[&config[..], asked].concat());
-        // As `2>&1` joins them.
-        let answer = format!("\n{}{}", text(&output.stderr), text(&output.stdout));
-        for part in parts {
-            assert!(answer.contains(part), "{asked:?} lacks {part}: {answer}");
+        selects_what_its_rows_do(&service, &[&["--references"], asked].concat(), parts);
+    }
+    for asked in ["createStore", "src/app.ts:4:20", "src/app.ts:createStore"] {
+        selects_what_its_rows_do(
+            &service,
+            &["--definition", asked],
+            &[
+                ": 1 group, 1 declaration",
+                "\ngroup 1: createStore\nsrc/store.ts:11:17 declaration createStore\n",
+            ][usize::from(asked != "src/app.ts:4:20")..],
+        );
+    }
+    // What a definition does not find is no row, but may be asked with one.
+    for (position, message) in [
+        (
+            "src/store.ts:12:22",
+            "`read` is a member, which --definition does not follow; ",
+        ),
+        ("src/app.ts:5:16", "no identifier is at this position; "),
+    ] {
+        let answer = service.run(&["--definition", position]);
+        let message = format!("{position}: {message}");
+        let said = diagnostic(&answer, 1);
+        assert!(said.starts_with(&message), "{said}");
+        let piped = pipe(&service.fixture.root, &["--show", "-"], &said);
+        assert!(diagnostic(&piped, 1).starts_with("-: "), "{piped:?}");
+    }
+}
+
+/// So does the answer of each operation to one project, whatever it found:
+/// what a failure says of a place in a file is no hit there, and the heading of
+/// `--call-paths` is no file. Only rows select, also those of a file whose name
+/// begins as a heading does.
+#[test]
+fn a_whole_answer_with_failures_selects_what_its_rows_do() {
+    let store = "\
+export class Cache {
+  read(id: string) {
+    return id;
+  }
+}
+export class Disk {
+  read(id: string) { return id; }
+}
+
+export function createStore(limit: number) { return new Cache(); }
+export interface View { id: string; note?: string }
+export const f = () => {};
+f.extra = 1;
+export function main(run: () => void) {
+  run();
+  return createStore(1).read(\"a\");
+}
+";
+    let app = "\
+import { createStore, main, type View } from \"./store\";
+import { gone } from \"./gone\";
+export const view: View = { id: \"x\" };
+export function start() {
+  main(() => {});
+  return createStore(2).read(\"b\") + gone;
+}
+";
+    let task = "export function task() { return 1; }\nexport function again() { task(); }\n";
+    let config = r#"{"compilerOptions": {"strict": true, "target": "es2022", "module": "esnext", "moduleResolution": "bundler", "types": []}, "include": ["src", "*.ts"]}"#;
+    let service = Service::of(Fixture::new(&[
+        ("tsconfig.json", config),
+        ("src/store.ts", store),
+        ("src/app.ts", app),
+        ("group 1: result.ts", task),
+        ("src/group 1: result.ts", "export const own = 1;\n"),
+        ("src/barrel.ts", "export * from \"./store\";\n"),
+        ("src/index.ts", "export * from \"./store\";\n"),
+    ]));
+    let nothing_there = "src/store.ts:9: no declaration covers this line; ";
+    let assigned =
+        "src/store.ts:13:3: a member that an assignment to a function declares is not supported\n";
+    let outside = "src/app.ts:8:4: column is outside the line\n";
+    let unsearched = "src/nosuch.ts: not one of the project's searched files; ";
+    let target = "createStore at src/store.ts:10:1  partial under modeled dispatch\n";
+    for (asked, labels) in [
+        (&["--definition", "task"][..], &["group 1: result.ts:1"][..]),
+        (
+            &["--definition", "task", "own"],
+            &["group 1: result.ts:1", "src/group 1: result.ts:1"],
+        ),
+        (
+            &["--references", "task"],
+            &["group 1: result.ts:1", "group 1: result.ts:2"],
+        ),
+        (
+            &["--outline", "group 1: result.ts", "src/group 1: result.ts"],
+            &[
+                "group 1: result.ts:1:17",
+                "group 1: result.ts:2:17",
+                "src/group 1: result.ts:1:14",
+            ],
+        ),
+    ] {
+        let answer = merged(&service.run(asked));
+        let root = &service.fixture.root;
+        let (stdout, _) = streams(&pipe(root, &["--show", "-"], &answer), 0);
+        let found = stdout
+            .lines()
+            .filter_map(|line| line.strip_suffix("] found"));
+        let found: Vec<&str> = found.map(|line| &line[1..]).collect();
+        assert_eq!(found, labels, "{asked:?}: {answer}{stdout}");
+    }
+    // Every other answer that has a row.
+    for (asked, parts) in [
+        (
+            &[
+                "--references",
+                "src/store.ts:9",
+                "createStore",
+                "nosuch",
+                "read",
+                "src/app.ts:8:4",
+                "src/store.ts:13:3",
+                "src/store.ts:900",
+                "src/store.ts:3:99",
+                "src/store.ts:1:1",
+                "src/nosuch.ts:foo",
+                "src/nosuch.ts:3:3",
+                "src/nosuch.ts:4",
+                "src/nosuch.ts:5",
+            ][..],
+            &[
+                nothing_there,
+                assigned,
+                outside,
+                unsearched,
+                ":900:1: line is outside the file\n",
+            ][..],
+        ),
+        (
+            &[
+                "--definition",
+                "src/store.ts:9",
+                "createStore",
+                "src/store.ts:2:4",
+                "src/app.ts:8:4",
+                "nosuch",
+                "src/store.ts:13:3",
+                "src/nosuch.ts:foo",
+                "src/nosuch.ts:3:3",
+            ],
+            &[
+                nothing_there,
+                assigned,
+                outside,
+                unsearched,
+                "\nsrc/store.ts:2:4: `read` is a member, which --definition does not follow; ",
+            ],
+        ),
+        (
+            &[
+                "--outline",
+                "src/store.ts",
+                "src/nosuch.ts",
+                "src/none.ts",
+                "src/no.ts",
+            ],
+            &[
+                unsearched,
+                "\nsrc/store.ts:1:14 class export class Cache  5 lines\n",
+            ],
+        ),
+        // More files that fail or have no such row than rows.
+        (
+            &[
+                "--outline",
+                "--match",
+                "createStore",
+                "src/store.ts",
+                "src/group 1: result.ts",
+                "src/nosuch.ts",
+                "src/none.ts",
+            ],
+            &[
+                unsearched,
+                "src/group 1: result.ts: no row contains \"createStore\"; 1 row searched\n",
+            ],
+        ),
+        // The commands below the rows of a file and below a failure name places.
+        (
+            &[
+                "--show",
+                "src/store.ts",
+                "src/app.ts:createStore",
+                "src/store.ts:9",
+                "src/store.ts:3:99",
+                "src/nosuch.ts:4",
+                "src/store.ts:nosuch",
+            ],
+            &[
+                "\nread one with: tsparse --show --project tsconfig.json src/store.ts:Cache\n",
+                "\n`createStore` is imported from \"./store\" at src/app.ts:1:10; find its declaration with: ",
+                "\nsrc/store.ts:3:99: column is outside the line\n",
+                unsearched,
+            ],
+        ),
+        // More files without rows, or that cannot be read, than rows.
+        (
+            &[
+                "--outline",
+                "src/barrel.ts",
+                "src/index.ts",
+                "src/group 1: result.ts",
+            ],
+            &["src/index.ts: no rows; "],
+        ),
+    ] {
+        selects_what_its_rows_do(&service, asked, parts);
+    }
+    // Every answer without one.
+    for (asked, part) in [
+        (&["--references", "src/store.ts:9"][..], nothing_there),
+        (
+            &["--references", "src/store.ts:13:3", "src/app.ts:8:4"],
+            outside,
+        ),
+        (
+            &["--references", "nosuch"],
+            "no declaration, import, or export matches `nosuch`",
+        ),
+        (&["--references", "src/nosuch.ts:foo"], unsearched),
+        (&["--definition", "src/store.ts:9"], nothing_there),
+        (
+            &["--definition", "src/nosuch.ts:foo", "src/nosuch.ts:9"],
+            unsearched,
+        ),
+        (&["--call-paths", "start", "--to", "createStore"], target),
+        (
+            &["--call-paths", "src/store.ts:3", "--to", "createStore"],
+            "\n  src/store.ts:2:3 at src/store.ts:2:3  no confirmed path\n",
+        ),
+        (
+            &["--call-paths", "start", "--to", "src/store.ts:2:3"],
+            " at src/store.ts:2:3  partial under modeled dispatch\n",
+        ),
+        (
+            &["--call-paths", "start", "--to", "nosuch"],
+            "no callable matches nosuch",
+        ),
+        (
+            &["--call-paths", "start", "--to", "read"],
+            "read matches 2 callables",
+        ),
+        (
+            &["--call-paths", "start", "--to", "src/store.ts:9"],
+            nothing_there,
+        ),
+        (&["--outline", "src/nosuch.ts"], unsearched),
+        (
+            &["--outline", "src/store.ts", "--match", "nosuch"],
+            "no row contains",
+        ),
+    ] {
+        selects_nothing(&service, asked, part);
+    }
+    // One that a project without a missing module has.
+    let service = Service::new(&[("src/a.ts", "export interface View { id: string }\n")]);
+    for (asked, part) in [
+        (["--constructs", "--name", "nosuch"], "nosuch"),
+        (["--constructs", "--at", "src/a.ts:1:1"], "src/a.ts:1:1"),
+    ] {
+        selects_nothing(&service, &asked, part);
+    }
+}
+
+/// What an answer without sections says of a place in any words is read as a
+/// hit, whose text is not there. It costs none of the rows.
+#[test]
+fn a_failure_in_free_text_may_be_a_stale_hit() {
+    let fixture = Fixture::new(&[("a.ts", "export const a = 1;\n"), ("bad.ts", "const = ;\n")]);
+    let root = &fixture.root;
+    let answer = merged(&tsparse(root, &["--outline", "bad.ts", "a.ts"]));
+    let (failure, _) = answer.split_once('\n').unwrap();
+    assert!(failure.starts_with("bad.ts:1:7: "), "{answer}");
+    let (stdout, stderr) = streams(&pipe(root, &["--show", "-"], &answer), 1);
+    assert!(
+        stdout.starts_with("1 of 2 selections found; failed: bad.ts:1\n\n[bad.ts:1] failed\n")
+            && stdout.contains(failure)
+            && stdout.contains("\n[a.ts:1:14] found\n"),
+        "{stdout}"
+    );
+    assert_eq!(stderr, "");
+    // A place that a project says nothing more of.
+    let service = Service::new(&[("src/a.ts", "export const a = 1;\n")]);
+    let answer = merged(&service.run(&["--references", "src/a.ts:1:99"]));
+    let (stdout, stderr) = streams(&pipe(&service.fixture.root, &["--show", "-"], &answer), 1);
+    assert_eq!(stdout, "0 of 1 selections found; failed: src/a.ts:1\n");
+    assert_eq!(stderr, format!("src/a.ts:1:1: {STALE}\n"));
+}
+
+/// Hits beside the answers of this tool are hits: each is on its line, or it
+/// fails, whatever its text begins with.
+#[test]
+fn hits_beside_an_answer_are_found_or_fail() {
+    let source = "\
+export function one() {
+ return 1;
+}
+export function two() {
+  return 2;
+}
+/**
+ * three: x
+ */
+export function three() {
+\treturn 3;
+}
+";
+    let service = Service::new(&[
+        ("src/hits.ts", source),
+        (
+            "src/a.ts",
+            "export class Cache {\n  read() {}\n}\n\nexport function run() {}\n",
+        ),
+    ]);
+    let root = &service.fixture.root;
+    // One with rows, one with none, and one whose sections are failures.
+    let answers: Vec<String> = [
+        &["--outline", "-H", "src/a.ts"][..],
+        &["--references", "run"],
+        &["--references", "nosuch"],
+        &["--references", "run", "src/a.ts:4", "src/a.ts:1:99"],
+        &["--call-paths", "run", "--to", "run"],
+    ]
+    .map(|asked| merged(&service.run(asked)))
+    .into();
+    // Of each: the text on the line, a text that was, and what is selected.
+    let hits = [
+        (2, " return 1;", " return 7;", "function one"),
+        (5, "  return 2;", "  return 7;", "function two"),
+        (8, " * three: x", " * three: y", "function three"),
+        (11, "\treturn 3;", "\treturn 7;", "function three"),
+        (11, "return 3;", "return 7;", "function three"),
+    ];
+    let hits_of = |document: &Value| -> usize {
+        let results = document["results"].as_array().unwrap();
+        results
+            .iter()
+            .filter(|one| one.get("error").is_none())
+            .count()
+    };
+    for answer in &answers {
+        let alone = pipe(root, &["--show", "-", "--json"], answer);
+        let alone: Value = serde_json::from_slice(&alone.stdout).unwrap();
+        let rows = hits_of(&alone);
+        for (line, fresh, stale, selected) in hits {
+            for column in ["", "1:"] {
+                // Above the answer or below it, as two searches join.
+                for below in [true, false] {
+                    let joined = |hit: &str| {
+                        let hit = format!("src/hits.ts:{line}:{column}{hit}\n");
+                        match below {
+                            true => format!("{answer}{hit}"),
+                            false => format!("{hit}{answer}"),
+                        }
+                    };
+                    let input = joined(fresh);
+                    let (stdout, _) = streams(&pipe(root, &["--show", "-"], &input), 0);
+                    assert!(
+                        stdout.contains(&format!("[src/hits.ts:{line}] found\nsrc/hits.ts:"))
+                            && stdout.contains(selected),
+                        "{input}{stdout}"
+                    );
+                    let output = pipe(root, &["--show", "-", "--json"], &input);
+                    let found = document(&output, 0);
+                    assert_eq!(found["found"], rows + 1, "{input}{found}");
+                    assert_eq!(found["skipped"], alone["skipped"], "{input}{found}");
+
+                    let input = joined(stale);
+                    let (stdout, stderr) = streams(&pipe(root, &["--show", "-"], &input), 1);
+                    assert!(stdout.contains("; failed: src/hits.ts:"), "{input}{stdout}");
+                    assert!(
+                        stderr.contains(&format!("src/hits.ts:{line}:1: {STALE}\n")),
+                        "{input}{stderr}"
+                    );
+                    let output = pipe(root, &["--show", "-", "--json"], &input);
+                    let failed = document(&output, 1);
+                    assert_eq!(failed["outcome"], "partial", "{input}");
+                    assert_eq!(failed["found"], rows, "{input}{failed}");
+                    assert_eq!(failed["skipped"], alone["skipped"], "{input}{failed}");
+                }
+            }
         }
-        // A failure is `FILE: MESSAGE`.
-        let is_row = |line: &&str| line.starts_with("src/") && !line.contains(": ");
-        let rows: Vec<&str> = answer.lines().filter(is_row).collect();
-        assert!(!rows.is_empty(), "{asked:?}: {answer}");
-        let expected = result(&pipe(root, &["--show", "-"], rows.join("\n")), 0);
-        let (stdout, stderr) = streams(&pipe(root, &["--show", "-"], &answer), 0);
-        assert_eq!(stdout, expected, "{asked:?}: {answer}");
-        let total = answer.lines().count();
-        assert_eq!(
-            stderr,
-            format!(
-                "-: {} of {total} lines name nothing in a TypeScript or JavaScript file and were skipped\n",
-                total - rows.len()
-            ),
-            "{asked:?}: {answer}"
+    }
+}
+
+/// A line of a source may say what an answer does. It is a hit while its text is
+/// there, and otherwise what the answer says.
+#[test]
+fn a_hit_may_quote_an_answer() {
+    let messages = [
+        " no declaration covers this line; select a name in it with FILE:LINE:COLUMN",
+        " no identifier is at this position; --definition follows identifiers, not keywords or string literals",
+        " `read` is a member, which --definition does not follow; find its declarations with: tsparse --references --at a.ts:2:4",
+        "run at src/a.ts:5:1  partial under modeled dispatch",
+        " run at src/a.ts:5:1  complete under modeled dispatch",
+        "target Cache, declared at src/a.ts:1:14",
+    ];
+    let source = format!("const quoted = `\n{}\n`;\n", messages.join("\n"));
+    let fixture = Fixture::new(&[("quotes.ts", source.replace("`read`", "\\`read\\`").as_str())]);
+    let root = &fixture.root;
+    for (index, message) in messages.iter().enumerate() {
+        let message = message.replace("`read`", "\\`read\\`");
+        for column in ["", "1:"] {
+            let hit = format!("quotes.ts:{}:{column}{message}\n", index + 2);
+            let stdout = result(&pipe(root, &["--show", "-"], &hit), 0);
+            assert!(stdout.contains("variable quoted\n"), "{hit}{stdout}");
+        }
+    }
+    // The text of a hit that is gone is no message about a place of its own.
+    for text in [
+        "run at src/a.ts:5:1  partial under modeled dispatch",
+        " run at src/a.ts:5:1  partial under modeled dispatch",
+        "target Cache, declared at src/a.ts:1:14",
+        " a.ts: No such file or directory (os error 2)",
+        " No such file or directory (os error 2)",
+        "a.ts: no row contains \"x\"; 2 rows searched",
+        " no row contains \"x\"; 2 rows searched",
+        " no rows; export * and imports for side effects have none",
+        " not one of the project's searched files; the files, include, and exclude of tsconfig.json, or of a configuration it extends, decide which files are searched",
+        "a.ts: 9 entries, the first 2 shown; see all with: tsparse --outline a.ts --limit all",
+        " no declaration covers this line",
+        " no identifier is at this position",
+    ] {
+        for column in ["", "1:"] {
+            let hit = format!("quotes.ts:1:{column}{text}\n");
+            let (_, stderr) = streams(&pipe(root, &["--show", "-"], &hit), 1);
+            assert_eq!(stderr, format!("quotes.ts:1:1: {STALE}\n"), "{hit}");
+        }
+    }
+    // The line of a failed selection's section, which is any text.
+    let failed = "[quotes.ts:3:99] failed\n";
+    let input = format!("{failed}quotes.ts:2:{}\n", messages[0]);
+    let (stdout, stderr) = streams(&pipe(root, &["--show", "-"], &input), 0);
+    assert!(stdout.contains("[quotes.ts:2] found\n"), "{stdout}");
+    assert!(
+        stderr.starts_with("-: 1 of 2 lines names nothing"),
+        "{stderr}"
+    );
+    let input = format!("{failed}quotes.ts:3:99: column is outside the line\n");
+    let message = diagnostic(&pipe(root, &["--show", "-"], &input), 1);
+    assert!(
+        message.starts_with("-: nothing is selected: none of its 2 lines"),
+        "{message}"
+    );
+    // Only that line: a search below it has its own hits.
+    let input = format!("{input}quotes.ts:4:9: another text\n");
+    let (_, stderr) = streams(&pipe(root, &["--show", "-"], &input), 1);
+    assert!(
+        stderr.contains(&format!("quotes.ts:4:1: {STALE}\n")),
+        "{stderr}"
+    );
+}
+
+/// A search without `-n` names the flag, whatever its lines begin with, alone
+/// and with an answer of fewer lines.
+#[test]
+fn an_unnumbered_search_is_told_to_add_the_flag() {
+    let source = "import { foo } from \"bar\";\nexport const raw = `\n import { foo } from \"bar\";\n * a list\n  indented text\n`;\n";
+    let service = Service::new(&[
+        ("src/a.ts", source),
+        ("src/b.ts", "export const only = 1;\n"),
+    ]);
+    let root = &service.fixture.root;
+    let row = merged(&service.run(&["--outline", "-H", "src/b.ts"]));
+    assert_eq!(row.lines().count(), 1, "{row}");
+    let failed = merged(&service.run(&["--references", "nosuch", "src/b.ts:1:99"]));
+    for text in [
+        " import { foo } from \"bar\";",
+        " * a list",
+        "  indented text",
+    ] {
+        let line = format!("src/a.ts:{text}\n");
+        for input in [
+            line.clone(),
+            line.repeat(3),
+            format!("{row}{}", line.repeat(2)),
+            format!("{failed}{line}"),
+            format!("{line}{failed}"),
+        ] {
+            for flags in [&["--show", "-"][..], &["--show", "-", "--json"]] {
+                let message = match flags {
+                    [_, _] => diagnostic(&pipe(root, flags, &input), 2),
+                    _ => document(&pipe(root, flags, &input), 2)["error"].to_string(),
+                };
+                assert!(message.contains("usage.operands"), "{input}{message}");
+                assert!(message.contains("add -n to the search"), "{input}{message}");
+            }
+        }
+    }
+}
+
+/// The searches and the answer that the second review joined.
+#[test]
+fn a_hit_with_one_space_beside_an_outline() {
+    let test = "const raw = `\n import { foo } from \"bar\";\n`;\n";
+    let service = Service::new(&[
+        (
+            "src/diff.ts",
+            "import { join } from \"node:path\";\nexport const a = join;\n",
+        ),
+        ("src/diff.test.ts", test),
+    ]);
+    let root = &service.fixture.root;
+    let outline = merged(&service.run(&["--outline", "-H", "--match", "node:path", "src/diff.ts"]));
+    assert_eq!(outline, "src/diff.ts:1:10 import join from \"node:path\"\n");
+    let fresh = format!("{outline}src/diff.test.ts:2: import {{ foo }} from \"bar\";\n");
+    let stdout = result(&pipe(root, &["--show", "-"], &fresh), 0);
+    assert!(stdout.starts_with("2 of 2 selections found\n"), "{stdout}");
+    assert!(
+        stdout.contains("\nsrc/diff.test.ts:1:7 variable raw\n"),
+        "{stdout}"
+    );
+    let stale = fresh.replace("bar", "old");
+    let (stdout, stderr) = streams(&pipe(root, &["--show", "-"], &stale), 1);
+    assert!(
+        stdout.starts_with("1 of 2 selections found; failed: src/diff.test.ts:2\n"),
+        "{stdout}"
+    );
+    assert_eq!(stderr, format!("src/diff.test.ts:2:1: {STALE}\n"));
+    let failed = document(&pipe(root, &["--show", "-", "--json"], &stale), 1);
+    assert_eq!(
+        [&failed["outcome"], &failed["found"], &failed["skipped"]],
+        [&json!("partial"), &json!(1), &Value::Null]
+    );
+}
+
+/// So does one of `--constructs`, whose rows are its sites.
+#[test]
+fn a_whole_answer_of_constructs_selects_what_its_rows_do() {
+    let fixture = Fixture::copy_from_repository("fixtures/types/constructs-gaps");
+    let more = "\
+import { View } from './definitions';
+interface Other { id: string }
+type Pick = View | Other;
+export const either: Pick = { id: 'x' };
+const unrelated = { id: 'x' };
+const nothing = { a: 1 };
+interface Box<T> { value: T; tag?: 1 }
+export const box: Box<string> = { value: 'x' };
+";
+    std::fs::write(fixture.path("more.ts"), more).unwrap();
+    let config = std::fs::read_to_string(fixture.path("tsconfig.json")).unwrap();
+    let config = config.replace("\"flow.ts\"", "\"flow.ts\", \"more.ts\"");
+    std::fs::write(fixture.path("tsconfig.json"), config).unwrap();
+    let service = Service::of(fixture);
+    for (asked, parts) in [
+        (
+            &["definitions.ts:1:18"][..],
+            &[
+                "\ntarget View, declared at definitions.ts:1:18\n",
+                "\nflow.ts:14:10 lacks nothing\n",
+                "\nmore.ts:4:29 in Pick lacks ",
+                "\ngap: overload_recovery: ",
+            ][..],
+        ),
+        (
+            &["more.ts:7:11"],
+            &["\nmore.ts:8:33 as Box<string> lacks \"tag\"?\n"],
+        ),
+        (
+            &["definitions.ts:1:18", "--limit", "1"],
+            &[
+                "gap lines, the first 1 shown; ",
+                " more sites; see all with: tsparse --constructs --at definitions.ts:1:18 --limit all ",
+            ],
+        ),
+    ] {
+        selects_what_its_rows_do(
+            &service,
+            &[&["--constructs", "--at"], asked].concat(),
+            parts,
         );
     }
 }
@@ -525,8 +1225,12 @@ export const app = createStore(1) + gone;
 fn a_file_may_be_named_as_an_answer_begins() {
     let names = [
         "gap report.ts",
+        "gap: report.ts",
+        "gap: cannot resolve \"x\" (a.ts",
+        "gap: error_type: a.ts",
         "group 1.ts",
-        "2 catalog members.ts",
+        "target a, declared at b.ts",
+        "… 2 more.ts",
         "1 of 2 selections found.ts",
         "[id] found.ts",
         "[id].ts",
@@ -829,6 +1533,467 @@ src/store.ts:900:};
             stdout.contains("src/w.ts:1:14 variable a\n"),
             "{hit}: {stdout}"
         );
+    }
+}
+
+/// A row of an answer names what is at its position. Once that has moved, or
+/// something else is there, the row is a miss: it never selects a neighbour,
+/// or whatever its line has now.
+#[test]
+fn a_row_whose_declaration_is_gone_selects_nothing() {
+    const SOURCE: &str = "\
+export const alpha = 1;
+export type Pair = { left: string; \"a-b\"?: 1; right(x: number): void; [\"key\"]: 2 };
+export type Calls = { (x: 1): 1; new (y: 2): 2; readonly [z: `3${string}`]: 3; (): Missing };
+export function use(pair: Pair) { return [pair.left, pair[\"a-b\"], pair.key, alpha]; }
+export const made: Pair = { left: \"l\", right() {}, key: 2 };
+export { alpha as omega, made as default };
+export function own<T extends { deep: { inner: string } }>(of: T, fn: (at: 1) => 2) { fn; return of; }
+export const go = Object.assign(() => 1, { tag: 1 });
+export type { Pair as Two } from \"./a\";
+";
+    let config = r#"{"compilerOptions":{"strict":true,"lib":["es2022"],"types":[],"module":"esnext","moduleResolution":"bundler"},"include":["src"]}"#;
+    let files = [("tsconfig.json", config), ("src/a.ts", SOURCE)];
+    let service = Service::of(Fixture::new(&files));
+    let root = &service.fixture.root;
+    let project = ["--project", "tsconfig.json"];
+    let mut rows = vec![];
+    for asked in [
+        &["--outline", "src/a.ts", "-H"][..],
+        &["--type", "--expand", "src/a.ts:Pair"],
+        &["--type", "--expand", "src/a.ts:Calls"],
+        &["--type", "--expand", "src/a.ts:7:21"],
+        &["--type", "--expand", "src/a.ts:7:67"],
+        &["--references", "src/a.ts:alpha"],
+        &["--references", "src/a.ts:Pair.left"],
+        &["--references", "src/a.ts:Pair.a-b"],
+        &["--references", "src/a.ts:Pair.key"],
+        &["--definition", "src/a.ts:4:77"],
+        &["--constructs", "--name", "Pair"],
+    ] {
+        let output = match asked[0] {
+            "--outline" => tsparse(root, asked),
+            _ => service.run(asked),
+        };
+        let answer = text(&output.stdout);
+        let of_answer = answer.lines().filter(|line| line.starts_with("src/a.ts:"));
+        let before = rows.len();
+        rows.extend(of_answer.map(str::to_owned));
+        assert!(rows.len() > before, "{asked:?}: {}", merged(&output));
+    }
+    rows.sort();
+    rows.dedup();
+    assert!(rows.len() > 30, "{rows:#?}");
+    for kind in [
+        "variable",
+        "property",
+        "method",
+        "call",
+        "construct",
+        "index",
+        "declaration",
+        "use",
+        "export",
+        "lacks",
+        "parameter",
+        "type_parameter",
+    ] {
+        let is_kind = |row: &String| row.split([' ', ',']).nth(1) == Some(kind);
+        assert!(rows.iter().any(is_kind), "{kind}: {rows:#?}");
+    }
+    let pipe_row = |row: &str, project: &[&str]| {
+        pipe_in(
+            &service,
+            &[&["--show", "-"], project].concat(),
+            format!("{row}\n"),
+        )
+    };
+    for row in rows.iter() {
+        let output = pipe_row(row, &[]);
+        assert_eq!(output.status.code(), Some(0), "{row}: {}", merged(&output));
+    }
+    // Every token moves by one column, or its line by one line.
+    let moved: String = SOURCE.lines().map(|line| format!(" {line}\n")).collect();
+    let lines = format!("{}{SOURCE}", "\n".repeat(20));
+    let renamed = SOURCE
+        .replace("left", "lift")
+        .replace("a-b", "a_b")
+        .replace("key", "kex")
+        .replace("deep", "deap")
+        .replace("inner", "innor")
+        .replace("tag", "tug");
+    let mut renamed_rows = 0;
+    for (is_renamed, changed) in [(false, &moved), (false, &lines), (true, &renamed)] {
+        std::fs::write(root.join("src/a.ts"), changed).unwrap();
+        for row in &rows {
+            // By its own name: `property left: …`, or `use left`, but not what
+            // an object literal lacks.
+            let (_, words) = row.split_once(' ').unwrap();
+            let (_, own) = words.split_once(' ').unwrap_or_default();
+            let own = own.split([':', '?']).next().unwrap().trim_matches('"');
+            let is_member = ["left", "a-b", "key", "deep", "inner", "tag"].contains(&own)
+                && !words.starts_with("lacks");
+            if is_renamed && !is_member {
+                continue;
+            }
+            renamed_rows += usize::from(is_renamed);
+            for project in [&[][..], &project] {
+                let output = pipe_row(row, project);
+                let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+                assert_eq!(output.status.code(), Some(1), "{row}\n{stdout}{stderr}");
+                assert!(!stdout.contains("] found"), "{row}\n{stdout}{stderr}");
+            }
+        }
+    }
+    assert!(renamed_rows > 8, "{renamed_rows}: {rows:#?}");
+}
+
+/// `source` without its mark, and the one-based line and column of that.
+fn marked(source: &str) -> (String, String) {
+    let (before, after) = source.split_once('¦').unwrap();
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
+    (
+        format!("{before}{after}"),
+        format!("src/a.ts:{line}:{column}"),
+    )
+}
+
+/// A saved row says of its place that `alpha` is declared there. After an
+/// edit it selects what the name of a declaration, a binding, a member or a
+/// key of an object is in, and nothing where the name is used, is a part of
+/// another one, or stands in a string or a comment.
+#[test]
+fn a_declaration_row_selects_only_a_declaration() {
+    let declared = [
+        ("export const ¦alpha = 1;", "variable alpha"),
+        ("export function ¦alpha() {}", "function alpha"),
+        ("export class ¦alpha {}", "class alpha"),
+        ("export interface ¦alpha { a: 1 }", "interface alpha"),
+        ("export type ¦alpha = 1;", "type alpha"),
+        ("export enum ¦alpha { A }", "enum alpha"),
+        (
+            "export namespace ¦alpha { export const a = 1; }",
+            "namespace alpha",
+        ),
+        ("export namespace a.¦alpha { export const b = 1; }", "alpha"),
+        ("export const f = function ¦alpha() {};", "variable f"),
+        ("export const f = class ¦alpha {};", "variable f"),
+        ("export function f(¦alpha: 1) {}", "function f"),
+        ("export type F = (¦alpha: 1) => 2;", "type F"),
+        ("export function f<¦alpha>(a: alpha) {}", "function f"),
+        (
+            "export type F<T> = T extends (infer ¦alpha)[] ? 1 : 2;",
+            "type F",
+        ),
+        ("export type F = { [¦alpha in \"a\"]: 1 };", "type F"),
+        ("export const { ¦alpha } = { alpha: 1 };", "variable alpha"),
+        (
+            "export const { ¦alpha, b } = { alpha: 1, b: 1 };",
+            "variable alpha",
+        ),
+        ("export const [a, ¦alpha] = [1, 2];", "variable alpha"),
+        ("export const a = 1, ¦alpha = 2;", "variable alpha"),
+        ("export const { a: ¦alpha } = { a: 1 };", "variable alpha"),
+        (
+            "export function f() { try {} catch (¦alpha) {} }",
+            "function f",
+        ),
+        ("import { ¦alpha } from \"./b\";", "import alpha"),
+        ("import { b as ¦alpha } from \"./b\";", "import alpha"),
+        ("import * as ¦alpha from \"./b\";", "import alpha"),
+        ("export interface I { ¦alpha: 1 }", "interface I"),
+        ("export type I = { \"¦alpha\": 1 };", "type I"),
+        ("export type I = { [\"¦alpha\"]: 1 };", "type I"),
+        ("export type I = { ['¦al\\u0070ha']: 1 };", "type I"),
+        ("export type I = { ¦al\\u0070ha: 1 };", "type I"),
+        ("export interface I { ¦alpha(): 1 }", "interface I"),
+        ("export class C { ¦alpha = 1; b = 2 }", "class C"),
+        ("export class C { get ¦alpha() { return 1; } }", "class C"),
+        (
+            "export class C { constructor(public ¦alpha: 1) {} }",
+            "class C",
+        ),
+        ("export enum E { ¦alpha }", "enum E"),
+        ("export const o = { ¦alpha: 1 };", "variable o"),
+        ("export const o = { [`¦alpha`]: 1 };", "variable o"),
+        (
+            "const alpha = 1;\nexport const o = { ¦alpha };",
+            "variable o",
+        ),
+        (
+            "const name = \"alpha\";\nexport const o = { ¦[name]: 1 };",
+            "variable o",
+        ),
+        (
+            "declare function g(of: object): void;\ng({ ¦alpha: 1 });",
+            "property alpha",
+        ),
+    ];
+    let not_declared = [
+        // Uses.
+        "const beta = ¦alpha();\nfunction alpha() { return 1; }",
+        "export const beta = [¦alpha];\nconst alpha = 1;",
+        "export type T = ¦alpha;\ntype alpha = 1;",
+        "export const f = (o: { alpha: 1 }) => o.¦alpha;",
+        "export const f = (o: { alpha: 1 }) => o[\"¦alpha\"];",
+        "export type T = { alpha: 1 }[\"¦alpha\"];",
+        "export const { ¦alpha: b } = { alpha: 1 };",
+        "export function f(o: { alpha: number }) { o.¦alpha = 1; }",
+        "const alpha = 1;\nexport const o = { [¦alpha]: 1 };",
+        "export type T = [¦alpha: 1];",
+        "¦alpha: for (;;) break alpha;",
+        // Text.
+        "const beta =\"¦alpha\";",
+        "export const beta = `¦alpha`;",
+        "export const beta = /*¦alpha*/ 1;",
+        "import \"¦alpha\";",
+        // Another name, whole or in part.
+        "export const ¦alphabet = 1;",
+        "export const ¦alph = 1;",
+        "export const b¦alpha = 1;",
+        "export const ¦beta = 1, alpha = 2;",
+        "export type I = { \"¦alpha b\": 1 };",
+        "export type I = { \"b ¦alpha\": 1 };",
+    ];
+    let not_names = [
+        ("meta", "export const m = import.¦meta;"),
+        ("type", "import b from \"./b\" with { ¦type: \"json\" };"),
+    ];
+    let service = Service::new(&[
+        ("src/a.ts", ""),
+        ("src/b.ts", "export const b = 1, alpha = 1;\n"),
+    ]);
+    let root = &service.fixture.root;
+    let mut wrong = Vec::new();
+    let declared = declared.map(|(source, found)| ("alpha", source, Some(found)));
+    let not_declared = not_declared.map(|source| ("alpha", source, None));
+    let not_names = not_names.map(|(name, source)| (name, source, None));
+    for (name, source, found) in declared.into_iter().chain(not_declared).chain(not_names) {
+        let (edited, place) = marked(source);
+        std::fs::write(root.join("src/a.ts"), edited).unwrap();
+        for (row, project) in [
+            (format!("declaration {name}"), &[][..]),
+            (format!("declaration, export {name}"), &[]),
+            (format!("declaration ({name}) beta"), &[]),
+            (
+                format!("declaration {name}"),
+                &["--project", "tsconfig.json"],
+            ),
+        ] {
+            let asked = [&["--show", "-"], project].concat();
+            let output = pipe_in(&service, &asked, format!("{place} {row}\n"));
+            let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+            let is_right = match found {
+                Some(found) => output.status.code() == Some(0) && stdout.contains(found),
+                None => output.status.code() == Some(1) && stderr.contains(STALE),
+            };
+            if !is_right {
+                wrong.push(format!("{source}: {row} {project:?}\n{stdout}{stderr}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of them:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Every row that a search for occurrences prints is read back while the file
+/// is as it was, whatever the name is: with a space or a comma, with what is
+/// escaped to keep the row one line, empty, or one that a constant computes.
+#[test]
+fn a_row_of_an_occurrence_is_read_back_whatever_its_name_is() {
+    const SOURCE: &str = "\
+const key = \"computed\";
+export interface Labels {
+  \"a b\": 1;
+  \"a, b\": 1;
+  \"multi\\nline\": 1;
+  \"\": 1;
+  \"it\\u0065m\": 1;
+  0x10: 1;
+  [\"title\"]: 1;
+  \"(here) there\": 1;
+  \"a from b\": 1;
+  \"\\u2028\"(): 1;
+  [key]: 1;
+}
+export function read(of: Labels) {
+  return [
+    of[\"a b\"],
+    of[\"a, b\"],
+    of[\"multi\\nline\"],
+    of[\"\"],
+    of.item,
+    of[16],
+    of.title,
+    of[\"(here) there\"],
+    of[\"a from b\"],
+    of[\"\\u2028\"](),
+    of[key],
+  ];
+}
+export const { left, right: other } = { left: 1, right: 2 };
+export { left as \"odd, name\", other as \"\" };
+export const first = left, second = [left, other]; second.map((each) => each);
+";
+    let service = Service::new(&[("src/a.ts", SOURCE)]);
+    let root = &service.fixture.root;
+    let mut count = 0;
+    let column = |line: usize| SOURCE.lines().nth(line - 1).unwrap().find(['"', '0', '[']);
+    // The member that `key` names has no rows yet: its uses are not counted.
+    let members = (3..=12).map(|line| format!("src/a.ts:{line}:{}", column(line).unwrap() + 1));
+    let bindings = [
+        "src/a.ts:30:16",
+        "src/a.ts:30:29",
+        "src/a.ts:30:41",
+        "src/a.ts:32:14",
+        "src/a.ts:32:28",
+        "src/a.ts:32:64",
+    ];
+    for place in members.chain(bindings.map(str::to_owned)) {
+        let output = service.both(&["--references", "--at", &place]);
+        let answer = text(&output.stdout);
+        let rows = answer.lines().filter(|line| line.starts_with("src/a.ts:"));
+        let before = count;
+        for row in rows {
+            count += 1;
+            for project in [&[][..], &["--project", "tsconfig.json"]] {
+                let asked = [&["--show", "-"], project].concat();
+                let output = pipe_in(&service, &asked, format!("{row}\n"));
+                let answer = merged(&output);
+                assert_eq!(output.status.code(), Some(0), "{row}: {answer}");
+            }
+        }
+        assert!(count > before, "{place}: {}", merged(&output));
+    }
+    assert!(count > 26, "{count}");
+    // Another name there is another member, whatever part of it is the same.
+    for (name, other) in [
+        ("a b", "a"),
+        ("a, b", "a"),
+        ("a, b", "b"),
+        ("multi\\nline", "multi"),
+        ("multi\\nline", "multi\\u000Aline "),
+        ("", "a"),
+        ("a from b", "a"),
+        ("(here) there", "here"),
+    ] {
+        let row = |name: &str| {
+            let source = format!("export type T = {{ \"{name}\": 1 }};\n");
+            std::fs::write(root.join("src/a.ts"), source).unwrap();
+            let output = service.both(&["--references", "--at", "src/a.ts:1:19"]);
+            let answer = text(&output.stdout);
+            format!("{}\n", answer.lines().last().unwrap())
+        };
+        let (row, _) = (row(name), row(other));
+        // The name before `)` may be the one there: `(HERE) NAME`.
+        let code = i32::from(name != "(here) there");
+        let output = pipe(root, &["--show", "-"], &row);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{row}: {}",
+            merged(&output)
+        );
+    }
+}
+
+/// An assignment is where a member of a function is declared, and of nothing
+/// else.
+#[test]
+fn an_assignment_declares_a_member_only_of_a_function() {
+    let declared = [
+        "export function f() {}\nf.¦count = 0;",
+        "export function f() {}\nf[¦\"count\"] = 0;",
+        "const key = \"count\";\nexport function f() {}\nf[¦key] = 0;",
+        "export const f = () => 1;\nf.¦count = 0;",
+        "export const f = function () {};\nf.¦count = 0;",
+        "export function g() { function f() {}\nf.¦count = 0; }",
+        "export function g() { const f = () => 1;\n{ f.¦count = 0; } }",
+        "export function n() {}\nexport namespace n { export function f() {} }\nn.f.¦count = 0;",
+        "namespace n { export function f() {} }\nnamespace n { f.¦count = 0; }",
+    ];
+    let not_declared = [
+        "export function g(x: { count: number }) {\n  x.¦count = 0;\n}",
+        "export function g(x: { count: number }) {\n  x[¦\"count\"] = 0;\n}",
+        "export function g(f: { x: { count: number } }) {\n  f.x.¦count = 0;\n}",
+        "export const f = { count: 1 };\nf.¦count = 0;",
+        "export let f = () => 1;\nf.¦count = 0;",
+        "export class C { count = 1;\nset() { this.¦count = 0; } }",
+        "export class C { static count = 1; }\nC.¦count = 0;",
+        "export function f() {}\nf.¦count += 1;",
+        "export function f() {}\nf().¦count = 1;",
+        "function f() {}\nexport function g(f: { count: number }) {\nf.¦count = 0; }",
+        "export namespace n { export let count = 1; }\nn.¦count = 0;",
+        "export namespace n { export function f() {} }\nn.f.¦count = 0;",
+        "export function f() {}\nexport namespace f { export let count = 1; }\nf.¦count = 0;",
+        "export function f() {}\n{ const f = { count: 1 };\nf.¦count = 0; }",
+    ];
+    let service = Service::new(&[("src/a.ts", "")]);
+    let root = &service.fixture.root;
+    let mut wrong = Vec::new();
+    let declared = declared.map(|source| (source, 0));
+    for (source, code) in declared
+        .into_iter()
+        .chain(not_declared.map(|source| (source, 1)))
+    {
+        let (edited, place) = marked(source);
+        std::fs::write(root.join("src/a.ts"), edited).unwrap();
+        for project in [&[][..], &["--project", "tsconfig.json"]] {
+            let asked = [&["--show", "-"], project].concat();
+            let output = pipe_in(
+                &service,
+                &asked,
+                format!("{place} property count: number\n"),
+            );
+            if output.status.code() != Some(code) {
+                wrong.push(format!("{source}: {project:?}\n{}", merged(&output)));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of them:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Two types on one line: the row of a member is of the type around it.
+#[test]
+fn a_row_selects_the_declaration_around_its_own_position() {
+    let source = "\
+export type First = { one: number }; export type Second = { two: string };
+export const f = (of: { three: 3 }) => of, g = (of: { four: 4 }) => of;
+it(\"runs\", () => { let x: { five: 5 }; });
+use({ three: 3 }, class { six = 6 } as { seven: 7 });
+declare function use(...of: unknown[]): void; declare function it(...of: unknown[]): void;
+";
+    let service = Service::new(&[("src/a.ts", source)]);
+    for (row, line, shown, other) in [
+        ("1:23 property one: number", "1:13 type First", "one", "two"),
+        (
+            "1:61 property two: string",
+            "1:50 type Second",
+            "two",
+            "one",
+        ),
+        ("2:25 property three: 3", "2:14 variable f", "three", "one"),
+        ("2:55 property four: 4", "2:44 variable g", "four", "one"),
+        ("3:29 property five: 5", "3:24 variable x", "five", "one"),
+        ("4:42 property seven: 7", "4:1 statement", "seven", "one"),
+    ] {
+        for project in [&[][..], &["--project", "tsconfig.json"]] {
+            let asked = [&["--show", "-"], project].concat();
+            let stdout = result(&pipe_in(&service, &asked, format!("src/a.ts:{row}\n")), 0);
+            assert!(stdout.contains(line), "{row}: {stdout}");
+            assert!(stdout.contains(shown), "{row}: {stdout}");
+            assert!(!stdout.contains(other), "{row}: {stdout}");
+        }
     }
 }
 
@@ -1623,7 +2788,13 @@ fn an_outline_of_the_files_that_a_search_names() {
             let args = [&["--outline", "-"], flags].concat();
             let output = streams(&pipe(&fixture.root, &args, input), code);
             assert_eq!(output.0, stdout, "{flags:?}");
-            assert_eq!(output.1, format!("{skipped}{stderr}"), "{flags:?}");
+            // A search is one question, so its files without a row are one
+            // line, and several operands are as many.
+            let said = match code {
+                1 => "-: no row contains \"releaseClaim\" in 2 of 3 files; 5 rows searched\n",
+                _ => &*stderr,
+            };
+            assert_eq!(output.1, format!("{skipped}{said}"), "{flags:?}");
         }
     }
     // One file is named in its rows too, since a reader cannot foresee how
@@ -1654,6 +2825,87 @@ fn an_outline_of_the_files_that_a_search_names() {
     assert_eq!(json["error"]["code"], "usage.operands");
     let message = json["error"]["message"].as_str().unwrap();
     assert!(message.contains("--jsonl"), "{message}");
+}
+
+/// The files of a search in which no row has what `--match` asks for are one
+/// line on stderr, whatever else a request says and whether it streams. The one
+/// such file is named, as a file is that a request names.
+#[test]
+fn the_files_of_a_search_without_a_matching_row_are_one_line() {
+    let nested = "export class Deep {\n  within() {}\n  other() {}\n}\n";
+    let files = [
+        ("a.ts", "export const one = 1;\nexport const two = 2;\n"),
+        ("b.ts", "export const three = 3;\n"),
+        ("c.ts", nested),
+        ("d.ts", "export const four = 4;\n"),
+        ("e.ts", "import \"./a\";\n"),
+    ];
+    let service = Service::new(&files);
+    let root = &service.fixture.root;
+    let list = "a.ts\nb.ts:1:x\nc.ts:3:other\nd.ts\ne.ts\n";
+    for (needle, input, rows, said) in [
+        (
+            "three",
+            list,
+            1,
+            "-: no row contains \"three\" in 4 of 5 files; 6 rows searched\n",
+        ),
+        (
+            "one|four",
+            list,
+            2,
+            "-: no row contains \"one\" or \"four\" in 3 of 5 files; 4 rows searched\n",
+        ),
+        (
+            "absent",
+            list,
+            0,
+            "-: no row contains \"absent\" in 5 of 5 files; 7 rows searched\n",
+        ),
+        ("t", "a.ts\nb.ts\nd.ts\n", 4, ""),
+        (
+            "one",
+            "a.ts\nb.ts\n",
+            1,
+            "b.ts: no row contains \"one\"; 1 row searched\n",
+        ),
+        (
+            "one",
+            "b.ts\n",
+            0,
+            "b.ts: no row contains \"one\"; 1 row searched\n",
+        ),
+    ] {
+        for flags in [
+            &[][..],
+            &["--limit", "all"],
+            &["--jsonl"],
+            &["--project", "tsconfig.json"],
+        ] {
+            let args = [&["--outline", "-", "--match", needle], flags].concat();
+            let output = piped(service.command().args(&args), input.as_bytes());
+            let (stdout, stderr) = streams(&output, i32::from(!said.is_empty()));
+            assert_eq!(stdout.lines().count(), rows, "{args:?}: {stdout}");
+            assert_eq!(stderr, said, "{args:?}");
+        }
+    }
+    // Rows that a level hides are none that it searches.
+    let args = ["--outline", "-", "--match", "within", "--depth", "1"];
+    let (_, stderr) = streams(&pipe(root, &args, list), 1);
+    assert_eq!(
+        stderr,
+        "-: no row contains \"within\" in 5 of 5 files; 5 rows searched, not the 2 that --depth 1 hides\n"
+    );
+    // What fails is another line.
+    let args = ["--outline", "-", "--match", "one"];
+    let (stdout, stderr) = streams(&pipe(root, &args, "gone.ts\na.ts\nb.ts\nd.ts\n"), 2);
+    assert_eq!(stdout.lines().count(), 1);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert!(lines[0].starts_with("gone.ts: "), "{stderr}");
+    assert_eq!(
+        lines[1..],
+        ["-: no row contains \"one\" in 2 of 3 files; 2 rows searched"]
+    );
 }
 
 /// Output without line numbers or file names says which flag to add. One
@@ -1905,6 +3157,90 @@ fn a_very_long_input_is_refused() {
 }
 
 /// `-` is the only operand of its call, and no other operation takes it.
+/// The frames of a stack trace select by their lines, as Node 24.16.0, Bun and
+/// Vitest print them: a path may be relative, absolute or a URL, and what it
+/// has in parentheses is its own. Code of a dependency, of the runtime and of
+/// `eval` is none that a reader asks for.
+#[test]
+fn a_stack_trace_selects_by_the_lines_of_its_frames() {
+    let files = [
+        FILES,
+        &[
+            (
+                "src/(app)/[id]/a b.ts",
+                "export function odd() {\n  throw 1;\n}\n",
+            ),
+            ("node_modules/z/index.ts", "export const z = 1;\n"),
+        ],
+    ]
+    .concat();
+    let fixture = Fixture::new(&files);
+    let root = fixture.root.display();
+    let odd = "src/(app)/[id]/a b.ts";
+    for (frames, selects) in [
+        (
+            "    at claimOne (src/store.ts:4:9)\n".to_owned(),
+            &["src/store.ts:3"][..],
+        ),
+        (
+            format!("    at {root}/src/store.ts:4:9\n"),
+            &["src/store.ts:3"],
+        ),
+        (
+            format!("    at async Object.<anonymous> (file://{root}/src/store.ts:9:10)\n"),
+            &["src/store.ts:9"],
+        ),
+        (
+            format!("    at async file://{root}/src/store.ts:9:10\r\n"),
+            &["src/store.ts:9"],
+        ),
+        (
+            "at Foo.bar [as baz] (src/store.ts:4:9)\n".to_owned(),
+            &["src/store.ts:3"],
+        ),
+        (
+            format!("    at odd ({odd}:2:9)\n"),
+            &["src/(app)/[id]/a b.ts:2"],
+        ),
+        (
+            format!("    at file://{root}/src/(app)/%5Bid%5D/a%20b.ts?v=1:2:9\n"),
+            &["src/(app)/[id]/a b.ts:2"],
+        ),
+        (
+            " \u{276f} claimOne src/store.ts:4:9\n".to_owned(),
+            &["src/store.ts:3"],
+        ),
+        (
+            " \u{276f} src/store.ts:9:10\n".to_owned(),
+            &["src/store.ts:9"],
+        ),
+    ] {
+        let input = format!(
+            "Error: at x of a\n{frames}    at ModuleJob.run (node:internal/modules/esm/module_job:439:25)\n    \
+             at eval (eval at f (src/store.ts:4:9), <anonymous>:1:1)\n    at z ({root}/node_modules/z/index.ts:1:1)\n    \
+             at Promise.all (index 0)\n"
+        );
+        let output = pipe(&fixture.root, &["--show", "-"], &input);
+        let (stdout, stderr) = streams(&output, 0);
+        assert_eq!(
+            stderr,
+            "-: 5 of 6 lines name nothing in a TypeScript or JavaScript file and were skipped\n",
+            "{input}"
+        );
+        let alone = tsparse(&fixture.root, &[&["--show"], selects].concat());
+        let source = result(&alone, 0);
+        assert!(stdout.ends_with(&source), "{input}{stdout}{source}");
+    }
+    // Their files have an outline.
+    let input = "Error: x\n    at claimOne (src/store.ts:4:9)\n    at src/store.ts:9:10\n";
+    let output = pipe(&fixture.root, &["--outline", "-"], input);
+    let (stdout, _) = streams(&output, 0);
+    assert_eq!(
+        stdout,
+        text(&tsparse(&fixture.root, &["--outline", "-H", "src/store.ts"]).stdout)
+    );
+}
+
 #[test]
 fn the_dash_stands_alone_and_other_operations_refuse_it() {
     let service = Service::new(FILES);
@@ -1939,7 +3275,6 @@ fn the_dash_stands_alone_and_other_operations_refuse_it() {
         &["--show", "--name", "claimOne", "-"][..],
         &["--show", "--at", "1:1", "-"],
         &["--test-outline", "-"],
-        &["--references", "-", project[0], project[1]],
         &[
             "--references",
             "--name",

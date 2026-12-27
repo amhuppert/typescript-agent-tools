@@ -448,7 +448,10 @@ impl Evaluator<'_, '_> {
         let mut sequence = NativeSequence::new();
         let result = (|| {
             if self.model.has_type_flags(ty, TypeFlags::OBJECT) {
-                if sequence.read(self.is_generic_mapped_type_completion(ty, consumer))? {
+                // Exports are no index signature, whatever fails in one.
+                if self.lists_exports_alone(ty)?
+                    || sequence.read(self.is_generic_mapped_type_completion(ty, consumer))?
+                {
                     return Ok(false);
                 }
                 if !sequence

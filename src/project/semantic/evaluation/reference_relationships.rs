@@ -220,11 +220,39 @@ impl Evaluator<'_, '_> {
         self.reference_property_symbol(ty, &site.key, &site.selection)
     }
 
+    /// The property that the name at `site`, in an import or an export, stands
+    /// for: `live` of `import { live } from "./a"`, where that has `export = api`,
+    /// is `api.live` (`getExternalModuleMember`).
+    pub(in crate::project::semantic) fn reference_imported_property(
+        &mut self,
+        site: &ReferenceSite,
+    ) -> Result<Option<ReferenceSymbol>, DemandError> {
+        let Some(symbol) = self.reference_symbol_at_site(site)? else {
+            return Ok(None);
+        };
+        let property = self
+            .resolve_reference_symbol_completion(symbol, &site.selection)?
+            .admit()?;
+        Ok(property.filter(|&property| !self.is_unknown_reference_symbol(property)))
+    }
+
     pub(in crate::project::semantic) fn reference_binding_element_property(
         &mut self,
         site: &ReferenceSite,
     ) -> Result<Option<ReferenceSymbol>, DemandError> {
         let Some(pattern) = self.source.reference_binding_pattern(site)? else {
+            return Ok(None);
+        };
+        let ty = self.type_of_node(pattern)?;
+        self.reference_property_symbol(ty, &site.key, &site.selection)
+    }
+
+    /// The property that a key in quotes reads in an object pattern.
+    pub(in crate::project::semantic) fn quoted_key_property(
+        &mut self,
+        site: &ReferenceSite,
+    ) -> Result<Option<ReferenceSymbol>, DemandError> {
+        let Some(pattern) = self.source.quoted_key_pattern(site)? else {
             return Ok(None);
         };
         let ty = self.type_of_node(pattern)?;

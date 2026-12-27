@@ -8,12 +8,15 @@
 
 mod close;
 mod hits;
+mod members;
+
+pub(crate) use close::shared_words;
 
 use super::line::{Lines, Sites};
 use super::projection::{self, Detail, Record, StatementSite};
 use super::recovery::{self, LineFilter, Listed};
 use super::{
-    Candidate, Declaration, Found, Kind, NameFilter, Selector, Show, ShowOutcome, SourceRange,
+    Candidate, Declaration, Found, Hit, Kind, NameFilter, Selector, Show, ShowOutcome, SourceRange,
     Specifier, TestEntry,
 };
 use crate::analysis::AnalysisError;
@@ -33,9 +36,23 @@ use std::sync::Arc;
 pub(crate) struct Reads {
     pub(crate) paths: bool,
     pub(crate) lines: bool,
+    /// What a row needs that says what its position declares
+    /// (`Hit::names_declared`).
+    pub(crate) members: bool,
+    /// The bindings of the file, for what a declaration uses
+    /// (`LineFilter::uses`).
+    pub(crate) uses: bool,
 }
 
 impl Reads {
+    /// These, with what `filter` asks for besides.
+    pub(crate) fn with(self, filter: &LineFilter) -> Self {
+        Self {
+            uses: self.uses || filter.uses,
+            ..self
+        }
+    }
+
     pub(crate) fn of<'s>(selectors: impl Iterator<Item = &'s Selector>) -> Self {
         let mut reads = Self::default();
         for selector in selectors {
@@ -45,6 +62,13 @@ impl Reads {
                 Selector::At(_) | Selector::Name(_) => {}
             }
         }
+        reads
+    }
+
+    pub(crate) fn of_hits(hits: &[Hit]) -> Self {
+        let mut reads = Self::of(hits.iter().map(|hit| &hit.selector));
+        reads.members = hits.iter().any(Hit::names_declared);
+        reads.lines |= reads.members;
         reads
     }
 }
@@ -63,6 +87,7 @@ pub(crate) struct Catalog {
     modules: projection::Modules,
     tests: Option<Vec<TestEntry>>,
     lines: Option<Lines>,
+    members: Option<members::Members>,
 }
 
 impl Catalog {
@@ -78,7 +103,12 @@ impl Catalog {
             std::ptr::eq(ast.source(), source.as_str()),
             "a catalog describes the text its syntax tree was parsed from"
         );
-        let Reads { paths, lines } = reads;
+        let Reads {
+            paths,
+            lines,
+            members,
+            uses: _,
+        } = reads;
         let (records, statements) = projection::complete(ast);
         let index = Index::of(&records, source);
         let mut catalog = Self {
@@ -88,6 +118,7 @@ impl Catalog {
             statements,
             index,
             lines: None,
+            members: members.then(|| members::Members::new(ast)),
         };
         if lines {
             let tests = catalog
@@ -138,6 +169,7 @@ impl Catalog {
             outcome: outcome(file, self, &selection),
             suggestions: Vec::new(),
             close: Vec::new(),
+            head: None,
             sources: Vec::new(),
         };
         let around = match (&mut show.outcome, selector) {
@@ -223,6 +255,7 @@ impl Catalog {
                 outcome: outcome(file, self, &Selection(names)),
                 suggestions,
                 close: Vec::new(),
+                head: None,
                 sources: Vec::new(),
             }),
         })
@@ -312,13 +345,8 @@ impl Catalog {
     fn around(&self, file: &str, span: Range<usize>) -> Around {
         let offset = span.start;
         let mut suggestions = Vec::new();
-        if let Some((i, statement)) = self
-            .statements
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, s)| s.range.start <= offset && offset < s.range.end)
-            && self.at(statement.first.start).single() == Some(SelectedSite::Statement(i))
+        if let Some(i) = self.innermost_statement(offset)
+            && self.at(self.statements[i].first.start).single() == Some(SelectedSite::Statement(i))
         {
             suggestions.push(self.site_candidate(SelectedSite::Statement(i), file));
         }
@@ -375,6 +403,13 @@ impl Catalog {
         }
     }
 
+    /// The innermost statement site around `offset`.
+    fn innermost_statement(&self, offset: usize) -> Option<usize> {
+        self.statements
+            .iter()
+            .rposition(|site| site.range.start <= offset && offset < site.range.end)
+    }
+
     /// The statement site whose first token contains `offset`. First tokens
     /// are ordered and never overlap, since a token is the first token of at
     /// most one statement.
@@ -425,17 +460,42 @@ impl Catalog {
         project: Option<std::path::PathBuf>,
         file: String,
     ) -> super::Outline {
+        self.outline_of(project, file, 0..self.records.len())
+    }
+
+    /// The part of the outline that the row of `record` is made of: its entry,
+    /// the last one, and before it those of the declarations around it.
+    pub(crate) fn row(
+        &self,
+        project: Option<std::path::PathBuf>,
+        file: String,
+        record: usize,
+    ) -> super::Outline {
+        let around = iter::successors(Some(record), |&index| self.records[index].parent);
+        let mut records: Vec<usize> = around.collect();
+        records.reverse();
+        self.outline_of(project, file, records.into_iter())
+    }
+
+    /// The outline of `records`, which ascend.
+    fn outline_of(
+        &self,
+        project: Option<std::path::PathBuf>,
+        file: String,
+        records: impl ExactSizeIterator<Item = usize>,
+    ) -> super::Outline {
         let mut literals = Vec::new();
-        let mut names = Vec::with_capacity(self.records.len());
+        let mut names = Vec::with_capacity(records.len());
         let mut modules = Vec::new();
         let mut module_names = Vec::new();
         let mut positions = Vec::new();
         let mut exports = Vec::new();
-        let entries = self
-            .records
-            .iter()
+        let mut shared = Vec::new();
+        let every_shared = self.index.shared();
+        let entries = records
             .enumerate()
-            .map(|(index, record)| {
+            .map(|(index, ordinal)| {
+                let record = &self.records[ordinal];
                 if !record.literals.is_empty() {
                     literals.push((index, record.literals.clone()));
                 }
@@ -455,7 +515,10 @@ impl Catalog {
                 if record.exported {
                     exports.push(index);
                 }
-                self.declaration(index)
+                if every_shared.binary_search(&ordinal).is_ok() {
+                    shared.push(index);
+                }
+                self.declaration(ordinal)
             })
             .collect();
         super::Outline {
@@ -468,8 +531,31 @@ impl Catalog {
             module_names,
             positions,
             exports,
-            shared: self.index.shared(),
+            shared,
         }
+    }
+
+    /// The record that declares the name at `offset`, or without one, as for a
+    /// parameter, the innermost around it, whose row or source shows it.
+    pub(crate) fn record_of(&self, offset: usize) -> Option<usize> {
+        let names = |record: &Record| {
+            record.anchor == offset
+                || record.place == offset
+                || record.targets.iter().any(|target| target.start == offset)
+        };
+        self.records.iter().position(names).or_else(|| {
+            let extent = self.extents(offset);
+            let around = self.records.iter().enumerate().filter(|(_, record)| {
+                let extent = extent(record);
+                extent.start <= offset && offset < extent.end
+            });
+            // Records precede their descendants.
+            let innermost = around.rev().min_by_key(|(_, record)| {
+                let extent = extent(record);
+                extent.end - extent.start
+            });
+            innermost.map(|(index, _)| index)
+        })
     }
 
     /// The selected site with its exact source, in `file`.
@@ -488,6 +574,7 @@ impl Catalog {
             declaration: self.declaration(index),
             source: self.index.source.as_str()[range.start..range.end].to_owned(),
             enclosing: self.selectors_from(parent),
+            used: None,
         }
     }
 
@@ -535,6 +622,7 @@ impl Catalog {
             },
             source: source.as_str()[range.start..range.end].to_owned(),
             enclosing: self.selectors_from(nearest.map(|(index, _)| index)),
+            used: None,
         }
     }
 
@@ -841,14 +929,14 @@ impl Index {
         (!filter.top_level || site.top_level) && filter.kind.is_none_or(|kind| kind == site.kind)
     }
 
-    /// The existing catalog's member declarations with this exact decoded key.
-    /// Product advisory only: no semantic resolution, inferred members, or
-    /// fabricated selectors for unspellable keys/ancestors. Multiple syntax
-    /// sites may intentionally report the same display selector. This is a
+    /// The selector of each member declaration with this exact decoded key, by
+    /// the offset of its anchor and in that order. One with an unspellable key
+    /// or ancestor has none, and several may have the same one. This is a
     /// different question from `select_name`: an empty key is a valid member
     /// identity even though the selector language cannot spell it.
-    pub(crate) fn member_candidates(&self, name: &str, file: &str) -> Vec<Candidate> {
-        self.sites
+    pub(crate) fn member_selectors(&self, name: &str) -> Vec<(usize, Option<String>)> {
+        let mut selectors: Vec<_> = self
+            .sites
             .iter()
             .enumerate()
             .filter(|(_, site)| {
@@ -858,8 +946,34 @@ impl Index {
                         Kind::Method | Kind::Accessor | Kind::Property | Kind::EnumMember
                     )
             })
-            .map(|(site, _)| self.candidate(site, file))
-            .collect()
+            .map(|(site, entry)| (entry.anchor as usize, self.selector(site)))
+            .collect();
+        selectors.sort_by_key(|(anchor, _)| *anchor);
+        selectors
+    }
+
+    /// The selector of the declaration anchored at `offset`.
+    pub(crate) fn selector_at(&self, offset: usize) -> Option<String> {
+        let mut sites = self.sites.iter();
+        let site = sites.position(|site| site.anchor as usize == offset)?;
+        self.selector(site)
+    }
+
+    /// The kind of the declaration anchored at `offset`.
+    pub(crate) fn kind_at(&self, offset: usize) -> Option<Kind> {
+        let mut sites = self.sites.iter();
+        Some(sites.find(|site| site.anchor as usize == offset)?.kind)
+    }
+
+    /// The selector of the last declaration before `offset` that encloses it:
+    /// of `api` for an offset in its object.
+    pub(crate) fn enclosing_selector(&self, offset: usize) -> Option<String> {
+        let encloses = |site: &Site| site.start as usize <= offset && offset < site.end as usize;
+        let sites = self.sites.iter().enumerate();
+        let (site, _) = sites
+            .filter(|(_, site)| site.anchor as usize <= offset && encloses(site))
+            .max_by_key(|(_, site)| site.anchor)?;
+        self.selector(site)
     }
 
     fn matches(&self, site: usize, segments: &[&str]) -> bool {

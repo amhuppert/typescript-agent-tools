@@ -20,8 +20,10 @@ use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
 use typescript_parser::allocator::{HugePages, Observed};
-use typescript_parser::analysis::{AnalysisError, InputErrorKind};
-use typescript_parser::project::{ProjectRequest, ProjectResponse, UnresolvedImports};
+use typescript_parser::analysis::{AnalysisError, InputError, InputErrorKind};
+use typescript_parser::project::{
+    self, ProjectRequest, ProjectResponse, TypesProvider, UnresolvedImports,
+};
 
 /// The command that stops the project's service, whose replacement reads
 /// the environment of the request that starts it.
@@ -179,7 +181,18 @@ fn project_load(config: &str) -> Result<String, Finding> {
                 AnalysisError::Query(_) => "query",
                 AnalysisError::Semantic(_) => "semantic analysis",
             };
-            Err(unavailable(stage, Finding::new(error.to_string())))
+            let remedy = match &error {
+                AnalysisError::Input(input) => missing_types(config, input),
+                AnalysisError::Query(_) | AnalysisError::Semantic(_) => None,
+            };
+            let detail = error.to_string();
+            Err(unavailable(
+                stage,
+                Finding {
+                    remedy,
+                    ..Finding::new(detail)
+                },
+            ))
         }
         Ok(Ok(ProjectResponse::CheckLoad(None))) => Ok("project loaded and bound".into()),
         Ok(Ok(ProjectResponse::CheckLoad(Some(issue)))) => {
@@ -192,6 +205,44 @@ fn project_load(config: &str) -> Result<String, Finding> {
         }
         Ok(Ok(_)) => unreachable!("a load check returns a load report"),
     }
+}
+
+/// What to do about a load that fails for want of a type definition file: get
+/// the package that has it, or correct what names it, at the place that the
+/// failure gives.
+fn missing_types(config: &str, failure: &InputError) -> Option<String> {
+    let missing = match project::missing_types(Path::new(config), failure) {
+        Ok(missing) => missing?,
+        // The project has changed since, or the disk fails.
+        Err(error) => return Some(format!("what would have the file is not known: {error}")),
+    };
+    let remedy = match &missing.provider {
+        TypesProvider::Absent(packages) => {
+            let absent = match &packages[..] {
+                [package] => format!("{package} is not installed, which should have the file"),
+                packages => format!(
+                    "neither {} is installed, one of which should have the file",
+                    packages.join(" nor ")
+                ),
+            };
+            format!("install the project's packages: {absent}")
+        }
+        // The type roots have it, and the configuration names none.
+        TypesProvider::Installed(package) if failure.position.is_none() => format!(
+            "reinstall {package}, or list the packages that the project needs in compilerOptions.types, which leaves out the others"
+        ),
+        TypesProvider::Installed(package) => format!(
+            "correct the name there, or install a version of {package} that has the file: the one installed has none for it"
+        ),
+        TypesProvider::OutsideTypeRoots(package) => format!(
+            "{package} has the file, but compilerOptions.typeRoots keeps compilerOptions.types to its own directories: remove typeRoots, or name the file with /// <reference types=\"{}\" /> in a source file instead",
+            missing.name
+        ),
+        TypesProvider::Project => {
+            "correct the name there, or supply the file that it stands for".to_owned()
+        }
+    };
+    Some(format!("{remedy}; then retry"))
 }
 
 /// The first request a load left unresolved, naming its files by `name`.

@@ -56,14 +56,6 @@ impl Evaluator<'_, '_> {
     /// `getRegularTypeOfExpression`: the public expression question applies
     /// regular-literal normalization after the flow-only expression question;
     /// nested value dependencies still ask their own raw type question.
-    pub(super) fn regular_type_of_expression(
-        &mut self,
-        expression: &Expression,
-    ) -> Result<TypeId, DemandError> {
-        self.regular_type_of_expression_completion(expression)?
-            .admit()
-    }
-
     pub(super) fn regular_type_of_expression_completion(
         &mut self,
         expression: &Expression,
@@ -75,14 +67,6 @@ impl Evaluator<'_, '_> {
 
     /// Consume the exact Source expression attachment rather than recovering
     /// a cache key from presentation origins or the flattened expression form.
-    pub(super) fn type_of_source_expression(
-        &mut self,
-        expression: &Expression,
-    ) -> Result<TypeId, DemandError> {
-        self.type_of_source_expression_completion(expression)?
-            .admit()
-    }
-
     pub(super) fn type_of_source_expression_completion(
         &mut self,
         expression: &Expression,
@@ -338,10 +322,11 @@ impl Evaluator<'_, '_> {
             .map(|completion| {
                 completion.observe(|failure| {
                     super::super::observe_recovery(self.inputs, failure, &expression.location)
+                        .of_type()
                 })
             })
             .map_err(|failure| {
-                super::super::observe_recovery(self.inputs, failure, &expression.location)
+                super::super::observe_recovery(self.inputs, failure, &expression.location).of_type()
             })
     }
 

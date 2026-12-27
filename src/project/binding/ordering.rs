@@ -146,6 +146,12 @@ impl NativePropertyKey {
         self.0.byte_prefix(b"\xfe@")
     }
 
+    /// `InternalSymbolNameComputed`: the name of a member whose computed key
+    /// the binder cannot establish, until a late-bound symbol replaces it.
+    pub(in crate::project) fn is_computed(&self) -> bool {
+        self.fixed_bytes() == Some(b"\xfecomputed".as_slice())
+    }
+
     /// The text of the name node `getFlowTypeInConstructor` and
     /// `getFlowTypeInStaticBlocks` create from `Symbol.Name`: after the
     /// internal private prefix, a PrivateIdentifier of what follows the first

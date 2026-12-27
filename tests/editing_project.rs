@@ -6,7 +6,7 @@ mod support;
 use support::Fixture;
 use typescript_parser::analysis::{AnalysisError, QueryErrorKind};
 use typescript_parser::editing::{
-    self, Edit, EditRequest, Effect, Operation, Outcome, Prepared, RejectionKind, Selected,
+    self, Edit, EditRequest, Effect, Operation, Outcome, RejectionKind, Selected,
 };
 use typescript_parser::navigation::{ShowOutcome, ShowQuery};
 use typescript_parser::project::{ProjectRequest, ProjectResponse, ProjectSession};
@@ -54,7 +54,7 @@ fn bound(selected: Selected) -> typescript_parser::editing::PreparedBatch {
         panic!("expected a selection, got {selected:?}");
     };
     match editing::bind(&selection).unwrap() {
-        Prepared::Ready(batch) => batch,
+        Outcome::Ready(bound) => bound.batch,
         other => panic!("expected a batch, got {other:?}"),
     }
 }

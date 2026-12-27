@@ -2,7 +2,7 @@
 //! client validates each file's syntax and rebinds the complete proposal
 //! before offering a plan. No project query writes files.
 use super::*;
-use crate::analysis::{InputErrorKind, SemanticError, SemanticResourceReason};
+use crate::analysis::{InputError, InputErrorKind, SemanticError, SemanticResourceReason};
 use crate::editing::{Edit, Operation, Rejection, RejectionKind};
 use crate::editing::{OtherBindings, ReferenceCheck};
 use crate::navigation::{Found, Kind, ShowOutcome};
@@ -266,11 +266,14 @@ impl Project {
     }
 }
 
-/// Check the proposed imports in an isolated program. Never publish this
-/// result to a project session or retarget a recorded plan on application.
+/// Check a refactoring in `proposed`, the project with the text of `batch` that
+/// `Project::preview` loaded, or why it did not load; `None` where the batch
+/// changes nothing. Never publish this result to a project session or retarget
+/// a recorded plan on application.
 pub(crate) fn verify_refactoring(
     selection: &Selection,
     batch: &crate::editing::PreparedBatch,
+    proposed: Option<&Result<Project, AnalysisError>>,
 ) -> Result<Option<Rejection>, AnalysisError> {
     let Some(check) = &selection.check else {
         if batch
@@ -285,7 +288,12 @@ pub(crate) fn verify_refactoring(
         }
         return Ok(None);
     };
-    let proposed = match Project::preview(&selection.project, batch.files()) {
+    let Some(proposed) = proposed else {
+        return Ok(Some(invalid("the refactoring changes no file")));
+    };
+    let fails =
+        |error: &InputError| invalid(&format!("the proposed project would fail to load, {error}"));
+    let proposed = match proposed {
         Ok(project) => project,
         Err(AnalysisError::Input(error))
             if matches!(
@@ -293,12 +301,13 @@ pub(crate) fn verify_refactoring(
                 InputErrorKind::Binding | InputErrorKind::Syntax | InputErrorKind::UnresolvedImport
             ) =>
         {
-            return Ok(Some(invalid(&format!(
-                "the proposed project would fail to load, {error}"
-            ))));
+            return Ok(Some(fails(error)));
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.clone()),
     };
+    if let Some(error) = proposed.unresolved_import() {
+        return Ok(Some(fails(error)));
+    }
     for file in batch.files() {
         let Some(id) = proposed.files.find(file.path())? else {
             return Ok(Some(invalid(

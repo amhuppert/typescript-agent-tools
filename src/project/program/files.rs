@@ -630,11 +630,14 @@ impl Matcher {
 
 /// A directory entry's exact name, or the lossy form of one that is not
 /// Unicode (`paths::exact_name`).
-type Name = Result<String, String>;
+pub(super) type Name = Result<String, String>;
 
 /// Sorted file and directory names, following symbolic links and skipping
 /// broken ones. A missing directory, or a file named as one, has no entries.
-fn entries(directory: &str, disk: &disk::Disk) -> Result<(Vec<Name>, Vec<Name>), InputError> {
+pub(super) fn entries(
+    directory: &str,
+    disk: &disk::Disk,
+) -> Result<(Vec<Name>, Vec<Name>), InputError> {
     let mut files = Vec::new();
     let mut directories = Vec::new();
     let reader = match disk.read_dir(directory) {

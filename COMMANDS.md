@@ -11,7 +11,7 @@
 | Category | Flag / Command | What it does |
 | --- | --- | --- |
 | **Parse & Validate** | *(no operation flag)* | Parse a TypeScript/TSX file or stdin into a TypeScript 7 JSON AST. |
-| | `--check` | Validate syntax only and print a one-line verdict instead of the AST. |
+| | `--check` | Validate the syntax of a file and print a one-line verdict instead of the AST; with `--project`, check that names still resolve after an edit. |
 | **Navigate** | `--outline` | List the declarations of files in source order, one complete row each. |
 | | `--test-outline` | List a test file's `describe`/`it`/`test` calls and hooks in source order, indented by containment, with each test's name and reusable path. |
 | | `--show` | Read one or more declarations, named as `FILE:NAME`, `FILE:LINE` or `FILE:LINE:COLUMN`, or with `-` those around the hits of a search, with original coordinates. |
@@ -44,7 +44,7 @@ Parses one TypeScript file or stdin (`-` or omitted) into a TypeScript 7 compile
 tsparse [--tsx] [--check] [--pretty] [-o OUTPUT] [FILE|-]
 ```
 
-- **`--check`**: Validate syntax only; prints `ok: FILE parses as TypeScript 7 (jsx: off|on)` on stdout instead of the AST. Like TypeScript 7, it also fails on a namespace declared with `module` (`module X {}`, TS1540), whose AST is still written without `--check`, and on TypeScript-only syntax in a JavaScript file.
+- **`--check`**: Validate syntax only (without `--project`); prints `ok: FILE parses as TypeScript 7 (jsx: off|on)` on stdout instead of the AST. Like TypeScript 7, it also fails on a namespace declared with `module` (`module X {}`, TS1540), whose AST is still written without `--check`, and on TypeScript-only syntax in a JavaScript file.
 - **`--tsx`**: Enable JSX parsing when the filename is neither `.tsx` nor a JavaScript filename.
 - **`--pretty`**: Pretty-print the JSON AST.
 - **`-o, --output OUTPUT`**: Write the AST to `OUTPUT` instead of stdout.
@@ -56,6 +56,23 @@ tsparse --pretty src/example.ts
 tsparse --check src/example.ts
 printf 'const x: number = 1;' | tsparse --check
 ```
+
+### Check names (`tsparse --check --project TSCONFIG [FILE ...]`)
+After an edit, reports the names that no longer resolve, the imports that their module does not export, the missing modules and the unused imports, in the changed files and in the files that import from them: what TypeScript 7 reports of names and imports, and no type error. Without `FILE` the changed files are those that git reports, staged, unstaged and untracked.
+
+```sh
+tsparse --check --project TSCONFIG [--direct] [--limit N|all] [--json [--pretty] | --jsonl] [-o OUTPUT] [FILE ...]
+```
+
+```text
+src/app.ts:12:9 unresolved_name retryPolicy; exported by src/lib/retry.ts:4:14
+src/app.ts:2:10 not_exported checkRun from "./index"
+src/app.ts:4:10 unused_import Job from "./types"
+src/app.ts:5:21 missing_module "./draft"
+checked 1 changed file and 0 importers: 4 problems, 1 name not judged (missing module "./draft")
+```
+
+Places of one file with the same kind, name and module are one row, which ends in `; 5 places`; `--json` and `--jsonl` have each place. The exit code is `1` for a problem and for a name that a missing module keeps from being judged. An unused import is a problem only where the project sets `noUnusedLocals`. [Checking names](docs/navigation.md#checking-names) has the codes of TypeScript that each row stands for.
 
 ---
 
@@ -69,42 +86,64 @@ printf 'const x: number = 1;' | tsparse --check
 
 | Operand | Selects |
 | --- | --- |
-| `FILE:NAME` | The declaration with that exact or dotted name. |
+| `FILE:NAME` | The declaration with that exact or dotted name. With `--references` and `--type`, also a member of its type (`Conversation.promptCount`, where `Conversation` is inferred from a schema), and `NAME` may begin with a name that `FILE` imports. |
 | `FILE:LINE` | The innermost named declaration, test or hook around that line, as `rg -n` prints it; `--show` takes the innermost one of several lines. In a leading comment, the declaration below. |
 | `FILE:LINE:COLUMN` | The declaration at that exact position. |
 | `FILE:ITEM,ITEM` | Several of the above in one file. |
 | `FILE` | With `--show`, the file's top-level rows, as `--outline --depth 1` prints them. |
 | `NAME` | With `--project`, that name in any searched file. |
-| `-` | With `--show` and `--outline`, what the [lines of a search](#input-from-a-search) on stdin name. |
+| `-` | With `--show`, `--outline` and `--references`, what the [lines of a search](#input-from-a-search) on stdin name. |
 
 ```sh
 tsparse --show src/a.ts:parseRow,toRow src/b.ts:createStore.read src/c.ts:219
 tsparse --references --project tsconfig.json src/a.ts:parseRow --no-tests
 ```
 
-One selector answers exactly as its `--name` or `--at` form does. Several give one result, with a section per selector in request order after a line that counts them and names those that failed or match nothing (up to five each), and every one that is partial or was cut. A failed selection hides no other, and the highest individual exit code wins. With `--json`, read `found` and `results`, where each result carries its `selector`. Each file is parsed once, and a project answers the whole call from one state of its files. A failure of the whole call, such as a project that does not load or a time limit, is reported once, as for one selector.
+One selector answers exactly as its `--name` or `--at` form does. Several give one result, with a section per selector in request order after a line that counts them and names those that failed or match nothing (up to five each), and every one that is partial or was cut. A failed selection hides no other, and the highest individual exit code wins. With `--json`, read `found` and `results`, where each result carries its `selector`. Each file is parsed once, and a project answers the whole call from one state of its files. A failure of the whole call, such as a project that does not load or a time limit, is reported once, as for one selector. Only `--references` [keeps what it has answered](#input-from-a-search) when a limit ends it.
 
 Use `--name`, `--at` or `--test-path` for names that do not fit, for tests by path and for programs. A selector beside one of them is a usage error. Text names files under the working directory relative to it and others absolutely; JSON does not depend on the directory. See [selectors](docs/navigation.md#selectors) for the whole rule.
 
 ### Input from a search
 
-`--show -` and `--outline -` read what a search or the compiler prints, so that a hit leads to its whole declaration, and not to a guessed range of lines:
+`--show -`, `--outline -` and `--references -` read what a search or the compiler prints, so that a hit leads to its whole declaration, and not to a guessed range of lines, or to the uses of its symbol:
 
 ```sh
 set -o pipefail  # so that a pipe fails when a command in it does
 rg -n 'claimOne|releaseClaim' src/lib/peer-messages | tsparse --show -
 rg -l 'z\.lazy\(' src | tsparse --outline -
 tsc --noEmit --pretty false | tsparse --show -
+rg -n -w toRow src | tsparse --references --project tsconfig.json -
+tsparse --outline src/a.ts --jsonl | jq -r .selector | tsparse --references --project tsconfig.json -
 tsparse --show 'src/a.ts:12:  const x = 1;'
 ```
 
-- **Lines**: `FILE:LINE:TEXT` and `FILE:LINE:COLUMN:TEXT`, as `rg -n`, `rg --vimgrep`, `grep -Hn` and `git grep -n` print them; `FILE(LINE,COLUMN): error TS…`, as `tsc` does; or a line that is a selector with a FILE. `rg` needs `-n`, and `-H` for one file: the usage error for a search without them says which to add. One such line is an operand of `--show` too.
+- **Lines**: `FILE:LINE:TEXT` and `FILE:LINE:COLUMN:TEXT`, as `rg -n`, `rg --vimgrep`, `grep -Hn` and `git grep -n` print them; `FILE(LINE,COLUMN): error TS…`, as `tsc` does; `at NAME (FILE:LINE:COLUMN)`, a frame of a stack trace; or a line that is a selector with a FILE. `rg` needs `-n`, and `-H` for one file: the usage error for a search without them says which to add. One such line is an operand of `--show` too.
 - **`--show -`**: Each declaration around the hits once, in the order of the first hit, as [several selectors](#selectors) are printed. When they have more than 100 lines of source in all, each has one row instead, as `--outline` prints it, which ends with its hits, as in `hits 12, 45`. `--limit N|all` sets how many rows ([display caps](#display-caps)), and `--all` prints the source. `--lines` and `--match` choose lines before they are counted.
-- **`--outline -`**: The outline of each file that a line names, once, with every flag of `--outline` but `--json`.
+- **`--outline -`**: The outline of each file that a line names, once, with every flag of `--outline` but `--json`. With `--match`, one line on stderr counts all the files without a matching row.
+- **`--references -`**: The uses of the symbol that each line names, as [several selectors](#selectors) are printed. A line with a column on a name, as `rg --column` and `tsc` print it, selects that name; any other the declaration around it, as `FILE:LINE` does. A symbol that several lines name is answered once: `[src/a.ts:9 and 3 more] found`, with the others in `others` in JSON. The filters and `--limit` apply to each symbol. When a memory or time limit ends the call, the finished answers are printed, the others are `not searched`, stderr has the command that searches them, and the call exits 1; the searches with the fewest places to judge come first.
 - **What fails**: A hit whose text is not on its line, because the file changed after the search, is named on stderr and selects nothing. The others are answered, and the exit code is `1`. Input that selects nothing exits `1` too.
-- **What is skipped**: Context lines, separators, and files that are not TypeScript or JavaScript. stderr counts them.
+- **What is skipped**: Context lines, separators, frames of a stack trace in `node_modules`, and files that are not TypeScript or JavaScript. stderr counts them.
+- **Answers of this tool**: The text of `--outline`, `--references`, also with `--summary`, `--definition`, `--constructs` and `--call-paths` is input too, whole or filtered, also with `2>&1`. Their rows select what they name, and the lines around these are skipped, unless one is a hit whose text is on its line. A failure in free words, such as a syntax error of `--outline`, may be named as a hit that is out of date.
 
 No other operation takes `-` for its selectors. See [input from a search](docs/navigation.md#input-from-a-search) for the whole rule.
+
+### Old revisions
+
+`--show` and `--outline` with `--rev REV` read files as `git show REV:FILE` prints them, in place of the disk, with every selector, filter and limit of a read without a project:
+
+```sh
+tsparse --outline --rev main src/a.ts
+tsparse --show --rev HEAD~3 src/a.ts:parseRow src/b.ts:createStore.read
+git grep -n 'claimOne' main -- src | tsparse --show --rev main -
+```
+
+- **`REV`**: Any name that git gives a commit. It is resolved once, and every printed command repeats `--rev` with the abbreviated commit.
+- **`FILE`**: A path as on disk, relative to the working directory or absolute. It need not exist there. One that the commit lacks is named with those near it there, or with how to ask git for its old name.
+- **Rows** begin with `COMMIT:FILE:`, as `git grep REV` prints them. FILE counts from the working directory, while `git show COMMIT:FILE` counts from the top of the repository. JSON has the whole commit in `rev`.
+- **`-`** takes such rows, of the same commit. Without `--rev` they are refused with the command that reads them, and so is `REV:FILE` as an operand.
+- **Not with** `--project`, nor a `DIR`: `git ls-tree -r --name-only REV DIR` lists its files for `-`.
+
+See [old revisions](docs/navigation.md#old-revisions) for the whole rule.
 
 ### `--outline`
 Lists the declarations of files and directories in source order, one row each, so that a pipe through `rg`, `sort` or `head` leaves every row it keeps readable:
@@ -119,16 +158,17 @@ Lists the declarations of files and directories in source order, one row each, s
 A row is `[FILE:]LINE:COLUMN KIND SIGNATURE`. `FILE:LINE:COLUMN` selects the declaration in every other operation. The signature has the qualified name in place of the declared one. A declaration without a name ends with `in PARENT`, and an import or re-export with `from "MODULE"`. An import declaration is one row; `export *` and imports for side effects have none. See [rows](docs/navigation.md#rows).
 
 ```sh
-tsparse --outline ((FILE | DIR) ... | -) [--project TSCONFIG [--direct]] [--match TEXT] [--depth N|all] [--limit N|all] [--literal-limit N|all] [--all] [-H] [-o OUTPUT]
-tsparse --outline ((FILE | DIR) ... | -) --jsonl [--project TSCONFIG [--direct]] [--match TEXT] [--depth N|all] [--limit N|all] [--all] [-o OUTPUT]
-tsparse --outline FILE --json [--pretty] [--project TSCONFIG [--direct]] [--depth N|all] [--limit N|all] [--literal-limit N|all] [--all] [-o OUTPUT]
+tsparse --outline ((FILE | DIR) ... | -) [--project TSCONFIG [--direct] | --rev REV] [--match TEXT] [--no-tests] [--depth N|all] [--limit N|all] [--literal-limit N|all] [--all] [-H] [-o OUTPUT]
+tsparse --outline ((FILE | DIR) ... | -) --jsonl [--project TSCONFIG [--direct] | --rev REV] [--match TEXT] [--no-tests] [--depth N|all] [--limit N|all] [--all] [-o OUTPUT]
+tsparse --outline FILE --json [--pretty] [--project TSCONFIG [--direct] | --rev REV] [--depth N|all] [--limit N|all] [--literal-limit N|all] [--all] [-o OUTPUT]
 ```
 
 - **`FILE ...`**: Several files are answered in the order given, each row beginning with `FILE:`. One that fails is reported on stderr and stops no other; the highest exit code wins. With `--project`, one state of the project answers all. `-H` (`--with-filename`) adds `FILE:` for one file too.
 - **`DIR`**: The TypeScript and JavaScript files that git tracks or would track in it, in path order. Outside a repository, without `git`, or for a directory that git ignores, all but `node_modules` and names that start with a dot. With `--project`, the project's searched files in it. A directory without such files is a failure, and a file that fails stops no other. With `--all`, rows are written as files are read. See [directories](docs/navigation.md#directories).
 - **`-`**: The files that the [lines of a search](#input-from-a-search) on stdin name.
-- **`--jsonl`**: Each row as one line of JSON for `jq`, always with `file`, `line`, `column`, `end`, `kind`, `name`, `exported`, `signature`, `module` and `selector`, `null` where one does not apply. An import has one row for each name, and no limit shortens a row. `selector` is an operand that `--show` takes back. See [rows of JSON](docs/navigation.md#rows-of-json).
+- **`--jsonl`**: Each row as one line of JSON for `jq`, always with `file`, `rev`, `line`, `column`, `end`, `kind`, `name`, `exported`, `signature`, `module` and `selector`, `null` where one does not apply. An import has one row for each name, and no limit shortens a row. `selector` is an operand that `--show` takes back. See [rows of JSON](docs/navigation.md#rows-of-json).
 - **`--match TEXT`**: Only the rows that contain TEXT, in any case. `|` separates literals, any of which matches, and `\|` is a bar. Every level is searched unless `--depth` is given, and each row is read whole, as `--all` prints it. No match exits `1` and says on stderr how many rows were searched.
+- **`--no-tests`**: Leave the [tests and stories](#--references) out of a `DIR` and of the files that `-` names, and say on stderr how many. A file named as an operand is printed in any case.
 - **`--depth N|all`**: Levels to print (default two; `1`, or `0`, is the top level alone and `all` every level). A row says how many it hides, as `N more inside`.
 - **`--literal-limit N|all`**: Characters to print of each literal in a signature or callback label.
 - **`--limit N|all`**: Rows to print of each file or directory ([display caps](#display-caps); removed when writing to `-o` without `--limit`).
@@ -145,6 +185,7 @@ tsparse --outline src/host.ts --all | rg Promise
 tsparse --outline --all src | rg ' import .* from "zod"'
 tsparse --outline --all --jsonl src | jq -r 'select(.exported and .kind == "function") | .selector'
 tsparse --outline --project tsconfig.json src/host.ts --json -o outline.json
+tsparse --outline --rev main src/host.ts
 ```
 
 ### `--test-outline`
@@ -170,19 +211,20 @@ Prints the exact source of each selected declaration with original 1-based line 
 **A read that selects no one declaration exits `1`, and still prints what its retry would, when that is at most 100 lines in all.** An ambiguous selection prints every candidate, and a missed position or line prints the declaration that contains it. The answer is then a result, on stdout or in the `-o` file, whose first line says why the selection failed and whether the source is cut. Longer candidates, and any of which the filters leave no line, are listed on stderr, each with the command that reads it. A missed name prints no source: it lists up to three names of `FILE` close to it, its import hint, and the command that searches the nearest `tsconfig.json` above `FILE` (no project is loaded to name it). See [failed reads](docs/navigation.md#failed-reads).
 
 ```sh
-tsparse --show (SELECTOR [SELECTOR ...] | -) [--lines RANGES] [--match TEXT [--context N]] [--compact] [--project TSCONFIG [--direct]] [--limit N|all] [--all] [--json [--pretty]] [-o OUTPUT]
-tsparse --show --test-path JSON FILE [--lines RANGES] [--match TEXT [--context N]] [--compact] [--limit N|all] [--all] [--json [--pretty]] [-o OUTPUT]
-tsparse --show (--name NAME [--kind KIND] [--top-level] [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--lines RANGES] [--match TEXT [--context N]] [--compact] [--project TSCONFIG [--direct]] [--limit N|all] [--all] [--json [--pretty]] [-o OUTPUT]
+tsparse --show (SELECTOR [SELECTOR ...] | -) [--lines RANGES] [--match TEXT [--context N]] [--compact] [--uses] [--project TSCONFIG [--direct] | --rev REV] [--limit N|all] [--all] [--json [--pretty]] [-o OUTPUT]
+tsparse --show --test-path JSON FILE [--rev REV] [--lines RANGES] [--match TEXT [--context N]] [--compact] [--uses] [--limit N|all] [--all] [--json [--pretty]] [-o OUTPUT]
+tsparse --show (--name NAME [--kind KIND] [--top-level] [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--lines RANGES] [--match TEXT [--context N]] [--compact] [--uses] [--project TSCONFIG [--direct] | --rev REV] [--limit N|all] [--all] [--json [--pretty]] [-o OUTPUT]
 ```
 
 - **`SELECTOR`**: One of the [selectors](#selectors). For `FILE:LINE`, a longer declaration shows the lines around LINE, with a smaller default limit ([display caps](#display-caps)).
 - **`-`**: The declarations around the [hits of a search](#input-from-a-search) on stdin.
-- **`--name NAME`**: Select by exact declared name or dotted containment path (e.g., `RunHost.run`). With `--project`, `FILE` is optional and searches all project files when omitted. An import or export specifier has a name only where it renames, so a miss on a name `FILE` imports or re-exports without renaming names each such specifier, its module when present and the `--definition --at` command that finds its declaration, in the given project or the nearest above `FILE`.
+- **`--name NAME`**: Select by exact declared name or dotted containment path (e.g., `RunHost.run`). With `--project`, `FILE` is optional and searches all project files when omitted. An import or export specifier has a name only where it renames, so a miss on a name `FILE` imports or re-exports without renaming names each such specifier, its module when present and the `--definition --at` command that finds its declaration, in the given project or the nearest above `FILE`. A dotted name may be a member of a type, which `--show` does not ask for: with `--project`, the miss gives the `--references` command that does.
 - **`--at [FILE:]LINE:COLUMN`**: Select the declaration whose name or anchor is at the 1-based line and UTF-16 column; where there is none, a statement's first token selects that statement (kind `statement`), such as an `it(...)` test or an `expect(...)` line.
 - Add `--kind function` or another exact outline kind to `--name`. Add `--top-level` to exclude all catalog children, including those under keyless callbacks. These filters intersect and apply only to reads.
 - Where candidates or suggestions are listed without source, follow the `--show` retry of the one you want (`next.argv` per item in JSON). With source, JSON adds `range` and `source` to each.
 - `--lines 1-3,8,20-25` selects inclusive, one-based file lines within the declaration. `--match TEXT` adds the lines that contain TEXT in any case, where `|` separates literals and `\|` is a bar, as for `--outline`. `--context N` adds N lines around each hit (default zero).
 - `--compact` prints one file and line range per span. Touching spans merge, gaps are marked and an empty view still succeeds. [Excerpt JSON](docs/navigation.md#selected-lines) uses `spans` and `omitted` and limits declaration metadata to kind, anchor and range.
+- `--uses` lists below the source [what it uses](docs/navigation.md#what-a-declaration-uses): one row of `--outline` for each declaration outside it whose name the source uses, in the order of first use, which `--show -` and `--references -` take back. An imported name is the row of its import, and with `--project` the row of its declaration, followed through re-exports. A last line names what the file does not declare, or with `--project` what does not resolve. FILE alone, and `-` with `--project`, take no `--uses`.
 - `--limit N|all` caps the selected lines of each declaration printed, after filtering, or the list of candidates ([display caps](#display-caps)). It does not change the 100 lines under which a failed read prints source. `--all` prints every line, unless `--limit N` is beside it.
 
 **Examples:**
@@ -190,6 +232,8 @@ tsparse --show (--name NAME [--kind KIND] [--top-level] [FILE] | --at [FILE:]LIN
 set -o pipefail  # so that a pipe fails when a command in it does
 tsparse --show src/host.ts:createRunHost,launch src/main.ts:219
 rg -n 'createRunHost' src | tsparse --show -
+tsparse --show --uses --project tsconfig.json src/host.ts:createRunHost
+tsparse --show --rev HEAD~3 src/host.ts:createRunHost
 tsparse --show --project tsconfig.json RunHost.run src/api.ts
 tsparse --show --name createRunHost src/host.ts --lines 1-3,8,20-25 --match 'deadline|timeout' --context 2 --compact
 tsparse --show --project tsconfig.json --name RunHost.run
@@ -219,11 +263,13 @@ Keep the result even on a nonzero exit. Text and JSON both deliver successful ex
 
 Project queries require an explicit `--project TSCONFIG` (no ancestor directory search). They automatically start and reuse a per-project background service that rebuilds when inputs change; pass `--direct` to run in the CLI process instead. Project loading reads only regular files: a source, `tsconfig.json`, or `package.json` that is a pipe, device, or socket is refused with `PATH: not a regular file` (exit `2`), never read.
 
+`--show` and `--outline` with `--project` read syntax alone, so an import that leads nowhere changes nothing in them: they answer, with exit `0` and no note. `--references`, `--definition`, `--call-paths` and `--constructs` answer with what is missing as gaps. `--type` answers whatever needs nothing of the missing module, with exit `0` and no note, and names the module where a type or a member needs it. `--value-flow` and edits refuse such a project.
+
 Demanded JSX dependencies, including contextual JSX, use `jsx_typing_required`. Partial search gaps name excluded locations, not proven matches; other unsupported dependencies keep their distinct reasons. Resource and internal failures still end the whole query.
 
 The nearest `node_modules/typescript/package.json` above the configuration's canonical directory selects the project dialect: any TypeScript 5.x version selects TypeScript 5.6 rules for configuration, resolution and the installed compiler's standard libraries; only 5.6.3 is validated. No installed compiler, or another major version, selects TypeScript 7. TypeScript 7.0.2 remains the semantic authority. `tsparse --doctor --project TSCONFIG` reports the installed manifest/version, selected dialect, validation caveat and standard-library source in its `compatibility` check.
 
-In the 5.6 dialect, `baseUrl` and `paths` participate in module resolution and import hints, ambient `@types` packages follow 5.6.3's selection rules, and standard libraries come from the installed compiler's `lib` directory. The TypeScript 7 dialect refuses `baseUrl` as `Unsupported` (exit `1`). Project namespace declarations written `module X {}` load under the 5.6 dialect; under TypeScript 7, TS1540 fails loading where the file's diagnostic policy requires checking it. File-local `--check` always applies TypeScript 7's rule. See [compiler selection](docs/references.md#compiler-selection) for option inheritance, diagnostics and the retained ordering differences.
+In the 5.6 dialect, `baseUrl` and `paths` participate in module resolution and import hints, ambient `@types` packages follow 5.6.3's selection rules, and standard libraries come from the installed compiler's `lib` directory, with every library they reference there. The TypeScript 7 dialect refuses `baseUrl` as `Unsupported` (exit `1`). Project namespace declarations written `module X {}` load under the 5.6 dialect; under TypeScript 7, TS1540 fails loading where the file's diagnostic policy requires checking it. File-local `--check` always applies TypeScript 7's rule. See [compiler selection](docs/references.md#compiler-selection) for option inheritance, diagnostics and the retained ordering differences.
 
 Under the **TypeScript 5.6 dialect**, configuration failures remain failures:
 
@@ -245,9 +291,10 @@ tsparse --type --project TSCONFIG (SELECTOR [SELECTOR ...] | --name NAME [FILE] 
 ```
 
 - **`SELECTOR`**: One or more [selectors](#selectors), each a declaration or position whose type to print.
-- **`--expand`**: Include a bounded structural graph of the type.
-- **`--depth 0..32`**: Number of type edges to expand when `--expand` is set (default `3`).
-- **`--limit N|all`**: Cap ambiguity candidates ([display caps](#display-caps)).
+- A dotted name may be a member that no declaration contains, [as `--references` finds it](#--references). It has the type that it has through its head: `Conversation.promptCount` is `number`, not the type of the schema's field.
+- **`--expand`**: Print one row for each member of the type, as [below](#the-members-of-a-type).
+- **`--depth 0..32`**: With `--expand`, print a bounded graph of the type instead, with that number of type edges. `--json` has that graph always, by default with one edge.
+- **`--limit N|all`**: Cap the member rows and ambiguity candidates ([display caps](#display-caps)).
 
 **Examples:**
 ```sh
@@ -256,12 +303,35 @@ tsparse --type --project tsconfig.json --at src/host.ts:42:10
 tsparse --type --project tsconfig.json --name createRunHost --expand --depth 2 --json
 ```
 
+#### The members of a type
+
+`--expand` prints the selection and then one row for each member that TypeScript gives the type, also those that are inherited, inferred from a schema, or computed by `Pick`, `Omit` or `Partial`:
+
+```text
+$ tsparse --type --expand --project tsconfig.json schema.ts:Conversation
+schema.ts:7:13 type Conversation: { id: string; promptCount: number; }
+schema.ts:6:44 property id: string
+schema.ts:6:53 property promptCount: number
+```
+
+A row is complete by itself: `FILE:LINE:COLUMN KIND NAME: TYPE`. The position is that of the member's declaration. `--references --at` finds the uses of the member from it, and `| tsparse --show -` prints the declarations of the rows. `-` stands for the position of a member that the project's own files do not declare, such as one of a library. That of a computed name, `[key]`, is its bracket. A row fails when its member is no longer at its position.
+
+- `private`, `protected` and `readonly` stand before the name, and `?` after that of an optional member. An accessor is a `getter` or a `setter`.
+- Signatures are the rows `call (x: number): string`, `construct (x: number): Box` and `index [key: string]: unknown`.
+- Each alternative of a union is a row, `alternative TYPE`, with its members below. `null` and `undefined` are in the first row alone.
+- A primitive, an array, a tuple or a function has the first row alone.
+- A member whose type cannot be established has the reason in place of its type, and the answer is partial, exit `1`. Where members may have no row, as those of a missing base class, the first row ends in `— members may be missing: REASON`.
+- A cut is said on stderr, with the command that shows the rest. `--limit N` sets the number of rows, and `--limit all` also shows long types whole.
+- A member that nothing declares, as `home` of `Record<"home", number>`, is `- property Scores.home: number`.
+
+[docs/types.md](docs/types.md#the-members-of-a-type) has the details.
+
 ### `--references`
 Groups declarations and occurrences of a symbol across a project, following import/export aliases and keeping shadowed bindings in separate groups.
 
-A missing import can leave a lexical or member search `partial` (exit `1`). Read the confirmed hits on stdout and the path in each gap (`coverage.gaps` in JSON). Zero confirmed calls on a partial result cannot rule out callers. `--no-tests` can exclude an unrelated broken test. Neither it nor `--file` hides a dependency of a file still in scope. See [missing imports](docs/references.md#missing-imports).
+A missing import can leave a lexical or member search `partial` (exit `1`). Read the confirmed hits and the gaps on stdout (`coverage.gaps` in JSON). Zero confirmed calls on a partial result cannot rule out callers. `--no-tests` can exclude an unrelated broken test. Neither it nor `--file` hides a dependency of a file still in scope. See [missing imports](docs/references.md#missing-imports).
 
-After a line with the counts, text prints what the answer leaves out (gaps, and members that a bare name did not search), then one row for each occurrence, which ends with the name of its symbol. A renamed alias has its spelling in parentheses before that name. That `--limit` cut the rows is said on stderr, before the text; among several selections each notice begins with its selection as given.
+After a line with the counts, and the number of members that a bare name did not search, text prints what the answer leaves out, then one row for each occurrence, which ends with the name of its symbol. A renamed alias has its spelling in parentheses before that name. That `--limit` cut the rows is said on stderr, before the text; among several selections each notice begins with its selection as given.
 
 ```text
 tsconfig.json: `run` 1 group, 3 occurrences in 2 files; coverage lexical, complete
@@ -271,19 +341,47 @@ src/app.ts:1:17 import (start) run
 src/app.ts:2:1 use (start) run
 ```
 
+**Gaps** are places that have the name and could not be judged, and imports that lead nowhere. Those with one cause are one line, which names the first three places to check by hand. A missing module is one cause however its importers spell it. Text shows 10 lines, and `--limit all` every line and place; a notice on stderr gives that command when some were left out. `--constructs` and `--call-paths` print their gaps so too:
+
+```text
+gap: cannot resolve "src/lib/build-info/build-info.generated" (14 imports: scripts/bind-editor-fixtures.ts:27:28, scripts/build-agentd.test.ts:19:28, scripts/build-agentd.ts:5:28, …)
+gap: cannot resolve package "zod" (src/config.ts:3:19)
+```
+
+**A miss exits `1`** with outcome `not_found` or `ambiguous`, never as a search without uses:
+
+- A bare name that only members have searches the member when they are one symbol, and the first line names it. Several, such as a static and an instance method, are listed with the position that selects each.
+- A name that nothing declares but that a file has, such as a library's `toUpperCase`, gives the number of places and the command that searches the symbol at the first that has one, of at most 50 tried. When `FILE:NAME` misses and another file declares the name, the command without `FILE` follows.
+- A position in no name says that nothing was searched.
+
+A shorthand property (`{ launch }`) counts as a member that was not searched. No position on it selects it, because its name is a use of the value; the line gives its place and the search by its object's name, `FILE:api.launch`. Where the object has no name, a position on a use searches it.
+
+A dotted name that no declaration contains is looked up through the type of the longest part that one has: `Sub.run` of a base class, `api.launch` of an object, or a member of an inferred, mapped or imported type, or an export of a package such as `z.object`. Its answer is that of a position on a use. A name that is a type and a value gives the groups of both, as `FILE:NAME` of its declaration does, and a position on a use the group of one. A member below such a name, or below a class that is also a namespace, is looked for in the type first. `null` and `undefined` are removed between segments; arrays, promises and return types are not entered. A shorter part is asked where the longest lacks the member.
+
+- A member of only some alternatives of a union is found, and the first line says of how many: `` `Shape.r` in 1 of 2 alternatives ``.
+- Several different members are listed by what selects each.
+- A miss names the declaration and the segment that its type lacks, the `--type --expand` command that lists the members, and up to three declarations with the last name.
+- A type that cannot be established is a located failure, exit `1`, not a missing member. So is a property that an assignment gives a function, as `f.label = "x"` does, also one with the name of a library's member, and every member of a type made from that function, as `Readonly<typeof f>`. Add `FILE:` to leave out other declarations of the name.
+
+Zero occurrences with exit `0` are always about a symbol that was found, for example under `--calls` or `--file`.
+
 If a dependency declaration uses `export *` or `export type *` from a missing optional package, that re-export supplies no names. The remaining exports stay searchable.
 
 ```sh
-tsparse --references --project TSCONFIG (SELECTOR [SELECTOR ...] | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [-o OUTPUT]
+tsparse --references --project TSCONFIG (SELECTOR [SELECTOR ...] | - | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [-o OUTPUT]
+tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--jsonl] [-o OUTPUT]
 ```
 
 - **`SELECTOR`**: One or more [selectors](#selectors). The project is loaded once and the filters apply to each search.
-- **`--name NAME`**: A bare name (e.g., `run`) searches lexical declarations, imports, and export aliases and notes any unsearched members; a dotted name (e.g., `RunHost.observe`) searches a member by resolved receiver type. Optional `FILE` operand narrows candidate declarations to `FILE`.
+- **`-`**: The symbols that the [lines of a search](#input-from-a-search) or a list on stdin name.
+- **`--name NAME`**: A bare name (e.g., `run`) searches lexical declarations, imports, and export aliases and counts the members of that name in the first line, or searches the one member that has it; a dotted name (e.g., `RunHost.observe`) searches a member by resolved receiver type, one that the name contains or one of the type of its first part. Optional `FILE` operand narrows candidate declarations to `FILE`.
 - **`--at [FILE:]LINE:COLUMN`**: Select the identifier at the given position.
 - **`--calls`**: Keep only direct call, `new`, and tagged-template occurrences.
-- **`--no-tests`** filters out test occurrences after the configured project loads. Test files and their dependencies still load, and selected declarations stay in the result. Coverage follows imports from included files even through a test.
+- **`--summary`**: Print [one row for each symbol](#counts-of-uses) in place of its occurrences. A bare `FILE` then stands for each name that it exports.
+- **`--jsonl`**: With `--summary`, print each row as one JSON object.
+- **`--no-tests`** filters out the occurrences in tests and stories after the configured project loads: files in a directory `test`, `tests`, `__tests__` or `.storybook`, and files whose name ends in `.test`, `.spec`, `.stories` or `.story` before the extension. These files and their dependencies still load, and selected declarations stay in the result. Coverage follows imports from included files even through a test.
 - **`--file FILE`**: Filter occurrences to `FILE` without narrowing candidate declarations.
-- **`--limit N|all`**: Cap displayed occurrences across groups ([display caps](#display-caps)).
+- **`--limit N|all`**: Cap displayed occurrences across groups, lines of gaps and their places, and candidates ([display caps](#display-caps)).
 - **`--pretty`**: Alone or with `--json`, emits the indented JSON result document.
 
 **Examples:**
@@ -292,12 +390,37 @@ tsparse --references --project tsconfig.json src/api.ts:run,stop --no-tests
 tsparse --references --project tsconfig.json --name run
 tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests
 tsparse --references --project tsconfig.json --at src/app.ts:12:8 --pretty
+tsparse --references --summary --project tsconfig.json src/api.ts src/app.ts:start
 ```
+
+#### Counts of uses
+
+`--summary` answers for many symbols at once who still uses each:
+
+```text
+tsconfig.json: 4 symbols: 2 without uses, 1 not found; coverage lexical, complete
+src/a.ts:9:17 toRow  6 uses: 2 own, 3 production, 1 tests; 2 imports, 1 re-export
+src/a.ts:3:17 parseRow  no uses; 1 import; 1 member named parseRow not searched: src/a.ts:Table.parseRow
+src/index.ts:2:10 begin  no uses; 2 re-exports; re-exports src/b.ts:4:14
+src/a.ts:gone  not found: no declaration, import, or export matches `gone`; candidates narrowed to src/a.ts
+```
+
+- `own` is the file that declares the symbol; the others are the [classes of files](docs/references.md#command). Imports and re-exports are not uses. `literals` are the object literals that give a member its value.
+- `no uses` is proven: every file was searched. `no uses found, partial` is not, since a gap may hide a use, and `no uses; tests, stories not searched` says what `--no-tests` left out. With `--calls` a row counts only calls.
+- A member's name in a string is not found, as in `Pick<Api, "live">`. Before you delete a member, [look for it](docs/references.md#unused-exports-from-knip).
+- The counts of a re-export are those of the symbol in the whole project. `export *` has no row, and stderr counts them.
+- A row selects by its position and name together, since a shorthand property and a parameter property share their position with another symbol: `src/a.ts:5:41 Box.id`. Members of the same name are not counted, and the row gives the selector of one.
+- A symbol of a package or a library has the position of its import or first use, and ends in `declared at node_modules/pkg/index.d.ts:1:25`. Where no searched file names it, or no position selects it alone, `-` stands for the position.
+- `no file searched: --no-tests leaves out src/a.test.ts` says that `--file` and `--no-tests` left nothing to search.
+- Exit `0` needs every selection found and complete coverage. A symbol without uses is no failure.
+- The rows are input for `--show -` and `--references -`. `--jsonl` has `null` for what was not searched.
+
+[docs/references.md](docs/references.md#unused-exports-from-knip) has a command that takes the report of `knip`.
 
 ### `--definition`
 Use `--at` to follow a known import chain while other imports are broken. If a selected alias needs a missing module, the diagnostic gives its dependency path and the command exits `1`. A bare name needs every matching candidate to resolve.
 
-Prints the declarations of the symbols a position or name selects, following import and export aliases (including re-exports and `export *`) to the original declarations: one group per symbol, one `FILE:LINE:COLUMN` per declaration. A call or `new` lists every declaration of the callee, never one signature. A position in no identifier (a keyword, whitespace, a module specifier) or a name with no candidate exits `1` with `not_found`, never an empty result; a member position (a property access, a member's name, a literal key, a parameter property's modifier) exits `1` naming the `--references --at` command that finds the member's declarations.
+Prints the declarations of the symbols a position or name selects, following import and export aliases (including re-exports and `export *`) to the original declarations: one group per symbol, one row `FILE:LINE:COLUMN declaration NAME` per declaration, which `--show -` reads. A call or `new` lists every declaration of the callee, never one signature. A position in no identifier (a keyword, whitespace, a module specifier) or a name with no candidate exits `1` with `not_found`, never an empty result; a member position (a property access, a member's name, a literal key, a parameter property's modifier) exits `1` naming the `--references --at` command that finds the member's declarations.
 
 ```sh
 tsparse --definition --project TSCONFIG (SELECTOR [SELECTOR ...] | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--json [--pretty]] [-o OUTPUT]
@@ -315,7 +438,7 @@ tsparse --definition --project tsconfig.json --name formatTitle src/app.ts
 ```
 
 ### `--constructs`
-Lists the object literals whose contextual type constructs the selected interface, class, or type alias (per union alternative, generic instantiations included), and the properties each does not certainly provide, optional ones included. Presence is the compiler's model of the literal: `absent`, or `unknown` through optional or conditional spreads, index signatures, or `any`. By default it examines the literals with a member naming one of the target's keys, or with no named member (`{}`, only spreads, only computed names); the header reads `N of M literals examined`, and a line counts the rest.
+Lists the object literals whose contextual type constructs the selected interface, class, or type alias (per union alternative, generic instantiations included), and the properties each does not certainly provide, optional ones included. Presence is the compiler's model of the literal: `absent`, or `unknown` through optional or conditional spreads, index signatures, or `any`. By default it examines the literals with a member naming one of the target's keys, or with no named member (`{}`, only spreads, only computed names); the header reads `N of M literals examined`, and a line counts the rest. Each site is a row that `--show -` reads.
 
 ```sh
 tsparse --constructs --project TSCONFIG (--name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--missing KEY] [--all-literals] [--no-tests] [--file FILE] [--limit N|all] [--json [--pretty]] [-o OUTPUT]
@@ -324,7 +447,7 @@ tsparse --constructs --project TSCONFIG (--name NAME [FILE] | --at [FILE:]LINE:C
 - **`--name NAME`**: The declaration to construct, by `--show`'s selectors; optional `FILE` narrows the candidates.
 - **`--missing KEY`**: Keep only the sites whose constructed type declares the string key `KEY` (compared exactly; `''` is a key) and that do not certainly provide it. A key the target does not declare as a string key fails with `UnknownProperty` (exit `1`).
 - **`--all-literals`**: Examine every literal, also those whose named members name only keys the target does not declare (for example a type assertion such as `{other: 1} as Options`, a union member those keys choose, a union context with a member accepting any key such as `View | {}`, or an excess-property error). Several times slower on a large project; narrow it with `--file` or `--no-tests`. A target with an index signature, an empty alternative, or the global `Object` as an alternative always examines every literal.
-- **`--no-tests`**: Skip the literals in test paths.
+- **`--no-tests`**: Skip the literals in [tests and stories](#--references).
 - **`--file FILE`**: Keep only the sites in `FILE`.
 - **`--limit N|all`**: Cap displayed sites, lacking properties per construction, gaps, and ambiguity candidates ([display caps](#display-caps)).
 
@@ -340,7 +463,7 @@ tsparse --constructs --project tsconfig.json --name Options --all-literals --jso
 
 ## 4. Edit Declarations
 
-Editing is two-phase: preview commands (`--replace-body`, `--insert-after`, `--edit-batch`) validate syntax, comment directives (`@ts-ignore`/`@ts-expect-error`), and JSDoc attachment, print a unified diff, and never modify source files. Passing `--plan PLAN` saves the prepared edit batch to a new file, which `--apply PLAN` then writes atomically.
+Editing is two-phase: preview commands (`--replace-body`, `--insert-after`, `--edit-batch`) validate syntax, comment directives (`@ts-ignore`/`@ts-expect-error`), and JSDoc attachment, print a unified diff, and never modify source files. With `--project`, a preview also lists `new name problems`: the rows of `--check --project` that the proposed text has and the original has not, in the changed files and in those that import from them. They refuse nothing and leave the exit code `0`. This check loads the project once more, so with `--project` a preview takes as long as a first request to the service; name the `FILE` without `--project` to go without it. Passing `--plan PLAN` saves the prepared edit batch to a new file, which `--apply PLAN` then writes atomically.
 
 Only TypeScript files (`.ts`, `.tsx`, `.mts`, `.cts`) are edited: every edit operation, `--apply` included, refuses a JavaScript file with `FILE: JavaScript files cannot be edited; editing needs a .ts, .tsx, .mts, or .cts file` (`Unsupported`, exit `1`).
 
@@ -353,7 +476,7 @@ tsparse --replace-body (--name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) --f
 
 - **`--from FRAGMENT`**: File containing the replacement body (`-` for stdin).
 - **`--plan PLAN`**: Save the prepared edit plan to a new file `PLAN` for `--apply`.
-- **`--limit N|all`**: Cap ambiguity candidates and diff lines per file ([display caps](#display-caps)).
+- **`--limit N|all`**: Cap ambiguity candidates, new name problems and diff lines per file ([display caps](#display-caps)).
 
 **Examples:**
 ```sh
@@ -491,7 +614,7 @@ tsparse --references-serve --project TSCONFIG
 ### `--doctor`
 By default, checks project prerequisites without loading a project or starting a service. Without `--project`, checks build capabilities, `TSPARSE_*` environment variables, and the runtime directory (the rule that chose it, `0700` permissions, and socket path length). With `--project`, also checks `tsconfig.json` readability; compiler compatibility (the nearest installed TypeScript manifest/version, the selected dialect, the 5.6.3-only validation caveat and standard-library source); service status; and whether a running service's inherited limits differ from the current environment. An unreadable or versionless compiler manifest is a finding, as loading would fail.
 
-With `--project`, add `--load` to ask the project service to load and bind the project, starting the service if needed. A `project load` finding (exit `1`) names the failing stage and its effect on coverage. For unresolved imports in a bound project, it gives the count and one dependency path with the importer, source position and module specifier. Fix the input and retry. The service checks for changes, including newly created files, on every request.
+With `--project`, add `--load` to ask the project service to load and bind the project, starting the service if needed. A `project load` finding (exit `1`) names the failing stage and its effect on coverage. For unresolved imports in a bound project, it gives the count and one dependency path with the importer, source position and module specifier. For a missing type definition file (`Cannot find type definition file for 'NAME'`) it says what to do: install the project's packages where the one that should have the file is absent, remove `typeRoots` or name the file with `/// <reference types>` where `typeRoots` keeps an installed one from being found, and otherwise correct the `types` entry or `/// <reference types>` that names it. Fix the input and retry. The service checks for changes, including newly created files, on every request.
 
 A passing runtime metadata check does not prove lock writability. On ordinary project queries, directory creation/inspection and lock failures retain exit `2` and name `TMPDIR`/`TSPARSE_SERVICE_DIR` remedies, including why `TMPDIR` was skipped. A directory privacy failure instead names the permission or ownership remedy, such as `chmod 700`.
 
@@ -534,24 +657,36 @@ Use `--limit N|all` for list length, `--literal-limit N|all` for outline literal
 | `--show-batch` | `lines` | `400` | source lines in file order after selection |
 | `--show-batch` | `candidates` | `50` | candidates of an ambiguous selection whose source is not printed |
 | `--references` | `occurrences` | `200` | occurrences counted across groups |
+| `--references` | `symbols` | `200` | rows of --summary |
+| `--references` | `gap_lines` | `10` | lines of the gaps of a partial answer, one for each cause |
+| `--references` | `gap_places` | `3` | places of each of those lines |
+| `--references` | `candidates` | `50` | candidates of an ambiguous selection |
+| `--type` | `members` | `200` | rows of the members of a type (--expand without --depth) |
+| `--type` | `type_chars` | `200` | characters of the type in each of them (whole only with --limit all) |
 | `--type` | `candidates` | `50` | candidates of an ambiguous selection |
 | `--constructs` | `sites` | `200` | construction sites |
 | `--constructs` | `lacks` | `20` | properties each construction lacks |
-| `--constructs` | `gaps` | `50` | gaps of a partial answer |
+| `--constructs` | `gap_lines` | `10` | lines of the gaps of a partial answer, one for each cause |
+| `--constructs` | `gap_places` | `3` | places of each of those lines |
 | `--constructs` | `candidates` | `50` | candidates of an ambiguous selection |
 | `--call-paths` | `results` | `200` | call edges across paths, other callers and branches |
 | `--call-paths` | `unknowns` | `50` | unknowns of a partial answer |
-| `--call-paths` | `gaps` | `50` | gaps of a partial answer |
+| `--call-paths` | `gap_lines` | `10` | lines of the gaps of a partial answer, one for each cause |
+| `--call-paths` | `gap_places` | `3` | places of each of those lines |
 | `--call-paths` | `candidates` | `50` | candidates of an ambiguous selection |
 | `--value-flow` | `results` | `200` | results (origins or destinations) |
 | `--value-flow` | `unknowns` | `50` | unknowns of a partial answer |
 | `--value-flow` | `steps` | `16` | steps of each path shown |
 | `--value-flow` | `candidates` | `50` | candidates of an ambiguous selection |
+| `--check` | `problems` | `200` | rows of --check --project |
 | `--replace-body` | `candidates` | `50` | candidates of an ambiguous selection |
+| `--replace-body` | `problems` | `50` | rows of new name problems with --project, whose cut is announced on stderr |
 | `--replace-body` | `diff_lines` | `400` | diff lines per changed file |
 | `--insert-after` | `candidates` | `50` | candidates of an ambiguous selection |
+| `--insert-after` | `problems` | `50` | rows of new name problems with --project, whose cut is announced on stderr |
 | `--insert-after` | `diff_lines` | `400` | diff lines per changed file |
 | `--edit-batch` | `candidates` | `50` | candidates of an ambiguous selection |
+| `--edit-batch` | `problems` | `50` | rows of new name problems with --project, whose cut is announced on stderr |
 | `--edit-batch` | `diff_lines` | `400` | diff lines per changed file |
 <!-- END generated display caps -->
 

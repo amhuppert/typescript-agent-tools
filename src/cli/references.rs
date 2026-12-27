@@ -11,24 +11,27 @@
 //! stderr.
 //!
 //! A result shows at most its cap of occurrences, counted across groups in
-//! the result's order (`super::delivery::Cap`); every group, declaration,
-//! gap, and the member hint are always shown, and the header counts every
-//! occurrence.
+//! the result's order (`super::delivery::Cap`), and of its gaps what
+//! `super::gaps` does; every group, declaration, and the member hint are
+//! always shown, and the header counts every occurrence.
 
 use super::command_line;
 use super::delivery::{self, Cap, Delivery, Display, Text, write_displayed, write_document};
+use super::gaps;
+use super::missed_members::{self, Following};
 use super::navigation::on_one_line;
 use super::paths::{self, place};
-use super::registry::{FlagId, OCCURRENCES};
+use super::registry::{CANDIDATES, FlagId, OCCURRENCES};
+use super::selector;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use typescript_parser::references::{
     DefinitionAnswer, DefinitionResult, DefinitionSelection, DefinitionSelectionFailure, Location,
-    MemberSuggestion, Occurrence, ReferenceAnswer, ReferenceFilters, ReferenceGap, ReferenceGroup,
-    ReferenceOutcome, ReferenceQuery, ReferenceResult, ReferenceSelection,
-    ReferenceSelectionFailure,
+    MemberSuggestion, NamedLocation, Occurrence, ReferenceAnchor, ReferenceAnswer,
+    ReferenceFilters, ReferenceGroup, ReferenceOutcome, ReferenceQuery, ReferenceResult,
+    ReferenceSelection, ReferenceSelectionFailure, Role, SomeAlternatives, SpelledNames,
 };
 use typescript_parser::source::SourcePosition;
 
@@ -38,23 +41,30 @@ use typescript_parser::source::SourcePosition;
 /// step 4).
 pub(crate) fn answer<'a>(
     answer: &'a ReferenceAnswer,
+    config: &'a str,
     pretty: bool,
     display: &'a Display,
 ) -> Delivery<'a> {
-    let cap = display.cap(&OCCURRENCES);
-    let text = move || match answer {
-        ReferenceAnswer::Selected(result) => result_text(result, cap),
-        ReferenceAnswer::Unselected(selection) => unselected_text(selection).into(),
-    };
+    match answer {
+        ReferenceAnswer::Selected(selected) => result(selected, config, pretty, display),
+        ReferenceAnswer::Unselected(selection) => unselected(selection, config, pretty, display),
+    }
+}
+
+/// A selection of no symbol, or of several, in the forms of [`answer`].
+pub(super) fn unselected<'a>(
+    selection: &'a ReferenceSelection,
+    config: &'a str,
+    pretty: bool,
+    display: &'a Display,
+) -> Delivery<'a> {
+    let cap = display.cap(&CANDIDATES);
+    let text = move || unselected_text(selection, config, cap).into();
     Delivery {
-        code: match answer {
-            ReferenceAnswer::Selected(result) => code(result),
-            ReferenceAnswer::Unselected(_) => delivery::UNSELECTED,
-        },
-        text_is_result: matches!(answer, ReferenceAnswer::Selected(_)),
-        document: Box::new(move |writer, pretty| match answer {
-            ReferenceAnswer::Selected(result) => write_result(writer, result, cap, pretty),
-            ReferenceAnswer::Unselected(_) => write_document(writer, answer, pretty),
+        code: delivery::UNSELECTED,
+        text_is_result: false,
+        document: Box::new(move |writer, pretty| {
+            write_unselected(writer, selection, config, cap, pretty)
         }),
         text: (!pretty).then_some(Box::new(text)),
     }
@@ -64,11 +74,12 @@ pub(crate) fn answer<'a>(
 /// forms of [`answer`].
 pub(crate) fn result<'a>(
     result: &'a ReferenceResult,
+    config: &'a str,
     pretty: bool,
     display: &'a Display,
 ) -> Delivery<'a> {
     let cap = display.cap(&OCCURRENCES);
-    let text = move || result_text(result, cap);
+    let text = move || result_text(result, config, display);
     Delivery {
         code: code(result),
         text_is_result: true,
@@ -119,6 +130,41 @@ fn write_result(
     write_displayed(writer, &shown, Some(display), pretty)
 }
 
+/// A miss's or an ambiguity's document: as the library gives it, with the
+/// command of a miss (`next.argv`), and with the candidates its cap keeps.
+fn write_unselected(
+    writer: &mut dyn std::io::Write,
+    selection: &ReferenceSelection,
+    config: &str,
+    cap: Cap,
+    pretty: bool,
+) -> std::io::Result<()> {
+    if let ReferenceSelectionFailure::Ambiguous { candidates } = &selection.outcome {
+        let returned = cap.shown(candidates.len());
+        let display = cap.display(candidates.len(), returned);
+        let mut shown = selection.clone();
+        if let ReferenceSelectionFailure::Ambiguous { candidates } = &mut shown.outcome {
+            candidates.truncate(returned);
+        }
+        return write_displayed(writer, &shown, display, pretty);
+    }
+    #[derive(Serialize)]
+    struct Next<'a> {
+        #[serde(flatten)]
+        selection: &'a ReferenceSelection,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next: Option<serde_json::Value>,
+    }
+    let absolute = |file: &str| {
+        paths::absolute(Some(&selection.project), file)
+            .display()
+            .to_string()
+    };
+    let next = nearer(selection, config, absolute).into_iter().next();
+    let next = next.map(|(_, argv)| serde_json::json!({ "argv": argv }));
+    write_document(writer, &Next { selection, next }, pretty)
+}
+
 /// A complete result exits 0, and a partial one 1.
 fn code(result: &ReferenceResult) -> u8 {
     match result.outcome {
@@ -129,11 +175,12 @@ fn code(result: &ReferenceResult) -> u8 {
 
 /// The header, `CONFIG: SELECTION N groups, M occurrences in K files`, with
 /// the FILE operand that narrowed the candidates, the filters that bounded
-/// the occurrences, and the coverage; then what the answer leaves out, each
-/// gap and the members a bare name did not search, where a reader who stops
+/// the occurrences, and the coverage; then what the answer leaves out, its
+/// gaps and the members a bare name did not search, where a reader who stops
 /// early still sees it; then each group, with the occurrences its cap keeps.
-/// The cut is a notice, which no filter of the rows removes.
-fn result_text(result: &ReferenceResult, cap: Cap) -> Text {
+/// A cut is a notice, which no filter of the rows removes.
+fn result_text(result: &ReferenceResult, config: &str, display: &Display) -> Text {
+    let cap = display.cap(&OCCURRENCES);
     let project = &result.project;
     let occurrences = || result.groups.iter().flat_map(|group| &group.occurrences);
     let mut files: Vec<&str> = occurrences()
@@ -142,40 +189,70 @@ fn result_text(result: &ReferenceResult, cap: Cap) -> Text {
     files.sort_unstable();
     files.dedup();
     let mut text = format!(
-        "{}: {}{}, {} in {}{}{}; coverage {}, {}",
+        "{}: {}{}, {} in {}{}{}{}; coverage {}, {}",
         paths::shown(project),
-        subject(project, &result.selection),
+        match &result.selected_member {
+            Some(member) => only_member(project, &result.selection, member),
+            None => subject(project, &result.selection, &result.alternatives),
+        },
         count(result.groups.len(), "group", "groups"),
         count(occurrences().count(), "occurrence", "occurrences"),
         count(files.len(), "file", "files"),
+        unsearched(result),
         narrowed(project, &result.selection),
         filtered(project, &result.filters),
         spelled(result.coverage.baseline),
         spelled(result.coverage.status),
     );
-    for gap in &result.coverage.gaps {
-        gap_text(&mut text, project, gap);
-    }
-    members_text(&mut text, result);
+    let (gaps, gaps_cut) = gaps::text(project, &result.coverage.gaps, display);
+    text.push_str(&gaps);
+    member_text(&mut text, result, config);
     let (kept, total, returned) = kept(result, cap);
     for (index, (group, kept)) in result.groups.iter().zip(kept).enumerate() {
         group_text(&mut text, project, index + 1, group, kept);
     }
     Text {
-        notice: cap.notice(&paths::shown(project), total, returned),
+        notice: delivery::lines([
+            gaps_cut,
+            cap.notice(&paths::shown(project), total, returned),
+        ]),
         body: text,
     }
 }
 
-/// How a result's header names its selection: `` `NAME` ``, or
-/// `at FILE:LINE:COLUMN:`, each followed by a space.
-fn subject(project: &Path, selection: &ReferenceQuery) -> String {
+/// How a result's header names its selection: `` `NAME` ``, with how many
+/// alternatives of a union have what it names, or `at FILE:LINE:COLUMN:`, each
+/// followed by a space.
+fn subject(
+    project: &Path,
+    selection: &ReferenceQuery,
+    alternatives: &[SomeAlternatives],
+) -> String {
     match selection {
-        ReferenceQuery::Name { name, .. } => format!("`{name}` "),
+        ReferenceQuery::Name { name, .. } => match missed_members::some(name, alternatives) {
+            Some(some) => format!("`{name}`{some}: "),
+            None => format!("`{name}` "),
+        },
         ReferenceQuery::At { file, position } => {
             format!("at {}: ", position_text(project, file, *position))
         }
     }
+}
+
+/// How a result's header names the one member that has the name asked for, by
+/// the position that selects it: `` `NAME` names one member, SELECTOR at
+/// FILE:LINE:COLUMN: ``.
+fn only_member(project: &Path, selection: &ReferenceQuery, member: &MemberSuggestion) -> String {
+    let ReferenceQuery::Name { name, .. } = selection else {
+        unreachable!("only a name selects a member without its position");
+    };
+    let selector = match &member.selector {
+        Some(selector) => format!("{selector} at "),
+        None => "at ".to_owned(),
+    };
+    let search = member.search.as_ref();
+    let place = anchor_text(project, search.expect("a position selects the member"));
+    format!("{} names one member, {selector}{place}: ", named(name))
 }
 
 /// `group N: NAME, declared at FILE:LINE:COLUMN, …`, then the first `kept`
@@ -202,12 +279,9 @@ fn group_text(
     occurrences_text(text, project, name, &group.occurrences[..kept]);
 }
 
-/// `FILE:LINE:COLUMN ROLES NAME`, with a renamed alias's spelling in
-/// parentheses before the name of the group, by which a filter of several
-/// groups tells their rows apart: one line per occurrence, those of each file
+/// The rows of a group's occurrences, those its cap keeps: those of each file
 /// together in the order the result first names the file, and each file's in
-/// the result's order. This is the only place occurrence lines are written;
-/// the occurrences it is given are those the cap keeps.
+/// the result's order.
 fn occurrences_text(text: &mut String, project: &Path, name: &str, occurrences: &[Occurrence]) {
     let mut files: Vec<Vec<&Occurrence>> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
@@ -220,154 +294,384 @@ fn occurrences_text(text: &mut String, project: &Path, name: &str, occurrences: 
             });
         files[at].push(occurrence);
     }
-    let shown = on_one_line(name);
     for occurrence in files.into_iter().flatten() {
-        let _ = write!(text, "\n{}", location_text(project, &occurrence.location));
-        for (index, role) in occurrence.roles.iter().enumerate() {
-            text.push_str(if index == 0 { " " } else { ", " });
-            text.push_str(&spelled(role));
-        }
-        if occurrence.name != name {
-            let _ = write!(text, " ({})", on_one_line(&occurrence.name));
-        }
-        let _ = write!(text, " {shown}");
+        let Occurrence {
+            location,
+            roles,
+            name: here,
+            ..
+        } = occurrence;
+        row_text(text, project, location, roles, here, name);
     }
 }
 
-/// `gap FILE:LINE:COLUMN: REASON: MESSAGE`, then each located cause and a
-/// count of the causes the library omitted.
-pub(super) fn gap_text(text: &mut String, project: &Path, gap: &ReferenceGap) {
-    let _ = write!(
-        text,
-        "\ngap {}: {}: {}",
-        location_text(project, &gap.location),
-        spelled(gap.reason),
-        gap.message
-    );
-    for cause in &gap.causes {
-        text.push_str("\n  cause");
-        if let Some(location) = &cause.location {
-            let _ = write!(text, " {}", location_text(project, location));
-        }
-        let _ = write!(text, ": {}: {}", spelled(cause.reason), cause.message);
+/// `FILE:LINE:COLUMN ROLES NAME`, a place where the symbol of a group is
+/// named, with the spelling there in parentheses before the name of the group
+/// when it has another. A filter of several groups tells their rows apart by
+/// that name. This is the only place these rows are written, so that
+/// `super::search_line` reads those of every operation.
+fn row_text(
+    text: &mut String,
+    project: &Path,
+    location: &Location,
+    roles: &[Role],
+    here: &str,
+    name: &str,
+) {
+    let roles: Vec<String> = roles.iter().map(spelled).collect();
+    let place = location_text(project, location);
+    let _ = write!(text, "\n{place} {}", roles.join(", "));
+    if here != name {
+        let _ = write!(text, " ({})", on_one_line(here));
     }
-    if let Some(omitted) = gap.omitted_causes {
-        let _ = write!(
-            text,
-            "\n  … {}",
-            count(omitted, "more cause", "more causes")
-        );
-    }
+    let _ = write!(text, " {}", on_one_line(name));
 }
 
-/// One line, when a bare name left catalog members unsearched: their count
-/// and, after the same `--references --project CONFIG`, the `--at` that
-/// searches one of them, at the position the library names for that
-/// (`MemberSuggestion::search`), with the request's filters, so that it asks
-/// the same question of that member. The first member with a selector is
-/// preferred, as the line can name it. A member without that position, as in
-/// a result of `Project::find_references`, is not offered, and with none the
-/// line names no search.
-fn members_text(text: &mut String, result: &ReferenceResult) {
-    let members = &result.unsearched_members;
-    if members.selectors.is_empty() {
-        return;
-    }
-    let project = &result.project;
-    let chosen = members
-        .selectors
-        .iter()
-        .filter(|member| member.selector.is_some())
-        .chain(
-            members
-                .selectors
-                .iter()
-                .filter(|member| member.selector.is_none()),
-        )
-        .find_map(|member: &MemberSuggestion| Some((member, member.search.as_ref()?)));
+/// `; N members named NAME not searched` in the header, when members have the
+/// name of the declarations that a search is about.
+fn unsearched(result: &ReferenceResult) -> String {
+    let members = match &result.unsearched_members.count {
+        0 => return String::new(),
+        members => count(*members, "member", "members"),
+    };
     let named = match &result.selection {
-        ReferenceQuery::Name { name, .. } => format!(" named {name}"),
+        ReferenceQuery::Name { name, .. } => format!(" named {}", on_one_line(name)),
         ReferenceQuery::At { .. } => String::new(),
     };
-    let _ = match members.count {
-        1 => write!(text, "\n1 catalog member{named} was not searched"),
-        count => write!(text, "\n{count} catalog members{named} were not searched"),
-    };
-    let Some((member, search)) = chosen else {
+    format!("; {members}{named} not searched")
+}
+
+/// The command that searches one of those members with the request's filters,
+/// the first that has a selector to call it by, and then those that no position
+/// on them selects. Each stands on a line of its own, indented as all are that
+/// name a place without being a row.
+fn member_text(text: &mut String, result: &ReferenceResult, config: &str) {
+    let members = &result.unsearched_members.selectors;
+    let project = &result.project;
+    let searched: Vec<_> = members
+        .iter()
+        .filter_map(|member| Some((member.search.as_ref()?, member.selector.as_deref())))
+        .collect();
+    let named = searched.iter().find(|(_, selector)| selector.is_some());
+    if let Some((anchor, selector)) = named.or(searched.first()) {
+        let called = match (selector, searched.len()) {
+            (Some(selector), _) => on_one_line(selector),
+            (None, 1) => "it".to_owned(),
+            (None, _) => "one".to_owned(),
+        };
+        let shown = |file: &str| place(Some(project), file);
+        let at = At(&anchor.file, anchor.position);
+        let argv = search(config, at, &result.filters, shown);
+        let command = command_line::render(&argv);
+        let _ = write!(text, "\n  search {called} with: {command}");
+    }
+    if let ReferenceQuery::Name { name, .. } = &result.selection {
+        shorthand_text(text, project, name, members, config, &result.filters);
+    }
+}
+
+/// `  a shorthand property declares NAME at FILE:LINE:COLUMN; …`: which of
+/// `members` no position on them selects, and what does. The name of one is a use
+/// of its value there, so the command names the first whose object has a name.
+fn shorthand_text(
+    text: &mut String,
+    project: &Path,
+    name: &str,
+    members: &[MemberSuggestion],
+    config: &str,
+    filters: &ReferenceFilters,
+) {
+    let mut shorthand = members.iter().filter(|member| member.search.is_none());
+    let Some(first) = shorthand.next() else {
         return;
     };
-    let mut argv = vec![
-        FlagId::At.to_string(),
-        format!(
-            "{}:{}:{}",
-            place(Some(project), &search.file),
-            search.position.line,
-            search.position.column
+    let place = anchor_text(project, &first.anchor);
+    let name = on_one_line(name);
+    let (declare, one) = match 1 + shorthand.count() {
+        1 => (format!("a shorthand property declares {name} at"), "it"),
+        count => (
+            format!("{count} shorthand properties declare {name}, the first at"),
+            "one",
         ),
+    };
+    let _ = write!(text, "\n  {declare} {place}; ");
+    let selected = members
+        .iter()
+        .find_map(|member| Some((member.named.as_deref()?, &member.file)));
+    let _ = match selected {
+        Some((dotted, file)) => {
+            let argv = search(config, In(file, dotted), filters, |file| {
+                paths::place(Some(project), file)
+            });
+            let called = on_one_line(dotted);
+            write!(
+                text,
+                "search {called} with: {}",
+                command_line::render(&argv)
+            )
+        }
+        None => write!(text, "{}, searches it", on_a_use(&name, one)),
+    };
+}
+
+/// The position that selects `one` shorthand property.
+pub(super) fn on_a_use(name: &str, one: &str) -> String {
+    format!("a position on a use of {one}, such as x.{name}")
+}
+
+/// What a command of [`search`] selects by.
+pub(super) enum Selecting<'a> {
+    At(&'a str, SourcePosition),
+    Name(&'a str),
+    /// The name in a file.
+    In(&'a str, &'a str),
+}
+use Selecting::{At, In, Name};
+
+/// The reference search of a selection with the filters of a request, as it
+/// spelled `--project` and naming no transport, so that the service's and a
+/// direct answer print the same command. `named` gives a file its name.
+pub(super) fn search(
+    config: &str,
+    selecting: Selecting,
+    filters: &ReferenceFilters,
+    named: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let mut argv = vec![
+        "tsparse".to_string(),
+        FlagId::References.to_string(),
+        FlagId::Project.to_string(),
+        config.to_string(),
     ];
-    for (flag, value) in filter_flags(project, &result.filters) {
+    match selecting {
+        At(file, SourcePosition { line, column }) => argv.extend([
+            FlagId::At.to_string(),
+            format!("{}:{line}:{column}", named(file)),
+        ]),
+        Name(name) => argv.extend([FlagId::Name.to_string(), name.to_string()]),
+        In(file, name) => argv.extend(selector::naming(&named(file), name)),
+    }
+    for (flag, value) in filter_flags(filters, named) {
         argv.push(flag.to_string());
         argv.extend(value);
     }
-    let which = match (&member.selector, members.count) {
-        (Some(selector), _) => selector.as_str(),
-        (None, 1) => "it",
-        (None, _) => "one",
-    };
-    let _ = write!(
-        text,
-        "; search {which} with {}",
-        command_line::render(&argv)
-    );
+    argv
 }
 
-/// A selection that selected no symbol or several, naming the selection;
-/// several are listed by the anchor that selects each.
-fn unselected_text(selection: &ReferenceSelection) -> String {
-    let project = &selection.project;
-    let narrowed = narrowed(project, &selection.selection);
-    let subject = match &selection.selection {
-        ReferenceQuery::Name { name, .. } => format!("`{name}`"),
-        ReferenceQuery::At { file, position } => format!(
-            "at {}:{}:{}",
-            file_text(project, file),
-            position.line,
-            position.column
-        ),
+/// The searches that find more than a miss did, the nearest first, each with
+/// what it is for: the symbol at the first place that has the name, and the
+/// name without the file that lacks it.
+fn nearer(
+    selection: &ReferenceSelection,
+    config: &str,
+    named: impl Fn(&str) -> String + Copy,
+) -> Vec<(String, Vec<String>)> {
+    let ReferenceSelectionFailure::NotFound {
+        spelled,
+        declared_elsewhere,
+        member,
+        ..
+    } = &selection.outcome
+    else {
+        return Vec::new();
     };
-    match &selection.outcome {
-        ReferenceSelectionFailure::NotFound { .. } => match &selection.selection {
-            ReferenceQuery::Name { .. } => format!(
-                "{}: no declaration matches {subject}{narrowed}",
-                paths::shown(project)
+    if let (Some(member), ReferenceQuery::Name { name, file }) = (member, &selection.selection) {
+        let following = following(selection, config, name, file.as_deref());
+        return missed_members::commands(member, &following, named);
+    }
+    let mut searches = Vec::new();
+    if let Some(anchor) = spelled.as_ref().and_then(|spelled| spelled.search.as_ref()) {
+        searches.push((
+            "search the symbol at the first".to_owned(),
+            search(
+                config,
+                At(&anchor.file, anchor.position),
+                &selection.filters,
+                named,
             ),
-            ReferenceQuery::At { .. } => {
-                format!("{}: no declaration is {subject}", paths::shown(project))
+        ));
+    }
+    if let ReferenceQuery::Name {
+        name,
+        file: Some(file),
+    } = &selection.selection
+        && *declared_elsewhere
+    {
+        searches.push((
+            format!(
+                "another file declares it; search without {}",
+                file_text(&selection.project, file)
+            ),
+            search(config, Name(name), &selection.filters, named),
+        ));
+    }
+    searches
+}
+
+/// What the commands after a miss of `name` in `file` repeat of the request.
+fn following<'a>(
+    selection: &'a ReferenceSelection,
+    config: &'a str,
+    name: &'a str,
+    file: Option<&'a Path>,
+) -> Following<'a> {
+    Following {
+        operation: FlagId::References,
+        project: &selection.project,
+        config,
+        name,
+        file,
+        filters: &selection.filters,
+    }
+}
+
+/// A selection that selected no symbol or several, naming the selection.
+/// Several are listed by the anchor that selects each, up to `cap`. A miss says
+/// how often the searched files have the name, and the searches that find more.
+fn unselected_text(selection: &ReferenceSelection, config: &str, cap: Cap) -> String {
+    let project = &selection.project;
+    let mut text = format!("{}: ", paths::shown(project));
+    match &selection.outcome {
+        ReferenceSelectionFailure::NotFound {
+            spelled,
+            declared_elsewhere,
+            unsearched_members,
+            member,
+            ..
+        } => {
+            if let (Some(member), ReferenceQuery::Name { name, file }) =
+                (member, &selection.selection)
+            {
+                let following = following(selection, config, name, file.as_deref());
+                text.push_str(&missed_members::text(member, &following));
+                return text;
             }
-        },
-        ReferenceSelectionFailure::Ambiguous { candidates } => {
-            let mut text = format!(
-                "{}: {subject} matches {}{narrowed}; select one with {} FILE:LINE:COLUMN",
-                paths::shown(project),
-                count(candidates.len(), "symbol", "symbols"),
-                FlagId::At
-            );
-            for candidate in candidates {
-                let selector = match &candidate.selector {
-                    Some(selector) => selector,
-                    None => "(position only)",
-                };
+            text.push_str(&miss(project, &selection.selection, spelled.as_ref()));
+            let is_name = matches!(&selection.selection, ReferenceQuery::Name { name, .. } if !name.contains('.'));
+            if is_name && spelled.is_none() && !declared_elsewhere {
+                text.push_str(", and no name in the searched files is spelled so");
+            }
+            if let Some(SpelledNames {
+                tried: Some(tried),
+                count,
+                ..
+            }) = spelled
+            {
                 let _ = write!(
                     text,
-                    "\n  {}:{}:{} {selector}",
-                    place(Some(project), &candidate.anchor.file),
-                    candidate.anchor.position.line,
-                    candidate.anchor.position.column,
+                    "\n  the first {tried} of {count} places select no symbol"
                 );
             }
-            text
+            let shown = |file: &str| place(Some(project), file);
+            for (what, argv) in nearer(selection, config, shown) {
+                let _ = write!(text, "\n  {what} with: {}", command_line::render(&argv));
+            }
+            if let ReferenceQuery::Name { name, .. } = &selection.selection {
+                shorthand_text(
+                    &mut text,
+                    project,
+                    name,
+                    &unsearched_members.selectors,
+                    config,
+                    &selection.filters,
+                );
+            }
+        }
+        ReferenceSelectionFailure::Ambiguous { candidates } => {
+            let subject = match &selection.selection {
+                ReferenceQuery::Name { name, .. } => named(name),
+                ReferenceQuery::At { file, position } => {
+                    format!("at {}", position_text(project, file, *position))
+                }
+            };
+            let placed = candidates.iter().filter(|one| one.anchor.is_some());
+            let _ = write!(
+                text,
+                "{subject} matches {}{}; {}",
+                count(candidates.len(), "symbol", "symbols"),
+                narrowed(project, &selection.selection),
+                missed_members::select_one(placed.count(), candidates.len()),
+            );
+            let shown = cap.shown(candidates.len());
+            for candidate in &candidates[..shown] {
+                let (place, selector) = match (&candidate.anchor, &candidate.selector) {
+                    (Some(anchor), Some(selector)) => {
+                        (anchor_text(project, anchor), on_one_line(selector))
+                    }
+                    (Some(anchor), None) => {
+                        (anchor_text(project, anchor), "(position only)".to_owned())
+                    }
+                    (None, _) => {
+                        let declared = candidate.declarations.first();
+                        let place = match declared {
+                            Some(declared) => location_text(project, &declared.location),
+                            None => place(Some(project), &candidate.file),
+                        };
+                        // What a bare name lists without a position is one.
+                        let what = match &selection.selection {
+                            ReferenceQuery::Name { name, .. } if name.contains('.') => {
+                                "no position on it"
+                            }
+                            _ => "shorthand property",
+                        };
+                        let last = declared.map(|declared| declared.name.as_str());
+                        let selects = missed_members::selects(
+                            project,
+                            missed_members::in_file(candidate.named.as_ref()),
+                            last.unwrap_or("member"),
+                        );
+                        (place, format!("({what}: {selects})"))
+                    }
+                };
+                let _ = write!(text, "\n  {place} {selector}");
+            }
+            cap.end(&mut text, candidates.len(), shown, None, None);
         }
     }
+    text
+}
+
+/// What a selection of no symbol says of itself.
+fn miss(project: &Path, selection: &ReferenceQuery, spelled: Option<&SpelledNames>) -> String {
+    let name = match selection {
+        ReferenceQuery::At { file, position } => {
+            return format!(
+                "no name is at {}, so nothing was searched; give a position in the name of a symbol",
+                position_text(project, file, *position)
+            );
+        }
+        ReferenceQuery::Name { name, .. } => name,
+    };
+    // Only a declaration has a dotted name.
+    let what = match name.contains('.') {
+        true => "declaration",
+        false => "declaration, import, or export",
+    };
+    let narrowed = narrowed(project, selection);
+    let mut text = format!("no {what} matches {}{narrowed}", named(name));
+    if let Some(SpelledNames {
+        file,
+        count: places,
+        ..
+    }) = spelled
+    {
+        let there = match file {
+            Some(_) => "there",
+            None => "in the searched files",
+        };
+        let places = count(*places, "place", "places");
+        let which = match narrowed.is_empty() {
+            true => ", which",
+            false => "; the name",
+        };
+        let _ = write!(text, "{which} is spelled at {places} {there}");
+    }
+    text
+}
+
+/// `` `NAME` ``, on one line.
+pub(super) fn named(name: &str) -> String {
+    format!("`{}`", on_one_line(name))
 }
 
 /// A definition answer (design, "Result" and "Member positions"): a result
@@ -396,7 +700,7 @@ pub(crate) fn definition<'a>(answer: &'a DefinitionAnswer, config: &'a str) -> D
                         selection,
                         next: serde_json::json!({
                             "argv": member_search(selection, config, |file| {
-                                paths::absolute(Some(&selection.project), &file.to_string_lossy())
+                                paths::absolute(Some(&selection.project), file)
                                     .display()
                                     .to_string()
                             }),
@@ -431,7 +735,7 @@ fn definition_text(result: &DefinitionResult) -> String {
     let mut text = format!(
         "{}: {}{}, {}{}",
         paths::shown(project),
-        subject(project, &result.selection),
+        subject(project, &result.selection, &[]),
         count(result.groups.len(), "group", "groups"),
         count(declarations, "declaration", "declarations"),
         narrowed(project, &result.selection),
@@ -443,14 +747,18 @@ fn definition_text(result: &DefinitionResult) -> String {
             .map_or("", |declaration| declaration.name.as_str());
         let _ = write!(text, "\ngroup {}: {}", index + 1, on_one_line(name));
         for declaration in &group.declarations {
-            let _ = write!(
-                text,
-                "\n  {}",
-                location_text(project, &declaration.location)
+            let NamedLocation {
+                location,
+                name: here,
+            } = declaration;
+            row_text(
+                &mut text,
+                project,
+                location,
+                &[Role::Declaration],
+                here,
+                name,
             );
-            if declaration.name != name {
-                let _ = write!(text, " ({})", on_one_line(&declaration.name));
-            }
         }
     }
     text
@@ -468,16 +776,15 @@ fn unselected_definition_text(selection: &DefinitionSelection, config: &str) -> 
     };
     match (&selection.outcome, &selection.selection) {
         (DefinitionSelectionFailure::Member { name }, _) => format!(
-            "{at}: `{name}` is a member, which {} does not follow; find its declarations with: {}",
-            FlagId::Definition,
+            "{at}: `{name}{}{}",
+            is_a_member(),
             command_line::render(&member_search(selection, config, |file| {
-                file_text(project, file)
+                place(Some(project), file)
             }))
         ),
-        (DefinitionSelectionFailure::NotFound, ReferenceQuery::At { .. }) => format!(
-            "{at}: no identifier is at this position; {} follows identifiers, not keywords or string literals",
-            FlagId::Definition
-        ),
+        (DefinitionSelectionFailure::NotFound, ReferenceQuery::At { .. }) => {
+            format!("{at}: {}", no_identifier())
+        }
         (DefinitionSelectionFailure::NotFound, ReferenceQuery::Name { name, .. }) => format!(
             "{at}: no declaration, import, or export matches `{name}`{}",
             narrowed(project, &selection.selection)
@@ -485,33 +792,40 @@ fn unselected_definition_text(selection: &DefinitionSelection, config: &str) -> 
     }
 }
 
-/// The reference search that a selection a definition did not follow asks
-/// of the same selection: `tsparse --references --project CONFIG` with the
-/// selection, its file as `named` gives it, as the request spelled
-/// `--project` and naming no transport, so the service's and a direct answer
-/// print the same command.
+fn no_identifier() -> String {
+    format!(
+        "no identifier is at this position; {} follows identifiers, not keywords or string literals",
+        FlagId::Definition
+    )
+}
+
+/// What follows the name of a member in the message about its position.
+fn is_a_member() -> String {
+    format!(
+        "` is a member, which {} does not follow; find its declarations with: ",
+        FlagId::Definition
+    )
+}
+
+/// Whether `message`, which stands after a position, is that of a definition
+/// that did not follow what is there (`unselected_definition_text`).
+pub(super) fn is_not_followed(message: &str) -> bool {
+    let of_member = || message.strip_prefix('`')?.split_once(&is_a_member());
+    message == no_identifier() || of_member().is_some()
+}
+
+/// The reference search of the member at the position of a selection that a
+/// definition did not follow. `named` gives a file its name.
 fn member_search(
     selection: &DefinitionSelection,
     config: &str,
-    named: impl Fn(&Path) -> String,
+    named: impl Fn(&str) -> String,
 ) -> Vec<String> {
-    let mut argv = vec![
-        "tsparse".to_string(),
-        FlagId::References.to_string(),
-        FlagId::Project.to_string(),
-        config.to_string(),
-    ];
-    match &selection.selection {
-        ReferenceQuery::At { file, position } => argv.extend([
-            FlagId::At.to_string(),
-            format!("{}:{}:{}", named(file), position.line, position.column),
-        ]),
-        ReferenceQuery::Name { name, file } => {
-            argv.extend([FlagId::Name.to_string(), name.clone()]);
-            argv.extend(file.as_deref().map(named));
-        }
-    }
-    argv
+    let ReferenceQuery::At { file, position } = &selection.selection else {
+        unreachable!("a name selects no member of a definition");
+    };
+    let at = At(&file.to_string_lossy(), *position);
+    search(config, at, &ReferenceFilters::default(), named)
 }
 
 /// `; candidates narrowed to FILE` when the FILE operand narrowed a name's
@@ -525,14 +839,18 @@ fn narrowed(project: &Path, selection: &ReferenceQuery) -> String {
     }
 }
 
+/// What `--no-tests` leaves out (`FileClass::NO_TESTS`), as text says it.
+pub(super) const NO_TESTS: &str = "tests and stories";
+
 /// `; filtered by FLAGS`, naming each reporting filter the result echoes,
 /// so that an occurrence count it bounded cannot read as every occurrence.
-fn filtered(project: &Path, filters: &ReferenceFilters) -> String {
-    let flags: Vec<String> = filter_flags(project, filters)
+pub(super) fn filtered(project: &Path, filters: &ReferenceFilters) -> String {
+    let flags: Vec<String> = filter_flags(filters, |file| place(Some(project), file))
         .into_iter()
-        .map(|(flag, value)| match value {
-            Some(value) => format!("{flag} {value}"),
-            None => flag.to_string(),
+        .map(|(flag, value)| match (flag, value) {
+            (_, Some(value)) => format!("{flag} {value}"),
+            (FlagId::NoTests, None) => format!("{flag} ({NO_TESTS})"),
+            (_, None) => flag.to_string(),
         })
         .collect();
     if flags.is_empty() {
@@ -543,8 +861,11 @@ fn filtered(project: &Path, filters: &ReferenceFilters) -> String {
 }
 
 /// The flags, each with its value, that ask for `filters`, in the order
-/// help lists them.
-fn filter_flags(project: &Path, filters: &ReferenceFilters) -> Vec<(FlagId, Option<String>)> {
+/// help lists them. `named` gives a file its name.
+fn filter_flags(
+    filters: &ReferenceFilters,
+    named: impl Fn(&str) -> String,
+) -> Vec<(FlagId, Option<String>)> {
     let mut flags = Vec::new();
     if filters.calls {
         flags.push((FlagId::Calls, None));
@@ -553,7 +874,7 @@ fn filter_flags(project: &Path, filters: &ReferenceFilters) -> Vec<(FlagId, Opti
         flags.push((FlagId::NoTests, None));
     }
     if let Some(file) = &filters.file {
-        flags.push((FlagId::File, Some(file_text(project, file))));
+        flags.push((FlagId::File, Some(named(&file.to_string_lossy()))));
     }
     flags
 }
@@ -572,6 +893,11 @@ fn position_text(project: &Path, file: &Path, position: SourcePosition) -> Strin
         position.line,
         position.column
     )
+}
+
+/// The `FILE:LINE:COLUMN` that selects what `anchor` is.
+fn anchor_text(project: &Path, anchor: &ReferenceAnchor) -> String {
+    position_text(project, Path::new(&anchor.file), anchor.position)
 }
 
 pub(super) fn location_text(project: &Path, location: &Location) -> String {
@@ -594,62 +920,5 @@ pub(super) fn spelled(value: impl Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         other => unreachable!("a unit variant serializes as its name: {other:?}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::gap_text;
-    use std::path::Path;
-    use typescript_parser::references::{
-        Location, ReferenceCause, ReferenceGap, ReferenceGapReason,
-    };
-    use typescript_parser::source::SourcePosition;
-
-    fn location(line: usize, column: usize) -> Location {
-        let position = SourcePosition { line, column };
-        Location {
-            file: "src/use.ts".into(),
-            start: position,
-            end: position,
-        }
-    }
-
-    /// A cause without a declaration site, such as a compiler global, has no
-    /// location to print, and causes the library omitted are counted, never
-    /// dropped silently.
-    #[test]
-    fn a_gap_prints_every_cause_and_counts_those_omitted() {
-        let gap = |omitted_causes| ReferenceGap {
-            reason: ReferenceGapReason::JsxTypingRequired,
-            location: location(8, 6),
-            message: "Receiver typing requires JSX typing".into(),
-            causes: vec![
-                ReferenceCause {
-                    reason: ReferenceGapReason::ErrorType,
-                    location: Some(location(2, 1)),
-                    message: "located".into(),
-                },
-                ReferenceCause {
-                    reason: ReferenceGapReason::UnresolvedSymbol,
-                    location: None,
-                    message: "global".into(),
-                },
-            ],
-            omitted_causes,
-        };
-        let lines = "
-gap /work/src/use.ts:8:6: jsx_typing_required: Receiver typing requires JSX typing
-  cause /work/src/use.ts:2:1: error_type: located
-  cause: unresolved_symbol: global";
-        for (omitted, last) in [
-            (None, ""),
-            (Some(1), "\n  … 1 more cause"),
-            (Some(3), "\n  … 3 more causes"),
-        ] {
-            let mut text = String::new();
-            gap_text(&mut text, Path::new("/work/tsconfig.json"), &gap(omitted));
-            assert_eq!(text, format!("{lines}{last}"));
-        }
     }
 }

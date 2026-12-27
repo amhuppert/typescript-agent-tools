@@ -78,10 +78,8 @@ pub(crate) fn answer<'a>(answer: &'a ValueFlowAnswer, display: &'a Display) -> D
                     for candidate in &all[..returned] {
                         write!(
                             text,
-                            "\n  {}:{}:{} {}",
-                            place(Some(&selection.project), &candidate.anchor.file),
-                            candidate.anchor.line,
-                            candidate.anchor.column,
+                            "\n  {} {}",
+                            super::types::candidate_place(&selection.project, candidate),
                             candidate.selector.as_deref().unwrap_or("(position only)")
                         )
                         .unwrap();

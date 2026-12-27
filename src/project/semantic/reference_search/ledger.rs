@@ -41,6 +41,9 @@ impl Ledger {
             gaps: Gaps::new(control),
         }
     }
+    pub(super) fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
     /// Seed-only groups use precisely the same cache and backing as occurrence groups.
     pub(super) fn ensure_group(
         &mut self,

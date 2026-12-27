@@ -94,23 +94,23 @@ fn a_row_is_one_flat_object_with_every_field() {
     let fixture = Fixture::new(&[("src/a.ts", source)]);
     let output = tsparse(&fixture.root, &["--outline", "--all", "--jsonl", "src"]);
     let expected = concat!(
-        r#"{"file":"src/a.ts","line":1,"column":8,"end":1,"kind":"import","name":"def","exported":false,"signature":null,"module":"./mod","selector":"src/a.ts:1:8"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":1,"column":8,"end":1,"kind":"import","name":"def","exported":false,"signature":null,"module":"./mod","selector":"src/a.ts:1:8"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":1,"column":20,"end":1,"kind":"import","name":"y","exported":false,"signature":null,"module":"./mod","selector":"src/a.ts:y"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":1,"column":20,"end":1,"kind":"import","name":"y","exported":false,"signature":null,"module":"./mod","selector":"src/a.ts:y"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":2,"column":15,"end":2,"kind":"export","name":"d","exported":true,"signature":null,"module":"./re","selector":"src/a.ts:d"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":2,"column":15,"end":2,"kind":"export","name":"d","exported":true,"signature":null,"module":"./re","selector":"src/a.ts:d"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":3,"column":14,"end":8,"kind":"class","name":"Store","exported":true,"signature":"export class Store","module":null,"selector":"src/a.ts:Store"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":3,"column":14,"end":8,"kind":"class","name":"Store","exported":true,"signature":"export class Store","module":null,"selector":"src/a.ts:Store"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":4,"column":3,"end":4,"kind":"constructor","name":null,"exported":false,"signature":"constructor(private path: string) in Store","module":null,"selector":"src/a.ts:4:3"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":4,"column":3,"end":4,"kind":"constructor","name":null,"exported":false,"signature":"constructor(private path: string) in Store","module":null,"selector":"src/a.ts:4:3"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":4,"column":15,"end":4,"kind":"property","name":"Store.path","exported":false,"signature":"private Store.path: string","module":null,"selector":"src/a.ts:Store.path"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":4,"column":15,"end":4,"kind":"property","name":"Store.path","exported":false,"signature":"private Store.path: string","module":null,"selector":"src/a.ts:Store.path"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":5,"column":3,"end":7,"kind":"method","name":"Store.read","exported":false,"signature":"Store.read(): string","module":null,"selector":"src/a.ts:Store.read"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":5,"column":3,"end":7,"kind":"method","name":"Store.read","exported":false,"signature":"Store.read(): string","module":null,"selector":"src/a.ts:Store.read"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":9,"column":9,"end":9,"kind":"variable","name":"one","exported":false,"signature":null,"module":null,"selector":"src/a.ts:one"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":9,"column":9,"end":9,"kind":"variable","name":"one","exported":false,"signature":null,"module":null,"selector":"src/a.ts:one"}"#,
         "\n",
-        r#"{"file":"src/a.ts","line":10,"column":11,"end":10,"kind":"function","name":null,"exported":false,"signature":"items.map() callback","module":null,"selector":"src/a.ts:10:11"}"#,
+        r#"{"file":"src/a.ts","rev":null,"line":10,"column":11,"end":10,"kind":"function","name":null,"exported":false,"signature":"items.map() callback","module":null,"selector":"src/a.ts:10:11"}"#,
         "\n",
     );
     assert_eq!(written(&output, 0), (expected.to_owned(), String::new()));
@@ -574,7 +574,7 @@ fn what_contradicts_the_rows_is_refused() {
         ),
         (
             &["--show", "--jsonl", "a.ts"],
-            "usage.flag_scope: --jsonl applies to: --outline\n",
+            "usage.flag_scope: --jsonl applies to: --outline, --references, --check\n",
         ),
         (
             &["--outline", "--jsonl"],

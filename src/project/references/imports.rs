@@ -170,6 +170,7 @@ pub(super) fn add_gaps(
             reason: ReferenceGapReason::UnresolvedSymbol,
             location: location(project, file, span),
             message: paths.message(project, missing),
+            module: files.reference_missing_module(missing.site).cloned(),
             causes: Vec::new(),
             omitted_causes: None,
         });

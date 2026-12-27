@@ -399,10 +399,7 @@ impl Evaluator<'_, '_> {
             return self.check_tagged_template_expression_completion(&recipe);
         }
         if recipe.import_call {
-            return Err(self.pending_call(
-                &recipe.location,
-                "native checkImportCallExpression module and promise return acquisition is pending",
-            ));
+            return self.check_import_call_expression_completion(&recipe);
         }
         let mut sequence = NativeSequence::new();
         let result = (|| {
@@ -1976,14 +1973,5 @@ impl Evaluator<'_, '_> {
                 }
                 result
             })
-    }
-
-    fn pending_call(&self, consumer: &Location, message: &'static str) -> DemandError {
-        super::super::unsupported_demand_at_location(
-            self.inputs,
-            consumer,
-            SemanticFailureReason::UnsupportedSemanticForm,
-            message,
-        )
     }
 }

@@ -3,6 +3,8 @@
 
 use super::ids::RequestId;
 use super::inputs::BindingFiles;
+use super::module_namespaces::ExportingObject;
+use super::retained::File;
 use super::{RequestKind, TypeBindingFailure};
 use crate::{Span, project::sources::FileId};
 
@@ -64,9 +66,9 @@ impl<'a> BindingFiles<'a> {
     }
 
     /// The request of a dynamic `import()` in `file` whose first argument's
-    /// token is `specifier`: `None` when the binder recorded none, as for
-    /// any specifier other than a string literal (`collect`'s import-call
-    /// rule); otherwise the program file the loader resolved it to
+    /// token is `specifier`: `None` when the binder recorded none, as for a
+    /// call that names no module (`syntax::import_call_specifier`);
+    /// otherwise the program file the loader resolved it to
     /// (`ModuleResolution::File`), if any.
     pub(in crate::project) fn dynamic_import_file(
         &self,
@@ -122,6 +124,19 @@ impl<'a> BindingFiles<'a> {
         sites
     }
 
+    /// `Program.GetJSXRuntimeImportSpecifier`: the request of the automatic
+    /// JSX runtime the loader imports for `file`, if it imports one.
+    pub(in crate::project) fn jsx_runtime_site(&self, file: FileId) -> Option<ReferenceModuleSite> {
+        super::jsx_names::runtime_request(self.file(file).requests())
+            .map(|request| ReferenceModuleSite { file, request })
+    }
+
+    /// `getJsxNamespace` of an element in `file` (`program::jsx`). `None` in
+    /// a file without JSX syntax.
+    pub(in crate::project) fn jsx_namespace(&self, file: FileId) -> Option<&'a str> {
+        self.file(file).jsx().namespace.as_deref()
+    }
+
     pub(in crate::project) fn reference_module_site(
         &self,
         site: ReferenceModuleSite,
@@ -152,6 +167,16 @@ impl<'a> BindingFiles<'a> {
         &self.file(site.file).requests()[site.request.index()].specifier
     }
 
+    /// What resolution looked for, where it found no file.
+    pub(in crate::project) fn reference_missing_module(
+        &self,
+        site: ReferenceModuleSite,
+    ) -> Option<&'a crate::references::MissingModule> {
+        self.file(site.file).requests()[site.request.index()]
+            .missing
+            .as_deref()
+    }
+
     /// `GetResolvedModuleFromModuleSpecifier` observes raw resolution, before
     /// program admission, ambient symbol lookup, or export= resolution.
     pub(in crate::project) fn reference_resolved_module_path(
@@ -165,6 +190,37 @@ impl<'a> BindingFiles<'a> {
 }
 
 impl super::Bindings {
+    /// Each request of `file` that makes a module object a value, or its type
+    /// a type, and names a module of the program: the specifier, whether it is
+    /// an import type, and the module.
+    pub(in crate::project) fn module_object_requests(
+        &self,
+        file: FileId,
+    ) -> impl Iterator<Item = (Span, bool, ExportingObject)> + '_ {
+        let File {
+            requests, modules, ..
+        } = &self.files[file.index()];
+        let requests = requests.iter().zip(modules).enumerate();
+        requests.filter_map(move |(index, (request, resolution))| {
+            let is_type = match request.kind {
+                RequestKind::ImportType => true,
+                RequestKind::Dynamic => false,
+                RequestKind::Import { .. }
+                | RequestKind::ReExport
+                | RequestKind::Require
+                | RequestKind::Augmentation { .. } => return None,
+            };
+            let target = match resolution {
+                super::ModuleResolution::File(target) => ExportingObject::Module(*target),
+                _ => {
+                    let of_request = self.modules.requests.get(&(file, RequestId::new(index)));
+                    ExportingObject::Ambient(*of_request?)
+                }
+            };
+            Some((request.span, is_type, target))
+        })
+    }
+
     /// File edges as captured by the loader, with package redirects applied.
     /// An ambient match can supply a symbol without a corresponding file edge.
     pub(in crate::project) fn imported_files(

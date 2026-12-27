@@ -82,6 +82,12 @@ impl Observer for NoProjection {
 }
 
 impl Evaluator<'_, '_> {
+    /// Whether a question has started this checker.
+    #[cfg(test)]
+    pub(in crate::project::semantic) fn is_started(&self) -> bool {
+        !matches!(self.initialization.phase, Phase::NotStarted)
+    }
+
     pub(in crate::project::semantic) fn ensure_initialized(&mut self) -> Result<(), DemandError> {
         self.initialize_with_observer(&mut NoProjection)
     }

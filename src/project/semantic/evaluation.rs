@@ -2,6 +2,7 @@
 //! Operations consume that state; presentation never supplies checker context.
 
 mod access;
+pub(in crate::project) use access::is_library_global;
 mod alias_diagnostics;
 mod aliases;
 mod anonymous;
@@ -17,6 +18,7 @@ mod discriminants;
 mod effects;
 pub(super) mod emit_helpers;
 mod enums;
+pub(super) mod expando;
 mod expression;
 mod facts;
 mod functions;
@@ -31,9 +33,14 @@ mod intersections;
 mod iteration;
 mod javascript;
 mod json;
+mod jsx;
 mod keyof;
+mod lazy;
+pub(super) use lazy::Lazy;
 mod literal_values;
 pub(super) mod mapped;
+pub(super) mod member_paths;
+pub(super) mod member_table;
 mod members;
 mod named_members;
 mod narrowing;
@@ -138,6 +145,7 @@ pub(super) struct Evaluator<'p, 'w> {
     object_literals: object_literals::ObjectLiteralsState,
     symbol_aliases: symbol_aliases::SymbolAliasesState,
     module_exports: module_exports::ModuleExports,
+    expandos: expando::ExpandoState,
     expressions: expression::ExpressionCache,
     functions: functions::FunctionsState,
     type_checks: type_checks::TypeChecksState,
@@ -275,6 +283,7 @@ impl<'p, 'w> Evaluator<'p, 'w> {
             object_literals: object_literals::ObjectLiteralsState::default(),
             symbol_aliases: symbol_aliases::SymbolAliasesState::default(),
             module_exports: module_exports::ModuleExports::default(),
+            expandos: expando::ExpandoState::default(),
             expressions: expression::ExpressionCache::default(),
             functions: functions::FunctionsState::default(),
             type_checks: type_checks::TypeChecksState::default(),
@@ -348,13 +357,7 @@ impl<'p, 'w> Evaluator<'p, 'w> {
         if !nominal {
             return Ok(None);
         }
-        if matches!(
-            self.model.type_symbol(ty),
-            super::model::TypeSymbol::Absent | super::model::TypeSymbol::Synthetic { .. }
-        ) {
-            return Ok(None);
-        }
-        let Some(symbol) = self.reference_symbol_of_type(ty, consumer)? else {
+        let Some(symbol) = self.declared_symbol_of_type(ty, consumer)? else {
             return Ok(None);
         };
         self.reference_symbol_first_declaration(symbol, consumer)?
@@ -565,16 +568,23 @@ impl<'p, 'w> Evaluator<'p, 'w> {
     }
 
     pub(super) fn establish(&mut self, selected: &Selected) -> Result<TypeId, AnalysisError> {
+        self.establish_completion(selected)
+            .and_then(NativeCompletion::admit)
+            .map_err(AnalysisError::from)
+    }
+
+    /// The type that `selected` has, beside what failed for it.
+    pub(super) fn establish_completion(&mut self, selected: &Selected) -> NativeResult<TypeId> {
         // Alias selection precedes the checking prelude. Its evidence must
         // accompany later work even when that prelude interrupts the demand.
         let selected_prefix = match &selected.seed {
             SelectedSeed::ResolvedSymbol { symbol } => symbol.clone().map(|_| ()),
             _ => NativeCompletion::clean(()),
         };
-        let result = selected_prefix.and_then_value(|_| {
+        selected_prefix.and_then(|()| {
             self.check_site_prelude(&selected.checking_prelude)?;
             match &selected.seed {
-                SelectedSeed::Type(expression) => self.check_type(expression),
+                SelectedSeed::Type(expression) => self.check_type_completion(expression),
                 SelectedSeed::PendingValue {
                     root,
                     reason,
@@ -586,26 +596,32 @@ impl<'p, 'w> Evaluator<'p, 'w> {
                     *reason,
                     message.clone(),
                 )),
-                SelectedSeed::Expression(expression) => self.regular_type_of_expression(expression),
+                SelectedSeed::Expression(expression) => {
+                    self.regular_type_of_expression_completion(expression)
+                }
                 // `GetTypeOfSymbolAtLocation` of an actual typeof operand asks
                 // its expression/read operation, not the declaration-value cache.
-                SelectedSeed::ValueAt(expression) => self.type_of_source_expression(expression),
+                SelectedSeed::ValueAt(expression) => {
+                    self.type_of_source_expression_completion(expression)
+                }
                 SelectedSeed::ResolvedSymbol { symbol } => match selected.target.kind {
-                    crate::types::TypeQuestion::Value => {
-                        self.value_reference_type(*symbol.value(), &selected.target.location)
-                    }
+                    crate::types::TypeQuestion::Value => self.value_reference_type_completion(
+                        *symbol.value(),
+                        &selected.target.location,
+                    ),
                     crate::types::TypeQuestion::Declared => {
-                        self.declared_reference_type(*symbol.value(), &selected.target.location)
+                        let at = &selected.target.location;
+                        let declared =
+                            self.declared_reference_type_completion(*symbol.value(), at)?;
+                        Ok(declared
+                            .observe(|failure| super::observe_recovery(self.inputs, failure, at)))
                     }
                     _ => Err(
                         super::internal("resolved alias seed has no declaration question").into(),
                     ),
                 },
             }
-        });
-        result
-            .and_then(NativeCompletion::admit)
-            .map_err(AnalysisError::from)
+        })
     }
 
     /// `getTypeOfSymbol` / `getTypeOfVariableOrParameterOrProperty` retain one

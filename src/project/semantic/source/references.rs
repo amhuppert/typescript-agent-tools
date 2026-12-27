@@ -29,10 +29,18 @@ pub(in crate::project::semantic) enum ReferenceSiteTarget {
         property: JsonPropertyId,
         object: BoundJson,
     },
+    /// The `default` keyword of a default export: `export default expression`
+    /// or a declaration with the modifier. The inventory holds names alone
+    /// (`reference_default_exports`).
+    DefaultExport(DeclarationIdentity),
+    /// No token of a file: the name in a property access that a dotted name
+    /// stands for (`selection::through`), which selects as one would.
+    Named,
 }
 
 pub(in crate::project::semantic) enum ReferenceSymbolRecipe {
-    Declaration(DeclarationIdentity),
+    /// `getSymbolOfDeclaration` / `getSymbolOfNode`. Nil where the binder
+    /// gives the node no symbol, as a tuple label's `NamedTupleMember`.
     Node(DeclarationIdentity),
     RawNode {
         declaration: DeclarationIdentity,
@@ -45,10 +53,7 @@ pub(in crate::project::semantic) enum ReferenceSymbolRecipe {
         missing: EntitySymbolMissing,
     },
     Private(ExpressionRoot),
-    Identifier {
-        root: ExpressionRoot,
-        export_assignment: bool,
-    },
+    Identifier(ExpressionRoot),
     Access {
         root: ExpressionRoot,
         export_assignment: bool,
@@ -65,6 +70,8 @@ pub(in crate::project::semantic) enum ReferenceSymbolRecipe {
         object: TypeExpression,
         name: String,
     },
+    /// `getIntrinsicTagSymbol` of an intrinsic tag's element.
+    IntrinsicTag(super::IntrinsicTag),
     /// `isImportTypeQualifierPart`: the symbol `getTypeFromImportTypeNode`
     /// links to this qualifier name.
     ImportTypeQualifier {
@@ -143,9 +150,7 @@ impl Source<'_, '_> {
         };
         let parent = ast.node(parent_id);
         if crate::syntax::is_declaration_name(ast, |node| parents[node.index()], id) {
-            return Ok(R::Declaration(DeclarationIdentity::new(
-                root.file, parent_id,
-            )));
+            return Ok(R::Node(DeclarationIdentity::new(root.file, parent_id)));
         }
         if matches!(parent.syntax_kind, K::ImportSpecifier | K::ExportSpecifier)
             && crate::syntax::id(parent, "propertyName") == Some(id)
@@ -158,9 +163,7 @@ impl Source<'_, '_> {
             && crate::syntax::is_string_or_numeric_literal_like(ast, id)
         {
             return Ok(match parents[parent_id.index()] {
-                Some(declaration) => {
-                    R::Declaration(DeclarationIdentity::new(root.file, declaration))
-                }
+                Some(declaration) => R::Node(DeclarationIdentity::new(root.file, declaration)),
                 None => R::Absent,
             });
         }
@@ -280,11 +283,18 @@ impl Source<'_, '_> {
                     R::Private(root)
                 }
                 K::Identifier if crate::syntax::is_expression_node(ast, parents, id) => {
-                    R::Identifier {
-                        root,
-                        export_assignment,
+                    match super::jsx::intrinsic_tag(inputs, ast, parents, root.file, id)? {
+                        Some(tag) => R::IntrinsicTag(tag),
+                        None => R::Identifier(root),
                     }
                 }
+                // `IsExpressionNode` is false of the name an `export default`
+                // or `export =` states: only its entity lookup answers.
+                K::Identifier if export_assignment => R::Entity {
+                    root,
+                    meaning: crate::project::binding::NativeLookupMeaning::ALL.with_alias(),
+                    missing: EntitySymbolMissing::Quiet,
+                },
                 K::Identifier | K::QualifiedName if type_reference => R::Entity {
                     root,
                     meaning: if parents[id.index()]

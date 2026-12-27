@@ -356,12 +356,15 @@ impl Evaluator<'_, '_> {
                     .ok_or_else(|| super::super::internal("object member has no native symbol"))?;
                 let raw = self.register_reference_symbol(raw, consumer)?;
                 let checked = if renamed_member(member.kind) {
-                    let ty = self.check_object_member_value(
+                    // What one member lacks stays with its property, for
+                    // whoever asks for that one. The others are established.
+                    let value = self.check_object_member_value_completion(
                         member,
                         recipe.destructuring,
                         mode,
                         consumer,
                     )?;
+                    let ty = *value.value();
                     flags = flags | self.model.propagating_flags(&[ty], TypeFlags::NONE);
                     let name_type = computed.filter(|&ty| {
                         self.model.has_type_flags(
@@ -373,7 +376,7 @@ impl Evaluator<'_, '_> {
                     });
                     let prop = self.create_object_literal_property(
                         raw,
-                        NativeCompletion::clean(ty),
+                        value,
                         super::property_symbols::ObjectLiteralPropertyOptions {
                             readonly: constant,
                             name_type,
@@ -510,17 +513,6 @@ impl Evaluator<'_, '_> {
     /// `checkPropertyAssignment`, `checkShorthandPropertyAssignment`, and
     /// `checkObjectLiteralMethod` preserve the repeated computed-name check,
     /// actual shorthand expression selection and post-value annotation.
-    fn check_object_member_value(
-        &mut self,
-        member: &ObjectMember,
-        destructuring: bool,
-        mode: CheckMode,
-        consumer: &Location,
-    ) -> Result<TypeId, DemandError> {
-        self.check_object_member_value_completion(member, destructuring, mode, consumer)?
-            .admit()
-    }
-
     pub(super) fn check_object_member_value_completion(
         &mut self,
         member: &ObjectMember,

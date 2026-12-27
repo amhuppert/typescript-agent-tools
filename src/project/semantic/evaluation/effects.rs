@@ -238,6 +238,8 @@ impl Evaluator<'_, '_> {
                                     .map(ReferenceSymbol::from_property)
                             })
                             .transpose()?
+                    } else if self.is_assigned_without_annotation(receiver, &name, &location)? {
+                        return Ok(None);
                     } else {
                         sequence
                             .read(self.property_of_type_completion(receiver, &name, &location))?

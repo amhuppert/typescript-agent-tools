@@ -952,3 +952,175 @@ fn a_long_assignment_chain_answers_complete_under_the_default_limits() {
     let path = results[0]["path"].as_array().unwrap();
     assert!(path.len() > CHAIN, "{} steps", path.len());
 }
+
+/// Members of `P` whose searches take longer and longer: each use of `slow`
+/// narrows by all those before it in the loop.
+fn list_fixture() -> Service {
+    let mut source = String::from(
+        "\
+export interface P { quick: number; slow: number; next: P | undefined }
+declare let p: P | undefined;
+declare const more: boolean;
+export function first() {}
+while (more) {
+",
+    );
+    source.push_str(&"  if (p) { p.slow; p = p.next; }\n".repeat(8000));
+    source.push_str("}\ndeclare const other: P;\nother.quick;\n");
+    Service::new(&[("p.ts", &source)])
+}
+
+/// `command` with `input` on its stdin.
+fn piped(mut command: std::process::Command, input: &str) -> Output {
+    let stream = std::process::Stdio::piped;
+    command.stdin(stream()).stdout(stream()).stderr(stream());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut stdin, input.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// A limit that ends a list of searches leaves it the answers that it has. The
+/// cheapest search comes first, whatever the order of the list, and what no
+/// search was left for is named with the limit and the command that asks for it.
+#[test]
+fn a_list_that_reaches_a_limit_keeps_its_answers() {
+    let service = list_fixture();
+    let input = "p.ts:P.slow\np.ts:P.next\np.ts:P.quick\np.ts:first\np.ts:4\np.ts:gone\n";
+    let run = |direct: bool, args: &[&str]| {
+        let mut command = service.command();
+        command
+            .args(["--references", "--project", "tsconfig.json"])
+            .args(args)
+            .arg("-")
+            .env_remove("TSPARSE_MAX_MEMORY_MB")
+            .env("TSPARSE_QUERY_TIMEOUT_MS", "3000");
+        if direct {
+            command.arg("--direct");
+        }
+        piped(command, input)
+    };
+    for (direct, cost) in [(true, format!("; {DIRECT}")), (false, SERVICE.to_owned())] {
+        let output = run(direct, &[]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let headings: Vec<&str> = stdout
+            .lines()
+            .filter(|line| line.starts_with('['))
+            .collect();
+        assert_eq!(
+            (stdout.lines().next().unwrap(), &headings[..]),
+            (
+                "2 of 5 selections found; no match: p.ts:gone; not searched: p.ts:P.slow, p.ts:P.next",
+                &[
+                    "[p.ts:P.quick] found",
+                    "[p.ts:first and 1 more] found",
+                    "[p.ts:gone] no match",
+                ][..]
+            )
+        );
+        assert!(
+            stdout.contains("\np.ts:8008:7 use quick\n"),
+            "an answer is whole: {stdout}"
+        );
+        let limit = format!("query exceeded TSPARSE_QUERY_TIMEOUT_MS (3000 ms){cost}");
+        let notice = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            notice,
+            format!(
+                "2 selections were not searched, since a limit ended the request first: {limit}; \
+                 search them with: tsparse --references --project tsconfig.json p.ts:P.slow p.ts:P.next\n"
+            )
+        );
+        // A search that was cut short is an answer to read back.
+        let mut show = service.command();
+        show.args(["--show", "-"]);
+        let shown = piped(show, &format!("{notice}{stdout}"));
+        assert_eq!(shown.status.code(), Some(0), "{shown:?}");
+        let output = run(direct, &["--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let results = answer["results"].as_array().unwrap();
+        assert_eq!((&answer["found"], results.len()), (&2.into(), 5));
+        for (result, selector) in results.iter().zip(["p.ts:P.slow", "p.ts:P.next"]) {
+            assert_eq!(result["selector"], selector);
+            assert_eq!(result["error"]["reason"], "semantic_deadline");
+            assert_eq!(
+                result["error"]["message"],
+                format!("not searched, since a limit ended the request first: {limit}")
+            );
+        }
+        assert_eq!(results[3]["others"], serde_json::json!(["p.ts:4"]));
+        // Counted, each has a row, and one that was not searched is no symbol
+        // without uses.
+        let output = run(direct, &["--summary"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "\
+tsconfig.json: 5 symbols: 1 without uses, 1 not found, 2 not searched; coverage lexical and member, complete
+p.ts:P.slow  not searched: a limit ended the request first
+p.ts:P.next  not searched: a limit ended the request first
+p.ts:1:22 P.quick  1 use: 1 own
+p.ts:4:17 first  no uses
+p.ts:gone  not found: no declaration, import, or export matches `gone`; candidates narrowed to p.ts, and no name in the searched files is spelled so
+"
+        );
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!(
+                "tsconfig.json: 1 selection names the symbol of another row: p.ts:4\n{}",
+                notice.replace(
+                    "--project tsconfig.json",
+                    "--project tsconfig.json --summary"
+                )
+            )
+        );
+    }
+    // The first search had all of the limit, so it fails with it.
+    let mut command = service.command();
+    command
+        .args(["--references", "--project", "tsconfig.json", "--direct"])
+        .args(["p.ts:P.slow", "p.ts:P.next"])
+        .env_remove("TSPARSE_MAX_MEMORY_MB")
+        .env("TSPARSE_QUERY_TIMEOUT_MS", "3000");
+    let output = piped(command, "");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout.lines().next(),
+        Some("0 of 2 selections found; failed: p.ts:P.slow; not searched: p.ts:P.next")
+    );
+    let limit = format!("query exceeded TSPARSE_QUERY_TIMEOUT_MS (3000 ms); {DIRECT}");
+    assert!(
+        stdout.contains(&format!("[p.ts:P.slow] failed\n{limit}\n")),
+        "{stdout}"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!(
+            "1 selection was not searched, since a limit ended the request first: {limit}; \
+             search it with: tsparse --references --project tsconfig.json p.ts:P.next\n"
+        )
+    );
+    // One search alone is what the limit ends, as for any request.
+    let output = service
+        .command()
+        .args([
+            "--references",
+            "--project",
+            "tsconfig.json",
+            "--json",
+            "p.ts:P.slow",
+        ])
+        .env_remove("TSPARSE_MAX_MEMORY_MB")
+        .env("TSPARSE_QUERY_TIMEOUT_MS", "3000")
+        .output()
+        .unwrap();
+    assert_eq!(
+        limited(output, "semantic_deadline"),
+        format!("query exceeded TSPARSE_QUERY_TIMEOUT_MS (3000 ms){SERVICE}")
+    );
+}

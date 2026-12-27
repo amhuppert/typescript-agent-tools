@@ -7,6 +7,7 @@
 //! task stack; cycles become unresolved targets rather than recursion.
 
 mod raw;
+pub(in crate::project) mod unresolved;
 
 use super::collect::{
     AliasBind, AliasKind, BindingEntry, DeclKind, Facts, Host, MisplacedModule, NameTarget,
@@ -625,21 +626,25 @@ pub(super) fn link(
     Ok(state.complete(raw, linked))
 }
 
+/// An ambient module whose object is asked for, and the requests that mean it.
+type AmbientObject = (ModuleId, Vec<(FileId, RequestId)>);
+
 /// What resolving and indexing produce: the index, each file's reference
-/// sources, the names its JSX reads and its module namespace object.
+/// sources and the names its JSX reads, and the module namespace objects.
 type Resolved = (
     Index,
     Vec<Vec<super::ids::OccurrenceId>>,
     Vec<super::jsx_names::JsxNames>,
-    Vec<super::module_namespaces::ModuleNamespace>,
+    super::module_namespaces::ModuleNamespaces,
 );
 
 pub(in crate::project) struct NativeLinkOutput {
     index: Index,
     reference_sources: Vec<Vec<super::ids::OccurrenceId>>,
     jsx: Vec<super::jsx_names::JsxNames>,
-    modules: Vec<super::module_namespaces::ModuleNamespace>,
+    modules: super::module_namespaces::ModuleNamespaces,
     value_denotations: super::ValueDenotations,
+    unresolved: unresolved::UnresolvedNames,
 }
 
 pub(in crate::project) struct ProjectionObserver<'p, 'a> {
@@ -742,6 +747,7 @@ impl LinkState {
             jsx: output.jsx,
             modules: output.modules,
             value_denotations: output.value_denotations,
+            unresolved: output.unresolved,
             raw,
             link_state: self,
         }
@@ -751,6 +757,7 @@ impl LinkState {
         program: &Program,
         raw: &super::raw::RawBindingSnapshot,
         facts: &dyn super::NativeFacts,
+        parser: &crate::analysis::Parser,
     ) -> Result<NativeLinkOutput> {
         let mut linker = Linker {
             program,
@@ -766,7 +773,9 @@ impl LinkState {
         let (index, reference_sources, jsx, modules) = linker.resolve_and_index()?;
         linker.check_conflicts()?;
         let value_denotations = linker.value_denotations();
+        let unresolved = linker.unresolved_names(parser)?;
         Ok(NativeLinkOutput {
+            unresolved,
             index,
             reference_sources,
             jsx,
@@ -3879,6 +3888,7 @@ impl<'p> Linker<'p, '_> {
         let mut reference_sources = Vec::with_capacity(self.program.files.len());
         let mut jsx = Vec::with_capacity(self.program.files.len());
         let mut modules = Vec::with_capacity(self.program.files.len());
+        let (objects, ambient) = self.module_objects();
         for file in self.file_ids() {
             let mut tokens = Vec::new();
             {
@@ -3959,7 +3969,7 @@ impl<'p> Linker<'p, '_> {
             } else {
                 super::jsx_names::JsxNames::default()
             });
-            modules.push(if self.search(file) {
+            modules.push(if self.search(file) || objects.contains(&file) {
                 self.module_namespace(file, &mut index)?
             } else {
                 super::module_namespaces::ModuleNamespace::default()
@@ -3974,6 +3984,18 @@ impl<'p> Linker<'p, '_> {
                     .map(|reference| occurrences[reference.token.index()])
                     .collect(),
             );
+        }
+        let mut namespaces = super::module_namespaces::ModuleNamespaces {
+            files: modules,
+            ..Default::default()
+        };
+        for (module, requests) in ambient {
+            let at = namespaces.ambient.len();
+            namespaces
+                .ambient
+                .push(self.namespace_of(module, &mut index)?);
+            let requests = requests.into_iter().map(|request| (request, at));
+            namespaces.requests.extend(requests);
         }
         let aliased: Vec<SymbolId> = self
             .state
@@ -3992,7 +4014,45 @@ impl<'p> Linker<'p, '_> {
                 .cloned()
                 .unwrap_or_else(|| self.symbol(symbol).sites.to_vec())
         });
-        Ok((index, reference_sources, jsx, modules))
+        Ok((index, reference_sources, jsx, namespaces))
+    }
+
+    /// The modules whose object searched code has a name for or takes as a
+    /// value, and those whose objects these have as exports: their files, and
+    /// the ambient ones (`declare module "x"`) with the requests of each.
+    fn module_objects(&self) -> (HashSet<FileId>, Vec<AmbientObject>) {
+        let mut files = HashSet::new();
+        let mut ambient: Vec<AmbientObject> = Vec::new();
+        let mut pending: Vec<FileId> = self.file_ids().filter(|&file| self.search(file)).collect();
+        while let Some(file) = pending.pop() {
+            let requests = self.program.files[file.index()].facts.requests.iter();
+            let values = requests.enumerate().filter(|(_, request)| {
+                matches!(
+                    request.kind,
+                    super::RequestKind::Dynamic | super::RequestKind::ImportType
+                )
+            });
+            let aliases = self.facts(file).aliases.iter();
+            let named = aliases.filter_map(|alias| match alias.kind {
+                AliasKind::Namespace { request } => Some(request),
+                _ => None,
+            });
+            for request in values.map(|(index, _)| RequestId::new(index)).chain(named) {
+                if let ModuleResolution::File(target) =
+                    self.program.files[file.index()].modules[request.index()]
+                {
+                    if files.insert(target) && !self.search(target) {
+                        pending.push(target);
+                    }
+                } else if let Ok(module) = self.request_module(file, request) {
+                    match ambient.iter_mut().find(|(other, _)| *other == module) {
+                        Some((_, requests)) => requests.push((file, request)),
+                        None => ambient.push((module, vec![(file, request)])),
+                    }
+                }
+            }
+        }
+        (files, ambient)
     }
 
     /// The namespace object of module `file` (`module_namespaces`): what an
@@ -4007,10 +4067,19 @@ impl<'p> Linker<'p, '_> {
         file: FileId,
         index: &mut index::Builder,
     ) -> Result<super::module_namespaces::ModuleNamespace> {
+        match self.state.file_modules[file.index()] {
+            Some(module) => self.namespace_of(module, index),
+            None => Ok(super::module_namespaces::ModuleNamespace::default()),
+        }
+    }
+
+    /// The same of any module.
+    fn namespace_of(
+        &mut self,
+        module: ModuleId,
+        index: &mut index::Builder,
+    ) -> Result<super::module_namespaces::ModuleNamespace> {
         use super::module_namespaces::{ExportTarget, ModuleNamespace};
-        let Some(module) = self.state.file_modules[file.index()] else {
-            return Ok(ModuleNamespace::default());
-        };
         if self.state.store.module(module).json.is_some() {
             return Ok(ModuleNamespace::default());
         }
@@ -4027,19 +4096,11 @@ impl<'p> Linker<'p, '_> {
         };
         let mut names: std::collections::BTreeSet<std::sync::Arc<str>> =
             std::collections::BTreeSet::new();
-        let mut visited = std::collections::HashSet::from([module]);
-        let mut pending = vec![(module, true)];
-        while let Some((current, own)) = pending.pop() {
-            let exports = self.state.store.module(current).exports;
+        for (exports, own) in self.export_tables(module) {
             #[allow(clippy::iter_over_hash_type, reason = "collected into an ordered set")]
             for name in self.state.store.table(exports).keys() {
                 if own || name.as_ref() != "default" {
                     names.insert(name.clone());
-                }
-            }
-            for (star, _) in self.module_stars(current) {
-                if visited.insert(star) {
-                    pending.push((star, false));
                 }
             }
         }
@@ -4094,6 +4155,24 @@ impl<'p> Linker<'p, '_> {
             exports: exports.into_boxed_slice(),
             module: true,
         })
+    }
+
+    /// The export tables whose names `module` exports (ECMA-262
+    /// `GetExportedNames`): its own, then those that its `export *`
+    /// declarations reach (`false`), which export no `default` through them.
+    fn export_tables(&self, module: ModuleId) -> Vec<(TableId, bool)> {
+        let mut tables = Vec::new();
+        let mut visited = HashSet::from([module]);
+        let mut pending = vec![(module, true)];
+        while let Some((current, own)) = pending.pop() {
+            tables.push((self.state.store.module(current).exports, own));
+            for (star, _) in self.module_stars(current) {
+                if visited.insert(star) {
+                    pending.push((star, false));
+                }
+            }
+        }
+        tables
     }
 
     /// What a synthesized name denotes, in the index's terms.
@@ -4168,16 +4247,12 @@ impl<'p> Linker<'p, '_> {
             Transform::Automatic { .. } => {
                 // The runtime module as the program's synthetic import
                 // resolved it, ambient module declarations included.
-                let runtime = program_file
-                    .facts
-                    .requests
-                    .iter()
-                    .position(|request| request.implicit == Some(super::ImplicitImport::JsxRuntime))
+                let runtime = super::jsx_names::runtime_request(&program_file.facts.requests)
                     .and_then(|request| {
                         // The request's module, as `request_module` reads it:
                         // a script or an unresolved request exports nothing
                         // the program examines, so the runtime is external.
-                        match self.state.store.request(file, RequestId::new(request)) {
+                        match self.state.store.request(file, request) {
                             RequestTarget::Module(module) => Some(module),
                             RequestTarget::Script
                             | RequestTarget::Ignored

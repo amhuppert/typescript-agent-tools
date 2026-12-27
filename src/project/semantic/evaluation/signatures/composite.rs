@@ -522,7 +522,12 @@ impl Evaluator<'_, '_> {
         ty: TypeId,
         consumer: &Location,
     ) -> Result<ParameterValue, DemandError> {
-        let symbol = self.create_property_with_type(template.symbol, Some(ty), false, consumer)?;
+        let symbol = self.create_property_with_type(
+            template.symbol,
+            Some(NativeCompletion::clean(ty)),
+            false,
+            consumer,
+        )?;
         let mut parameter = self.parameter_value_with_symbol(template, symbol, consumer);
         // createSymbolWithType copies only Readonly check flags. Real
         // declaration optional/rest syntax survives; synthetic checks do not.

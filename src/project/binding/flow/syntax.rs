@@ -65,7 +65,7 @@ impl Facts {
                 }
                 SyntaxKind::ElementAccessExpression => fields::id(node, "argumentExpression")
                     .is_some_and(|argument| {
-                        string_or_numeric_literal_like(ast.node(argument).syntax_kind)
+                        fields::is_string_or_numeric_literal_like(ast, argument)
                             || facts.0[argument.index()].entity
                                 && expression.is_some_and(|id| facts.narrowable(id))
                     }),
@@ -165,7 +165,7 @@ impl Facts {
     fn typeof_operands(&self, ast: &Ast<'_>, first: NodeId, second: NodeId) -> bool {
         ast.node(first).syntax_kind == SyntaxKind::TypeOfExpression
             && fields::id(ast.node(first), "expression").is_some_and(|id| self.operand(id))
-            && string_literal_like(ast.node(second).syntax_kind)
+            && fields::is_string_literal_like(ast, second)
     }
     pub(super) fn narrowable(&self, id: NodeId) -> bool {
         self.0[id.index()].narrowable
@@ -455,17 +455,6 @@ impl ContainerFlags {
     }
 }
 
-/// `IsStringLiteralLike` / `IsStringOrNumericLiteralLike` are separate exact
-/// kind questions; bigint is not a numeric-literal-like element index.
-fn string_literal_like(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
-    )
-}
-fn string_or_numeric_literal_like(kind: SyntaxKind) -> bool {
-    string_literal_like(kind) || kind == SyntaxKind::NumericLiteral
-}
 fn boolean_literal(kind: SyntaxKind) -> bool {
     matches!(kind, SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword)
 }

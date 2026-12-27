@@ -55,6 +55,17 @@ fn concurrent_cold_clients_share_one_build() {
     assert_eq!(service.status()["generation"], 1);
 }
 
+/// The project of `service` neither declares `name` nor has it anywhere, so
+/// no other index answered.
+fn assert_unknown(service: &Service, name: &str) {
+    let output = service.run(&["--references", "--name", name, "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["outcome"], "not_found");
+    assert_eq!(document["candidates"], serde_json::json!([]));
+    assert!(document.get("spelled").is_none(), "{document}");
+}
+
 #[test]
 fn edits_and_failed_refreshes_cross_the_process_boundary() {
     let service = Service::new(&[("a.ts", "export const before = 1;")]);
@@ -63,12 +74,7 @@ fn edits_and_failed_refreshes_cross_the_process_boundary() {
         1
     );
     std::fs::write(service.fixture.path("a.ts"), "export const after = 1;").unwrap();
-    assert!(
-        service.query("before")["groups"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_unknown(&service, "before");
     assert_eq!(
         service.query("after")["groups"].as_array().unwrap().len(),
         1
@@ -129,7 +135,7 @@ fn unrelated_projects_and_configurations_do_not_share_an_index() {
     let mut right = Service::new(&[("a.ts", "export const right = 1;")]);
     right.runtime = left.runtime.clone();
     assert_eq!(left.query("left")["groups"].as_array().unwrap().len(), 1);
-    assert!(right.query("left")["groups"].as_array().unwrap().is_empty());
+    assert_unknown(&right, "left");
     assert_eq!(right.query("right")["groups"].as_array().unwrap().len(), 1);
     assert_ne!(left.status()["pid"], right.status()["pid"]);
     assert!(left.run(&["--references-stop"]).status.success());

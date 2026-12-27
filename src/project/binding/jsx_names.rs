@@ -36,6 +36,15 @@ pub(in crate::project) struct JsxNames {
     pub(super) runtime: Box<[JsxTarget]>,
 }
 
+/// The request of a file's automatic runtime among its `requests`: the
+/// import program loading adds for it (`program::jsx::implicit_runtime_import`).
+pub(super) fn runtime_request(requests: &[super::ModuleRequest]) -> Option<super::ids::RequestId> {
+    requests
+        .iter()
+        .position(|request| request.implicit == Some(super::ImplicitImport::JsxRuntime))
+        .map(super::ids::RequestId::new)
+}
+
 impl super::retained::Bindings {
     /// The file's JSX transform and fallback base (`program::jsx`).
     pub(in crate::project) fn jsx_file(

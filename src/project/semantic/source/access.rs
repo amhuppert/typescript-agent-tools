@@ -6,8 +6,8 @@ use super::{Expression, ExpressionRoot, Source, expression};
 use crate::analysis::AnalysisError;
 use crate::project::binding::flow::Site;
 use crate::references::Location;
+use crate::syntax;
 use crate::syntax_kind::SyntaxKind;
-use crate::{Value, syntax};
 
 pub(in crate::project::semantic) enum AccessKey {
     Name {
@@ -271,7 +271,7 @@ fn access_name_text(
     ast: &crate::Ast<'_>,
     name: crate::NodeId,
 ) -> Result<String, AnalysisError> {
-    let Some(Value::Text(text)) = ast.node(name).field("escapedText") else {
+    let Some(text) = ast.identifier_name(name) else {
         return Err(super::super::unsupported_demand_at_location(
             inputs,
             &super::super::location(inputs, file, ast.token_span(name)),
@@ -283,6 +283,9 @@ fn access_name_text(
     Ok(text.to_string())
 }
 impl Source<'_, '_> {
+    /// The name a property access writes, which is also the key it reads or
+    /// writes at run time (ECMA-262
+    /// `EvaluatePropertyAccessWithIdentifierKey`).
     pub(in crate::project::semantic) fn access_name_text(
         &mut self,
         root: ExpressionRoot,
@@ -291,26 +294,6 @@ impl Source<'_, '_> {
         let captured = self.syntax(root.file)?;
         let name = captured.node_at(root.site)?;
         access_name_text(inputs, root.file, &captured.ast, name)
-    }
-
-    /// The key a property access's name reads or writes at run time (ECMA-262
-    /// `EvaluatePropertyAccessWithIdentifierKey`: the StringValue of its
-    /// IdentifierName). Unlike `access_name_text`'s symbol spelling, a name
-    /// beginning with `__` has no added escape (`Ast::identifier_name`).
-    pub(in crate::project::semantic) fn access_name_key(
-        &mut self,
-        root: ExpressionRoot,
-    ) -> Result<String, AnalysisError> {
-        let inputs = self.inputs;
-        let captured = self.syntax(root.file)?;
-        let name = captured.node_at(root.site)?;
-        // The same exact-text admission as the symbol spelling.
-        access_name_text(inputs, root.file, &captured.ast, name)?;
-        captured
-            .ast
-            .identifier_name(name)
-            .map(str::to_owned)
-            .ok_or_else(|| super::super::internal("access name has no identifier text"))
     }
 }
 

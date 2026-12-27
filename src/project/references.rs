@@ -3,11 +3,13 @@
 //! one grouping operation.
 
 mod imports;
+pub(super) mod members;
 
 use super::Project;
 use super::binding::{self, Index, OccurrenceTarget, SymbolId, roles};
 use super::sources::FileId;
 use crate::analysis::{AnalysisError, QueryError, QueryErrorKind};
+use crate::file_class::FileClass;
 use crate::references::{
     DefinitionGroup, Location, NamedLocation, Occurrence, ReferenceBaseline, ReferenceCoverage,
     ReferenceFilters, ReferenceGap, ReferenceGroup, ReferenceOperation, ReferenceOutcome,
@@ -119,6 +121,7 @@ pub(super) fn echoed_file(
 pub(super) struct Filters {
     calls: bool,
     exclude_tests: bool,
+    exclude_stories: bool,
     file: Option<FileId>,
 }
 
@@ -132,6 +135,7 @@ impl Filters {
         Ok(Self {
             calls: filters.calls,
             exclude_tests: filters.exclude_tests,
+            exclude_stories: filters.exclude_stories,
             file: filters
                 .file
                 .as_deref()
@@ -146,14 +150,33 @@ impl Filters {
         (!self.calls || call) && self.allows_file(project, file)
     }
 
-    fn allows_file(&self, project: &Project, file: FileId) -> bool {
-        (!self.exclude_tests || !is_test_path(&project.sources.get(file).display))
+    pub(super) fn allows_file(&self, project: &Project, file: FileId) -> bool {
+        self.allows_class(FileClass::of(&project.sources.get(file).display))
             && self.file.is_none_or(|only| only == file)
+    }
+
+    /// Whether no filter leaves the files of `class` out.
+    pub(super) fn allows_class(&self, class: FileClass) -> bool {
+        !match class {
+            FileClass::Tests => self.exclude_tests,
+            FileClass::Stories => self.exclude_stories,
+            FileClass::Scripts | FileClass::Production => false,
+        }
+    }
+
+    /// Whether only calls are reported.
+    pub(super) fn is_calls(&self) -> bool {
+        self.calls
+    }
+
+    /// Whether one file alone is searched.
+    pub(super) fn is_one_file(&self) -> bool {
+        self.file.is_some()
     }
 
     /// Whether any filter may remove an occurrence.
     pub(super) fn any(&self) -> bool {
-        self.calls || self.exclude_tests || self.file.is_some()
+        self.calls || self.exclude_tests || self.exclude_stories || self.file.is_some()
     }
 
     /// The filters as a result echoes them, `file` named as
@@ -162,6 +185,7 @@ impl Filters {
         ReferenceFilters {
             calls: self.calls,
             exclude_tests: self.exclude_tests,
+            exclude_stories: self.exclude_stories,
             file: self
                 .file
                 .map(|file| PathBuf::from(&project.sources.get(file).display)),
@@ -169,36 +193,114 @@ impl Filters {
     }
 }
 
+/// What a declaration that a module or a namespace exports is searched by:
+/// what an import of it alone selects, as a position on that does.
+#[derive(Clone)]
+pub(super) struct Exported {
+    /// One for each meaning that it has, sorted. None where a dependency
+    /// declares it and no searched file uses it.
+    pub(super) symbols: Vec<SymbolId>,
+    pub(super) declarations: Vec<NamedLocation>,
+}
+
+/// The symbols that are declared at `starts` alone, which every use of them
+/// denotes (`Index::declared_at`).
+pub(super) fn declared_symbols(
+    project: &Project,
+    starts: &std::collections::HashSet<(FileId, usize)>,
+) -> Vec<SymbolId> {
+    project.bindings.index.declared_at(starts)
+}
+
+/// The symbols of the name at `offset` of `file`, which declares an export:
+/// none where it has none of its own, and a failure where a missing module
+/// has them.
+pub(super) fn exported_at(
+    project: &Project,
+    file: FileId,
+    offset: usize,
+) -> Result<&[SymbolId], AnalysisError> {
+    let occurrence = project.bindings.index.occurrence_at(file, offset);
+    match occurrence.map(|occurrence| occurrence.target) {
+        Some(OccurrenceTarget::Symbols(symbols)) => Ok(symbols),
+        Some(OccurrenceTarget::Missing(import)) => {
+            Err(missing_target(project, file, offset, import))
+        }
+        Some(
+            OccurrenceTarget::Unsearched
+            | OccurrenceTarget::NotReference(_)
+            | OccurrenceTarget::Unresolved(_),
+        )
+        | None => Ok(&[]),
+    }
+}
+
 /// The existing lexical question, also used by filtered lexical requests.
 /// Keeping it explicit preserves legacy Name semantics when semantic member
 /// selection is added at the new request boundary. `selection` is what the
 /// result echoes (`selection`), which differs from `query` where a member
-/// selector resolved to a lexical seed.
+/// selector resolved to a lexical seed. It looks for no member with the name
+/// (`members`), which is its caller's to say.
 pub(super) fn lexical(
     project: &Project,
     query: ReferenceQuery,
     filters: Filters,
     selection: ReferenceQuery,
-) -> Result<ReferenceResult, AnalysisError> {
+    answered: &[SymbolId],
+) -> Result<Lexical, AnalysisError> {
+    let selected = select_lexical(project, &query)?.without(answered);
+    Ok(lexical_search(project, selected, filters, selection))
+}
+
+/// The answer of a lexical search, and the symbol that each of its groups is
+/// of. The group of a declaration that no searched file uses has none.
+pub(super) struct Lexical {
+    pub(super) result: ReferenceResult,
+    pub(super) symbols: Vec<SymbolId>,
+}
+
+/// The same search of what `exported` is.
+pub(super) fn exported(
+    project: &Project,
+    exported: Exported,
+    filters: Filters,
+    selection: ReferenceQuery,
+    answered: &[SymbolId],
+) -> Lexical {
+    let Exported {
+        symbols,
+        declarations,
+    } = exported;
+    let has_symbol = !symbols.is_empty();
+    let blocked = Vec::new();
+    let selected = LexicalSelection { symbols, blocked }.without(answered);
+    let mut found = lexical_search(project, selected, filters, selection);
+    match &mut found.result.groups[..] {
+        // The index has no place of a symbol that nothing names.
+        [group] if group.declarations.is_empty() => group.declarations = declarations,
+        [] if !has_symbol => found.result.groups.push(ReferenceGroup {
+            declarations,
+            occurrences: Vec::new(),
+        }),
+        _ => {}
+    }
+    found
+}
+
+fn lexical_search(
+    project: &Project,
+    selected: LexicalSelection,
+    filters: Filters,
+    selection: ReferenceQuery,
+) -> Lexical {
     let index = &project.bindings.index;
-    let LexicalSelection { symbols, blocked } = select_lexical(project, &query)?;
-    // This is an advisory about catalog entries, independent of the
-    // report filters and of whether the lexical question finds groups.
-    let unsearched_members = match &query {
-        ReferenceQuery::Name { name, file } if !name.contains('.') => {
-            let only = file
-                .as_deref()
-                .map(|file| project.searched_file(file))
-                .transpose()?;
-            project.unsearched_members(name, only)
-        }
-        ReferenceQuery::Name { .. } | ReferenceQuery::At { .. } => UnsearchedMembers::default(),
-    };
-    let mut groups: Vec<ReferenceGroup> = symbols
+    let LexicalSelection { symbols, blocked } = selected;
+    let mut groups: Vec<(SymbolId, ReferenceGroup)> = symbols
         .into_iter()
-        .map(|symbol| group(project, index, symbol, filters))
+        .map(|symbol| (symbol, group(project, index, symbol, filters)))
         .collect();
-    groups.sort_by(|a, b| first_location(a).cmp(&first_location(b)));
+    groups.sort_by(|(_, a), (_, b)| first_location(a).cmp(&first_location(b)));
+    let (symbols, groups) = groups.into_iter().unzip();
     let coverage = coverage(
         project,
         filters,
@@ -206,7 +308,7 @@ pub(super) fn lexical(
         Vec::new(),
         &blocked,
     );
-    Ok(ReferenceResult {
+    let result = ReferenceResult {
         operation: ReferenceOperation::References,
         outcome: coverage.status,
         project: project.config.clone(),
@@ -214,15 +316,23 @@ pub(super) fn lexical(
         groups,
         filters: filters.echo(project),
         coverage,
-        unsearched_members,
-    })
+        unsearched_members: UnsearchedMembers::default(),
+        selected_member: None,
+        alternatives: Vec::new(),
+    };
+    Lexical { result, symbols }
 }
 
 /// Missing module paths for a project-wide runtime search.
 pub(super) fn module_gaps(project: &Project) -> Vec<ReferenceGap> {
     let mut gaps = Vec::new();
-    imports::add_gaps(project, Filters::default(), &[], &mut gaps);
+    add_module_gaps(project, Filters::default(), &mut gaps);
     gaps
+}
+
+/// The same for the files that `filters` leaves, among the other `gaps`.
+pub(super) fn add_module_gaps(project: &Project, filters: Filters, gaps: &mut Vec<ReferenceGap>) {
+    imports::add_gaps(project, filters, &[], gaps);
 }
 
 /// Both search baselines include the same module gaps. The display limit
@@ -252,6 +362,23 @@ struct LexicalSelection {
     blocked: Vec<Blocked>,
 }
 
+impl LexicalSelection {
+    /// What is left of it where other answers of a list have `answered`.
+    fn without(mut self, answered: &[SymbolId]) -> Self {
+        self.symbols.retain(|symbol| !answered.contains(symbol));
+        self
+    }
+}
+
+/// The symbols that `query` selects, sorted, beside which it may select what
+/// comes from a module that is missing. One that selects only that fails.
+pub(super) fn selected_symbols(
+    project: &Project,
+    query: &ReferenceQuery,
+) -> Result<Vec<SymbolId>, AnalysisError> {
+    Ok(select_lexical(project, query)?.symbols)
+}
+
 /// A definition has no partial outcome. It needs every selected alias.
 pub(super) fn lexical_symbols(
     project: &Project,
@@ -262,6 +389,46 @@ pub(super) fn lexical_symbols(
         return Err(first.error(project));
     }
     Ok(selection.symbols)
+}
+
+/// The offsets at which `file` imports something as `name`, or exports it
+/// without declaring it. One whose module is missing fails.
+pub(super) fn imported(
+    project: &Project,
+    file: FileId,
+    name: &str,
+) -> Result<Vec<usize>, AnalysisError> {
+    let index = &project.bindings.index;
+    let mut offsets = Vec::new();
+    for &candidate in index.candidates(name) {
+        let occurrence = index.occurrence(candidate);
+        let offset = occurrence.span.start;
+        // A declaration is a site of its own symbol.
+        let declares = |&symbol: &SymbolId| {
+            let mut sites = index.sites(symbol).iter();
+            sites.any(|site| site.file == file && site.span.start == offset)
+        };
+        if candidate.file != file
+            || matches!(occurrence.target, OccurrenceTarget::Symbols(of) if of.iter().any(declares))
+        {
+            continue;
+        }
+        if let OccurrenceTarget::Missing(import) = occurrence.target {
+            return Err(missing_target(project, file, offset, import));
+        }
+        offsets.push(offset);
+    }
+    Ok(offsets)
+}
+
+/// Whether a declaration, import or export of any searched file has `name`,
+/// so that a search for it alone selects a symbol.
+pub(super) fn declares(project: &Project, name: &str) -> Result<bool, AnalysisError> {
+    let query = ReferenceQuery::Name {
+        name: name.to_owned(),
+        file: None,
+    };
+    Ok(!select_lexical(project, &query)?.symbols.is_empty())
 }
 
 /// The symbols a lexical selection denotes, sorted and deduplicated: those
@@ -422,7 +589,11 @@ fn group(project: &Project, index: &Index, symbol: SymbolId, filters: Filters) -
             let occurrence = index.occurrence(indexed.occurrence);
             Occurrence {
                 name: index.text(occurrence.name).to_string(),
-                location: location(project, indexed.occurrence.file, occurrence.span),
+                location: location(
+                    project,
+                    indexed.occurrence.file,
+                    index.name_span(indexed.occurrence),
+                ),
                 roles: role_list(indexed.roles).collect(),
             }
         })
@@ -431,28 +602,6 @@ fn group(project: &Project, index: &Index, symbol: SymbolId, filters: Filters) -
         declarations,
         occurrences,
     }
-}
-
-/// Product policy for `--no-tests`, applied to exact normalized project-relative
-/// paths, independently of TypeScript configuration glob matching.
-fn is_test_path(path: &str) -> bool {
-    let mut segments = path.split('/').peekable();
-    while let Some(segment) = segments.next() {
-        if segments.peek().is_some() {
-            if matches!(segment, "test" | "tests" | "__tests__") {
-                return true;
-            }
-        } else {
-            return [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
-                .iter()
-                .any(|extension| {
-                    segment
-                        .strip_suffix(extension)
-                        .is_some_and(|base| base.ends_with(".test") || base.ends_with(".spec"))
-                });
-        }
-    }
-    false
 }
 
 pub(super) fn role_list(bits: u8) -> impl Iterator<Item = Role> {
@@ -469,7 +618,7 @@ pub(super) fn role_list(bits: u8) -> impl Iterator<Item = Role> {
 
 /// The public location of `span` in `file`; the index keeps offsets, and a
 /// query converts only the locations it returns.
-fn location(project: &Project, file: FileId, span: crate::Span) -> Location {
+pub(super) fn location(project: &Project, file: FileId, span: crate::Span) -> Location {
     let source = project.sources.get(file);
     Location {
         file: source.display.clone(),

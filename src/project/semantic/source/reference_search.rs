@@ -228,7 +228,9 @@ impl Source<'_, '_> {
     }
 
     /// Native `GetPropertySymbolOfDestructuringAssignment` checks the actual
-    /// grandparent literal pattern, not a general assignment-target walk.
+    /// grandparent literal pattern, not a general assignment-target walk. Here
+    /// a computed key `["name"]` has its pattern too, as in a declaration
+    /// (`quoted_key_pattern`).
     pub(in crate::project::semantic) fn reference_destructuring_pattern(
         &mut self,
         site: &ReferenceSite,
@@ -238,11 +240,9 @@ impl Source<'_, '_> {
         };
         let captured = self.syntax(root.file)?;
         let node = captured.node_at(root.site)?;
-        if containing_object_literal_element(&captured.ast, &captured.parents, node).is_none() {
-            return Ok(None);
-        }
-        Ok(captured.parents[node.index()]
-            .and_then(|parent| captured.parents[parent.index()])
+        let element = containing_object_literal_element(&captured.ast, &captured.parents, node);
+        Ok(element
+            .and_then(|element| captured.parents[element.index()])
             .filter(|&pattern| {
                 syntax::is_literal_destructuring_pattern(
                     &captured.ast,
@@ -413,19 +413,23 @@ impl Source<'_, '_> {
             return Ok(false);
         };
         let owner = captured.ast.node(parent);
-        Ok(id(owner, "name") == Some(node)
-            && matches!(
-                owner.syntax_kind,
-                SyntaxKind::PropertyDeclaration
-                    | SyntaxKind::PropertySignature
-                    | SyntaxKind::PropertyAssignment
-                    | SyntaxKind::MethodDeclaration
-                    | SyntaxKind::MethodSignature
-                    | SyntaxKind::GetAccessor
-                    | SyntaxKind::SetAccessor
-                    | SyntaxKind::EnumMember
-                    | SyntaxKind::PropertyAccessExpression
-            ))
+        // The lexical selector has every other name that a type qualifies.
+        let is_enum_member =
+            owner.syntax_kind == SyntaxKind::QualifiedName && id(owner, "right") == Some(node);
+        Ok(is_enum_member
+            || id(owner, "name") == Some(node)
+                && matches!(
+                    owner.syntax_kind,
+                    SyntaxKind::PropertyDeclaration
+                        | SyntaxKind::PropertySignature
+                        | SyntaxKind::PropertyAssignment
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::MethodSignature
+                        | SyntaxKind::GetAccessor
+                        | SyntaxKind::SetAccessor
+                        | SyntaxKind::EnumMember
+                        | SyntaxKind::PropertyAccessExpression
+                ))
     }
 
     /// Native `isValidReferencePosition` on the attached node. Selection-only
@@ -451,8 +455,22 @@ impl Source<'_, '_> {
         &mut self,
         site: &ReferenceSite,
     ) -> Result<ReferenceMeaning, DemandError> {
-        let ReferenceSiteTarget::Captured { root, role } = site.target else {
-            return Ok(ReferenceMeaning::VALUE);
+        let (root, role) = match site.target {
+            ReferenceSiteTarget::Captured { root, role } => (root, role),
+            ReferenceSiteTarget::Json { .. } | ReferenceSiteTarget::Named => {
+                return Ok(ReferenceMeaning::VALUE);
+            }
+            // The keyword's parent is the export assignment, or a declaration
+            // whose name it is not.
+            ReferenceSiteTarget::DefaultExport(declaration) => {
+                return Ok(
+                    if self.declaration_kind(declaration)? == SyntaxKind::ExportAssignment {
+                        ReferenceMeaning::ALL
+                    } else {
+                        ReferenceMeaning::VALUE
+                    },
+                );
+            }
         };
         let captured = self.syntax(root.file)?;
         let mut node = captured.node_at(root.site)?;

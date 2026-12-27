@@ -171,6 +171,7 @@ fn shared_type_and_value_targets_return_exact_ordered_groups_from_both_entry_poi
         });
     }
     let expected = |selection| ReferenceResult {
+        alternatives: Vec::new(),
         operation: ReferenceOperation::References,
         outcome: ReferenceOutcome::Complete,
         filters: Default::default(),
@@ -183,6 +184,7 @@ fn shared_type_and_value_targets_return_exact_ordered_groups_from_both_entry_poi
             gaps: Vec::new(),
         },
         unsearched_members: Default::default(),
+        selected_member: None,
     };
     let shared = markers
         .iter()

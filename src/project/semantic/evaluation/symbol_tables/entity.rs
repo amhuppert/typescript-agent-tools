@@ -103,7 +103,9 @@ impl Evaluator<'_, '_> {
                     Some(symbol) => {
                         self.select_reference_symbol_completion(symbol, meaning, false, consumer)
                     }
-                    None => Ok(NativeCompletion::clean(None)),
+                    None => Ok(self
+                        .lacks_export_completion(parent, name.as_bytes(), consumer)?
+                        .map(|()| None)),
                 }
             })
     }

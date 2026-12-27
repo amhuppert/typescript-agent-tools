@@ -5,12 +5,13 @@ description: >-
   in place of whole-file reads and line ranges. Use it when you work in .ts, .tsx,
   .mts or .cts code and want to know: what does this file or directory declare; what
   is the source of these functions, methods, types or tests, several at once; what
-  code surrounds these rg, tsc or stack trace lines; who uses or calls this symbol or
-  member; where is this imported name declared; what type does this expression have;
-  which object literals build this type and lack a property; how does a call or a
-  value get from here to there. It also replaces bodies, inserts statements, renames
-  symbols and moves exports. Read it before the first look at TypeScript code in a
-  task, and again when a tsparse command exits 1 or 2.
+  code surrounds these rg, tsc or stack trace lines; what did it say at an old git
+  revision; who uses or calls this symbol or member, and is it still used at all; where
+  is this imported name declared; what type does this expression have, and which members
+  has an inferred type; do all names still resolve after an edit; which object literals
+  build this type; how does a value get from here to there. It also edits, renames and
+  moves declarations. Read it before the first look at TypeScript code in a task, and
+  again when a tsparse command exits 1 or 2.
 ---
 
 # Read TypeScript with `tsparse`
@@ -36,21 +37,26 @@ rg -n 'claim' src | tsparse --show -
 
 # Find declarations in a directory by a word in their name, signature or import.
 tsparse --outline src --match 'claim|launch'
+
+# Who uses each export of a file, or this member? One row for each, with counts.
+tsparse --references --summary --project tsconfig.json src/store.ts src/types.ts:Job.state
 ```
 
-- With several selections, the first line counts those that were found and names those that
-  failed or were cut. One that fails does not stop the others.
+- With several selections, the first line names those that failed or were cut. One that fails
+  does not stop the others.
 - A row is `LINE:COLUMN KIND SIGNATURE`, after `FILE:` where there are several files. It ends
   with the length of the declaration and how much is inside it. `--outline` prints two levels,
   `--outline --all` every level.
-- `--match` reads rows, not bodies, and a row ends after about 160 characters. To find any
-  other text, pipe `rg -n` into `--show -`.
-- A name is cheaper than a range of lines: you get the whole declaration and nothing
-  else, and the name still works after an edit has moved the lines.
+- `--match` reads rows, not bodies. To find any other text, pipe `rg -n` into `--show -`.
+- A name is cheaper than a range of lines: you get the whole declaration and nothing else,
+  and it still works after an edit has moved the lines.
 - A line may lie in a declaration smaller than the one you want. The first line of the answer
-  says what it is in, `property onExit (createHost.run.onExit)` or `constructor constructor in
-  Host`. Then ask for `FILE:createHost.run` or `FILE:Host`.
-- These reads need no project and take milliseconds.
+  says what it is in, `property onExit (createHost.run.onExit)`. Then ask for
+  `FILE:createHost.run`.
+- `--show --uses` adds a row for each declaration that the source uses, to choose the next
+  read from.
+- `--show --rev main src/store.ts:createStore` reads an old revision, in place of `git show`.
+- Without `--project` a read takes milliseconds.
 
 ## Selectors
 
@@ -61,7 +67,7 @@ tsparse --outline src --match 'claim|launch'
 | `FILE:LINE` | the smallest declaration or test of several lines around the line, at most 100 lines of it |
 | `FILE:LINE:COLUMN` | with `--show`, the declaration whose row begins so; with the others, the name at that place |
 | `FILE:ITEM,ITEM` | several of one file, names and lines |
-| `FILE` | the top-level rows of the file, with `--show` |
+| `FILE` | with `--show`, its top-level rows; with `--references --summary`, its exports |
 | `NAME` | the declaration in any file, with `--project tsconfig.json` |
 | `-` | the lines of a search, or selectors, on stdin |
 
@@ -81,17 +87,14 @@ rg -l 'createStore' src | tsparse --outline - --depth 1  # what those files decl
 
 # A question about structure: one JSON object for each row. Who imports or re-exports from a module?
 tsparse --outline --all --jsonl src | jq -r 'select(.module == "./store") | "\(.file) \(.name)"'
-tsparse --outline --all --jsonl src | jq -r 'select(.exported and .end - .line > 9) | .selector' | tsparse --show -
 ```
 
-- Use `rg -n` or `rg -l`, and `rg -nH` for one file. `rg --sort path` keeps the order of the
-  files, so that a second run can go on where the first was cut.
+- Use `rg -n` or `rg -l`, and `rg -nH` for one file.
 - Up to 100 lines of source are printed. For more, each declaration has one row with the
-  lines of its hits, 50 rows without `--limit all`. Then read the ones you need by name.
-  `--all` prints all source.
-- `--show -` also reads the rows that `--outline` of a directory and `--references` print. Pass
-  a row of `--references` on that way: its position is a use, not a declaration.
-- To filter an outline, use `--match` and not `grep`: it searches every level.
+  lines of its hits. Then read the ones you need by name, or add `--all`.
+- Every row that begins with `FILE:LINE:COLUMN` is input again, for `--show -` and for
+  `--references --project tsconfig.json -`. Filter rows with `rg` between them.
+- To filter an outline, use `--match`: it searches every level.
 - Rows that are cut and lines that are skipped are counted on stderr, so do not hide it.
 
 ## Exit 1 is an answer to read
@@ -108,9 +111,7 @@ tsparse --show src/store.ts:creatStore   # exit 1: the close names, and a search
   declaration.
 - `partial`: what is listed is right, and more may exist. Each `gap` or `unknown` names a place
   that could not be decided. Read it before you conclude that nothing else is there.
-- With `-`: the text of a hit is not on its line, most often because the file changed. Search
-  again. Or the search found nothing.
-- `--outline --match` found no row.
+- With `-`: a file changed after the search, so search again. Or the search found nothing.
 
 Exit 2 is a mistake in the command, or a file or service that cannot be reached. The message
 says what to change.
@@ -118,25 +119,23 @@ says what to change.
 ## The other operations
 
 - `--test-outline FILE`: the suites, tests and hooks of a test file.
-- `--references`: every use of a symbol or a member, before you change or delete it. Add
-  `--no-tests`, or `--calls` for callers.
+- `--references`: every use of a symbol or a member, before you change it. With `--summary`
+  the counts, before you delete it or call it unused. `--no-tests`; `--calls` for callers.
 - `--definition`: where the name behind an import or a use is declared.
-- `--type`: the type of an expression, or the computed members of a type.
+- `--type`: the type of an expression. With `--expand` a row for each member of a type, also of
+  one that is inferred from a schema.
 - `--constructs`: the object literals that build a type, after you add a property to it.
 - `--call-paths`: how several functions reach one call. Slow.
 - `--value-flow`: where a value comes from, or goes. Slow.
 - `--replace-body`, `--insert-after`: change one declaration by its name.
 - `--edit-batch`: several edits together, a rename, or a move to another file.
 - `--apply`: write the edits that one of those three saved as a plan.
-- `--check FILE`: whether a file parses. It checks no types. `tsparse FILE` alone prints the
-  whole syntax tree as JSON, for a program.
+- `--check --project tsconfig.json`: after any edit, whether the names and imports of the changed
+  files and of their importers still resolve. It checks no types.
+  `--check FILE`: whether a file parses.
 - `--doctor`: why a question to a project fails.
 - `--references-status`, `--references-stop`, `--references-serve`: the background service that
   answers questions to a project. It starts by itself.
-
-```sh
-tsparse --references --project tsconfig.json src/store.ts:createStore src/host.ts:RunHost.start --no-tests
-```
 
 ## References
 
@@ -144,10 +143,10 @@ Open the one for your task. Each stands alone.
 
 - [references/reading.md](references/reading.md): read part of a long declaration, one of
   several with the same name, or a test; write a `jq` question; other input for `-`.
-- [references/uses.md](references/uses.md): find all uses or callers, above all before you
-  call something unused, rename it or change its signature.
-- [references/types.md](references/types.md): ask for a type, or find the literals to update
-  after a type changed.
+- [references/uses.md](references/uses.md): is it unused, `knip`, dead code; find all uses or
+  callers before you rename something or change its signature.
+- [references/types.md](references/types.md): the members of a type, the type at a place, the
+  literals to update after a type changed.
 - [references/value-flow.md](references/value-flow.md): follow a value or a call through
   several functions. Read it before you run `--value-flow` or `--call-paths`.
 - [references/editing.md](references/editing.md): edit, rename or move with TSParse.

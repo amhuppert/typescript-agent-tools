@@ -111,6 +111,25 @@ impl binding::NameSymbols for Names<'_, '_, '_> {
 }
 
 impl Evaluator<'_, '_> {
+    /// The binder's `GetLocalSymbolForExportDefault`, for a reference search.
+    pub(in crate::project::semantic) fn reference_local_symbol_for_export_default(
+        &mut self,
+        symbol: ReferenceSymbol,
+        consumer: &Location,
+    ) -> Result<Option<ReferenceSymbol>, DemandError> {
+        // It reads declarations only, so the sequence collects nothing.
+        let mut sequence = NativeSequence::new();
+        let local = binding::local_symbol_for_export_default(
+            &mut Names {
+                checker: self,
+                sequence: &mut sequence,
+                consumer: Some(consumer),
+            },
+            symbol,
+        );
+        sequence.finish(local)?.admit()
+    }
+
     /// resolveName's getSymbol calls retain recovery in the calling operation.
     /// This is a representative wrapper; entity-head and captured-node lookup
     /// use the same Names adapter and their existing BindingFiles recipes.

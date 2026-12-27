@@ -11,14 +11,18 @@ use super::editing;
 use super::failure::Code;
 use super::navigation::{Depth, Layout};
 use super::outlines;
-use super::registry::{self, FlagId, Kind, Operation, OperationId, Pretty, Repeat, RepeatedValue};
+use super::registry::{
+    self, FlagId, Kind, Operation, OperationId, Pretty, Repeat, RepeatedValue, TYPE_CHARS,
+};
 use super::search_line;
 use super::selector::{self, Refused, Selection, Unlocated};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use typescript_parser::call_paths::CallPathsRequest;
 use typescript_parser::constructs::{ConstructsFilters, ConstructsRequest};
 use typescript_parser::editing::Operation as EditOperation;
+use typescript_parser::file_class::FileClass;
 use typescript_parser::navigation::{
     self, LineFilter, NameFilter, NameSelector, Needle, Selector, ShowQuery, ShowRequest,
 };
@@ -92,7 +96,8 @@ pub(crate) enum EditSource {
     Batch(PathBuf),
 }
 
-/// Parse mode: one file, or stdin when `file` is `None` or `-`.
+/// The syntax of one file, or of stdin when `file` is `None` or `-`: its AST,
+/// or with `check` whether it parses.
 pub(crate) struct Parse {
     pub(crate) file: Option<String>,
     pub(crate) pretty: bool,
@@ -168,6 +173,17 @@ pub(crate) enum Target {
     Outlines(Outlines),
     /// What the lines of a search on stdin name.
     Search(Search),
+    /// Whether the names in changed files still resolve.
+    Names(Names),
+}
+
+/// A check of names.
+pub(crate) struct Names {
+    /// The configuration as spelled.
+    pub(crate) config: String,
+    pub(crate) direct: bool,
+    /// The changed files as spelled; without any, git says which they are.
+    pub(crate) files: Vec<String>,
 }
 
 /// A search on stdin, and what its reader wants of it.
@@ -185,17 +201,25 @@ pub(crate) enum Wanted {
         lines: LineFilter,
         by: Option<FlagId>,
     },
-    /// The outline of each file that a line names.
-    Outlines,
+    /// The outline of each file that a line names, without tests and stories
+    /// where `no_tests` says so.
+    Outlines { no_tests: bool },
+    /// Who uses the name at each hit, or the declaration around it: where, or
+    /// with `Question::Uses` how often.
+    References(Question),
 }
 
 impl Wanted {
     pub(crate) fn operation(&self) -> &'static Operation {
+        self.id().operation()
+    }
+
+    pub(crate) fn id(&self) -> OperationId {
         match self {
             Self::Source { .. } => OperationId::Show,
-            Self::Outlines => OperationId::Outline,
+            Self::Outlines { .. } => OperationId::Outline,
+            Self::References(_) => OperationId::References,
         }
-        .operation()
     }
 }
 
@@ -210,6 +234,8 @@ pub(crate) struct Outlines {
     /// A search named them, and the reader who sent it cannot know how many
     /// it named: one is shown as several are.
     pub(crate) searched: bool,
+    /// Leave tests and stories out of the directories (`outlines::LeftOut`).
+    pub(crate) no_tests: bool,
 }
 
 /// One question asked of each of several selections.
@@ -219,6 +245,17 @@ pub(crate) struct Selections {
     /// `None` in file mode.
     pub(crate) project: Option<(String, bool)>,
     pub(crate) asked: Vec<Asked>,
+    /// The lines on stdin that name them; `None` for operands.
+    pub(crate) lines: Option<Lines>,
+}
+
+/// What the lines of a search say beside what they select, as
+/// `search_line::Search` does.
+pub(crate) struct Lines {
+    pub(crate) count: usize,
+    pub(crate) skipped: usize,
+    pub(crate) said: HashSet<usize>,
+    pub(crate) unnamable: Vec<Vec<u8>>,
 }
 
 /// One selection of a request, and what the operation asks of it or why it
@@ -245,7 +282,7 @@ impl Target {
     pub(crate) fn project(&self) -> Option<&str> {
         match self {
             Self::File { .. } => None,
-            Self::Project { config, .. } => Some(config),
+            Self::Project { config, .. } | Self::Names(Names { config, .. }) => Some(config),
             Self::Selections(Selections { project, .. })
             | Self::Outlines(Outlines { project, .. })
             | Self::Search(Search { project, .. }) => project.as_ref().map(|(config, _)| &**config),
@@ -256,6 +293,11 @@ impl Target {
     pub(crate) fn operation(&self) -> &'static str {
         match self {
             Self::Search(search) => search.wanted.operation().name,
+            Self::Names(_)
+            | Self::Project {
+                request: ProjectRequest::CheckNames(_),
+                ..
+            } => "check",
             Self::File {
                 operation: FileOperation::Outline,
                 ..
@@ -294,7 +336,7 @@ impl Target {
                 ..
             } => "edit",
             Self::Project {
-                request: ProjectRequest::Type(_),
+                request: ProjectRequest::Type(_) | ProjectRequest::TypeTable(_),
                 ..
             } => "type",
             Self::Project {
@@ -318,7 +360,7 @@ impl Target {
                 ..
             }) => "show",
             Self::Selections(Selections {
-                question: Question::References(_),
+                question: Question::References(_) | Question::Uses(_),
                 ..
             }) => "references",
             Self::Selections(Selections {
@@ -326,11 +368,11 @@ impl Target {
                 ..
             }) => "definition",
             Self::Selections(Selections {
-                question: Question::Type { .. },
+                question: Question::Type { .. } | Question::TypeTable { .. },
                 ..
             }) => "type",
             Self::Project {
-                request: ProjectRequest::Selections(_),
+                request: ProjectRequest::Selections(_) | ProjectRequest::Uses(_),
                 ..
             } => unreachable!("cli::selections asks for several selections"),
             Self::Project {
@@ -360,6 +402,11 @@ struct Flags {
 impl Flags {
     fn has(&self, flag: FlagId) -> bool {
         self.given.iter().any(|&(given, _)| given == flag)
+    }
+
+    /// Whether the request leaves out the files of `class`.
+    fn leaves_out(&self, class: FileClass) -> bool {
+        self.has(FlagId::NoTests) && FileClass::NO_TESTS.contains(&class)
     }
 
     /// The last value given for `flag`: the only one wherever the operation
@@ -452,16 +499,35 @@ impl Flags {
     /// error lists every operation that accepts it. When that flag is
     /// `--json`, the operation has no document, so the error is text.
     fn check_scope(&self, operation: &Operation) -> Result<(), Refusal> {
+        let is_of_project = self.has(FlagId::Project);
+        let is_of_other_form = |flag| {
+            let only = operation.only_with_project(flag);
+            only.is_some_and(|with_project| with_project != is_of_project)
+        };
         match self
             .given
             .iter()
-            .find(|&&(flag, _)| !operation.accepts(flag))
+            .find(|&&(flag, _)| !operation.accepts(flag) || is_of_other_form(flag))
         {
             Some(&(flag, _)) => {
-                let failure = Failure::new(
-                    Code::FlagScope,
-                    format!("{flag} applies to: {}", list(registry::accepting(flag))),
-                );
+                let message = match operation.only_with_project(flag) {
+                    Some(true) if operation.accepts(flag) => {
+                        format!(
+                            "{flag} applies to {operation} only with {}",
+                            FlagId::Project
+                        )
+                    }
+                    Some(false) if operation.accepts(flag) => {
+                        format!(
+                            "{flag} applies to {operation} only without {}",
+                            FlagId::Project
+                        )
+                    }
+                    Some(_) | None => {
+                        format!("{flag} applies to: {}", list(registry::accepting(flag)))
+                    }
+                };
+                let failure = Failure::new(Code::FlagScope, message);
                 Err(match flag {
                     FlagId::Json => Refusal::Text(failure),
                     _ => Refusal::Routed(failure),
@@ -527,7 +593,10 @@ impl Flags {
             depth,
             needle,
             every_name,
-            with_file: self.has(FlagId::WithFilename) || self.files.len() > 1,
+            // A row says its commit before the name of its file.
+            with_file: self.has(FlagId::WithFilename)
+                || self.files.len() > 1
+                || self.has(FlagId::Rev),
             jsonl: self.has(FlagId::Jsonl),
         })
     }
@@ -573,18 +642,21 @@ impl Flags {
                 ranges,
                 needle,
                 context,
+                uses: self.has(FlagId::Uses),
             },
             compact,
         })))
     }
 
     /// The lines a show asks for, which the library needs to know what its
-    /// reader would be shown (`Display::excerpt` lays them out).
+    /// reader would be shown (`Display::excerpt` lays them out), and whether
+    /// it asks what they use.
     fn lines(&self) -> Result<LineFilter, Failure> {
-        Ok(self
-            .excerpt()?
-            .map(|excerpt| excerpt.lines)
-            .unwrap_or_default())
+        let every = LineFilter {
+            uses: self.has(FlagId::Uses),
+            ..LineFilter::default()
+        };
+        Ok(self.excerpt()?.map_or(every, |excerpt| excerpt.lines))
     }
 
     /// Keep the original arguments and their parsed roles so a cut can
@@ -619,6 +691,9 @@ impl Flags {
                 // For the rows of a whole file among its selections.
                 display.literal_limit = self.limit(FlagId::LiteralLimit)?;
                 display.layout.every_name = self.has(FlagId::All);
+            }
+            OperationId::References | OperationId::Check => {
+                display.layout.jsonl = self.has(FlagId::Jsonl);
             }
             _ => {}
         }
@@ -796,12 +871,15 @@ fn validate(flags: Flags) -> Result<Request, Refusal> {
         if operation.names_a_file() {
             no_selector(operation, &flags)?;
         }
-        return Err(Failure::new(Code::Operands, "Expected one input file").into());
+        return Err(one_input().into());
     }
     refuse_selection(operation, &flags)?;
     flags.check_scope(operation)?;
     flags.check_repeats(operation)?;
+    let is_syntax = matches!(operation.id, OperationId::Parse | OperationId::Check)
+        && !flags.has(FlagId::Project);
     if operation.pretty == Some(Pretty::WithJson)
+        && !is_syntax
         && flags.has(FlagId::Pretty)
         && !flags.has(FlagId::Json)
     {
@@ -816,7 +894,8 @@ fn validate(flags: Flags) -> Result<Request, Refusal> {
         .into());
     }
     let request = match operation.id {
-        OperationId::Parse => Ok(parse_mode(flags)),
+        OperationId::Parse => Ok(syntax(flags)),
+        OperationId::Check => check(operation, flags),
         OperationId::Outline => outline(operation, flags),
         OperationId::TestOutline | OperationId::ShowBatch => file_query(operation, flags),
         OperationId::Show => show(operation, flags),
@@ -882,7 +961,42 @@ fn refuse_selection(operation: &Operation, flags: &Flags) -> Result<(), Failure>
     Ok(())
 }
 
-fn parse_mode(flags: Flags) -> Request {
+/// The names of a project, or without `--project` the syntax of one file.
+fn check(operation: &'static Operation, flags: Flags) -> Result<Request, Failure> {
+    let Some((config, direct)) = navigated_project(&flags)? else {
+        return match flags.files[..] {
+            [] | [_] => Ok(syntax(flags)),
+            [_, _, ..] => Err(one_input()),
+        };
+    };
+    if flags.files.iter().any(|file| file == "-") {
+        return Err(not_stdin(operation, &flags));
+    }
+    no_selector(operation, &flags)?;
+    if flags.has(FlagId::Json) && flags.has(FlagId::Jsonl) {
+        return Err(Failure::new(
+            Code::FlagScope,
+            format!(
+                "{} prints one row of JSON for each problem, and {} one document: give one of them",
+                FlagId::Jsonl,
+                FlagId::Json
+            ),
+        ));
+    }
+    let files = flags.files.clone();
+    let names = Names {
+        config,
+        direct,
+        files,
+    };
+    query(operation, &flags, Target::Names(names))
+}
+
+fn one_input() -> Failure {
+    Failure::new(Code::Operands, "Expected one input file")
+}
+
+fn syntax(flags: Flags) -> Request {
     Request::Parse(Parse {
         pretty: flags.has(FlagId::Pretty),
         jsx: flags.has(FlagId::Tsx),
@@ -907,7 +1021,7 @@ fn type_query(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
                 ),
             ));
         }
-        None => 3,
+        None => 1,
         Some(text) => match text.parse::<usize>() {
             Ok(depth) if !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit()) => depth,
             _ => {
@@ -929,7 +1043,19 @@ fn type_query(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
     }
     .validate()
     .map_err(|error| Failure::new(Code::InvalidValue, error.message))?;
-    project_question(operation, Question::Type { expand, depth }, flags)
+    // Without a depth, text is a table of the members, and a document the graph
+    // of one edge, which has the same members.
+    let table = expand && flags.value(FlagId::Depth).is_none() && !flags.has(FlagId::Json);
+    // Whoever asks for every character of a type asks for all of it.
+    let whole = flags
+        .display(operation, false)?
+        .cap(&TYPE_CHARS)
+        .unbounded();
+    let question = match table {
+        true => Question::TypeTable { whole },
+        false => Question::Type { expand, depth },
+    };
+    project_question(operation, question, flags)
 }
 
 /// `question` of each declaration a project request selects, by `--at` or
@@ -944,31 +1070,44 @@ fn project_question(
         [] => selected(operation, &flags)?
             .into_iter()
             .map(|selection| match &selection.choice {
-                Choice::File(file) => Err(names_a_file(&file.to_string_lossy())),
-                Choice::Line { .. } | Choice::Site(_) => Ok(asked(&question, &config, selection)),
+                Choice::File(file) if !matches!(question, Question::Uses(_)) => {
+                    Err(no_symbol(&question, &file.to_string_lossy()))
+                }
+                Choice::File(_) | Choice::Line { .. } | Choice::Row { .. } | Choice::Site(_) => {
+                    Ok(asked(&question, &config, selection))
+                }
             })
             .collect::<Result<Vec<_>, _>>()?,
         [_] => {
+            let site = flagged(operation, &flags)?;
             let selection = Selection {
-                label: String::new(),
-                choice: Choice::Site(flagged(operation, &flags)?),
+                label: selector::selecting(&site),
+                choice: Choice::Site(site),
             };
             vec![asked(&question, &config, selection)]
         }
         _ => return Err(one_selection(operation)),
     };
     let direct = flags.has(FlagId::Direct);
+    let several = |asked| {
+        Target::Selections(Selections {
+            question: question.clone(),
+            project: Some((config.clone(), direct)),
+            asked,
+            lines: None,
+        })
+    };
+    // One row is delivered as several are.
+    if matches!(question, Question::Uses(_)) {
+        return query(operation, &flags, several(asked));
+    }
     let target = match one(asked)? {
         One::Site(site) => Target::Project {
-            config,
             request: question.request(site),
+            config,
             direct,
         },
-        One::Several(asked) => Target::Selections(Selections {
-            question,
-            project: Some((config, direct)),
-            asked,
-        }),
+        One::Several(asked) => several(asked),
     };
     query(operation, &flags, target)
 }
@@ -987,10 +1126,12 @@ fn one(mut asked: Vec<Asked>) -> Result<One, Failure> {
         let Asked { label, choice } = asked.pop().expect("one selection");
         return Ok(match choice? {
             Choice::Site(site) => One::Site(site),
-            choice @ (Choice::File(_) | Choice::Line { .. }) => One::Several(vec![Asked {
-                label,
-                choice: Ok(choice),
-            }]),
+            choice @ (Choice::File(_) | Choice::Line { .. } | Choice::Row { .. }) => {
+                One::Several(vec![Asked {
+                    label,
+                    choice: Ok(choice),
+                }])
+            }
         });
     }
     Ok(One::Several(asked))
@@ -1117,6 +1258,23 @@ fn names_a_file(file: &str) -> Failure {
         Code::Operands,
         format!("{file} names a file; write {file}:NAME, {file}:LINE or {file}:LINE:COLUMN"),
     )
+}
+
+/// `names_a_file` of a selection that `question` asks about, which a search for
+/// references may ask otherwise.
+pub(super) fn no_symbol(question: &Question, file: &str) -> Failure {
+    let failure = names_a_file(file);
+    match question {
+        Question::References(_) => Failure::new(
+            Code::Operands,
+            format!(
+                "{}, or add {} to count the uses of each name that it exports",
+                failure.message(),
+                FlagId::Summary
+            ),
+        ),
+        _ => failure,
+    }
 }
 
 /// `-` where an operation reads only files it is given by name.
@@ -1289,10 +1447,53 @@ fn references(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
     }
     let filters = ReferenceFilters {
         calls: flags.has(FlagId::Calls),
-        exclude_tests: flags.has(FlagId::NoTests),
+        exclude_tests: flags.leaves_out(FileClass::Tests),
+        exclude_stories: flags.leaves_out(FileClass::Stories),
         file: file.map(PathBuf::from),
     };
-    project_question(operation, Question::References(filters), flags)
+    let question = match summary(&flags)? {
+        true => Question::Uses(filters),
+        false => Question::References(filters),
+    };
+    if selecting(&flags).is_empty() && is_search(operation, &flags)? {
+        let project = required_project(operation, &flags)?;
+        let search = Search {
+            project: Some((project, flags.has(FlagId::Direct))),
+            wanted: Wanted::References(question),
+        };
+        return query(operation, &flags, Target::Search(search));
+    }
+    project_question(operation, question, flags)
+}
+
+/// Whether a request for references asks for a row for each symbol, which is
+/// text or `--jsonl` and no document.
+fn summary(flags: &Flags) -> Result<bool, Failure> {
+    let (summary, jsonl) = (FlagId::Summary, FlagId::Jsonl);
+    if !flags.has(summary) {
+        return match flags.has(jsonl) {
+            true => Err(Failure::new(
+                Code::FlagScope,
+                format!(
+                    "{jsonl} prints the rows of {summary}, which this request lacks; {} prints the search as one document",
+                    FlagId::Json
+                ),
+            )),
+            false => Ok(false),
+        };
+    }
+    match [FlagId::Json, FlagId::Pretty]
+        .into_iter()
+        .find(|&flag| flags.has(flag))
+    {
+        Some(flag) => Err(Failure::new(
+            Code::FlagScope,
+            format!(
+                "{summary} prints one row for each symbol; for JSON give {jsonl} instead of {flag}"
+            ),
+        )),
+        None => Ok(true),
+    }
 }
 
 /// Every operand is an entry point, or a list of them, and `--to` the
@@ -1304,7 +1505,7 @@ fn call_paths(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
             .into_iter()
             .map(|selection| match selection.choice {
                 Choice::File(file) => Err(names_a_file(&file.to_string_lossy())),
-                choice @ (Choice::Line { .. } | Choice::Site(_)) => Ok(choice),
+                choice @ (Choice::Line { .. } | Choice::Row { .. } | Choice::Site(_)) => Ok(choice),
             })
             .collect::<Result<Vec<_>, _>>()
     };
@@ -1379,7 +1580,8 @@ fn constructs(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
     let request = ConstructsRequest {
         query: flagged(operation, &flags)?.into(),
         filters: ConstructsFilters {
-            exclude_tests: flags.has(FlagId::NoTests),
+            exclude_tests: flags.leaves_out(FileClass::Tests),
+            exclude_stories: flags.leaves_out(FileClass::Stories),
             file: filter.map(PathBuf::from),
             missing: flags.value(FlagId::Missing),
             all_literals: flags.has(FlagId::AllLiterals),
@@ -1407,6 +1609,16 @@ pub(super) fn name_kind(text: &str) -> Result<navigation::Kind, String> {
 /// is answered directly; without one, the files that it names are read.
 fn navigated_project(flags: &Flags) -> Result<Option<(String, bool)>, Failure> {
     let direct = flags.has(FlagId::Direct);
+    if flags.has(FlagId::Rev) && flags.has(FlagId::Project) {
+        return Err(Failure::new(
+            Code::FlagScope,
+            format!(
+                "{} reads files at a commit, and a project is read from disk: leave out {}, or check the commit out with git worktree add DIR REV and ask there",
+                FlagId::Rev,
+                FlagId::Project
+            ),
+        ));
+    }
     match flags.value(FlagId::Project) {
         Some(config) => Ok(Some((config, direct))),
         None if direct => Err(Failure::new(
@@ -1446,13 +1658,14 @@ fn outline(operation: &'static Operation, flags: Flags) -> Result<Request, Failu
             format!("{operation} requires a FILE or DIR"),
         ));
     }
+    let no_tests = flags.has(FlagId::NoTests);
     let target = match (flags.has(FlagId::Json), &flags.files[..], project) {
         (true, ..) if search => {
             return Err(outlines::one_document(", not the lines of a search"));
         }
         (false, _, project) if search => Target::Search(Search {
             project,
-            wanted: Wanted::Outlines,
+            wanted: Wanted::Outlines { no_tests },
         }),
         (true, [_, _, ..], _) => return Err(outlines::one_document("")),
         (true, ..) if flags.has(FlagId::Match) => {
@@ -1476,6 +1689,7 @@ fn outline(operation: &'static Operation, flags: Flags) -> Result<Request, Failu
             project,
             operands: files.to_vec(),
             searched: false,
+            no_tests,
         }),
     };
     query(operation, &flags, target)
@@ -1599,10 +1813,20 @@ fn show_selected(
     project: Option<(String, bool)>,
     flags: Flags,
 ) -> Result<Request, Failure> {
-    let excerpt = [FlagId::Lines, FlagId::Match, FlagId::Compact]
+    let excerpt = [FlagId::Lines, FlagId::Match, FlagId::Compact, FlagId::Uses]
         .into_iter()
         .find(|&flag| flags.has(flag));
     if is_search(operation, &flags)? {
+        if project.is_some() && flags.has(FlagId::Uses) {
+            return Err(Failure::new(
+                Code::FlagScope,
+                format!(
+                    "{operation} {} - takes no {}: it reads the files of the hits alone, where an import is its own row; to follow imports, give the selections as operands",
+                    FlagId::Uses,
+                    FlagId::Project
+                ),
+            ));
+        }
         let wanted = Wanted::Source {
             lines: flags.lines()?,
             by: excerpt,
@@ -1640,21 +1864,27 @@ fn show_selected(
             question,
             project,
             asked,
+            lines: None,
         }),
     };
     query(operation, &flags, target)
 }
 
-/// Refuse a whole file where the flag `by` asks for lines of a declaration.
+/// Refuse a whole file where the flag `by` asks for lines of a declaration, or
+/// for what they use.
 pub(super) fn has_lines(selection: &Selection, by: Option<FlagId>) -> Result<(), Failure> {
     let (Choice::File(file), Some(flag)) = (&selection.choice, by) else {
         return Ok(());
     };
     let file = file.to_string_lossy();
+    let what = match flag {
+        FlagId::Uses => "lists what the source of a declaration uses",
+        _ => "reads the lines of a declaration",
+    };
     Err(Failure::new(
         Code::FlagScope,
         format!(
-            "{flag} reads the lines of a declaration, and {file} names a file; write {file}:NAME, {file}:LINE or {file}:LINE:COLUMN"
+            "{flag} {what}, and {file} names a file; write {file}:NAME, {file}:LINE or {file}:LINE:COLUMN"
         ),
     ))
 }
@@ -1854,6 +2084,7 @@ mod tests {
     fn operation(request: &Request) -> Option<OperationId> {
         Some(match request {
             Request::Help(_) | Request::Version => return None,
+            Request::Parse(request) if request.check => OperationId::Check,
             Request::Parse(_) => OperationId::Parse,
             Request::Doctor(_) => OperationId::Doctor,
             Request::Service(service) => match service.action {
@@ -1872,6 +2103,7 @@ mod tests {
                 "constructs" => OperationId::Constructs,
                 "call-paths" => OperationId::CallPaths,
                 "value-flow" => OperationId::ValueFlow,
+                "check" => OperationId::Check,
                 other => panic!("a query for {other}"),
             },
             Request::Edit(command) => match &command.action {

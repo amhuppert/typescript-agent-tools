@@ -294,35 +294,65 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
             &["--show-batch"],
             json!([list("lines", 400), list("candidates", 50)]),
         ),
-        (&["--type"], json!([list("candidates", 50)])),
-        (&["--references"], json!([list("occurrences", 200)])),
+        (
+            &["--type"],
+            json!([
+                list("members", 200),
+                list("type_chars", 200),
+                list("candidates", 50)
+            ]),
+        ),
+        (
+            &["--references"],
+            json!([
+                list("occurrences", 200),
+                list("symbols", 200),
+                list("gap_lines", 10),
+                list("gap_places", 3),
+                list("candidates", 50)
+            ]),
+        ),
         (
             &["--constructs"],
             json!([
                 list("sites", 200),
                 list("lacks", 20),
-                list("gaps", 50),
+                list("gap_lines", 10),
+                list("gap_places", 3),
                 list("candidates", 50)
             ]),
         ),
         (
             &["--replace-body"],
-            json!([list("candidates", 50), list("diff_lines", 400)]),
+            json!([
+                list("candidates", 50),
+                list("problems", 50),
+                list("diff_lines", 400)
+            ]),
         ),
         (
             &["--insert-after"],
-            json!([list("candidates", 50), list("diff_lines", 400)]),
+            json!([
+                list("candidates", 50),
+                list("problems", 50),
+                list("diff_lines", 400)
+            ]),
         ),
         (
             &["--edit-batch", "EDITS"],
-            json!([list("candidates", 50), list("diff_lines", 400)]),
+            json!([
+                list("candidates", 50),
+                list("problems", 50),
+                list("diff_lines", 400)
+            ]),
         ),
         (
             &["--call-paths"],
             json!([
                 list("results", 200),
                 list("unknowns", 50),
-                list("gaps", 50),
+                list("gap_lines", 10),
+                list("gap_places", 3),
                 list("candidates", 50)
             ]),
         ),
@@ -376,7 +406,7 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
     let output = run(&service, &["--apply", "plan.json", "--limit", "all"]);
     assert_eq!(
         stderr(&output, 2),
-        "usage.flag_scope: --limit applies to: --show, --outline, --test-outline, --show-batch, --references, --type, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch\n"
+        "usage.flag_scope: --limit applies to: --show, --outline, --test-outline, --show-batch, --references, --type, --constructs, --call-paths, --value-flow, --check, --replace-body, --insert-after, --edit-batch\n"
     );
     for value in ["0", "-1", "two", "", "ALL", "1.5"] {
         let output = run(&service, &["--outline", "app.ts", "--limit", value]);
@@ -1210,8 +1240,7 @@ fn a_cut_partial_result_keeps_its_outcome_coverage_gaps_and_exit_code() {
         shown,
         "\
 tsconfig.json: at cases.ts:2:36: 1 group, 3 occurrences in 1 file; coverage member, partial
-gap cases.ts:28:32: error_type: native non-null checking consumes unknown-type error recovery
-  cause cases.ts:28:1: error_type: native non-null checking consumes unknown-type error recovery
+gap: error_type: native non-null checking consumes unknown-type error recovery (cases.ts:28:32)
 group 1: value, declared at cases.ts:2:36
 cases.ts:2:36 declaration value
 cases.ts:5:17 use value
@@ -1319,7 +1348,7 @@ fn a_partial_reference_result_reaches_the_output_file_whole_or_cut() {
             )
         } else {
             assert_eq!(cut, head(&whole, whole.lines().count() - 1));
-            assert!(cut.contains("; coverage member, partial\ngap "), "{cut}");
+            assert!(cut.contains("; coverage member, partial\ngap: "), "{cut}");
             assert_eq!(
                 notice,
                 "tsconfig.json: 3 occurrences, the first 2 shown; see all with: tsparse --references --at cases.ts:2:36 --limit all --project tsconfig.json -o partial.txt\n"

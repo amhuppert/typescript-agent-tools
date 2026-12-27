@@ -266,7 +266,8 @@ impl<'a> ReferenceTokens<'a> {
 
 #[derive(Debug, Default)]
 pub(crate) struct Index {
-    /// Its maps are only looked up; nothing iterates them.
+    /// Its maps are only looked up: whoever iterates one sorts what it finds
+    /// (`declared_at`).
     sites: FastMap<SymbolId, Box<[IndexedSite]>>,
     /// Occurrences of each file, indexed by `FileId`.
     files: Vec<FileOccurrences>,
@@ -286,12 +287,58 @@ pub(crate) struct Index {
 impl Index {
     /// The identifier token containing `offset`, start inclusive.
     pub(crate) fn occurrence_at(&self, file: FileId, offset: usize) -> Option<Occurrence<'_>> {
+        let (_, occurrence) = self.occurrence_from(file, offset)?;
+        Some(occurrence)
+    }
+
+    /// `occurrence_at`, with what names it.
+    pub(super) fn occurrence_from(
+        &self,
+        file: FileId,
+        offset: usize,
+    ) -> Option<(OccurrenceRef, Occurrence<'_>)> {
         let occurrences = self.files.get(file.index())?;
         let positions = self.lexical_positions.get(file.index())?;
         let index = positions.partition_point(|&id| occurrences.start(id) <= offset);
         let id = *positions.get(index.checked_sub(1)?)?;
-        let occurrence = self.occurrence(OccurrenceRef { file, id });
-        (offset < occurrence.span.end).then_some(occurrence)
+        let reference = OccurrenceRef { file, id };
+        let occurrence = self.occurrence(reference);
+        (offset < occurrence.span.end).then_some((reference, occurrence))
+    }
+
+    /// What `file` imports as `name`, one for each import that gives it that
+    /// name.
+    pub(super) fn imports(&self, file: FileId, name: &str) -> impl Iterator<Item = Occurrence<'_>> {
+        let candidates = self.candidates(name).iter();
+        candidates
+            .filter(move |candidate| {
+                candidate.file == file && {
+                    let record = &self.files[file.index()].records[candidate.id.index()];
+                    record.roles & super::roles::IMPORT != 0
+                }
+            })
+            .map(|&candidate| self.occurrence(candidate))
+    }
+
+    /// Whether the name at `offset` is one of an import or an export that the
+    /// binder follows to something it has no symbol for, such as a property of the
+    /// value that a module is.
+    pub(crate) fn specifies_no_symbol(&self, file: FileId, offset: usize) -> bool {
+        let occurrence = self.occurrence_from(file, offset);
+        occurrence.is_some_and(|(reference, occurrence)| {
+            let record = &self.files[file.index()].records[reference.id.index()];
+            record.roles & (super::roles::IMPORT | super::roles::EXPORT) != 0
+                && matches!(occurrence.target, OccurrenceTarget::NotReference(_))
+        })
+    }
+
+    /// Where the first name that the binder resolves in `file` after `offset`
+    /// starts.
+    pub(crate) fn next_occurrence(&self, file: FileId, offset: usize) -> Option<usize> {
+        let occurrences = self.files.get(file.index())?;
+        let positions = self.lexical_positions.get(file.index())?;
+        let index = positions.partition_point(|&id| occurrences.start(id) < offset);
+        Some(occurrences.start(*positions.get(index)?))
     }
 
     pub(crate) fn occurrence(&self, reference: OccurrenceRef) -> Occurrence<'_> {
@@ -314,6 +361,17 @@ impl Index {
                 StoredTarget::Unresolved(why) => OccurrenceTarget::Unresolved(self.text(*why)),
             },
         }
+    }
+
+    /// Where the name of an occurrence is: its token, but for a string literal,
+    /// of which the quotes are no part (`getReferenceEntryForNode`'s text span).
+    pub(crate) fn name_span(&self, reference: OccurrenceRef) -> Span {
+        let file = &self.files[reference.file.index()];
+        let of = match file.records[reference.id.index()].key {
+            Some(_) => OCCURRENCE,
+            None => SELECTION,
+        };
+        file.span(reference.id, of)
     }
 
     /// The occurrence's reference token, where it has one.
@@ -386,6 +444,35 @@ impl Index {
 
     pub(crate) fn sites(&self, symbol: SymbolId) -> &[IndexedSite] {
         self.sites.get(&symbol).map_or(&[], |sites| sites)
+    }
+
+    /// The symbols with a declaration whose name starts at `start` of `file`,
+    /// sorted. A file that is not searched has them too.
+    pub(crate) fn symbols_at(&self, file: FileId, start: usize) -> Vec<SymbolId> {
+        let is_there = |site: &IndexedSite| site.file == file && site.span.start == start;
+        let sites = self.sites.iter();
+        let there = sites.filter(|(_, sites)| sites.iter().any(is_there));
+        let mut symbols: Vec<SymbolId> = there.map(|(&symbol, _)| symbol).collect();
+        symbols.sort();
+        symbols
+    }
+
+    /// The symbols whose every declaration starts at one of `starts`, sorted:
+    /// of an alias that merges with what it names, whose sites are both, only
+    /// what it names. A declaration in a dependency has one where a searched
+    /// file uses it.
+    pub(crate) fn declared_at(
+        &self,
+        starts: &std::collections::HashSet<(FileId, usize)>,
+    ) -> Vec<SymbolId> {
+        let is_there = |site: &IndexedSite| starts.contains(&(site.file, site.span.start));
+        let sites = self.sites.iter();
+        let mut symbols: Vec<SymbolId> = sites
+            .filter(|(_, sites)| !sites.is_empty() && sites.iter().all(is_there))
+            .map(|(&symbol, _)| symbol)
+            .collect();
+        symbols.sort();
+        symbols
     }
 }
 

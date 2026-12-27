@@ -228,8 +228,9 @@ fn location(line: usize, start: usize, end: usize) -> Location {
 }
 
 /// Native controls in type-native-json-recovery-replay-oracle.test.mjs pin
-/// construction, getWidenedProperty's cache read, and the optional selected
-/// property read. Each acquisition retains its complete recovery evidence.
+/// construction and the optional selected property read. Each acquisition
+/// retains its complete recovery evidence. What getWidenedProperty reads
+/// between them stays with the property, for who selects it.
 fn assert_array_recovery_replays(
     error: &SemanticError,
     message: &str,
@@ -390,11 +391,9 @@ fn rich_json_aliases_consume_the_whole_modules_invalid_array_dependency() {
                 .all(|cause| !cause.message.contains("'Object'")),
             "JSON object value declarations must retain native excess-property gating: {error:?}"
         );
-        // Native checks seven arrays, then getWidenedProperty reads each
-        // array-bearing slot once (the recursive slot retains three arrays).
-        // Fourteen consumed recoveries produce 27 cause entries: the initial
-        // global cause, followed by a primary/global pair for each acquisition.
-        // The public cause limit retains the first sixteen and omits eleven.
+        // Native checks seven arrays. Seven consumed recoveries produce 13
+        // cause entries: the initial global cause, followed by a primary/global
+        // pair for each later acquisition.
         let source = std::fs::read_to_string(fixture.0.join("data.json")).unwrap();
         let arrays: Vec<_> = [
             "[]",
@@ -418,14 +417,13 @@ fn rich_json_aliases_consume_the_whole_modules_invalid_array_dependency() {
         let global = serde_json::json!({"reason": "unresolved_symbol", "location": null,
             "message": "Cannot find global type 'Array'."});
         let mut expected = vec![global.clone()];
-        for array in arrays.iter().skip(1).chain(arrays.iter().take(2)) {
+        for array in arrays.iter().skip(1) {
             expected.push(
                 serde_json::json!({"reason": "error_type", "location": array,
                 "message": "global type 'Array' dependency consumed compiler recovery"}),
             );
             expected.push(global.clone());
         }
-        expected.truncate(16);
         let actual: Vec<_> = error
             .causes
             .iter()
@@ -436,7 +434,7 @@ fn rich_json_aliases_consume_the_whole_modules_invalid_array_dependency() {
             })
             .collect();
         assert_eq!(actual, expected, "{error:?}");
-        assert_eq!(error.omitted_causes, Some(11), "{error:?}");
+        assert_eq!(error.omitted_causes, None, "{error:?}");
         assert_eq!(
             error.causes[0].reason,
             SemanticReason::Failure(SemanticFailureReason::UnresolvedSymbol)
@@ -501,15 +499,16 @@ fn ambiguous_json_aliases_keep_own_exact_origins_and_replay_the_value_question()
                 })
                 .collect::<Vec<_>>()
         );
-        assert_eq!(candidate.anchor.file, file);
-        assert_eq!((candidate.anchor.line, candidate.anchor.column), (1, 31));
+        let anchor = candidate.anchor.as_ref().unwrap();
+        assert_eq!(anchor.file, file);
+        assert_eq!((anchor.line, anchor.column), (1, 31));
         let result = selected(
             &project,
             TypeQuery::At {
-                file: fixture.0.join(&candidate.anchor.file),
+                file: fixture.0.join(&anchor.file),
                 position: SourcePosition {
-                    line: candidate.anchor.line,
-                    column: candidate.anchor.column,
+                    line: anchor.line,
+                    column: anchor.column,
                 },
             },
         );
@@ -677,7 +676,7 @@ fn json_array_consumes_exact_global_array_recovery_before_returning_any_module_e
                                 start: support_position(&json, start),
                                 end: support_position(&json, start + "[1,2]".len()),
                             },
-                            if marker == "numbers" { 2 } else { 1 },
+                            if marker == "numbers" { 1 } else { 0 },
                         );
                         let cause = &error.causes[0];
                         assert_eq!(cause.message, message, "{case}");
@@ -764,7 +763,7 @@ fn global_array_causes_preserve_canonical_declaration_order_and_raw_name_spans()
                 start: support_position(&json, start),
                 end: support_position(&json, start + "[1,2]".len()),
             },
-            1,
+            0,
         );
         assert_eq!(error.causes[0].message, message, "{case}");
         assert_eq!(

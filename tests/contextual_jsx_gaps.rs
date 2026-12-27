@@ -271,8 +271,8 @@ fn direct_and_service_deliver_the_same_complete_partial_json_and_text() {
     let config = root.join("tsconfig.json").display().to_string();
     let expected = format!(
         "tsconfig.json: `Props.maxCollapsedHeight` 1 group, 2 occurrences in 1 file; coverage member, partial\n\
-        gap member.tsx:8:29: {JSX}: {CONTEXT}\n  cause member.tsx:7:15: {JSX}: {CONTEXT}\n\
-        gap member.tsx:13:33: {JSX}: {ATTRIBUTE}\ngap member.tsx:14:33: {JSX}: {ATTRIBUTE}\n\
+        gap: {JSX}: {ATTRIBUTE} (2 places: member.tsx:13:33, member.tsx:14:33)\n\
+        gap: {JSX}: {CONTEXT} (member.tsx:8:29)\n\
         group 1: maxCollapsedHeight, declared at member.tsx:2:28\n\
         member.tsx:2:28 declaration maxCollapsedHeight\nmember.tsx:12:7 use maxCollapsedHeight\n"
     );

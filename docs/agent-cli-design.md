@@ -438,6 +438,11 @@ semantic facts are primary output and the display cut is last. Member
 suggestions ride the hint tier: one line, imperative, naming the registered
 flag. The default `--limit` for occurrences is 200.
 
+Step 2 of the [reading design](agent-reading-design.md#step-2-in-detail) replaced
+these forms: gaps with one cause are one line, before the rows, the header counts
+the members not searched, and a name that nothing has exits 1. The current text is
+in [references.md](references.md#result).
+
 A `--file FILE` **result** filter keeps occurrences in one file. It is
 distinct from the FILE operand, which narrows candidate declarations, and
 the registry's example and the help text say so.

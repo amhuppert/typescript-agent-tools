@@ -81,7 +81,7 @@ pub(in crate::project) enum ScopeExportLookup<S, T> {
 
 /// Binder `GetLocalSymbolForExportDefault`: only the first declaration's
 /// syntactic Default modifier opens the scan for the first LocalSymbol.
-fn local_symbol_for_export_default<O: ScopeSymbols>(
+pub(in crate::project) fn local_symbol_for_export_default<O: ScopeSymbols>(
     operations: &mut O,
     symbol: O::Symbol,
 ) -> Result<Option<O::Symbol>, O::Error> {

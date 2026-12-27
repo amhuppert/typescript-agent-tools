@@ -218,22 +218,11 @@ impl Source<'_, '_> {
     pub(in crate::project::semantic) fn function_symbol_is_nonlocal(
         &mut self,
         declarations: &[BoundDeclaration],
-    ) -> Result<bool, AnalysisError> {
+    ) -> Result<bool, DemandError> {
         let mut nonlocal = false;
         for declaration in declarations {
-            let kind = self.inputs.bindings.declaration_syntax_kind(*declaration);
-            let captured = self.syntax(declaration.file)?;
-            let id = captured
-                .native_declaration_at(kind, declaration.anchor)?
-                .ok_or_else(|| {
-                    super::super::internal(
-                        "canonical function has no actual declaration attachment",
-                    )
-                })?;
-            if self
-                .function_display_location(DeclarationIdentity::new(declaration.file, id))?
-                .0
-            {
+            let declaration = self.declaration_identity(*declaration)?;
+            if self.function_display_location(declaration)?.0 {
                 nonlocal = true;
                 break;
             }

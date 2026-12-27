@@ -208,31 +208,18 @@ fn symbol_name_no_default(
 /// The selected member's decoded inventory uses its exact syntax key instead
 /// of this raw scanner hint. Still observe the native name in the same order:
 /// a computed declaration's internal name need not be representable as UTF-8.
-pub(super) fn search_key(
+/// Only the local name of a default export is another text to look for beside
+/// the selected `default`.
+pub(super) fn search_keys(
     evaluator: &mut Evaluator<'_, '_>,
     symbol: ReferenceSymbol,
     consumer: &Location,
     decoded_seed_key: Option<&str>,
-) -> Result<String, DemandError> {
+) -> Result<Vec<String>, DemandError> {
     let declarations = evaluator.reference_symbol_declarations(symbol, consumer)?;
-    let mut named = symbol;
-    let mut local_default = false;
-    if let Some(ReferenceDeclaration::Captured(first)) = declarations.first()
-        && evaluator
-            .source()
-            .declaration_has_modifier(*first, SyntaxKind::DefaultKeyword)?
-    {
-        for declaration in &declarations {
-            if let ReferenceDeclaration::Captured(declaration) = declaration
-                && let Some(local) = evaluator.reference_declaration_local_symbol(*declaration)?
-            {
-                named = local;
-                local_default = true;
-                break;
-            }
-        }
-    }
-    if !local_default && !declarations.is_empty() {
+    let local_default = evaluator.reference_local_symbol_for_export_default(symbol, consumer)?;
+    let mut named = local_default.unwrap_or(symbol);
+    if local_default.is_none() && !declarations.is_empty() {
         let flags = evaluator.reference_symbol_flags(symbol, consumer)?;
         if flags.module || flags.transient {
             for declaration in declarations {
@@ -253,12 +240,17 @@ pub(super) fn search_key(
             }
         }
     }
-    if let Some(key) = decoded_seed_key {
+    let mut keys: Vec<_> = decoded_seed_key.map(str::to_owned).into_iter().collect();
+    if decoded_seed_key.is_some() && local_default.is_none() {
         let _native_name = evaluator.reference_symbol_display_name_bytes(named, consumer)?;
-        return Ok(crate::references::metadata::copy_text(key));
+        return Ok(keys);
     }
     let name = evaluator.reference_symbol_display_name(named, consumer)?;
-    Ok(crate::strings::strip_quotes(&name).to_owned())
+    let name = crate::strings::strip_quotes(&name);
+    if decoded_seed_key != Some(name) {
+        keys.push(name.to_owned());
+    }
+    Ok(keys)
 }
 
 pub(super) fn symbol_at_root(

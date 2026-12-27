@@ -33,6 +33,8 @@ On a project of about 4,000 files:
 | the first question to a project | about 6 s |
 | the first question after any file changed | about 4.5 s |
 | the next: `--definition`, `--type`, a bare name with `--references`, `--show` | under 0.2 s |
+| `--check` after an edit | about 4.5 s, the load of the changed project |
+| 150 exports with `--references --summary` | about 3 s |
 | a member with `--references` | about 10 s |
 | `--constructs` | 15 to 25 s |
 | `--value-flow`, `--call-paths` | about 60 s, and 7 GB of memory |
@@ -67,7 +69,7 @@ whether answers are partial or impossible. A finding exits 1 and names the file 
 
 | Message | What to do |
 | --- | --- |
-| `cannot resolve module` | Repair the import in the file it names, or install the package. Until then `--references` and `--call-paths` answer in part, and `--definition` answers for names that do not need it. The other questions fail, also `--show` and `--outline` with `--project`. |
+| `cannot resolve "x"` | Generate the file, repair the import, or install the package. Until then `--references`, `--constructs` and `--call-paths` answer in part, and every other question answers where it does not need the module. Only `--value-flow` and edits with `--project` refuse. |
 | `Cannot find type definition file` | A package that `types` or a `/// <reference types>` names is not installed. Install the dependencies of the project. Every question fails until then. |
 | a syntax error with a position | Repair it. It fails every question to the project, whichever file it is in. |
 | `A 'namespace' declaration should not be declared using the 'module' keyword` | TypeScript 7 rejects `module X {}`. Write `namespace X {}`. |

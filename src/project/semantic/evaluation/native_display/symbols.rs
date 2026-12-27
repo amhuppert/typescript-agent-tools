@@ -3,7 +3,9 @@
 
 use super::{DemandError, Evaluator, Location, PrimitiveName, RenderedTypeName, TypeView};
 use crate::project::semantic::evaluation::{ReferenceDeclaration, ReferenceSymbol};
-use crate::project::semantic::model::{NativeResult, NativeSequence, PropertySymbolId, TypeId};
+use crate::project::semantic::model::{
+    NativeCompletion, NativeResult, NativeSequence, PropertySymbolId, TypeId,
+};
 use crate::syntax_kind::SyntaxKind;
 
 impl Evaluator<'_, '_> {
@@ -265,7 +267,9 @@ impl Evaluator<'_, '_> {
 
     /// `getSymbolIfSameReference` preserves merge-before-resolution and the
     /// final merge separately. Native unknownSymbol is the same symbol sentinel
-    /// on both sides; no consumed failure is converted to that sentinel.
+    /// on both sides; no consumed failure is converted to that sentinel. Where
+    /// one side alone is that sentinel the two are not the same, and why it is
+    /// so is not a failure of the question.
     pub(in crate::project::semantic::evaluation) fn get_symbol_if_same_reference_completion(
         &mut self,
         first: ReferenceSymbol,
@@ -275,13 +279,33 @@ impl Evaluator<'_, '_> {
         let mut sequence = NativeSequence::new();
         let result = (|| {
             let left = self.get_merged_reference_symbol(first, consumer)?;
-            let left = sequence.read(self.resolve_reference_symbol_completion(left, consumer))?;
-            let left = left
+            let left = self.resolve_reference_symbol_completion(left, consumer)?;
+            let right = self.get_merged_reference_symbol(second, consumer)?;
+            let right = self.resolve_reference_symbol_completion(right, consumer)?;
+            let is_unknown = |symbol: &NativeCompletion<Option<ReferenceSymbol>>| {
+                symbol
+                    .value()
+                    .is_some_and(|symbol| self.is_unknown_reference_symbol(symbol))
+            };
+            // One that leads nowhere is not the other, whatever it was to be:
+            // why it does is the failure of what uses it.
+            match (is_unknown(&left), is_unknown(&right)) {
+                (true, false) => {
+                    sequence.read(Ok(right))?;
+                    return Ok(None);
+                }
+                (false, true) => {
+                    sequence.read(Ok(left))?;
+                    return Ok(None);
+                }
+                _ => {}
+            }
+            let left = sequence
+                .read(Ok(left))?
                 .map(|symbol| self.get_merged_reference_symbol(symbol, consumer))
                 .transpose()?;
-            let right = self.get_merged_reference_symbol(second, consumer)?;
-            let right = sequence.read(self.resolve_reference_symbol_completion(right, consumer))?;
-            let right = right
+            let right = sequence
+                .read(Ok(right))?
                 .map(|symbol| self.get_merged_reference_symbol(symbol, consumer))
                 .transpose()?;
             let same = match (left, right) {

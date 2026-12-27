@@ -6,10 +6,14 @@
 //! unsupported semantic details.
 
 use crate::analysis::{QueryError, QueryErrorKind, SemanticFailureReason};
-use crate::references::{Location, NamedLocation};
+use crate::references::{Location, MissedMember, NamedLocation, ReferenceQuery, SomeAlternatives};
 use crate::source::SourcePosition;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+mod row;
+
+pub use row::{CUT, NOT_ESTABLISHED, TypeRowLabel, at_commit, of_commit};
 
 /// A declaration selector or an exact token position in the searched files.
 /// A selector names declarations, not an expression path. Relative file
@@ -92,19 +96,33 @@ pub struct TypeSelection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SelectionFailure {
-    NotFound { candidates: Vec<TypeCandidate> },
-    Ambiguous { candidates: Vec<TypeCandidate> },
+    NotFound {
+        candidates: Vec<TypeCandidate>,
+        /// What was found of a dotted name, in a question about its type.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<Box<MissedMember>>,
+    },
+    Ambiguous {
+        candidates: Vec<TypeCandidate>,
+    },
 }
 
 /// A semantic candidate, distinct from Q2's display candidate. Its own anchor
 /// must replay the same role and question through this operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TypeCandidate {
     pub selector: Option<String>,
     pub file: String,
     pub question: TypeQuestion,
     pub declarations: Vec<NamedLocation>,
-    pub anchor: TypeAnchor,
+    /// Absent for a member that no position on a declaration gives this type:
+    /// `named` or a use of it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<TypeAnchor>,
+    /// As [`ReferenceCandidate::named`](crate::references::ReferenceCandidate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<ReferenceQuery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,10 +141,71 @@ pub enum TypeQuestion {
     Type,
 }
 
+/// What was asked for. In a document, `location` is absent for a member that
+/// nothing declares, which has `member` and `head` instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "TargetDocument", into = "TargetDocument")]
 pub struct TypeTarget {
+    /// Where it is: for a member that nothing declares, what its name begins
+    /// with, which is the place of messages about it and no place of its own.
     pub location: Location,
     pub kind: TypeQuestion,
+    /// The name of a member that nothing declares, such as a key of `Record`.
+    pub undeclared: Option<String>,
+}
+
+impl TypeTarget {
+    pub(crate) fn at(location: Location, kind: TypeQuestion) -> Self {
+        Self {
+            location,
+            kind,
+            undeclared: None,
+        }
+    }
+}
+
+/// `TypeTarget` as a document has it.
+#[derive(Serialize, Deserialize)]
+struct TargetDocument {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<Location>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head: Option<Location>,
+    kind: TypeQuestion,
+}
+
+impl From<TypeTarget> for TargetDocument {
+    fn from(target: TypeTarget) -> Self {
+        let (location, head) = match target.undeclared {
+            None => (Some(target.location), None),
+            Some(_) => (None, Some(target.location)),
+        };
+        Self {
+            location,
+            member: target.undeclared,
+            head,
+            kind: target.kind,
+        }
+    }
+}
+
+impl TryFrom<TargetDocument> for TypeTarget {
+    type Error = &'static str;
+
+    fn try_from(document: TargetDocument) -> Result<Self, Self::Error> {
+        let (location, undeclared) = match (document.location, document.head, document.member) {
+            (Some(location), None, None) => (location, None),
+            (None, Some(head), Some(member)) => (head, Some(member)),
+            _ => return Err("a target has a location, or a member and its head"),
+        };
+        Ok(Self {
+            location,
+            kind: document.kind,
+            undeclared,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +221,10 @@ pub struct TypeResult {
     pub outcome: TypeOutcome,
     pub project: PathBuf,
     pub target: TypeTarget,
+    /// The parts of a dotted name that only some alternatives of a union have,
+    /// of which this is the type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<SomeAlternatives>,
     #[serde(rename = "type")]
     pub description: TypeDescription,
     pub issues: Vec<TypeIssue>,
@@ -153,6 +236,112 @@ pub struct TypeDescription {
     pub summary: String,
     pub summary_truncated: bool,
     pub expansion: Option<TypeExpansion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<Box<TypeTable>>,
+}
+
+/// The members of a type, one row each, whole: what a display shows of them is
+/// its own decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeTable {
+    /// The selection itself.
+    pub heading: TypeRow,
+    /// Which of `null` and `undefined` the type may be besides what the rows
+    /// list.
+    pub nullish: Vec<String>,
+    pub rows: Vec<TypeRow>,
+    /// Why the type may have members that no row lists.
+    pub missing: Vec<TypeIssue>,
+}
+
+/// One line of a member table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeRow {
+    /// The position that selects its declaration, unless that is in no
+    /// searched file or there is none.
+    pub anchor: Option<TypeAnchor>,
+    /// What stands before the type: `property readonly tag?:`, `call`.
+    pub label: TypeRowLabel,
+    /// The type as TypeScript spells it, or why it could not be established.
+    pub spelled: Result<String, TypeIssue>,
+    /// Why `spelled` lacks parts of the type, each marked by `CUT` there.
+    pub cuts: TypeCuts,
+    /// Of a shorthand property, which `anchor` does not select.
+    pub shorthand: Option<TypeShorthand>,
+}
+
+/// How many bytes the spelling of one type has at most, unless
+/// `TypeTableRequest::whole`: a type may be wider than anyone reads.
+pub const TYPE_BYTES: usize = 65_536;
+
+/// How many types around one another a spelling has at most, unless
+/// `TypeTableRequest::whole`.
+pub const TYPE_NESTING: usize = 32;
+
+/// The same for a whole spelling: as deep as a source may nest what it
+/// spells.
+pub const WHOLE_TYPE_NESTING: usize = crate::ParseOptions::DEEP_MAX_DEPTH;
+
+/// Everything that left a part out of the spelling of a type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeCuts {
+    /// How much is spelled of one type, unless `TypeTableRequest::whole`.
+    pub size: bool,
+    /// More types are around one another than `TYPE_NESTING`, or in a whole
+    /// spelling than `WHOLE_TYPE_NESTING`.
+    pub nesting: bool,
+    /// The type contains itself without a name: no request spells more.
+    pub recursion: bool,
+}
+
+impl TypeCuts {
+    pub const NONE: Self = Self {
+        size: false,
+        nesting: false,
+        recursion: false,
+    };
+    pub const SIZE: Self = Self {
+        size: true,
+        ..Self::NONE
+    };
+    pub const NESTING: Self = Self {
+        nesting: true,
+        ..Self::NONE
+    };
+    pub const RECURSION: Self = Self {
+        recursion: true,
+        ..Self::NONE
+    };
+
+    pub fn any(self) -> bool {
+        self != Self::NONE
+    }
+}
+
+impl std::ops::BitOrAssign for TypeCuts {
+    fn bitor_assign(&mut self, other: Self) {
+        self.size |= other.size;
+        self.nesting |= other.nesting;
+        self.recursion |= other.recursion;
+    }
+}
+
+/// The type that a query selects, by a table of its members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeTableRequest {
+    pub query: TypeQuery,
+    /// Whether every type is spelled whole, whatever its size.
+    pub whole: bool,
+}
+
+/// A shorthand property, `{ launch }`, whose name is a use of its value, so that
+/// no position on it selects the member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeShorthand {
+    pub name: String,
+    /// The dotted name that selects it in its file. Only the first few of a
+    /// table are asked for theirs.
+    pub named: Option<String>,
 }
 
 impl TypeDescription {
@@ -165,7 +354,8 @@ impl TypeDescription {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeIssue {
-    /// Unsupported reasons only; invalid recovery fails the whole operation.
+    /// Unsupported reasons only, but for a row of a member table; elsewhere
+    /// invalid recovery fails the whole operation.
     pub reason: SemanticFailureReason,
     pub location: Location,
     pub message: String,
@@ -472,6 +662,10 @@ pub struct TypeProperty {
     pub readonly: bool,
     pub accessibility: TypeAccessibility,
     pub origins: Vec<Location>,
+    /// The position that selects its declaration, unless that is in no
+    /// searched file or there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<TypeAnchor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -517,6 +711,10 @@ pub struct TypeSignature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicate: Option<TypePredicate>,
     pub origins: Vec<Location>,
+    /// The position that selects its declaration, unless that is in no
+    /// searched file or there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<TypeAnchor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,6 +772,10 @@ pub struct TypeIndex {
     pub key_type: TypeRef,
     pub value_type: TypeRef,
     pub readonly: bool,
+    /// The position that selects its declaration, unless that is in no
+    /// searched file or there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<TypeAnchor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -104,7 +104,7 @@ fn type_display_options_and_operation_flags_are_validated_before_loading() {
             "--name",
             "value",
         ],
-        "--check applies to: parse mode (no operation flag)",
+        "Choose one operation:",
     );
     usage(
         &[
@@ -254,9 +254,12 @@ fn native_alias_type_uses_the_same_document_and_locations_in_direct_and_service_
     assert_eq!(text.status.code(), Some(0), "{text:?}");
     assert!(text.stderr.is_empty(), "{text:?}");
     let rendered = String::from_utf8(text.stdout).unwrap();
-    assert!(rendered.starts_with("TYPE\n"), "{rendered}");
-    assert!(rendered.contains("\n  \"label\": string"), "{rendered}");
-    assert!(rendered.contains("\n  \"count\": number"), "{rendered}");
+    assert_eq!(
+        rendered,
+        "consumer.ts:1:20 import renamed: { label: string; count: number; }\n\
+         model.ts:1:26 property label: string\n\
+         model.ts:1:42 property count: number\n"
+    );
 }
 
 #[test]
@@ -372,20 +375,17 @@ fn partial_type_delivery_keeps_results_on_stdout_and_in_requested_output_files()
     let text_arguments = ["--type", "--name", "View", "consumer.ts", "--expand"];
     let text = service.run(&text_arguments);
     assert_eq!(text.status.code(), Some(1), "{text:?}");
-    assert!(text.stderr.is_empty(), "{text:?}");
+    assert_eq!(
+        String::from_utf8(text.stderr).unwrap(),
+        "tsconfig.json: partial: consumer.ts:1:24: 1 of 2 rows without an established type\n"
+    );
     let rendered = String::from_utf8(text.stdout).unwrap();
-    assert!(
-        rendered.starts_with("PARTIAL TYPE — unsupported details\n"),
-        "{rendered}"
-    );
-    assert!(rendered.contains("\n  \"known\": string"), "{rendered}");
-    assert!(
-        rendered.contains("\n  \"deferred\": unsupported"),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("Unsupported at ") && rendered.contains("model.tsx:"),
-        "{rendered}"
+    assert_eq!(
+        rendered,
+        "consumer.ts:1:24 import View: Model\n\
+         model.tsx:3:5 property known: string\n\
+         model.tsx:4:5 property deferred: not established: \
+         JSX result types require deferred JSX typing (model.tsx:1:41)\n"
     );
     let written = service
         .command()
@@ -394,9 +394,10 @@ fn partial_type_delivery_keeps_results_on_stdout_and_in_requested_output_files()
         .output()
         .unwrap();
     assert_eq!(written.status.code(), Some(1), "{written:?}");
-    assert!(
-        written.stdout.is_empty() && written.stderr.is_empty(),
-        "{written:?}"
+    assert!(written.stdout.is_empty(), "{written:?}");
+    assert_eq!(
+        String::from_utf8(written.stderr).unwrap(),
+        "tsconfig.json: partial: consumer.ts:1:24: 1 of 2 rows without an established type\n"
     );
     assert_eq!(
         std::fs::read_to_string(service.fixture.path("partial.txt")).unwrap(),

@@ -837,22 +837,19 @@ fn output_files_receive_results_and_json_outcomes_but_never_text_failures() {
 }
 
 #[test]
-fn unmatched_reference_names_remain_successful_empty_results() {
+fn a_reference_name_that_nothing_has_is_not_found() {
     for &entry in ENTRIES {
         let project = Project::new(entry);
         let output = project.run(&["--references", "--name", "absent", "--json"]);
-        assert_eq!(output.status.code(), Some(0), "{entry:?} {output:?}");
+        assert_eq!(output.status.code(), Some(1), "{entry:?} {output:?}");
         assert!(output.stderr.is_empty());
         assert_eq!(
-            document(&output, 0),
+            document(&output, 1),
             json!({
-                "operation": "references", "outcome": "complete",
+                "operation": "references", "outcome": "not_found",
                 "project": project.config(),
                 "selection": { "name": { "name": "absent", "file": null } },
-                "groups": [],
-                "filters": { "calls": false, "excludeTests": false },
-                "coverage": { "baseline": "lexical", "status": "complete", "gaps": [] },
-                "unsearchedMembers": { "count": 0, "selectors": [] },
+                "candidates": [],
             })
         );
         project.check_no_service();
@@ -1248,9 +1245,6 @@ fn files_outside_the_configuration_directory_are_named_through_it() {
         let project = Project::of(Fixture::existing(&fixture.root), entry);
         let config = project.path("app/tsconfig.json");
         let config = config.to_str().unwrap();
-        // The service this spelling starts is not the one the fixture stops,
-        // which `tsconfig.json` names: this guard stops it on every path.
-        let _stops = project.service.stops(project.root(), config);
         let util = project.path("shared/util.ts");
         let output = project.run_in(
             project.root(),
@@ -1304,8 +1298,15 @@ fn no_ancestor_directory_is_searched_for_a_configuration() {
     let service = Service::new(&[("child/app.ts", "export const value = 1;\n")]);
     let child = service.fixture.path("child");
     // A served request for the missing `child/tsconfig.json` starts a
-    // service for that spelling, which the fixture's drop does not reach.
-    let in_child = service.stops(&child, "tsconfig.json");
+    // service for that spelling.
+    let in_child = |args: &[&str]| {
+        let mut command = service.command();
+        command.current_dir(&child).args(args);
+        command
+            .args(["--project", "tsconfig.json"])
+            .output()
+            .unwrap()
+    };
     // The name is the working directory's own: an ancestor's would be
     // absolute, as it is not under it.
     let named = "tsconfig.json: No such file or directory (os error 2)\n";
@@ -1316,22 +1317,14 @@ fn no_ancestor_directory_is_searched_for_a_configuration() {
         &["--outline", "app.ts"],
         &["--show", "--name", "value", "app.ts", "--direct"],
     ] {
-        let output = service
-            .command()
-            .current_dir(&child)
-            .args(args)
-            .args(["--project", "tsconfig.json"])
-            .output()
-            .unwrap();
+        let output = in_child(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), named, "{args:?}");
     }
-    // On success, stop it here and see that it is gone; on any failure, the
-    // guard stops it.
-    let stopped = in_child.run(&["--references-stop"]);
+    let stopped = in_child(&["--references-stop"]);
     assert!(stopped.status.success(), "{stopped:?}");
-    let status = support::service::json(in_child.run(&["--references-status", "--json"]));
+    let status = support::service::json(in_child(&["--references-status", "--json"]));
     assert_eq!(status["running"], false, "{status}");
     let output = service
         .command()
@@ -1359,9 +1352,6 @@ fn no_ancestor_directory_is_searched_for_a_configuration() {
 fn each_spelling_of_a_configuration_owns_its_own_service() {
     let service = Service::new(&[("app.ts", "export const value = 1;\n")]);
     std::os::unix::fs::symlink("tsconfig.json", service.fixture.path("link.json")).unwrap();
-    // The link's service, which the fixture's drop does not reach, is
-    // stopped below; on any failure before that, this guard stops it.
-    let _link = service.stops(&service.fixture.root, "link.json");
     let request = |args: &[&str], config: &str| {
         service
             .command()
@@ -1394,6 +1384,44 @@ fn each_spelling_of_a_configuration_owns_its_own_service() {
     );
     assert_eq!(status("link.json")["running"], false);
     assert_eq!(status("tsconfig.json")["pid"], spelled["pid"]);
+}
+
+/// The fixture of these tests leaves no service behind, whatever spellings of
+/// the configuration a test asked with.
+#[cfg(unix)]
+#[test]
+fn a_fixture_stops_every_service_its_requests_started() {
+    let service = Service::new(&[("my dir/app.ts", "export const value = 1;\n")]);
+    let spelled = service.fixture.path("my dir");
+    let pids = [
+        (&service.fixture.root, "tsconfig.json"),
+        (&spelled, "../tsconfig.json"),
+        (&service.fixture.root, "./tsconfig.json"),
+    ]
+    .map(|(directory, config)| {
+        let request = |args: &[&str]| {
+            let mut command = service.command();
+            command.current_dir(directory).args(args);
+            support::service::json(command.args(["--project", config]).output().unwrap())
+        };
+        request(&["--references", "--name", "value", "--json"]);
+        request(&["--references-status", "--json"])["pid"].to_string()
+    });
+    let runs = |pid: &String| {
+        let found = std::process::Command::new("ps")
+            .args(["-o", "args=", "-p", pid])
+            .output();
+        String::from_utf8_lossy(&found.unwrap().stdout).contains("--references-serve")
+    };
+    assert!(pids.iter().all(runs), "{pids:?}");
+    drop(service);
+    // A stopped service has answered before its process ends.
+    let stopping = std::time::Instant::now();
+    while pids.iter().any(runs) {
+        let waited = stopping.elapsed();
+        assert!(waited.as_secs() < 10, "{pids:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// The statement-site sample as a project file, with fragments.

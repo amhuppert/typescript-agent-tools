@@ -1,99 +1,251 @@
 //! Directed native reference relationships and their complete candidate ledger.
 //! Symbol factories remain checker operations; output never supplies identity.
 
-use super::evaluation::{Evaluator, ReferenceDeclaration, ReferenceSymbol};
+use super::evaluation::{Evaluator, Lazy, ReferenceDeclaration, ReferenceSymbol};
 use super::model::DemandError;
 use super::reference_imports::{ComingFrom, Continuation, ExportInfo};
 use super::selection::references::{ReferenceSelected, ReferenceSelection};
+use super::selection::through;
 use super::source::{
     DeclarationIdentity, ExpressionRoot, ReferenceExportKind, ReferenceMeaning, ReferenceSite,
 };
 use crate::analysis::AnalysisError;
-use crate::project::binding::NativeSymbolIdentity;
-use crate::project::binding::ReferenceToken;
+use crate::project::binding::{NativeSymbolIdentity, ReferenceToken, SymbolId};
+use crate::project::references::members::{self, Member};
 use crate::project::sources::FileId;
+use crate::project::uses::{self, Seed};
 use crate::project::{Project, references};
 use crate::references::{
-    Location, NamedLocation, Occurrence, ReferenceAnchor, ReferenceAnswer, ReferenceBaseline,
-    ReferenceGap, ReferenceGroup, ReferenceOperation, ReferenceQuery, ReferenceRequest,
+    Location, NamedLocation, Occurrence, ReferenceAnswer, ReferenceBaseline, ReferenceGap,
+    ReferenceGroup, ReferenceOperation, ReferenceOutcome, ReferenceQuery, ReferenceRequest,
     ReferenceResult, ReferenceSelection as SelectionDocument, ReferenceSelectionFailure,
     UnsearchedMembers,
 };
 use crate::syntax_kind::SyntaxKind;
+use crate::uses::{CountedUses, UsesAnswer};
 use std::collections::HashMap;
 mod ledger;
+mod misses;
+mod module_objects;
+mod rows;
 use crate::references::metadata::copy_location;
 use ledger::Ledger;
 
+/// The uses of what `request` selects, but for the symbols that other answers
+/// have `answered`. It starts `evaluator` only for a question about a type.
 pub(super) fn search(
     project: &Project,
     request: &ReferenceRequest,
+    answered: &[SymbolId],
     evaluator: &mut Evaluator<'_, '_>,
 ) -> Result<ReferenceAnswer, AnalysisError> {
-    let selected = super::selection::references::select(project, evaluator, &request.query)?;
-    // The selection's file fails before the filter's, as selecting it does.
-    let selection = references::selection(project, &request.query)?;
-    let filters = references::Filters::resolve(project, &request.filters)?;
-    let outcome = match selected {
-        ReferenceSelection::One(ReferenceSelected::Lexical(query)) => {
-            let mut result = references::lexical(project, query, filters, selection)?;
-            name_member_searches(project, evaluator, &mut result.unsearched_members)?;
-            return Ok(ReferenceAnswer::Selected(result));
-        }
-        ReferenceSelection::One(ReferenceSelected::Member { site, symbol }) => {
-            return member_search(project, evaluator, site, symbol, filters, selection)
-                .map(ReferenceAnswer::Selected);
-        }
-        ReferenceSelection::Absent => ReferenceSelectionFailure::NotFound {
-            candidates: Vec::new(),
-        },
-        ReferenceSelection::Ambiguous(candidates) => {
-            ReferenceSelectionFailure::Ambiguous { candidates }
-        }
+    let checker = &mut Lazy::of(evaluator);
+    searched(project, request, answered, checker, &mut None)
+}
+
+/// The same search, with what it finds counted.
+pub(super) fn uses(
+    project: &Project,
+    request: &ReferenceRequest,
+    answered: &[SymbolId],
+    evaluator: &mut Evaluator<'_, '_>,
+) -> Result<UsesAnswer, AnalysisError> {
+    let checker = &mut Lazy::of(evaluator);
+    let mut seed = None;
+    let result = match searched(project, request, answered, checker, &mut seed)? {
+        ReferenceAnswer::Selected(result) => result,
+        ReferenceAnswer::Unselected(selection) => return Ok(UsesAnswer::Unselected(selection)),
     };
-    Ok(ReferenceAnswer::Unselected(SelectionDocument {
-        operation: ReferenceOperation::References,
-        project: project.config.clone(),
-        selection,
-        outcome,
+    let seed = seed.ok_or_else(|| super::internal("a finished search has no seed"))?;
+    let filters = references::Filters::resolve(project, &request.filters)?;
+    let asked = rows::Asked::of(project, checker, &request.query)?;
+    let mut symbols = Vec::new();
+    for counted in uses::count(project, filters, result.groups, seed) {
+        symbols.push(asked.row(project, checker, counted)?);
+    }
+    Ok(UsesAnswer::Counted(CountedUses {
+        project: result.project,
+        filters: result.filters,
+        coverage: result.coverage,
+        symbols,
     }))
 }
 
-/// Name, for each member a bare name left unsearched, the position whose
-/// reference query searches it (`replay_offset`), so that a caller can follow
-/// the suggestion to its member search.
-fn name_member_searches(
+/// `search`, which says in `searched_for` what it was for.
+fn searched(
     project: &Project,
-    evaluator: &mut Evaluator<'_, '_>,
-    members: &mut UnsearchedMembers,
-) -> Result<(), AnalysisError> {
-    if members.selectors.is_empty() {
-        return Ok(());
+    request: &ReferenceRequest,
+    answered: &[SymbolId],
+    checker: &mut Lazy<'_, '_, '_>,
+    searched_for: &mut Option<Seed>,
+) -> Result<ReferenceAnswer, AnalysisError> {
+    let query = &request.query;
+    let selected = super::selection::references::select(project, checker, query)?;
+    // The selection's file fails before the filter's, as selecting it does.
+    let selection = references::selection(project, query)?;
+    let filters = references::Filters::resolve(project, &request.filters)?;
+    let unselected = |selection, outcome| {
+        Ok(ReferenceAnswer::Unselected(SelectionDocument {
+            operation: ReferenceOperation::References,
+            project: project.config.clone(),
+            selection,
+            filters: filters.echo(project),
+            outcome,
+        }))
+    };
+    let mut only_member = None;
+    let (seed, alternatives) = match selected {
+        ReferenceSelection::One(seed, alternatives) => (seed, alternatives),
+        ReferenceSelection::OnlyMember(seed, member) => {
+            only_member = Some(member);
+            (seed, Vec::new())
+        }
+        ReferenceSelection::Members(named) => {
+            let outcome = of_members(project, checker, query, &named)?;
+            return unselected(selection, outcome);
+        }
+        ReferenceSelection::Absent(member) => {
+            let outcome = match query {
+                ReferenceQuery::Name { name, .. } => misses::member(name, member),
+                ReferenceQuery::At { .. } => misses::position(),
+            };
+            return unselected(selection, outcome);
+        }
+        ReferenceSelection::Ambiguous(candidates) => {
+            return unselected(
+                selection,
+                ReferenceSelectionFailure::Ambiguous { candidates },
+            );
+        }
+    };
+    let is_lexical = matches!(seed, ReferenceSelected::Lexical(_));
+    let mut result = seeded(
+        project,
+        checker,
+        seed,
+        filters,
+        selection.clone(),
+        answered,
+        searched_for,
+    )?;
+    result.alternatives = alternatives;
+    result.selected_member = only_member;
+    match query {
+        // A symbol has a group, even one that the filters empty.
+        ReferenceQuery::At { .. } if is_lexical && result.groups.is_empty() => {
+            unselected(selection, misses::position())
+        }
+        ReferenceQuery::Name { name, file }
+            if !name.contains('.') && result.selected_member.is_none() =>
+        {
+            let only = file.as_deref().map(|file| project.searched_file(file));
+            let named = members::declared(project, name, only.transpose()?, |symbol| {
+                Ok(checker.started()?.merged_symbol_identity(symbol)?)
+            })?;
+            let mut unsearched = members::unsearched(project, name, &named);
+            through::name_shorthands(project, checker, name, &mut unsearched)?;
+            result.unsearched_members = unsearched;
+            Ok(ReferenceAnswer::Selected(result))
+        }
+        ReferenceQuery::At { .. } | ReferenceQuery::Name { .. } => {
+            Ok(ReferenceAnswer::Selected(result))
+        }
     }
-    let files: std::collections::HashMap<&str, FileId> = project
-        .sources
-        .ids()
-        .map(|file| (project.sources.get(file).display.as_str(), file))
-        .collect();
-    for member in &mut members.selectors {
-        let file = *files
-            .get(member.anchor.file.as_str())
-            .ok_or_else(|| super::internal("an unsearched member lacks a captured file"))?;
-        member.search = super::selection::references::replay_offset(
-            project,
-            evaluator,
-            file,
-            member.anchor.position,
-            super::selection::references::PropertySearch::Member,
-        )?
-        .map(|offset| ReferenceAnchor {
-            file: member.anchor.file.clone(),
-            position: project.sources.get(file).text.position(offset),
-        });
-    }
-    Ok(())
 }
 
+/// What a search for the bare name of `query` says where `named`, the members
+/// that are declared with it, are none or several.
+fn of_members(
+    project: &Project,
+    checker: &mut Lazy<'_, '_, '_>,
+    query: &ReferenceQuery,
+    named: &[Member],
+) -> Result<ReferenceSelectionFailure, AnalysisError> {
+    let mut outcome = misses::name(project, checker, query)?;
+    let (
+        ReferenceQuery::Name { name, .. },
+        ReferenceSelectionFailure::NotFound {
+            unsearched_members, ..
+        },
+    ) = (query, &mut outcome)
+    else {
+        return Ok(outcome);
+    };
+    // Without a member that a position selects, the shorthand properties are
+    // what a miss says of the name.
+    if named.iter().all(|member| member.search().is_none()) {
+        *unsearched_members = members::unsearched(project, name, named);
+        through::name_shorthands(project, checker, name, unsearched_members)?;
+        return Ok(outcome);
+    }
+    let mut candidates = members::candidates(project, name, named);
+    through::name_candidates(project, checker, name, &mut candidates)?;
+    Ok(ReferenceSelectionFailure::Ambiguous { candidates })
+}
+
+/// The search of the one symbol, or of the declarations with one name, that
+/// `seed` selects.
+fn seeded(
+    project: &Project,
+    checker: &mut Lazy<'_, '_, '_>,
+    seed: ReferenceSelected,
+    filters: references::Filters,
+    selection: ReferenceQuery,
+    answered: &[SymbolId],
+    searched_for: &mut Option<Seed>,
+) -> Result<ReferenceResult, AnalysisError> {
+    match seed {
+        ReferenceSelected::Lexical(query) => {
+            let found = references::lexical(project, query, filters, selection, answered)?;
+            with_module_objects(project, checker, found, filters, searched_for)
+        }
+        ReferenceSelected::Export(exported) => {
+            let found = references::exported(project, exported, filters, selection, answered);
+            with_module_objects(project, checker, found, filters, searched_for)
+        }
+        ReferenceSelected::Member { site, symbol } => {
+            let (result, declarations) = member_search(
+                project,
+                checker.started()?,
+                site,
+                symbol,
+                filters,
+                selection,
+            )?;
+            *searched_for = Some(Seed::Member(declarations));
+            Ok(result)
+        }
+    }
+}
+
+/// `found` with the uses that are read from a module object, which the binder
+/// does not follow.
+fn with_module_objects(
+    project: &Project,
+    checker: &mut Lazy<'_, '_, '_>,
+    found: references::Lexical,
+    filters: references::Filters,
+    searched_for: &mut Option<Seed>,
+) -> Result<ReferenceResult, AnalysisError> {
+    let references::Lexical {
+        mut result,
+        symbols,
+    } = found;
+    let coverage = &mut result.coverage;
+    for (&symbol, group) in symbols.iter().zip(&mut result.groups) {
+        let gaps = module_objects::add(project, checker, symbol, filters, group)?;
+        coverage.gaps.extend(gaps);
+    }
+    if !coverage.gaps.is_empty() {
+        coverage.status = ReferenceOutcome::Partial;
+        result.outcome = coverage.status;
+    }
+    *searched_for = Some(Seed::Lexical(symbols));
+    Ok(result)
+}
+
+/// The search of a member, with the declarations of the symbol it is for,
+/// whose group is one of several where others are used as it is.
 fn member_search(
     project: &Project,
     evaluator: &mut Evaluator<'_, '_>,
@@ -101,7 +253,7 @@ fn member_search(
     original: ReferenceSymbol,
     filters: references::Filters,
     selection: ReferenceQuery,
-) -> Result<ReferenceResult, AnalysisError> {
+) -> Result<(ReferenceResult, Vec<NamedLocation>), AnalysisError> {
     let symbol = evaluator
         .reference_inline_union_symbol(original, &selected.selection)?
         .unwrap_or(original);
@@ -152,7 +304,7 @@ fn member_search(
     }
 
     let search = std::rc::Rc::new(Search {
-        key: super::reference_imports::search_key(
+        keys: super::reference_imports::search_keys(
             evaluator,
             symbol,
             &selected.selection,
@@ -206,17 +358,17 @@ fn member_search(
         )
     };
     state.run(evaluator, work)?;
-    // Native groups are created by established occurrences. Product filters
-    // additionally retain the selected declarations even when its own group
-    // has no surviving occurrence.
-    if filters.any() {
+    // Native groups are created by established occurrences. The selected
+    // declarations are retained too where no occurrence is: a filter removed
+    // it, or nothing uses what a library declares.
+    if filters.any() || state.ledger.is_empty() && !seed_declarations.is_empty() {
         state
             .ledger
-            .ensure_group(seed_group_identity, seed_declarations);
+            .ensure_group(seed_group_identity, seed_declarations.clone());
     }
     let (groups, gaps) = state.ledger.finish();
     let coverage = references::coverage(project, filters, ReferenceBaseline::Member, gaps, &[]);
-    Ok(ReferenceResult {
+    let result = ReferenceResult {
         operation: ReferenceOperation::References,
         outcome: coverage.status,
         project: project.config.clone(),
@@ -225,15 +377,18 @@ fn member_search(
         filters: filters.echo(project),
         coverage,
         unsearched_members: UnsearchedMembers::default(),
-    })
+        selected_member: None,
+        alternatives: Vec::new(),
+    };
+    Ok((result, seed_declarations))
 }
 
-/// A native refSearch has its own symbol set and spelling. Import searches
+/// A native refSearch has its own symbol set and text. Import searches
 /// use the imported alias only; they do not repopulate related symbols from a
 /// discovered occurrence or replace the selected operation's search meaning.
 struct Search {
     symbols: SearchSymbols,
-    key: String,
+    keys: Vec<String>,
     coming_from: ComingFrom,
 }
 
@@ -290,6 +445,11 @@ enum Work {
         add: bool,
         at: Location,
     },
+    DefaultExport {
+        search: std::rc::Rc<Search>,
+        site: Box<ReferenceSite>,
+        add: bool,
+    },
     Imported {
         symbol: ReferenceSymbol,
         at: Location,
@@ -337,6 +497,7 @@ impl Work {
             | Self::Single { at, .. }
             | Self::ImportSearch { at, .. }
             | Self::Indirect { at, .. } => at,
+            Self::DefaultExport { site, .. } => &site.selection,
         }
     }
 }
@@ -402,11 +563,18 @@ impl SearchState<'_> {
                 require_name,
                 at: _,
             } => {
-                let tokens = self
-                    .project
-                    .bindings
-                    .reference_tokens(&search.key, self.control.as_ref());
-                if require_name && !tokens.iter().any(|token| token.file() == file) {
+                let texts: Vec<_> = search
+                    .keys
+                    .iter()
+                    .map(|key| {
+                        let bindings = &self.project.bindings;
+                        (key, bindings.reference_tokens(key, self.control.as_ref()))
+                    })
+                    .filter(|(_, tokens)| {
+                        !require_name || tokens.iter().any(|token| token.file() == file)
+                    })
+                    .collect();
+                if texts.is_empty() {
                     return Ok(Vec::new());
                 }
                 let mut fresh = false;
@@ -416,7 +584,8 @@ impl SearchState<'_> {
                 if !fresh {
                     return Ok(Vec::new());
                 }
-                Ok(self.work(tokens.iter().filter_map(|token| {
+                let tokens = texts.iter().flat_map(|(_, tokens)| tokens.iter());
+                let mut work = self.work(tokens.filter_map(|token| {
                     let facts = self.project.bindings.reference_token_facts(token);
                     if facts.file != file
                         || span.is_some_and(|span| {
@@ -440,14 +609,36 @@ impl SearchState<'_> {
                             facts.occurrence_span,
                         ),
                     })
-                })))
+                }));
+                if texts.iter().any(|(key, _)| *key == "default") {
+                    let add = add && self.occurrence_allowed(file, false);
+                    let sites = evaluator.source().reference_default_exports(file, span)?;
+                    self.extend_work(
+                        &mut work,
+                        sites.into_iter().map(|site| Work::DefaultExport {
+                            search: search.clone(),
+                            site: Box::new(site),
+                            add,
+                        }),
+                    );
+                }
+                Ok(work)
             }
             Work::Candidate {
                 search,
                 token,
                 add,
                 at: _,
-            } => self.candidate(evaluator, &search, token, add),
+            } => {
+                let site = evaluator
+                    .source()
+                    .reference_site(self.project.bindings.reference_token_facts(token))?;
+                self.imported_property(evaluator, &search, token, &site)?;
+                self.candidate(evaluator, &search, &site, add)
+            }
+            Work::DefaultExport { search, site, add } => {
+                self.candidate(evaluator, &search, &site, add)
+            }
             Work::ImportExportSpecifier { declaration, at } => Ok(self.work(
                 evaluator
                     .reference_export_specifier_local_target(declaration, &at)?
@@ -584,15 +775,15 @@ impl SearchState<'_> {
         key: Option<&str>,
         at: &Location,
     ) -> Result<std::rc::Rc<Search>, DemandError> {
-        let key = match key {
-            Some(key) => crate::references::metadata::copy_text(key),
-            None => super::reference_imports::search_key(evaluator, symbol, at, None)?,
+        let keys = match key {
+            Some(key) => vec![crate::references::metadata::copy_text(key)],
+            None => super::reference_imports::search_keys(evaluator, symbol, at, None)?,
         };
         let mut symbols = SearchSymbols::new();
         symbols.insert(evaluator.reference_symbol_identity(symbol, at)?);
 
         Ok(std::rc::Rc::new(Search {
-            key,
+            keys,
             coming_from,
             symbols,
         }))
@@ -602,64 +793,65 @@ impl SearchState<'_> {
         &mut self,
         evaluator: &mut Evaluator<'_, '_>,
         search: &Search,
-        token: ReferenceToken,
+        site: &ReferenceSite,
         add: bool,
     ) -> Result<Vec<Work>, DemandError> {
-        let site = evaluator
-            .source()
-            .reference_site(self.project.bindings.reference_token_facts(token))?;
-        if !evaluator.source().reference_position_is_valid(&site)?
+        // At a key in quotes of an object pattern TypeScript has the variable beside
+        // it or nothing, and does not search there, though the key reads a member.
+        let read = evaluator.quoted_key_property(site)?;
+        let is_valid = read.is_some() || evaluator.source().reference_position_is_valid(site)?;
+        if !is_valid
             || !evaluator
                 .source()
-                .reference_meaning(&site)?
+                .reference_meaning(site)?
                 .intersects(self.meaning)
         {
             return Ok(Vec::new());
         }
-        let Some(reference) = evaluator.reference_symbol_at_site(&site)? else {
+        let reference = match read {
+            Some(read) => Some(read),
+            None => match evaluator.reference_symbol_at_site(site) {
+                // Its symbol is not made, but is known to be none that is sought.
+                Err(failure) if evaluator.is_assigned_member_at(site, &failure)? => None,
+                reference => reference?,
+            },
+        };
+        let Some(reference) = reference else {
             return Ok(Vec::new());
         };
         // `getReferencesAtLocation` passes the actual GetSymbolAtLocation result
         // to relatedness. Combined-member normalization selects the seed only:
         // repeating it here can replace a merged candidate with a raw parent's
         // own member and manufacture a match to a different symbol.
-        if evaluator.source().reference_is_import_property(&site)? {
+        if evaluator.source().reference_is_import_property(site)? {
             return Ok(Vec::new());
         }
-        if let Some(specifier) = evaluator.source().reference_export_specifier(&site)? {
-            return self.export_specifier(evaluator, search, reference, &site, specifier, add);
+        if let Some(specifier) = evaluator.source().reference_export_specifier(site)? {
+            return self.export_specifier(evaluator, search, reference, site, specifier, add);
         }
         let matched = for_each_related(
             evaluator,
             reference,
-            &site,
-            &mut |evaluator, sym, root, base| {
-                let base = matching_static_base(evaluator, reference, base, &site.selection)?;
-                let identity = evaluator
-                    .reference_symbol_identity(base.or(root).unwrap_or(sym), &site.selection)?;
-                if !search.symbols.contains(&identity) {
-                    return Ok(None);
-                }
-                reference_group_symbol(evaluator, sym, root, &site.selection).map(Some)
-            },
+            site,
+            &mut related_to(search, reference, &site.selection),
         )?;
         if let Some(matched) = matched {
             if add {
-                self.ledger.reference(evaluator, matched, &site)?;
+                self.ledger.reference(evaluator, matched, site)?;
             }
             Ok(self.follow(
                 super::reference_imports::continuation(
                     &self.project.bindings,
                     evaluator,
-                    &site,
+                    site,
                     reference,
                     search.coming_from,
                 )?,
-                &site,
+                site,
             ))
         } else {
             if let Some((shorthand, declaration)) =
-                evaluator.reference_shorthand_fallback(&self.project.bindings, reference, &site)?
+                evaluator.reference_shorthand_fallback(&self.project.bindings, reference, site)?
                 && search
                     .symbols
                     .contains(&evaluator.reference_symbol_identity(shorthand, &site.selection)?)
@@ -669,6 +861,41 @@ impl SearchState<'_> {
             }
             Ok(Vec::new())
         }
+    }
+
+    /// Fail where `token` is a name that an import or an export gives to a property
+    /// that is searched for, `live` of `import { live } from "./a"` where that has
+    /// `export = api`. TypeScript's search follows none, though what is called by
+    /// the name needs the property.
+    fn imported_property(
+        &self,
+        evaluator: &mut Evaluator<'_, '_>,
+        search: &Search,
+        token: ReferenceToken,
+        site: &ReferenceSite,
+    ) -> Result<(), DemandError> {
+        let bindings = &self.project.bindings;
+        let facts = bindings.reference_token_facts(token);
+        let start = facts.selection_span.start;
+        // `run` of `export = API.run` is read from the value here, and is followed.
+        if !bindings.index.specifies_no_symbol(facts.file, start)
+            || evaluator.source().reference_is_member_site(site)?
+        {
+            return Ok(());
+        }
+        let Some(property) = evaluator.reference_imported_property(site)? else {
+            return Ok(());
+        };
+        let related = &mut related_to(search, property, &site.selection);
+        if from_root(evaluator, property, site, related)?.is_none() {
+            return Ok(());
+        }
+        Err(super::unsupported_demand_at_location(
+            evaluator.checker_inputs(),
+            &site.occurrence,
+            crate::analysis::SemanticFailureReason::UnsupportedSemanticForm,
+            "a module exports this property by `export =`, and the name it gives here is not followed",
+        ))
     }
 
     /// `getReferencesAtExportSpecifier` bypasses general related-symbol
@@ -786,6 +1013,8 @@ impl SearchState<'_> {
         let file = match site.target {
             super::source::ReferenceSiteTarget::Captured { root, .. } => root.file,
             super::source::ReferenceSiteTarget::Json { object, .. } => object.file,
+            super::source::ReferenceSiteTarget::DefaultExport(declaration) => declaration.file,
+            super::source::ReferenceSiteTarget::Named => return false,
         };
         self.project.bindings.reference_file_is_searched(file)
             && self.occurrence_allowed(file, site.call)
@@ -811,6 +1040,30 @@ fn reference_group_symbol(
     Ok(symbol)
 }
 
+/// Whether a symbol that is related to `reference`, what a name at `at` is, is
+/// one that `search` is for, and the group that it is in.
+fn related_to<'s>(
+    search: &'s Search,
+    reference: ReferenceSymbol,
+    at: &'s Location,
+) -> impl FnMut(
+    &mut Evaluator<'_, '_>,
+    ReferenceSymbol,
+    Option<ReferenceSymbol>,
+    Option<ReferenceSymbol>,
+) -> Result<Option<ReferenceSymbol>, DemandError>
++ 's {
+    move |evaluator, symbol, root, base| {
+        let base = matching_static_base(evaluator, reference, base, at)?;
+        let identity = base.or(root).unwrap_or(symbol);
+        let identity = evaluator.reference_symbol_identity(identity, at)?;
+        if !search.symbols.contains(&identity) {
+            return Ok(None);
+        }
+        reference_group_symbol(evaluator, symbol, root, at).map(Some)
+    }
+}
+
 /// Native `forEachRelatedSymbol`: callback order and early exit are observable
 /// when a later semantic dependency fails. This is not an equivalence closure.
 fn for_each_related(
@@ -832,8 +1085,10 @@ fn for_each_related(
             return Ok(Some(found));
         }
     }
+    // TypeScript passes the property itself here, and misses that of an object
+    // literal, whose widened type has a copy of it.
     if let Some(property) = evaluator.reference_destructuring_property(site)? {
-        if let Some(found) = callback(evaluator, property, None, None)? {
+        if let Some(found) = from_root(evaluator, property, site, callback)? {
             return Ok(Some(found));
         }
     }

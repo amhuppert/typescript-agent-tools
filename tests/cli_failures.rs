@@ -240,7 +240,7 @@ fn usage_failures_print_their_code_in_text_and_are_documents_with_json() {
         ),
         (
             &["--check", "--calls", "--json", "host.ts"],
-            None,
+            Some("check"),
             "usage.flag_scope",
             scope,
         ),
@@ -271,16 +271,19 @@ fn usage_failures_print_their_code_in_text_and_are_documents_with_json() {
 #[test]
 fn a_usage_failure_about_json_or_an_argument_that_is_not_unicode_stays_text() {
     let fixture = fixture();
-    let json_scope = "usage.flag_scope: --json applies to: --show, --outline, --test-outline, --show-batch, --references, --definition, --type, --constructs, --call-paths, --value-flow, --replace-body, --insert-after, --edit-batch, --apply, --references-status, --doctor\n";
+    let json_scope = "usage.flag_scope: --json applies to: --show, --outline, --test-outline, --show-batch, --references, --definition, --type, --constructs, --call-paths, --value-flow, --check, --replace-body, --insert-after, --edit-batch, --apply, --references-status, --doctor\n";
     for args in [
         &["--json", "host.ts"][..],
         &["--references-stop", "--json", "--project", "tsconfig.json"],
         &["--references-serve", "--project", "tsconfig.json", "--json"],
-        // The first flag out of scope is --json, so the error is about it.
-        &["--check", "--json", "--calls", "host.ts"],
     ] {
         failed(&tsparse(&fixture, args), json_scope, args);
     }
+    // The first flag out of scope is --json, so the error is about it. The
+    // syntax of one file has no document.
+    let args = &["--check", "--json", "--calls", "host.ts"];
+    let message = "usage.flag_scope: --json applies to --check only with --project\n";
+    failed(&tsparse(&fixture, args), message, args);
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

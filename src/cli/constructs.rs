@@ -2,10 +2,11 @@
 //! is complete; this owner shows at most the caps of its sites and of each
 //! construction's lacking properties (`super::delivery::Cap`), and says so.
 
-use super::delivery::{self, Cap, Delivery, Display, write_displayed, write_document};
+use super::delivery::{self, Cap, Delivery, Display, Text, write_displayed, write_document};
+use super::gaps;
 use super::paths;
-use super::references::{count, file_text, gap_text, location_text, spelled};
-use super::registry::{CANDIDATES, FlagId, GAPS, LACKS, SITES};
+use super::references::{NO_TESTS, count, file_text, location_text, spelled};
+use super::registry::{CANDIDATES, FlagId, LACKS, SITES};
 use serde_json::{Value, json};
 use std::fmt::Write;
 use typescript_parser::constructs::{
@@ -23,14 +24,13 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
     };
     let sites = display.cap(&SITES);
     let lacks = display.cap(&LACKS);
-    let gaps = display.cap(&GAPS);
     let candidates = display.cap(&CANDIDATES);
     Delivery {
         code,
         text_is_result: matches!(answer, ConstructsAnswer::Selected(_)),
         document: Box::new(move |writer, pretty| match answer {
             ConstructsAnswer::Selected(result) => {
-                let shown = Shown::new(result, sites, lacks, gaps);
+                let shown = Shown::new(result, sites, lacks);
                 if !shown.cut() {
                     return write_document(writer, answer, pretty);
                 }
@@ -55,10 +55,6 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                         }
                     }
                 }
-                document["coverage"]["gaps"]
-                    .as_array_mut()
-                    .expect("gaps serialize as a list")
-                    .truncate(shown.gaps);
                 write_displayed(writer, &document, shown.display(), pretty)
             }
             ConstructsAnswer::Unselected(selection) => match &selection.outcome {
@@ -76,8 +72,8 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                 SelectionFailure::NotFound { .. } => write_document(writer, answer, pretty),
             },
         }),
-        text: delivery::text(move || match answer {
-            ConstructsAnswer::Selected(result) => text(result, sites, lacks, gaps),
+        text: Some(Box::new(move || match answer {
+            ConstructsAnswer::Selected(result) => text(result, sites, lacks, display),
             ConstructsAnswer::Unselected(selection) => {
                 let project = &selection.project;
                 let subject = subject(project, &selection.selection);
@@ -85,7 +81,8 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                     SelectionFailure::NotFound { .. } => format!(
                         "{}: no class, interface or type alias matches {subject}",
                         paths::shown(project)
-                    ),
+                    )
+                    .into(),
                     SelectionFailure::Ambiguous { candidates: all } => {
                         let returned = candidates.shown(all.len());
                         let mut text = format!(
@@ -95,46 +92,55 @@ pub(crate) fn answer<'a>(answer: &'a ConstructsAnswer, display: &'a Display) -> 
                             FlagId::At
                         );
                         for candidate in &all[..returned] {
-                            let anchor = &candidate.anchor;
                             write!(
                                 text,
-                                "\n  {}:{}:{} {}",
-                                paths::place(Some(project), &anchor.file),
-                                anchor.line,
-                                anchor.column,
+                                "\n  {} {}",
+                                super::types::candidate_place(project, candidate),
                                 candidate.selector.as_deref().unwrap_or("(position only)")
                             )
                             .unwrap();
                         }
                         candidates.end(&mut text, all.len(), returned, None, None);
-                        text
+                        text.into()
                     }
                 }
             }
-        }),
+        })),
     }
 }
 
-/// What the caps show of a result: its first `sites`, of each shown
-/// construction `(kept, total)` lacking properties, and its first `gaps`.
+/// The line of the target, before its type and before its place.
+const TARGET: &str = "target ";
+const DECLARED: &str = ", declared at ";
+
+/// The place that `line` gives a target, if it is that line.
+pub(super) fn declared_target(line: &str) -> Option<&str> {
+    let (_, place) = line.strip_prefix(TARGET)?.rsplit_once(DECLARED)?;
+    Some(place)
+}
+
+/// What begins at the place of a site: an object literal.
+pub(super) const SITE: &str = "{";
+
+/// Whether `words` follow the place in a row of a site (`site_text`).
+pub(super) fn is_site(words: &str) -> bool {
+    let lacks = |words: &str| words == "lacks nothing" || words.starts_with("lacks ");
+    let of_type = words.starts_with("in ") || words.starts_with("as ");
+    lacks(words) || of_type && words.contains(" lacks ")
+}
+
+/// What the caps show of a result: its first `sites`, and of each shown
+/// construction `(kept, total)` lacking properties.
 struct Shown<'c> {
     sites: usize,
     kept: Vec<Vec<(usize, usize)>>,
-    gaps: usize,
     site_cap: Cap<'c>,
     lack_cap: Cap<'c>,
-    gap_cap: Cap<'c>,
     total_sites: usize,
-    total_gaps: usize,
 }
 
 impl<'c> Shown<'c> {
-    fn new(
-        result: &ConstructsResult,
-        site_cap: Cap<'c>,
-        lack_cap: Cap<'c>,
-        gap_cap: Cap<'c>,
-    ) -> Self {
+    fn new(result: &ConstructsResult, site_cap: Cap<'c>, lack_cap: Cap<'c>) -> Self {
         let sites = site_cap.shown(result.sites.len());
         let kept = result.sites[..sites]
             .iter()
@@ -148,16 +154,12 @@ impl<'c> Shown<'c> {
                     .collect()
             })
             .collect();
-        let total_gaps = result.coverage.gaps.len();
         Self {
             sites,
             kept,
-            gaps: gap_cap.shown(total_gaps),
             site_cap,
             lack_cap,
-            gap_cap,
             total_sites: result.sites.len(),
-            total_gaps,
         }
     }
 
@@ -171,7 +173,7 @@ impl<'c> Shown<'c> {
 
     fn cut(&self) -> bool {
         let (kept, total) = self.lacks();
-        self.sites < self.total_sites || kept < total || self.gaps < self.total_gaps
+        self.sites < self.total_sites || kept < total
     }
 
     /// One `display` member naming each list the caps cut.
@@ -181,7 +183,6 @@ impl<'c> Shown<'c> {
         for (cut, name) in [
             (self.site_cap.display(self.total_sites, self.sites), "sites"),
             (self.lack_cap.display(total, kept), "lacks"),
-            (self.gap_cap.display(self.total_gaps, self.gaps), "gaps"),
         ] {
             match (&mut display, cut) {
                 (Some(display), Some(cut)) => display[name] = cut[name].clone(),
@@ -195,12 +196,12 @@ impl<'c> Shown<'c> {
 
 /// The header, `CONFIG: SUBJECT N sites in K files (FILTERS); [E of] M
 /// literals examined; coverage STATUS (G gaps: N REASON, …)` with the
-/// target's declaration; each shown site; each shown gap; the literals the
+/// target's declaration; each shown site; the lines of the gaps; the literals the
 /// universe left unexamined and the flag that examines them; and the cuts,
 /// last.
-fn text(result: &ConstructsResult, sites: Cap<'_>, lacks: Cap<'_>, gaps: Cap<'_>) -> String {
+fn text(result: &ConstructsResult, sites: Cap<'_>, lacks: Cap<'_>, display: &Display) -> Text {
     let project = &result.project;
-    let shown = Shown::new(result, sites, lacks, gaps);
+    let shown = Shown::new(result, sites, lacks);
     let mut files: Vec<&str> = result
         .sites
         .iter()
@@ -214,7 +215,7 @@ fn text(result: &ConstructsResult, sites: Cap<'_>, lacks: Cap<'_>, gaps: Cap<'_>
         filters.push(format!("missing {}", super::types::key_text(&key)));
     }
     if result.filters.exclude_tests {
-        filters.push("outside test paths".to_owned());
+        filters.push(format!("outside {NO_TESTS}"));
     }
     if let Some(file) = &result.filters.file {
         filters.push(format!("in {}", file_text(project, file)));
@@ -270,7 +271,7 @@ fn text(result: &ConstructsResult, sites: Cap<'_>, lacks: Cap<'_>, gaps: Cap<'_>
     }
     write!(
         text,
-        "\ntarget {}, declared at {}",
+        "\n{TARGET}{}{DECLARED}{}",
         result.target.summary.summary,
         location_text(project, &result.target.location)
     )
@@ -278,9 +279,8 @@ fn text(result: &ConstructsResult, sites: Cap<'_>, lacks: Cap<'_>, gaps: Cap<'_>
     for (site, kept) in result.sites[..shown.sites].iter().zip(&shown.kept) {
         site_text(&mut text, result, site, kept);
     }
-    for gap in &result.coverage.gaps[..shown.gaps] {
-        gap_text(&mut text, project, gap);
-    }
+    let (gaps, notice) = gaps::text(project, &result.coverage.gaps, display);
+    text.push_str(&gaps);
     match coverage.literals - coverage.examined {
         0 => {}
         1 => write!(
@@ -298,9 +298,8 @@ fn text(result: &ConstructsResult, sites: Cap<'_>, lacks: Cap<'_>, gaps: Cap<'_>
     }
     let (kept, total) = shown.lacks();
     lacks.end(&mut text, total, kept, Some("across the sites shown"), None);
-    gaps.end(&mut text, shown.total_gaps, shown.gaps, None, None);
     sites.end(&mut text, result.sites.len(), shown.sites, None, None);
-    text
+    Text { notice, body: text }
 }
 
 /// `FILE:LINE:COLUMN lacks "a"?, "b" (unknown)`: keys are quoted, and one

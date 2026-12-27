@@ -27,8 +27,8 @@ impl ConstructsRequest {
     }
 }
 
-/// Which sites a result reports. `exclude_tests` and `file` are the reference
-/// filters' rules; `missing` keeps the sites at which a constructed
+/// Which sites a result reports. `exclude_tests`, `exclude_stories` and `file`
+/// are the reference filters' rules; `missing` keeps the sites at which a constructed
 /// alternative declares that string key (any exact string, the empty one
 /// included) and does not certainly provide it;
 /// `all_literals` examines every literal rather than the default universe
@@ -37,6 +37,8 @@ impl ConstructsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ConstructsFilters {
     pub exclude_tests: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_stories: bool,
     pub file: Option<PathBuf>,
     pub missing: Option<String>,
     pub all_literals: bool,

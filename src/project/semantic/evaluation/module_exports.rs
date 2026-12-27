@@ -1,10 +1,14 @@
 //! Request-owned module links over actual checker symbols. Traversal policy
 //! is shared with loading; resolved late-container exports use the same worker
 //! without publishing this module cache or its type-only export-star map.
-use super::super::model::{DemandError, NativeResult, NativeSequence};
+use super::super::model::{
+    DemandError, MembersView, NativeCompletion, NativeResult, NativeSequence, TypeFlags, TypeId,
+};
 use super::reference_symbols::ReferenceSymbolTable;
 use super::{Evaluator, ReferenceDeclaration, ReferenceSymbol};
-use crate::project::binding::{NativePropertyKey, NativeSymbolIdentity, module_exports as worker};
+use crate::project::binding::{
+    NativePropertyKey, NativeSymbolIdentity, ReferenceModuleSite, module_exports as worker,
+};
 use crate::references::Location;
 use std::collections::HashMap;
 
@@ -12,6 +16,9 @@ use std::collections::HashMap;
 struct Links {
     exports: ReferenceSymbolTable,
     type_only: HashMap<NativePropertyKey, ReferenceDeclaration>,
+    /// The first star export whose module is not resolved, so that a name
+    /// which no other has may be one of its own.
+    unresolved_star: Option<ReferenceModuleSite>,
 }
 
 #[derive(Default)]
@@ -40,6 +47,7 @@ impl Evaluator<'_, '_> {
             checker: self,
             consumer,
             sequence: NativeSequence::new(),
+            unresolved_star: None,
         };
         let result = (|| {
             let original = worker::Symbols::module(&mut operations, symbol)?;
@@ -47,6 +55,7 @@ impl Evaluator<'_, '_> {
             Ok(Links {
                 exports: exports.symbols.into_iter().collect(),
                 type_only: exports.type_only,
+                unresolved_star: operations.unresolved_star,
             })
         })();
         let result = operations.sequence.finish(result);
@@ -54,6 +63,98 @@ impl Evaluator<'_, '_> {
             self.module_exports.links.insert(identity, result.clone());
         }
         result.map(|links| links.map(|links| Some(links.exports)))
+    }
+
+    /// A recovery where `module` lacks an export `name` that one of its star
+    /// exports may have, whose own module is not found. TypeScript passes over
+    /// such a star and says that there is no such export.
+    pub(super) fn lacks_export_completion(
+        &self,
+        module: ReferenceSymbol,
+        name: &[u8],
+        consumer: &Location,
+    ) -> NativeResult<()> {
+        // A star exports no default.
+        if name == b"default" {
+            return Ok(NativeCompletion::clean(()));
+        }
+        self.stars_are_found_completion(module, consumer)
+    }
+
+    /// A recovery where `module` has a star export whose own module is not
+    /// found, so that a list of its exports may be without some.
+    fn stars_are_found_completion(
+        &self,
+        module: ReferenceSymbol,
+        consumer: &Location,
+    ) -> NativeResult<()> {
+        let identity = self.reference_symbol_identity(module, consumer)?;
+        let links = self.module_exports.links.get(&identity);
+        let star = links.and_then(|links| links.as_ref().ok()?.value().unresolved_star);
+        match star {
+            Some(site) => Ok(self
+                .external_module_symbol_completion(site, consumer)?
+                .map(|_| ())),
+            None => Ok(NativeCompletion::clean(())),
+        }
+    }
+
+    /// Whether `ty` is the type of a module or a namespace and of nothing
+    /// that is merged with it: `resolveAnonymousTypeMembers` gives it the
+    /// exports as members, no signature and no base type.
+    pub(super) fn lists_exports_alone(&self, ty: TypeId) -> Result<bool, DemandError> {
+        Ok(self.model.has_type_flags(ty, TypeFlags::OBJECT)
+            && self.type_symbol_flags(ty)?.is_some_and(|flags| {
+                flags.value_module && !(flags.class || flags.function || flags.method)
+            }))
+    }
+
+    /// `resolveStructuredTypeMembers` for a question about one member, about the
+    /// signatures or whether there is anything at all. What fails for the
+    /// members of a module is whether an export that leads nowhere is a value
+    /// and so in the list, which says nothing of the others: who asks for that
+    /// one finds the failure there.
+    pub(super) fn members_to_look_in_completion(
+        &mut self,
+        ty: TypeId,
+        consumer: &Location,
+    ) -> NativeResult<Option<MembersView>> {
+        let members = self.structured_type_members_completion(ty, consumer)?;
+        if members.clean_value().is_none() && self.lists_exports_alone(ty)? {
+            return Ok(NativeCompletion::clean(members.value().clone()));
+        }
+        Ok(members)
+    }
+
+    /// The same for a property `name` that `ty`, the type of a module, lacks,
+    /// or for the list of its properties without a name.
+    pub(super) fn module_type_lacks_completion(
+        &self,
+        ty: TypeId,
+        name: Option<&NativePropertyKey>,
+        consumer: &Location,
+    ) -> NativeResult<()> {
+        let is_module = self.model.has_type_flags(ty, TypeFlags::OBJECT)
+            && self
+                .type_symbol_flags(ty)?
+                .is_some_and(|flags| flags.value_module);
+        if !is_module {
+            return Ok(NativeCompletion::clean(()));
+        }
+        // The type of `import * as` may be a copy of the module's own.
+        let module = match self.type_export_links(ty)? {
+            Some(links) => Some(links.target),
+            None => self.declared_symbol_of_type(ty, consumer)?,
+        };
+        let Some(module) = module else {
+            return Ok(NativeCompletion::clean(()));
+        };
+        match name.map(NativePropertyKey::fixed_bytes) {
+            None => self.stars_are_found_completion(module, consumer),
+            Some(Some(name)) => self.lacks_export_completion(module, name, consumer),
+            // A name that the checker made is no export's.
+            Some(None) => Ok(NativeCompletion::clean(())),
+        }
     }
 
     /// Reading `typeOnlyExportStarMap` never resolves exports. A clone's own
@@ -100,6 +201,7 @@ struct Symbols<'a, 'p, 's> {
     checker: &'a mut Evaluator<'p, 's>,
     consumer: &'a Location,
     sequence: NativeSequence,
+    unresolved_star: Option<ReferenceModuleSite>,
 }
 
 impl worker::Symbols for Symbols<'_, '_, '_> {
@@ -189,8 +291,13 @@ impl worker::Symbols for Symbols<'_, '_, '_> {
             .bindings
             .reference_export_star_recipe(captured.file, span)
             .map_err(|error| self.checker.generic_binding_failure(error, self.consumer))?;
-        self.checker
-            .reference_module_symbol_ignore_errors(site, self.consumer)
+        let module = self
+            .checker
+            .reference_module_symbol_ignore_errors(site, self.consumer)?;
+        if module.is_none() {
+            self.unresolved_star.get_or_insert(site);
+        }
+        Ok(module)
     }
     fn supplemental_type(&mut self, symbol: ReferenceSymbol) -> Result<bool, DemandError> {
         let flags = self

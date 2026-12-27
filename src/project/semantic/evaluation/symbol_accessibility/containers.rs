@@ -251,16 +251,24 @@ impl Evaluator<'_, '_> {
                                     if left
                                         .matches(this.reference_symbol_flags(*candidate, consumer)?)
                                     {
-                                        let value =
-                                            sequence.read(this.value_reference_type_completion(
-                                                *candidate, consumer,
-                                            ))?;
+                                        // A variable of another type is no
+                                        // candidate, and the error of a type
+                                        // that has one is not one of the name.
+                                        let value = match this
+                                            .value_reference_type_completion(*candidate, consumer)
+                                        {
+                                            Err(failure) if failure.is_of_the_program_alone() => {
+                                                continue;
+                                            }
+                                            value => value?,
+                                        };
                                         let declared = sequence.read(
                                             this.declared_reference_type_completion(
                                                 container, consumer,
                                             ),
                                         )?;
-                                        if declared == value {
+                                        if declared == *value.value() {
+                                            sequence.read(Ok(value))?;
                                             variables.push(vec![*candidate]);
                                             found = true;
                                         }

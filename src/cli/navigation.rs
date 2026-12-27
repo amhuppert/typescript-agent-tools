@@ -24,19 +24,21 @@ use super::command_line;
 use super::delivery::{self, Base, Cap, Delivery, Display, Text, write_document};
 use super::paths::{self, place};
 use super::registry::{
-    self, Bounded, ENTRIES, FlagId, LINES, LITERAL_CHARS, TEST_ENTRIES, UNPRINTED_CANDIDATES,
+    self, Bounded, ENTRIES, FlagId, LINES, LITERAL_CHARS, TEST_ENTRIES, UNPRINTED_CANDIDATES, USES,
 };
+use super::revisions;
 use super::selector;
 use excerpt::Excerpt;
-pub(crate) use rows::{Layout, Rows, first_level, on_one_line, row_of};
+pub(crate) use rows::{Layout, Missed, Rows, first_level, row_of};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use typescript_parser::analysis::{AnalysisError, InputError};
+pub(crate) use typescript_parser::navigation::on_one_line;
 use typescript_parser::navigation::{
     self, Candidate, CloseName, Declaration, DeclarationSource, FileShow, Found, Kind,
-    NameSelector, Outline, Selector, ShowOutcome, Specifier, TestOutline,
+    NameSelector, Outline, Selector, ShowOutcome, Specifier, TestOutline, Used, UsedDeclaration,
 };
 use typescript_parser::project::nearest_config;
 
@@ -60,8 +62,8 @@ impl Default for Depth {
 /// the outcome is a selection of nothing.
 pub(crate) fn outline<'a>(outline: &'a Outline, display: &'a Display) -> Delivery<'a> {
     let rows = || {
-        let file = place(outline.project.as_deref(), &outline.file);
-        let mut rows = Rows::new(file.clone(), display);
+        let file = paths::operand(outline.project.as_deref(), &outline.file);
+        let mut rows = Rows::new(paths::named(&file), display);
         rows.add(outline, &file);
         rows
     };
@@ -82,6 +84,7 @@ pub(crate) fn outline<'a>(outline: &'a Outline, display: &'a Display) -> Deliver
                 "file": outline.file,
                 "entries": nested(&outline.entries, depth, &kept.entries),
             });
+            revisions::name_in(&mut document);
             project(&mut document, outline.project.as_deref());
             let (cut, total, returned) = kept.budget(cap, literals);
             if let Some(display) = cut.display(total, returned) {
@@ -113,7 +116,7 @@ pub(crate) fn contents<'a>(
         let next = one_of(outline, &file.to_string_lossy()).map_or_else(String::new, |one| {
             let mut argv = show_in(config);
             argv.push(one);
-            format!("read one with: {}", command_line::render(&argv))
+            format!("{READ_ONE}{}", command_line::render(&argv))
         });
         if alone {
             Text {
@@ -309,7 +312,94 @@ pub(crate) fn show<'a>(
         document: Box::new(move |writer, pretty| {
             write_document(writer, &show_json(show, display, config), pretty)
         }),
-        text: delivery::text(move || show_text(show, display, config)),
+        text: Some(Box::new(move || Text {
+            notice: uses_notice(show, display),
+            body: show_text(show, display, config),
+        })),
+    }
+}
+
+/// The part of `used` that is shown, and the cap that cuts it.
+fn shown_uses<'a, 'd>(used: &'a Used, display: &'d Display) -> (&'a [UsedDeclaration], Cap<'d>) {
+    let cap = display.cap(&USES);
+    let shown = cap.shown(used.declarations.len());
+    (&used.declarations[..shown], cap)
+}
+
+/// That the rows of what a declaration uses are cut, and the command that
+/// prints them all: a line for each declaration.
+fn uses_notice(show: &navigation::Show, display: &Display) -> String {
+    let notice = |file: &str, name: &str, used: &Option<Used>| {
+        let Some(used) = used else {
+            return String::new();
+        };
+        let (shown, cap) = shown_uses(used, display);
+        let name = format!("{}:{name}", place(show.project.as_deref(), file));
+        cap.notice(&on_one_line(&name), used.declarations.len(), shown.len())
+    };
+    match &show.outcome {
+        ShowOutcome::Found(found) => {
+            let declaration = &found.declaration;
+            let name = declaration.selector.as_ref().unwrap_or(&declaration.label);
+            notice(&found.file, name, &found.used)
+        }
+        ShowOutcome::Ambiguous(candidates) => delivery::lines(
+            candidates
+                .iter()
+                .zip(&show.sources)
+                .map(|(candidate, source)| notice(&candidate.file, &candidate.label, &source.used)),
+        ),
+        ShowOutcome::NotFound { .. } => match around(show).1 {
+            Some((candidate, source)) => notice(&candidate.file, &candidate.label, &source.used),
+            None => String::new(),
+        },
+    }
+}
+
+/// The row of a declaration that another uses, laid out by `display`, that of
+/// the rows of an outline.
+fn used_row(used: &UsedDeclaration, display: &Display) -> String {
+    let outline = &used.outline;
+    let entry = outline.entries.len() - 1;
+    let file = place(outline.project.as_deref(), &outline.file);
+    let declaration = &outline.entries[entry];
+    let mut row = row_of(outline, Some(entry), declaration, &file, display);
+    if used.unresolved {
+        row.push_str(UNRESOLVED);
+    }
+    row
+}
+
+/// What ends the row of an import that leads nowhere.
+const UNRESOLVED: &str = "  unresolved";
+
+/// Add below the source what it uses, where that was asked for. The names that
+/// nothing declares are those of the file, or in a project those that it cannot
+/// resolve.
+fn add_uses(used: &Option<Used>, project: bool, display: &Display, text: &mut String) {
+    let Some(used) = used else { return };
+    let (shown, _) = shown_uses(used, display);
+    let rows = display.outline(Layout::default());
+    text.push_str("\nuses:");
+    if used.declarations.is_empty() && used.undeclared.is_empty() {
+        text.push_str(" nothing outside itself");
+    }
+    for declaration in shown {
+        text.push('\n');
+        text.push_str(&used_row(declaration, &rows));
+    }
+    if !used.undeclared.is_empty() {
+        text.push('\n');
+        text.push_str(match project {
+            true => "unresolved: ",
+            false => "not declared in this file: ",
+        });
+        let names: Vec<_> = used
+            .undeclared
+            .iter()
+            .map(|name| on_one_line(name))
+            .collect();
+        text.push_str(&names.join(", "));
     }
 }
 
@@ -478,6 +568,32 @@ fn missed_line(query: &Selector) -> Option<usize> {
     }
 }
 
+/// Add what a declaration uses to the `document` of its source, where that was
+/// asked for: the rows as `--outline --jsonl` has them, and a cut beside one of
+/// the source.
+fn add_uses_json(used: &Option<Used>, display: &Display, document: &mut Value) {
+    let Some(used) = used else { return };
+    let (shown, cap) = shown_uses(used, display);
+    let layout = display.outline(Layout::default());
+    let rows = shown.iter().map(|declaration| {
+        let outline = &declaration.outline;
+        let file = paths::operand(outline.project.as_deref(), &outline.file);
+        let mut row = rows::json_of(outline, outline.entries.len() - 1, &file, &layout);
+        if declaration.unresolved {
+            row["unresolved"] = json!(true);
+        }
+        row
+    });
+    document["uses"] = rows.collect();
+    document["undeclared"] = json!(used.undeclared);
+    if let Some(Value::Object(cut)) = cap.display(used.declarations.len(), shown.len()) {
+        match &mut document["display"] {
+            Value::Object(display) => display.extend(cut),
+            display => *display = Value::Object(cut),
+        }
+    }
+}
+
 /// A show result's document, with at most its cap of the declaration's
 /// lines or of the candidates, or every candidate with its source; and for
 /// a missed name the names close to it, its `specifiers` and the search of
@@ -485,6 +601,7 @@ fn missed_line(query: &Selector) -> Option<usize> {
 /// complete.
 pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Option<&str>) -> Value {
     let mut document = json!({ "operation": display.operation(), "outcome": show_status(show).0 });
+    revisions::name_in(&mut document);
     project(&mut document, show.project.as_deref());
     // The searched file; absent when a name searched every file.
     let scope = |document: &mut Value| {
@@ -507,6 +624,7 @@ pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Opti
         let mut value = candidate_json(candidate);
         value["range"] = json!(source.range);
         listed(source, display, focus).add_json(&mut value);
+        add_uses_json(&source.used, display, &mut value);
         value
     };
     match &show.outcome {
@@ -523,6 +641,7 @@ pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Opti
                 declaration(decl, None)
             };
             excerpt.add_json(&mut document);
+            add_uses_json(&found.used, display, &mut document);
         }
         ShowOutcome::Ambiguous(candidates) if show.sources.is_empty() => {
             let cap = display.cap(&UNPRINTED_CANDIDATES);
@@ -574,6 +693,7 @@ pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Opti
                 document["suggestions"] = suggestions.into();
             }
             let elsewhere = Elsewhere::of(show, display, config);
+            let config_asked = config;
             let config = elsewhere.config(|path| path.display().to_string());
             if !specifiers.is_empty() {
                 let list: Vec<Value> = specifiers
@@ -589,6 +709,13 @@ pub(crate) fn show_json(show: &navigation::Show, display: &Display, config: Opti
                     })
                     .collect();
                 document["specifiers"] = list.into();
+            }
+            if let Some((head, argv)) = through(show, config_asked, |file| {
+                paths::absolute(show.project.as_deref(), file)
+                    .display()
+                    .to_string()
+            }) {
+                document["head"] = json!({ "name": head, "next": { "argv": argv } });
             }
             if let (Selector::Name(name), Some(config)) = (&show.query, &config) {
                 document["next"] = json!({ "argv": search(name, config) });
@@ -621,7 +748,8 @@ enum Elsewhere<'a> {
     Absent,
     /// One above the file could not be looked for.
     Unknown(InputError),
-    /// No file missed a name that `--show` can search for.
+    /// No file missed a name that `--show` can search for, or it did so at a
+    /// commit, at which no project is read.
     Nowhere,
 }
 
@@ -631,6 +759,9 @@ impl<'a> Elsewhere<'a> {
         else {
             return Self::Nowhere;
         };
+        if revisions::current().is_some() {
+            return Self::Nowhere;
+        }
         match config {
             Some(config) => Self::Requested(config),
             None => match nearest_config(Path::new(file)) {
@@ -650,6 +781,29 @@ impl<'a> Elsewhere<'a> {
             Self::Absent | Self::Unknown(_) | Self::Nowhere => None,
         }
     }
+}
+
+/// The head of a missed dotted name, and the command that asks its type for
+/// the rest, which a show does not: so it says nothing of whether that has it.
+fn through<'s>(
+    show: &'s navigation::Show,
+    config: Option<&str>,
+    named: impl Fn(&str) -> String,
+) -> Option<(&'s str, Vec<String>)> {
+    let (Selector::Name(name), Some(head), Some(config)) = (&show.query, &show.head, config) else {
+        return None;
+    };
+    let mut argv = vec![
+        "tsparse".to_owned(),
+        FlagId::References.to_string(),
+        FlagId::Project.to_string(),
+        config.to_owned(),
+    ];
+    match &show.file {
+        Some(file) => argv.extend(selector::naming(&named(file), &name.name)),
+        None => argv.extend([FlagId::Name.to_string(), name.name.clone()]),
+    }
+    Some((head, argv))
 }
 
 /// The command that searches the project `config` for a name missed in one
@@ -682,13 +836,17 @@ fn close_retry(file: &str, close: &CloseName, config: Option<&str>) -> Vec<Strin
     argv
 }
 
-/// The start of a command that shows a declaration, in `config` if any.
+/// The start of a command that shows a declaration, in `config` if any, or at
+/// the commit that this request reads.
 /// Keep the requested project spelling, as in definition_at. The loaded path
 /// can normalize away `..` and key a different service on retry.
 fn show_in(config: Option<&str>) -> Vec<String> {
     let mut argv = vec!["tsparse".to_owned(), FlagId::Show.to_string()];
     if let Some(config) = config {
         argv.extend([FlagId::Project.to_string(), config.to_owned()]);
+    }
+    if let Some(revision) = revisions::current() {
+        argv.extend([FlagId::Rev.to_string(), revision.short().to_owned()]);
     }
     argv
 }
@@ -743,6 +901,7 @@ pub(crate) fn show_text(
     config: Option<&str>,
 ) -> String {
     let place = |file: &str| place(show.project.as_deref(), file);
+    let operand = |file: &str| paths::operand(show.project.as_deref(), file);
     let row = |text: &mut String, candidate: &Candidate, argv: Option<Vec<String>>| {
         let _ = write!(text, "\n{}", heading(&place(&candidate.file), candidate));
         if let Some(argv) = argv {
@@ -752,7 +911,7 @@ pub(crate) fn show_text(
     let append = |text: &mut String, candidate: &Candidate| {
         let next = display
             .is_show()
-            .then(|| retry(&place(&candidate.file), candidate, config));
+            .then(|| retry(&operand(&candidate.file), candidate, config));
         row(text, candidate, next);
     };
     // The answer to a missed position, called `position` in the heading of
@@ -760,15 +919,19 @@ pub(crate) fn show_text(
     let missed = |mut text: String, position: &str| {
         let (rows, enclosing) = around(show);
         let enclosing = enclosing.map(|(candidate, source)| {
-            (candidate, listed(source, display, missed_line(&show.query)))
+            let excerpt = listed(source, display, missed_line(&show.query));
+            (candidate, excerpt, &source.used)
         });
-        if enclosing.as_ref().is_some_and(|(_, excerpt)| excerpt.cut()) {
+        if enclosing
+            .as_ref()
+            .is_some_and(|(_, excerpt, _)| excerpt.cut())
+        {
             text.push_str("; the source that follows is cut");
         }
         for candidate in rows {
             append(&mut text, candidate);
         }
-        if let Some((candidate, excerpt)) = enclosing {
+        if let Some((candidate, excerpt, used)) = enclosing {
             let file = place(&candidate.file);
             let _ = write!(
                 text,
@@ -776,6 +939,7 @@ pub(crate) fn show_text(
                 heading(&file, candidate)
             );
             excerpt.add_text(&file, &mut text);
+            add_uses(used, show.project.is_some(), display, &mut text);
         }
         text
     };
@@ -812,6 +976,7 @@ pub(crate) fn show_text(
                 }
             }
             excerpt.add_text(&file, &mut text);
+            add_uses(&found.used, show.project.is_some(), display, &mut text);
             text
         }
         ShowOutcome::Ambiguous(candidates) => {
@@ -844,10 +1009,12 @@ pub(crate) fn show_text(
                 }
                 cap.end(&mut text, count, returned, None, None);
             }
-            for (candidate, excerpt) in candidates.iter().zip(&excerpts) {
+            let sources = excerpts.iter().zip(&show.sources);
+            for (candidate, (excerpt, source)) in candidates.iter().zip(sources) {
                 let file = place(&candidate.file);
                 let _ = write!(text, "\n\n{}", heading(&file, candidate));
                 excerpt.add_text(&file, &mut text);
+                add_uses(&source.used, show.project.is_some(), display, &mut text);
             }
             text
         }
@@ -858,8 +1025,16 @@ pub(crate) fn show_text(
                     text.push_str("; names close to it:");
                 }
                 for close in &show.close {
-                    let next = close_retry(&place(&close.candidate.file), close, config);
+                    let next = close_retry(&operand(&close.candidate.file), close, config);
                     row(&mut text, &close.candidate, Some(next));
+                }
+                if let Some((head, argv)) = through(show, config, operand) {
+                    let _ = write!(
+                        text,
+                        "\n`{}` is declared{MEMBERS}{}",
+                        on_one_line(head),
+                        command_line::render(&argv)
+                    );
                 }
                 let elsewhere = Elsewhere::of(show, display, config);
                 let config = elsewhere
@@ -876,11 +1051,16 @@ pub(crate) fn show_text(
                     };
                     let _ = write!(
                         text,
-                        "\n`{}` is {how} at {}; find its declaration with: {}",
+                        "\n`{}` is {how} at {}",
                         name.name,
                         specifier_place(&scope(show), specifier),
-                        command_line::render(&definition_at(&scope(show), specifier, &config))
                     );
+                    if revisions::current().is_some() {
+                        text.push_str(NOT_FOLLOWED);
+                        continue;
+                    }
+                    let find = definition_at(&scope(show), specifier, &config);
+                    let _ = write!(text, "{FIND}{}", command_line::render(&find));
                 }
                 let whose = match elsewhere {
                     Elsewhere::Nowhere => return text,
@@ -902,14 +1082,42 @@ pub(crate) fn show_text(
             Selector::TestPath(_) => unselected(show),
             // A test declares no name, and only show has commands for the
             // sites around the line.
-            Selector::Line(line) if !display.is_show() => format!(
-                "{}:{line}: no declaration covers this line; select a name in it with FILE:LINE:COLUMN",
-                scope(show)
-            ),
+            Selector::Line(line) if !display.is_show() => {
+                format!("{}:{line}: {NOT_COVERED}", scope(show))
+            }
             Selector::Line(line) => missed(unselected(show), &format!("line {line}")),
             Selector::At(at) => missed(unselected(show), &format!("{}:{}", at.line, at.column)),
         },
     }
+}
+
+/// What stands before the command that show gives below the rows of a file, and
+/// that it gives for a name which the file only imports or exports.
+const READ_ONE: &str = "read one with: ";
+const FIND: &str = "; find its declaration with: ";
+/// What stands for that at a commit.
+const NOT_FOLLOWED: &str = "; no project is read at a commit to find its declaration";
+/// The same for a name whose first part is declared.
+const MEMBERS: &str = "; ask its type for the rest with: ";
+
+/// Whether `line` is one of these commands.
+pub(crate) fn is_command(line: &str) -> bool {
+    let of_name = || {
+        let (_, how) = line.strip_prefix('`')?.split_once("` is ")?;
+        how.split_once(FIND).or_else(|| how.split_once(MEMBERS))
+    };
+    line.starts_with(READ_ONE)
+        || of_name().is_some()
+        || line.starts_with('`') && line.ends_with(NOT_FOLLOWED)
+}
+
+/// What an operation other than show says of a line, after its place.
+const NOT_COVERED: &str =
+    "no declaration covers this line; select a name in it with FILE:LINE:COLUMN";
+
+/// Whether `message`, which stands after a line's place, is that one.
+pub(crate) fn is_not_covered(message: &str) -> bool {
+    message == NOT_COVERED
 }
 
 /// Why a show selected no one declaration, in a sentence: what names several

@@ -500,7 +500,7 @@ impl Evaluator<'_, '_> {
     pub(super) fn create_property_with_type(
         &mut self,
         source: PropertySymbolId,
-        ty: Option<TypeId>,
+        ty: Option<NativeCompletion<TypeId>>,
         make_optional: bool,
         consumer: &Location,
     ) -> Result<PropertySymbolId, DemandError> {
@@ -537,8 +537,7 @@ impl Evaluator<'_, '_> {
                 CreatedPropertyValue::Declaration
             },
         });
-        self.native_members.symbols.entries[id.index()].read =
-            ty.map(|ty| TypeState::Installed(NativeCompletion::clean(ty)));
+        self.native_members.symbols.entries[id.index()].read = ty.map(TypeState::Installed);
         Ok(id)
     }
 
@@ -763,13 +762,7 @@ impl Evaluator<'_, '_> {
         ty: TypeId,
         consumer: &Location,
     ) -> Result<Option<ReferenceDeclaration>, DemandError> {
-        if matches!(
-            self.model.type_symbol(ty),
-            TypeSymbol::Absent | TypeSymbol::Synthetic { .. }
-        ) {
-            return Ok(None);
-        }
-        let Some(symbol) = self.reference_symbol_of_type(ty, consumer)? else {
+        let Some(symbol) = self.declared_symbol_of_type(ty, consumer)? else {
             return Ok(None);
         };
         self.reference_symbol_first_declaration(symbol, consumer)
@@ -2003,7 +1996,8 @@ impl Evaluator<'_, '_> {
     }
 
     /// `getWriteTypeOfSymbol`: Property takes precedence over transient
-    /// mapping; accessor writes map the original independent write cache.
+    /// mapping; accessor writes map the original independent write cache; any
+    /// other symbol is written as it is read (`getTypeOfSymbol`).
     pub(super) fn property_write_type_completion(
         &mut self,
         symbol: PropertySymbolId,
@@ -2011,10 +2005,15 @@ impl Evaluator<'_, '_> {
     ) -> NativeResult<TypeId> {
         let flags = self.property_symbol_flags(symbol)?;
         match self.property_association(symbol)? {
-            Association::Own(bound) => {
+            Association::Own(bound)
+                if flags.property || flags.get_accessor || flags.set_accessor =>
+            {
                 let (_, family) = self.property_family(symbol)?;
                 self.write_type_completion(bound, &family)
             }
+            // A module export is a property of its namespace, and an export
+            // that names another module's is an alias.
+            Association::Own(_) => self.property_raw_type_completion(symbol, consumer),
             Association::Created(_) => {
                 if self.property_check_flags(symbol)? & checks::SYNTHETIC_PROPERTY != 0 {
                     self.created_property_type_completion(symbol, true, consumer)

@@ -189,13 +189,13 @@ impl Catalog {
         }
         match &options.lib {
             None => vec![Request {
-                file: self.default_library(options.target),
+                file: self.default_library(options.target).into(),
                 located: self.0 == Profile::TypeScript7,
             }],
             Some(files) => files
                 .iter()
                 .map(|&file| Request {
-                    file,
+                    file: file.into(),
                     located: true,
                 })
                 .collect(),
@@ -212,19 +212,35 @@ impl Catalog {
     /// here: it only makes the parser ignore its whole directive
     /// (`crate::pragmas`), as in TypeScript 7.0.2; 5.6.3's other uses of it
     /// are a documented difference (docs/references.md).
-    pub(super) fn reference(self, options: &Options, name: &str) -> Reference {
+    ///
+    /// 5.6.3's names are another TypeScript 5 release's only as far as they
+    /// go: 5.9.3's `lib.esnext.d.ts` references `es2024`, which 5.9.3's
+    /// `libMap` has and 5.6.3's lacks. That release's own table is not read,
+    /// but its libraries spell only names it has, and each of those selects
+    /// `lib.NAME.d.ts` beside them (checked for every reference in 5.7.3's,
+    /// 5.8.3's and 5.9.3's). So where the table lacks a name, a directive in
+    /// one of the installed compiler's own libraries, which only then
+    /// `in_own_library` is asked, selects that file, which fails as any
+    /// missing library does when it is absent. The table is all of 5.6.3's
+    /// own names, so nothing is added to it there.
+    pub(super) fn reference(
+        self,
+        options: &Options,
+        name: &str,
+        in_own_library: impl FnOnce() -> Result<bool, InputError>,
+    ) -> Result<Reference, InputError> {
         if options.no_lib {
-            return Reference::Ignored;
+            return Ok(Reference::Ignored);
         }
-        let located = |file| {
+        let located = |file: Cow<'static, str>| {
             Reference::File(Request {
                 file,
                 located: true,
             })
         };
-        match self.0 {
+        Ok(match self.0 {
             Profile::TypeScript7 => match reference_file(name) {
-                Some(file) => located(file),
+                Some(file) => located(file.into()),
                 None => Reference::Unknown(format!(
                     "Cannot find lib definition for '{}'",
                     crate::input::to_file_name_lower_case(name)
@@ -233,7 +249,13 @@ impl Catalog {
             Profile::TypeScript56 => {
                 let lower = crate::input::to_file_name_lower_case_5_6(name);
                 if let Some(file) = self.option_file(&lower) {
-                    return located(file);
+                    return Ok(located(file.into()));
+                }
+                if !options.compiler.is_validated_release()
+                    && let Some(file) = library_file(&lower)
+                    && in_own_library()?
+                {
+                    return Ok(located(file.into()));
                 }
                 // `filePreprocessingLibreferenceDiagnostic`.
                 let unqualified = lower.strip_prefix("lib.").unwrap_or(&lower);
@@ -247,7 +269,7 @@ impl Catalog {
                     },
                 )
             }
-        }
+        })
     }
 
     /// Whether `collectFiles` orders a file with the libraries (5.6.3:
@@ -287,7 +309,7 @@ impl Catalog {
     /// (docs/references.md).
     pub(super) fn ordering(
         self,
-        library: Option<Library>,
+        library: Option<&Library>,
         identity: &str,
         route: &Route,
         from: Option<&str>,
@@ -297,14 +319,14 @@ impl Catalog {
                 if library.replaced {
                     Placement::Last
                 } else {
-                    Placement::Located(library.file)
+                    Placement::Located(library.file.clone())
                 }
             }),
             Profile::TypeScript56 => match route {
                 Route::Library(library) if library.replaced => {
                     Some(Placement::At(identity.to_owned()))
                 }
-                Route::Library(library) => Some(Placement::Located(library.file)),
+                Route::Library(library) => Some(Placement::Located(library.file.clone())),
                 // `resolveTripleslashReference` normalizes the written path
                 // from the referencing file's name, and only then does
                 // `getSourceFileFromReferenceWorker` add the extension it
@@ -327,12 +349,16 @@ impl Catalog {
     /// `lib.es6.d.ts` first and then by the first position of the name in
     /// `Libs` (`libs.indexOf`); everything else last, such as a `.full`
     /// default, a file whose name no library has, or a replacement outside
-    /// the directory. Both compilers ask case-sensitively, 7.0.2 by prefix
+    /// the directory. A library that only the installed directory names
+    /// (`reference`) is such a file, which 5.6.3's own `libs.indexOf` does
+    /// not find: 5.9.3 orders `es2024` before `esnext`, but no declaration
+    /// that merges across its libraries, nor one of 5.7.3's or 5.8.3's, is
+    /// in another order for it. Both compilers ask case-sensitively, 7.0.2 by prefix
     /// and 5.6.3 by `containsPath`.
     pub(super) fn priority(self, placement: &Placement, directory: &str) -> usize {
         let last = self.names().count() + 2;
         let file = match placement {
-            Placement::Located(file) => *file,
+            Placement::Located(file) => &**file,
             Placement::At(path) if Case::Sensitive.contains(directory, path) => {
                 paths::basename(path)
             }
@@ -358,7 +384,7 @@ impl Catalog {
     /// options of its own (`resolveLibrary`, `Resolver::library`).
     pub(super) fn replacement(
         self,
-        request: Request,
+        request: &Request,
         options: &Options,
         config_dir: &str,
         resolver: &mut Resolver<'_>,
@@ -366,8 +392,8 @@ impl Catalog {
         if !self.looks_up(request, options) {
             return None;
         }
-        let package = replacement_package(request.file);
-        let from = replacement_lookup(config_dir, request.file);
+        let package = replacement_package(&request.file);
+        let from = replacement_lookup(config_dir, &request.file);
         let resolved = match self.0 {
             Profile::TypeScript7 => resolver.module(&package, &from, Some(ResolutionMode::Require)),
             Profile::TypeScript56 => resolver.library(&package, &from),
@@ -379,7 +405,7 @@ impl Catalog {
     /// under TypeScript 7.0.2 only with `libReplacement` and never for
     /// `lib.d.ts`; under 5.6.3 always, `lib.d.ts` included, though only
     /// ES5's default, which `pathForLibFile` never locates, is that file.
-    fn looks_up(self, request: Request, options: &Options) -> bool {
+    fn looks_up(self, request: &Request, options: &Options) -> bool {
         request.located
             && match self.0 {
                 Profile::TypeScript7 => options.lib_replacement && request.file != "lib.d.ts",
@@ -641,14 +667,14 @@ impl Target {
 /// One library file a program asks for (`Catalog::roots`,
 /// `Catalog::reference`), and whether `pathForLibFile` locates it, which may
 /// find a replacement package for it (`Catalog::replacement`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Request {
-    pub(super) file: &'static str,
+    pub(super) file: Cow<'static, str>,
     located: bool,
 }
 
 /// One of a program's tasks after its root files (`Catalog::tasks`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Task {
     Library(Request),
     /// The type packages the configuration selects.
@@ -676,7 +702,7 @@ pub(super) enum Route {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Placement {
     /// A library in the catalog's directory, by its file name.
-    Located(&'static str),
+    Located(Cow<'static, str>),
     /// A file by the name the program gives it.
     At(String),
     /// A file ordered last wherever it lies.
@@ -697,6 +723,19 @@ impl Placement {
     }
 }
 
+/// `lib.NAME.d.ts`, the file every compiler names a library's by, for a
+/// lowered `name` that can name a file of the library directory.
+fn library_file(name: &str) -> Option<String> {
+    (!name.is_empty() && !name.contains(['/', '\\'])).then(|| format!("lib.{name}.d.ts"))
+}
+
+/// Whether `file`, a name in an installed compiler's `lib` directory, is a
+/// library's: a `library_file`, or ES5's default, `lib.d.ts`. The directory
+/// also holds the declarations of the compiler's own API.
+pub(super) fn is_library_file(file: &str) -> bool {
+    file.starts_with("lib.") && file.ends_with(".d.ts")
+}
+
 /// What one `/// <reference lib="..." />` directive selects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Reference {
@@ -710,9 +749,9 @@ pub(super) enum Reference {
 
 /// One library file a program captures: TypeScript's `LibFile`, whose path
 /// is in the catalog's directory unless a replacement package supplies it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Library {
-    pub(super) file: &'static str,
+    pub(super) file: Cow<'static, str>,
     pub(super) replaced: bool,
 }
 
@@ -862,7 +901,7 @@ mod tests {
         let seven = Catalog::TYPESCRIPT_7;
         let priority = |path: &str| seven.priority(&Placement::At(path.into()), "/c/lib");
         assert_eq!(
-            seven.priority(&Placement::Located("lib.es5.d.ts"), "/c/lib"),
+            seven.priority(&Placement::Located("lib.es5.d.ts".into()), "/c/lib"),
             1
         );
         assert_eq!(seven.priority(&Placement::Last, "/c/lib"), 109);
@@ -894,11 +933,11 @@ mod tests {
     #[test]
     fn each_dialect_places_a_file_by_its_own_rule() {
         let located = Library {
-            file: "lib.dom.d.ts",
+            file: "lib.dom.d.ts".into(),
             replaced: false,
         };
         let replaced = Library {
-            file: "lib.dom.d.ts",
+            file: "lib.dom.d.ts".into(),
             replaced: true,
         };
         let identity = "/c/lib/lib.dom.d.ts";
@@ -908,12 +947,17 @@ mod tests {
         };
         let seven = Catalog::TYPESCRIPT_7;
         assert_eq!(
-            seven.ordering(Some(replaced), identity, &Route::Library(replaced), None),
+            seven.ordering(
+                Some(&replaced),
+                identity,
+                &Route::Library(replaced.clone()),
+                None
+            ),
             Some(Placement::Last)
         );
         assert_eq!(
-            seven.ordering(Some(located), identity, &Route::Other, None),
-            Some(Placement::Located("lib.dom.d.ts"))
+            seven.ordering(Some(&located), identity, &Route::Other, None),
+            Some(Placement::Located("lib.dom.d.ts".into()))
         );
         assert_eq!(
             seven.ordering(None, identity, &spelled, Some(identity)),
@@ -921,15 +965,15 @@ mod tests {
         );
         let five = Catalog::TYPESCRIPT_5_6;
         assert_eq!(
-            five.ordering(Some(located), identity, &Route::Library(replaced), None),
+            five.ordering(Some(&located), identity, &Route::Library(replaced), None),
             Some(Placement::At(identity.into()))
         );
         assert_eq!(
-            five.ordering(None, identity, &Route::Library(located), None),
-            Some(Placement::Located("lib.dom.d.ts"))
+            five.ordering(None, identity, &Route::Library(located.clone()), None),
+            Some(Placement::Located("lib.dom.d.ts".into()))
         );
         assert_eq!(
-            five.ordering(Some(located), identity, &Route::Other, Some(identity)),
+            five.ordering(Some(&located), identity, &Route::Other, Some(identity)),
             None
         );
         // From the referencing file's name, through the link it spells.
@@ -967,30 +1011,30 @@ mod tests {
     fn only_lib_d_ts_is_never_replaced() {
         // `lib.d.ts` is ES5's default, and this tool rejects `target: es5`
         // as removed, so the rule is unreachable through a configuration.
-        let located = |file| Request {
-            file,
+        let located = |file: &'static str| Request {
+            file: file.into(),
             located: true,
         };
         let seven = Catalog::TYPESCRIPT_7;
         let mut options = Options::for_extends_lookup(CompilerSelection::typescript_7());
         options.lib_replacement = true;
-        assert!(!seven.looks_up(located("lib.d.ts"), &options));
-        assert!(seven.looks_up(located("lib.es6.d.ts"), &options));
-        assert!(seven.looks_up(located("lib.es2025.full.d.ts"), &options));
+        assert!(!seven.looks_up(&located("lib.d.ts"), &options));
+        assert!(seven.looks_up(&located("lib.es6.d.ts"), &options));
+        assert!(seven.looks_up(&located("lib.es2025.full.d.ts"), &options));
         options.lib_replacement = false;
-        assert!(!seven.looks_up(located("lib.dom.d.ts"), &options));
+        assert!(!seven.looks_up(&located("lib.dom.d.ts"), &options));
         // 5.6.3 has no such gate and ignores `libReplacement`, but it never
         // locates a target's default, `lib.d.ts` among them, through
         // `pathForLibFile`.
         let five = Catalog::TYPESCRIPT_5_6;
-        assert!(five.looks_up(located("lib.d.ts"), &options));
-        assert!(five.looks_up(located("lib.dom.d.ts"), &options));
+        assert!(five.looks_up(&located("lib.d.ts"), &options));
+        assert!(five.looks_up(&located("lib.dom.d.ts"), &options));
         let mut es5 = Options::for_extends_lookup(CompilerSelection::typescript_7());
         es5.target = Target::Es5;
         assert_eq!(
             five.roots(&es5, true),
             [Request {
-                file: "lib.d.ts",
+                file: "lib.d.ts".into(),
                 located: false
             }]
         );
@@ -1037,6 +1081,12 @@ mod tests {
             priority("/c/node_modules/@typescript/lib-dom/index.d.ts"),
             90
         );
+        // A library only another release names (`reference`): 5.6.3's
+        // `libs.indexOf` finds no place for it.
+        assert_eq!(
+            five.priority(&Placement::Located("lib.es2024.d.ts".into()), "/c/lib"),
+            90
+        );
         for (target, file) in [
             (Target::Es5, "lib.d.ts"),
             (Target::Es2015, "lib.es6.d.ts"),
@@ -1047,6 +1097,57 @@ mod tests {
             (Target::EsNext, "lib.esnext.full.d.ts"),
         ] {
             assert_eq!(five.default_library(target), file, "{target:?}");
+        }
+    }
+
+    /// A name 5.6.3's table lacks selects a file of the installed compiler's
+    /// directory only in that compiler's own libraries, only when they are
+    /// another release's, and only a name that can name such a file; nothing
+    /// else asks whose library the directive is in.
+    #[test]
+    fn an_installed_librarys_reference_names_a_file_beside_it() {
+        let five = Catalog::TYPESCRIPT_5_6;
+        let options =
+            |version: &str| Options::for_extends_lookup(CompilerSelection::typescript_5(version));
+        let selects = |options: &Options, name: &str, own: Option<bool>| {
+            let own = || Ok(own.expect("the table answers without the file"));
+            match five.reference(options, name, own).unwrap() {
+                Reference::File(request) => Some(request.file.into_owned()),
+                Reference::Unknown(_) => None,
+                Reference::Ignored => panic!("the options have libraries"),
+            }
+        };
+        let nine = options("5.9.3");
+        let es2024 = Some("lib.es2024.d.ts".to_owned());
+        assert_eq!(selects(&nine, "es2024", Some(true)), es2024);
+        assert_eq!(selects(&nine, "ES2024", Some(true)), es2024);
+        assert_eq!(selects(&nine, "es2024", Some(false)), None);
+        // The table answers first: it selects its own file for a name.
+        assert_eq!(
+            selects(&nine, "esnext.symbol", None),
+            Some("lib.es2019.symbol.d.ts".into())
+        );
+        for name in ["", "../es2024", "..\\es2024"] {
+            assert_eq!(selects(&nine, name, None), None, "{name:?}");
+        }
+        // 5.6.3's table is all of its own names.
+        assert_eq!(selects(&options("5.6.3"), "es2024", None), None);
+        assert_eq!(selects(&options("5.6.2"), "es2024", Some(true)), es2024);
+        // TypeScript 7 asks its own table alone.
+        let seven = Options::for_extends_lookup(CompilerSelection::typescript_7());
+        assert!(matches!(
+            Catalog::TYPESCRIPT_7.reference(&seven, "es2099", || panic!("asked")),
+            Ok(Reference::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn a_library_file_is_named_as_every_compiler_names_one() {
+        for file in ["lib.d.ts", "lib.es2024.d.ts", "lib.es2024.promise.d.ts"] {
+            assert!(is_library_file(file), "{file}");
+        }
+        for file in ["typescript.d.ts", "tsserverlibrary.d.ts", "lib.es2024.ts"] {
+            assert!(!is_library_file(file), "{file}");
         }
     }
 

@@ -46,6 +46,15 @@ fn success(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+/// The document of a selection of nothing, which is no search without uses.
+fn not_found(output: Output) -> Value {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty());
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["outcome"], "not_found");
+    document
+}
+
 fn location(file: &str, line: u32, start: u32, end: u32) -> Value {
     json!({
         "file": file,
@@ -106,10 +115,13 @@ fn position_query_emits_the_aliased_symbol_group() {
 #[test]
 fn name_queries_return_every_group_and_narrow_by_file() {
     let fixture = aliases();
-    let groups = |args: &[&str]| -> Vec<Value> {
+    let search = |args: &[&str]| {
         let mut all = vec!["--references", "--project", "tsconfig.json", "--json"];
         all.extend_from_slice(args);
-        let result = success(tsparse(&fixture, &all));
+        tsparse(&fixture, &all)
+    };
+    let groups = |args: &[&str]| -> Vec<Value> {
+        let result = success(search(args));
         result["groups"].as_array().unwrap().clone()
     };
     let start = groups(&["--name", "start"]);
@@ -121,13 +133,14 @@ fn name_queries_return_every_group_and_narrow_by_file() {
     assert_eq!(start[1]["declarations"][0]["name"], "start");
     assert_eq!(start[1]["occurrences"].as_array().unwrap().len(), 2);
     assert_eq!(groups(&["--name", "start", "src/app.ts"]).len(), 2);
-    assert_eq!(groups(&["--name", "start", "src/api.ts"]).len(), 0);
+    let missed = not_found(search(&["--name", "start", "src/api.ts"]));
+    assert_eq!(missed["declaredElsewhere"], true);
     assert_eq!(
         groups(&["--name", "execute"]),
         groups(&["--at", "1:21", "src/app.ts"])
     );
-    assert_eq!(groups(&["--name", "Start"]), Vec::<Value>::new());
-    assert_eq!(groups(&["--at", "2:7", "src/app.ts"]), Vec::<Value>::new());
+    not_found(search(&["--name", "Start"]));
+    not_found(search(&["--at", "2:7", "src/app.ts"]));
 }
 
 #[test]
@@ -289,10 +302,9 @@ fn failures_and_partial_results_exit_1_on_their_respective_channels() {
     assert!(text.contains("coverage lexical, partial"), "{text}");
     assert!(text.contains("src/app.ts:2:1 use (start)"), "{text}");
     assert!(
-        text.contains("src/broken.ts:1:19: unresolved_symbol"),
+        text.contains("\ngap: cannot resolve \"src/missing\" (src/broken.ts:1:19)\n"),
         "{text}"
     );
-    assert!(text.contains("./missing"), "{text}");
 }
 
 #[test]
@@ -332,7 +344,8 @@ fn a_leading_byte_order_mark_is_not_part_of_the_first_line() {
             ));
             assert_eq!(result["groups"], expected, "{prefix:?} {at}");
         }
-        let result = success(tsparse(
+        // The line starts at the same column for the position after the name.
+        not_found(tsparse(
             &fixture,
             &[
                 "--references",
@@ -344,7 +357,6 @@ fn a_leading_byte_order_mark_is_not_part_of_the_first_line() {
                 "--json",
             ],
         ));
-        assert_eq!(result["groups"], json!([]), "{prefix:?}");
 
         std::fs::write(
             fixture.path("tsconfig.json"),

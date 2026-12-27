@@ -104,7 +104,9 @@ fn check(group: u8) {
                         expand,
                         depth: 1,
                     });
-                    if expected.is_empty() {
+                    // The interface declares the member of `defaultCycle`
+                    // itself, so that no failure of its base is one of it.
+                    if expected.is_empty() || name == "defaultCycle" {
                         let Ok(TypeAnswer::Selected(answer)) = answer else {
                             panic!("{label}: {answer:?}");
                         };

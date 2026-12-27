@@ -43,6 +43,7 @@ pub(crate) enum FlagId {
     Project,
     Load,
     Direct,
+    Rev,
     At,
     Name,
     Kind,
@@ -54,11 +55,13 @@ pub(crate) enum FlagId {
     Match,
     Context,
     Compact,
+    Uses,
     LiteralLimit,
     Limit,
     All,
     Expand,
     Calls,
+    Summary,
     NoTests,
     File,
     Missing,
@@ -304,6 +307,12 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         "Load a fresh project in this process instead of asking the project's service.",
     ),
     value(
+        FlagId::Rev,
+        "--rev",
+        "REV",
+        "Read the files as git show REV:FILE prints them: at a commit, tag or branch, as main or HEAD~3, in place of the disk.",
+    ),
+    value(
         FlagId::At,
         "--at",
         "[FILE:]LINE:COLUMN",
@@ -313,7 +322,7 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         FlagId::Name,
         "--name",
         "NAME",
-        "Select by exact declared name; a dotted name such as RunHost.run selects by containment.",
+        "Select by exact declared name. A dotted name such as RunHost.run selects by containment, in --references and --type also through a type; --definition takes none.",
     ),
     value(
         FlagId::Kind,
@@ -369,6 +378,11 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         "--compact",
         "Print FILE:START-END once per span instead of numbering each line.",
     ),
+    switch(
+        FlagId::Uses,
+        "--uses",
+        "After the source, print a row for each declaration outside it that the source uses.",
+    ),
     value(
         FlagId::LiteralLimit,
         "--literal-limit",
@@ -389,7 +403,7 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
     switch(
         FlagId::Expand,
         "--expand",
-        "Add a bounded structural graph of the type.",
+        "Print a row for each member of the type: FILE:LINE:COLUMN KIND NAME: TYPE.",
     ),
     switch(
         FlagId::Calls,
@@ -397,9 +411,14 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         "Keep only direct call, new, and tagged-template targets.",
     ),
     switch(
+        FlagId::Summary,
+        "--summary",
+        "Print one row for each symbol, with its uses counted by the class of their file, instead of the uses; a bare FILE then selects each name that it exports.",
+    ),
+    switch(
         FlagId::NoTests,
         "--no-tests",
-        "Omit results in test paths: references keep the selected declarations, and constructs skips the literals there.",
+        "Leave out tests and stories: files in a test, tests, __tests__ or .storybook directory, and those whose name ends in .test, .spec, .stories or .story before the extension. --references keeps the selected declarations there, --constructs skips the literals there, and --outline leaves such files out of a DIR and of the files that - names.",
     ),
     value(
         FlagId::File,
@@ -438,7 +457,7 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
     switch(
         FlagId::Check,
         "--check",
-        "Validate syntax, printing one verdict line instead of the AST.",
+        "Check the syntax of FILE or stdin, or with --project whether the names in the changed files still resolve.",
     ),
     switch(
         FlagId::Json,
@@ -448,7 +467,7 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
     switch(
         FlagId::Jsonl,
         "--jsonl",
-        "Write each row as one line of JSON, for jq: file, line, column, end, kind, name, exported, signature, module and selector.",
+        "Write each row as one line of JSON, for jq.",
     ),
     switch(
         FlagId::Pretty,
@@ -536,6 +555,7 @@ pub(crate) enum OperationId {
     Constructs,
     CallPaths,
     ValueFlow,
+    Check,
     ReplaceBody,
     InsertAfter,
     EditBatch,
@@ -584,6 +604,7 @@ pub(crate) enum Pretty {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum List {
     Occurrences,
+    Symbols,
     Entries,
     LiteralChars,
     Candidates,
@@ -592,10 +613,15 @@ pub(crate) enum List {
     Sites,
     Lacks,
     Gaps,
+    Places,
     Results,
     Unknowns,
     Steps,
     Declarations,
+    Members,
+    TypeChars,
+    Uses,
+    Problems,
 }
 
 impl List {
@@ -603,6 +629,7 @@ impl List {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Occurrences => "occurrences",
+            Self::Symbols => "symbols",
             Self::Entries => "entries",
             Self::LiteralChars => "literal_chars",
             Self::Candidates => "candidates",
@@ -610,11 +637,16 @@ impl List {
             Self::DiffLines => "diff_lines",
             Self::Sites => "sites",
             Self::Lacks => "lacks",
-            Self::Gaps => "gaps",
+            Self::Gaps => "gap_lines",
+            Self::Places => "gap_places",
             Self::Results => "results",
             Self::Unknowns => "unknowns",
             Self::Steps => "steps",
             Self::Declarations => "declarations",
+            Self::Members => "members",
+            Self::Uses => "uses",
+            Self::Problems => "problems",
+            Self::TypeChars => "type_chars",
         }
     }
 }
@@ -635,6 +667,12 @@ pub(crate) const OCCURRENCES: Bounded = Bounded {
     list: List::Occurrences,
     default: 200,
     summary: "occurrences counted across groups",
+};
+/// The rows of `super::summary`.
+pub(crate) const SYMBOLS: Bounded = Bounded {
+    list: List::Symbols,
+    default: 200,
+    summary: "rows of --summary",
 };
 pub(crate) const ENTRIES: Bounded = Bounded {
     list: List::Entries,
@@ -675,6 +713,24 @@ pub(crate) const LINES_AROUND: Bounded = Bounded {
     default: 100,
     summary: "source lines around the line of FILE:LINE",
 };
+/// The declarations that a selected one uses.
+pub(crate) const USES: Bounded = Bounded {
+    list: List::Uses,
+    default: 50,
+    summary: "rows of --uses for each selection, whose cut is announced on stderr",
+};
+/// The rows of `super::check`.
+pub(crate) const PROBLEMS: Bounded = Bounded {
+    list: List::Problems,
+    default: 200,
+    summary: "rows of --check --project",
+};
+/// The same rows, for what an edit with `--project` leaves unresolved.
+pub(crate) const NEW_PROBLEMS: Bounded = Bounded {
+    default: 50,
+    summary: "rows of new name problems with --project, whose cut is announced on stderr",
+    ..PROBLEMS
+};
 /// The rows of a search whose declarations are too long to print, for each
 /// of which a reader takes a command.
 pub(crate) const HITS: Bounded = Bounded {
@@ -694,8 +750,14 @@ pub(crate) const LACKS: Bounded = Bounded {
 };
 pub(crate) const GAPS: Bounded = Bounded {
     list: List::Gaps,
-    default: 50,
-    summary: "gaps of a partial answer",
+    default: 10,
+    summary: "lines of the gaps of a partial answer, one for each cause",
+};
+/// The places that a line of `super::gaps` names.
+pub(crate) const PLACES: Bounded = Bounded {
+    list: List::Places,
+    default: 3,
+    summary: "places of each of those lines",
 };
 pub(crate) const CALL_EDGES: Bounded = Bounded {
     list: List::Results,
@@ -718,6 +780,18 @@ pub(crate) const STEPS: Bounded = Bounded {
     list: List::Steps,
     default: 16,
     summary: "steps of each path shown",
+};
+/// The rows of a member table (`super::member_table`).
+pub(crate) const MEMBERS: Bounded = Bounded {
+    list: List::Members,
+    default: 200,
+    summary: "rows of the members of a type (--expand without --depth)",
+};
+/// `--limit N` leaves it as it is.
+pub(crate) const TYPE_CHARS: Bounded = Bounded {
+    list: List::TypeChars,
+    default: 200,
+    summary: "characters of the type in each of them (whole only with --limit all)",
 };
 pub(crate) const DIFF_LINES: Bounded = Bounded {
     list: List::DiffLines,
@@ -784,6 +858,11 @@ static MEANINGS: &[(OperationId, FlagId, &str)] = &[
     ),
     (
         OperationId::Outline,
+        F::Jsonl,
+        "Write each row as one line of JSON, for jq: file, line, column, end, kind, name, exported, signature, module and selector.",
+    ),
+    (
+        OperationId::Outline,
         F::All,
         "Print everything: --depth all --limit all --literal-limit all, and every name of an import. A narrower flag beside it wins.",
     ),
@@ -803,9 +882,24 @@ static MEANINGS: &[(OperationId, FlagId, &str)] = &[
         "Print every line, as --limit all does, of a whole FILE every top-level row, literal and name, and for - the source however long it is. A narrower --limit beside it wins.",
     ),
     (
+        OperationId::References,
+        F::Jsonl,
+        "With --summary, write each row as one line of JSON, for jq, with every field: file, line, column, name, selector, outcome, coverage, own, production, tests, stories, scripts, imports, reExports, literals and reExportOf.",
+    ),
+    (
+        OperationId::Check,
+        F::Limit,
+        "With --project, print at most N rows, or all; the last line counts them all.",
+    ),
+    (
+        OperationId::Check,
+        F::Jsonl,
+        "With --project, write each row as one line of JSON, for jq: file, line, column, kind, name, module, code, exportedBy and suggestion.",
+    ),
+    (
         OperationId::Type,
         F::Depth,
-        "Type edges to expand (0 through 32, default 3).",
+        "With --expand, print the type as a graph of N type edges (0 through 32) instead of a row for each member. --json always has the graph, with 1 edge unless this says otherwise.",
     ),
 ];
 
@@ -850,7 +944,21 @@ impl Operation {
 
     /// Whether its operands are files that it reads, one or several.
     pub(crate) fn takes_files(&self) -> bool {
-        self.id == OperationId::Outline
+        matches!(self.id, OperationId::Outline | OperationId::Check)
+    }
+
+    /// Whether `flag`, one that it accepts, is for the form of its request with
+    /// `--project` alone, or for the one without it alone, or for both (`None`).
+    /// `--check` is two questions, of syntax and of names.
+    pub(crate) fn only_with_project(&self, flag: FlagId) -> Option<bool> {
+        if self.id != OperationId::Check {
+            return None;
+        }
+        match flag {
+            FlagId::Direct | FlagId::Limit | FlagId::Json | FlagId::Jsonl => Some(true),
+            FlagId::Tsx => Some(false),
+            _ => None,
+        }
     }
 
     /// Whether an operand is a FILE that it reads or selects in, for which a
@@ -926,8 +1034,9 @@ const SERVICE_FLAGS: &[FlagId] = &[F::Project];
 /// step 5).
 const STATUS_FLAGS: &[FlagId] = &[F::Project, F::Json, F::Pretty, F::Output];
 
-/// An edit's selection, as show's, and each changed file's diff.
-const EDIT_LIMITS: &[Bounded] = &[CANDIDATES, DIFF_LINES];
+/// An edit's selection, as show's, the names it leaves unresolved, and each
+/// changed file's diff.
+const EDIT_LIMITS: &[Bounded] = &[CANDIDATES, NEW_PROBLEMS, DIFF_LINES];
 
 /// The exit codes of outline and show differ only in what they select.
 const NAVIGATION_FAILURES: ExitMeaning = ExitMeaning {
@@ -945,7 +1054,7 @@ const SEMANTIC_FAILURES: ExitMeaning = ExitMeaning {
 /// The exit codes of a previewed edit, wherever its edits come from.
 const PREVIEW: ExitMeaning = ExitMeaning {
     code: 0,
-    meaning: "A preview, or no_change when the edits change nothing; with --plan, the plan is saved.",
+    meaning: "A preview, also one with new name problems, or no_change when the edits change nothing; with --plan, the plan is saved.",
 };
 const UNPREPARED: ExitMeaning = ExitMeaning {
     code: 1,
@@ -981,10 +1090,17 @@ macro_rules! relative_text {
     };
 }
 
+/// What `--rev` does, as a literal `concat!` takes.
+macro_rules! of_commits {
+    () => {
+        "--rev REV reads each FILE as git show REV:FILE prints it, at any name of a commit, and nothing from the disk. FILE is a path as on disk, relative to the working directory or absolute, and need not exist there. Each row and heading then begins with COMMIT:FILE:, the abbreviated commit before the file, as git grep REV prints one; git show itself takes a path from the top of the repository. Every printed command repeats --rev with that commit, and JSON has it whole as rev. Such rows, and those of git grep REV, are input for - with --rev of the same commit, and are refused with that of another or without it. It takes no --project, and no DIR: git ls-tree -r --name-only REV DIR lists files for -. "
+    };
+}
+
 /// What every editing preview shares, as a literal `concat!` takes.
 macro_rules! preview_details {
     () => {
-        "The preview prints each selected site and a unified diff of the exact result, validated for syntax and edit boundaries (preserved syntax, comment directives, and JSDoc keep their meaning), not type-checked. Nothing is written unless --plan saves the edits to PLAN for --apply; --plan and --output are written only as new files, never as a file the command names. A fragment read from stdin cannot be read again by a command that shows what a cut withholds, so such a preview is never cut and refuses --limit N."
+        "The preview prints each selected site and a unified diff of the exact result, validated for syntax and edit boundaries (preserved syntax, comment directives, and JSDoc keep their meaning), not type-checked. With --project it also lists new name problems: the rows that --check --project has for the proposed text and not for the original, in the changed files and in those that import from them, at their places in the proposed text. new names not judged counts those that a missing module would declare. Neither refuses the edit or changes the exit code, and a plan holds nothing of them. --json has them as nameProblems and notJudged, or namesError where the proposed project does not load. The check loads the project again with the proposed text, which takes as long as a first request; without --project nothing is said of names. Nothing is written unless --plan saves the edits to PLAN for --apply; --plan and --output are written only as new files, never as a file the command names. A fragment read from stdin cannot be read again by a command that shows what a cut withholds, so such a preview is never cut and refuses --limit N."
     };
 }
 
@@ -1022,18 +1138,20 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         details: concat!(
             "A selector is FILE:NAME, where NAME may be dotted; FILE:LINE, the smallest declaration, test or hook of several lines around that line, or without one what the line itself declares or imports; FILE:LINE:COLUMN; a comma-separated list of these after one FILE:; FILE alone for its top-level rows, as --outline --depth 1 prints them, beginning with FILE: among several selections; or, with --project, NAME. ",
             several_selections!(),
-            " The operand - reads the lines of a search from stdin, and one such line is an operand too: FILE:LINE:TEXT, as rg -n and grep -Hn print it, also with a column; FILE(LINE,COLUMN): error TS, as tsc prints it; a line that is a selector with a FILE; or a row of --outline or --references that begins with FILE:. A row of --outline selects its declaration, and one of --references the code around its line. A line that prints text selects as FILE:LINE does, once that text is on the line; where it is not, because the file changed, it fails. Hits in one declaration select it once. Up to 100 lines of source are printed as several selections are. When there are more, each declaration has one row, as --outline prints it, which ends with the lines of its hits, and stderr says how to print all source. Lines that name nothing in a TypeScript or JavaScript file are counted on stderr, and input that selects nothing exits 1. Combine --lines and --match to take their union. Touching windows merge and stop at declaration boundaries. An empty selection of lines still succeeds when the declaration was found. With any excerpt flag, JSON limits declaration metadata to kind, anchor and range and returns spans (start, end, source) and omitted ranges instead of source. --name selects an exact declared name, and a.b.c selects c inside declarations named b and then a; an import or export specifier has a name only where it renames, and a default import never does. So --name NAME FILE misses a name FILE imports or re-exports without renaming: the miss names each such specifier, its module when present and the --definition --at command that finds its declaration; --json lists them in specifiers, with the command as next only when it is complete. --at selects the declaration whose name or anchor is at the position; where there is none, --at on a statement's first token selects that statement, such as an it(...) test or an expect(...) line. Use --kind and --top-level together or separately with --name. An ambiguous selection and a missed position or line exit 1. They still print the source that a retry would, when that is 1 to 100 lines for all declarations of the selection together, after --lines and --match: every candidate in file and source order, or the declaration that contains the missed position. Of several names in one statement, each contains its own part. That answer is a result on stdout or in the -o file, and its first line says why the selection failed and whether --limit cut the source. Otherwise, as for more than 100 candidates or a filter that matches no line, stderr lists the candidates, or the containing statement and the enclosing or nearest declaration, with exact --show retries. --limit does not change which of the two is given: it cuts the lines of each declaration printed, or bounds the list. JSON gives next.argv for each of the candidates or suggestions, and range and source where they are printed. A missed name lists on stderr up to three names of FILE that are close to it, with commands that read them, then its import hint, then the command that searches a project: the one given, or the nearest tsconfig.json above FILE, which is found by name and not loaded, or else the placeholder TSCONFIG. For tests copy --test-path from --test-outline, including all enclosing calls. It reads one file and repeated paths stay ambiguous. With --project, FILE must be one of the files --references searches, --name without FILE searches all of them, and a printed FILE:LINE:COLUMN selects its declaration. ",
+            " The operand - reads the lines of a search from stdin, and one such line is an operand too: FILE:LINE:TEXT, as rg -n and grep -Hn print it, also with a column; FILE(LINE,COLUMN): error TS, as tsc prints it; a frame of a stack trace, as at NAME (FILE:LINE:COLUMN), unless its FILE is in node_modules; a line that is a selector with a FILE; or a row of --outline, --references, --definition or --constructs that begins with FILE:. A row of --outline selects its declaration, and one of the others the code around its line. A line that prints text selects as FILE:LINE does, once that text is on the line; where it is not, because the file changed, it fails. Hits in one declaration select it once. Up to 100 lines of source are printed as several selections are. When there are more, each declaration has one row, as --outline prints it, which ends with the lines of its hits, and stderr says how to print all source. Lines that name nothing in a TypeScript or JavaScript file are counted on stderr, and input that selects nothing exits 1. Combine --lines and --match to take their union. Touching windows merge and stop at declaration boundaries. An empty selection of lines still succeeds when the declaration was found. With any excerpt flag, JSON limits declaration metadata to kind, anchor and range and returns spans (start, end, source) and omitted ranges instead of source. --uses prints below the source, under uses:, one row of --outline for each declaration outside it whose name it uses, as a value or a type, in the order of first use: one of the top level of the file, or of what surrounds a nested declaration. Its own parameters, locals and members are not listed, and neither is a member of a value, such as this.x, which needs types; with nothing to list it says uses: nothing outside itself. Without --project an imported name is the row of its import, and names that the file does not declare are on a last line, as in not declared in this file: fetch. With --project the import is followed to its declaration, through re-exports; that of a package, or one that names a whole module, stays the row of its import, and names of the language's library, such as Array, are left out. There a name that resolves to nothing is on a last line, unresolved: NAME, and the import of a missing module or export ends with unresolved. The exit code is that of the source, but a file fails that names cannot be resolved in, as one with a with statement, and a declaration of JavaScript whose JSDoc names what is not read. With --lines or --match the rows are those of the lines selected. JSON has uses, rows with the fields of --outline --jsonl, and undeclared, the names of the last line. --uses is refused for FILE alone, and for - with --project. --name selects an exact declared name, and a.b.c selects c inside declarations named b and then a; an import or export specifier has a name only where it renames, and a default import never does. So --name NAME FILE misses a name FILE imports or re-exports without renaming: the miss names each such specifier, its module when present and the --definition --at command that finds its declaration; --json lists them in specifiers, with the command as next only when it is complete. --at selects the declaration whose name or anchor is at the position; where there is none, --at on a statement's first token selects that statement, such as an it(...) test or an expect(...) line. Use --kind and --top-level together or separately with --name. An ambiguous selection and a missed position or line exit 1. They still print the source that a retry would, when that is 1 to 100 lines for all declarations of the selection together, after --lines and --match: every candidate in file and source order, or the declaration that contains the missed position. Of several names in one statement, each contains its own part. That answer is a result on stdout or in the -o file, and its first line says why the selection failed and whether --limit cut the source. Otherwise, as for more than 100 candidates or a filter that matches no line, stderr lists the candidates, or the containing statement and the enclosing or nearest declaration, with exact --show retries. --limit does not change which of the two is given: it cuts the lines of each declaration printed, or bounds the list. JSON gives next.argv for each of the candidates or suggestions, and range and source where they are printed. A missed name lists on stderr up to three names of FILE that are close to it, with commands that read them, then its import hint, then the command that searches a project: the one given, or the nearest tsconfig.json above FILE, which is found by name and not loaded, or else the placeholder TSCONFIG. For tests copy --test-path from --test-outline, including all enclosing calls. It reads one file and repeated paths stay ambiguous. With --project, FILE must be one of the files --references searches, --name without FILE searches all of them, and a printed FILE:LINE:COLUMN selects its declaration. It reads syntax, so an import that leads nowhere changes nothing. ",
+            of_commits!(),
             relative_text!(),
             " Project JSON names them relative to the configuration's directory."
         ),
         usage: &[
-            "tsparse --show (SELECTOR [SELECTOR ...] | -) [--project TSCONFIG [--direct]] [--lines RANGES] [--match TEXT [--context N]] [--compact] [--limit N|all] [--all] [--json [--pretty]] [--output OUTPUT]",
-            "tsparse --show (--name NAME [--kind KIND] [--top-level] FILE | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --test-path JSON FILE) [--lines RANGES] [--match TEXT [--context N]] [--compact] [--limit N|all] [--all] [--json [--pretty]] [--output OUTPUT]",
-            "tsparse --show --project TSCONFIG (--name NAME [--kind KIND] [--top-level] [FILE] | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN) [--direct] [--lines RANGES] [--match TEXT [--context N]] [--compact] [--limit N|all] [--all] [--json [--pretty]] [--output OUTPUT]",
+            "tsparse --show (SELECTOR [SELECTOR ...] | -) [--project TSCONFIG [--direct] | --rev REV] [--lines RANGES] [--match TEXT [--context N]] [--compact] [--uses] [--limit N|all] [--all] [--json [--pretty]] [--output OUTPUT]",
+            "tsparse --show (--name NAME [--kind KIND] [--top-level] FILE | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --test-path JSON FILE) [--rev REV] [--lines RANGES] [--match TEXT [--context N]] [--compact] [--uses] [--limit N|all] [--all] [--json [--pretty]] [--output OUTPUT]",
+            "tsparse --show --project TSCONFIG (--name NAME [--kind KIND] [--top-level] [FILE] | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN) [--direct] [--lines RANGES] [--match TEXT [--context N]] [--compact] [--uses] [--limit N|all] [--all] [--json [--pretty]] [--output OUTPUT]",
         ],
         flags: &[
             F::Project,
             F::Direct,
+            F::Rev,
             F::At,
             F::Name,
             F::Kind,
@@ -1043,6 +1161,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
             F::Match,
             F::Context,
             F::Compact,
+            F::Uses,
             F::Limit,
             F::All,
             F::Json,
@@ -1098,6 +1217,20 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                     "src/app.test.ts",
                 ],
                 summary: "Read a hook after a line shift. In a shell, single-quote the JSON as --test-outline prints it.",
+            },
+            Example {
+                args: &[
+                    "--show",
+                    "--uses",
+                    "--project",
+                    "tsconfig.json",
+                    "src/host.ts:createRunHost",
+                ],
+                summary: "A declaration and what it uses, a row each, which --show - reads next.",
+            },
+            Example {
+                args: &["--show", "--rev", "HEAD~3", "src/host.ts:createRunHost"],
+                summary: "The declaration as it was three commits ago, in place of git show HEAD~3:src/host.ts.",
             },
             Example {
                 args: &["--show", "src/host.ts:createRunHost", "--all"],
@@ -1163,22 +1296,25 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         summary: "List the declarations of files and directories in source order, one complete row each.",
         details: concat!(
             "A row is LINE:COLUMN KIND SIGNATURE, and FILE:LINE:COLUMN of it selects the declaration in every operation. The signature is the written header on one line, in which the declared name stands as its qualified name, such as Store.read; after about 160 characters it ends with …, and --match reads no further. Two spaces and N lines follow when the declaration spans several lines, and N more inside when --depth hides rows in it. A declaration without a name, such as a callback or a constructor, ends with in PARENT. An import declaration is one row, at its first name, of the names it declares, the first eight and a count without --all; it ends with from \"MODULE\", as the row of each re-exported name does. export * and imports for side effects have no row. With several operands, a directory, or -H, each row begins with FILE:. Operands are answered in the order given; a file that fails is reported on stderr and stops no other. stdout holds only rows: what they leave out is said on stderr, with the command that prints them whole. Literals longer than --literal-limit end with …. ",
-            "DIR lists the TypeScript and JavaScript files, .d.ts among them, that git tracks or would track in it, in path order. Outside a repository, without git, or for a directory that git ignores, it lists all but node_modules and names that start with a dot. It follows no symbolic link to a directory. With --project it lists the project's searched files in it. Without a limit (--all, --limit all or -o) the rows of each file are written as it is read, and a notice of shortened literals follows them. Otherwise the notice comes first, since it counts them all. A repository inside DIR lists its own files. What cannot be read in DIR is named on stderr, with exit 1. ",
-            "The operand - reads the lines of a search from stdin, as in --show, and outlines each FILE that they name, once, in the order of its first line, as several operands. ",
-            "--jsonl prints each row as one JSON object with these fields, null where one does not apply: file, line, column, end (the last line), kind, name (qualified), exported, signature, module (what an import or re-export names) and selector, which --show takes back: FILE:NAME where that is unique in the file, and FILE:LINE:COLUMN otherwise. An import has one row for each name, and no limit shortens a row. ",
-            "Without --project only each file is read. With --project, each FILE must be one of the files --references searches, all are answered from one state of the project, the project's service answers (this process with --direct), and a project that fails to load answers nothing, never falling back to FILE alone. --json takes one FILE and no --match. ",
+            "DIR lists the TypeScript and JavaScript files, .d.ts among them, that git tracks or would track in it, in path order. Outside a repository, without git, or for a directory that git ignores, it lists all but node_modules and names that start with a dot. It follows no symbolic link to a directory. With --project it lists the project's searched files in it. Without a limit (--all, --limit all or -o) the rows of each file are written as it is read, and a notice of shortened literals follows them. Otherwise the notice comes first, since it counts them all. A repository inside DIR lists its own files. What cannot be read in DIR is named on stderr, with exit 1. With --no-tests one line on stderr counts the files of DIR that are left out; a FILE that is named itself is an answer in any case. A path counts from the configuration, or without --project from the working directory. ",
+            "The operand - reads the lines of a search from stdin, as in --show, and outlines each FILE that they name, once, in the order of its first line, as several operands. With --match, one line on stderr counts all of them that have no matching row. ",
+            "--jsonl prints each row as one JSON object with these fields, null where one does not apply: file, rev (the commit of --rev), line, column, end (the last line), kind, name (qualified), exported, signature, module (what an import or re-export names) and selector, which --show takes back: FILE:NAME where that is unique in the file, and FILE:LINE:COLUMN otherwise. An import has one row for each name, and no limit shortens a row. ",
+            "Without --project only each file is read. With --project, each FILE must be one of the files --references searches, all are answered from one state of the project, the project's service answers (this process with --direct), and a project that fails to load answers nothing, never falling back to FILE alone. An import that leads nowhere is no such failure, since an outline reads syntax. --json takes one FILE and no --match. ",
+            of_commits!(),
             relative_text!(),
             " Project JSON names them relative to the configuration's directory."
         ),
         usage: &[
-            "tsparse --outline ((FILE | DIR) ... | -) [--project TSCONFIG [--direct]] [--match TEXT] [--depth N|all] [--literal-limit N|all] [--limit N|all] [--all] [-H] [--output OUTPUT]",
-            "tsparse --outline ((FILE | DIR) ... | -) --jsonl [--project TSCONFIG [--direct]] [--match TEXT] [--depth N|all] [--limit N|all] [--all] [--output OUTPUT]",
-            "tsparse --outline FILE --json [--pretty] [--project TSCONFIG [--direct]] [--depth N|all] [--literal-limit N|all] [--limit N|all] [--all] [--output OUTPUT]",
+            "tsparse --outline ((FILE | DIR) ... | -) [--project TSCONFIG [--direct] | --rev REV] [--match TEXT] [--no-tests] [--depth N|all] [--literal-limit N|all] [--limit N|all] [--all] [-H] [--output OUTPUT]",
+            "tsparse --outline ((FILE | DIR) ... | -) --jsonl [--project TSCONFIG [--direct] | --rev REV] [--match TEXT] [--no-tests] [--depth N|all] [--limit N|all] [--all] [--output OUTPUT]",
+            "tsparse --outline FILE --json [--pretty] [--project TSCONFIG [--direct] | --rev REV] [--depth N|all] [--literal-limit N|all] [--limit N|all] [--all] [--output OUTPUT]",
         ],
         flags: &[
             F::Project,
             F::Direct,
+            F::Rev,
             F::Match,
+            F::NoTests,
             F::Depth,
             F::LiteralLimit,
             F::Limit,
@@ -1219,6 +1355,10 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
             Example {
                 args: &["--outline", "--all", "--jsonl", "src"],
                 summary: "The same as JSON, for jq: select(.module == \"zod\") | .file, for example.",
+            },
+            Example {
+                args: &["--outline", "--rev", "main", "src/app.ts"],
+                summary: "The file as main has it, whatever is on disk.",
             },
             Example {
                 args: &["--outline", "src/app.ts", "--depth", "1", "-H"],
@@ -1380,13 +1520,14 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         details: concat!(
             project_selectors!(),
             several_selections!(),
-            " --at selects the identifier at the position (one-based line, UTF-16 column). A bare NAME selects every lexical declaration, local import, or exported alias spelled exactly NAME and lists the matching members it did not search; a dotted NAME such as RunHost.observe selects a member, whose identity follows resolved receiver types, not spelling. FILE narrows the candidates; --file FILE then keeps only their occurrences in FILE. A missing module behind export * or export type * in a dependency declaration contributes no names. Other exports remain searchable. Import and export aliases join their underlying symbol. Shadowed bindings form separate groups. A missing module can leave a lexical or member search partial (exit 1). Keep the confirmed hits and inspect the dependency paths in the gaps before ruling out callers. --no-tests can isolate a broken test. Both --no-tests and --file keep dependencies of files still in scope. Demanded JSX dependencies, including contextual JSX, use jsx_typing_required. Gaps name excluded locations, not proven matches; other unsupported dependencies keep their distinct reasons, and resource/internal failures end the whole query. Text prints a header with the selection, its counts, and the filters that bound them, each gap, one line counting the members a bare name did not search and naming the --at that searches one, and each group with its declarations and its occurrences by file. An occurrence is one row, FILE:LINE:COLUMN ROLES NAME, with a renamed alias's spelling in parentheses before the name of its group. That --limit cut the rows is said on stderr, before the text, for each selection by itself; an ambiguous or missing selection is a diagnostic on stderr. ",
+            " The operand - reads selections from stdin, one a line, in the forms that --show - reads: rg -n hits, tsc messages, stack traces, selectors with a FILE and rows of this tool. A line with a column on a name selects that name, whose FILE:LINE:COLUMN is its label; any other line selects the innermost declaration around it, as FILE:LINE does. A symbol that several lines name is answered once, under the first of them with the number of the others, which JSON lists in others. A hit whose text is not on its line fails, lines that name nothing in a TypeScript or JavaScript file are counted on stderr, and input that selects nothing exits 1. The filters and --limit apply to each selection. When a memory or time limit ends a request for several selections, the answers that are finished are printed, and stderr names the limit and the command that searches the others; the search with the fewest places to judge comes first. --at selects the identifier at the position (one-based line, UTF-16 column). A bare NAME selects every lexical declaration, local import, or exported alias spelled exactly NAME, and the first line counts the members of that name, which it does not search. Where only members have the name, it selects by them: one symbol is searched, and the first line names it, while several, such as a static and an instance method, are listed by the --at that searches each. A dotted NAME such as RunHost.observe selects a member, whose identity follows resolved receiver types, not spelling: by containment, or else through the type of the longest part that a declaration has, or in FILE an import, as Conversation.promptCount where Conversation is inferred from a schema. Where that part's type lacks the member, the next shorter part that a declaration has is asked. A member of only some alternatives of a union is found, and the first line says of how many. A property that an assignment gives a function, as f.label = \"x\" does, is a located failure. Null and undefined are removed between segments, and arrays, promises and return types are not entered. Its miss names the declaration whose type lacks the member, the command that lists the members, and up to three declarations with the last name; a type that cannot be established is a located failure instead. A name that nothing declares and a position in no name exit 1 with not_found, which is no search without uses: where the searched files have the name all the same, such as a member of a library's type, the miss counts the places and gives the command that searches the symbol at the first, and where another file than FILE declares it, the command without FILE. FILE narrows the candidates; --file FILE then keeps only their occurrences in FILE. A missing module behind export * or export type * in a dependency declaration contributes no names. Other exports remain searchable. Import and export aliases join their underlying symbol. Shadowed bindings form separate groups. A missing module can leave a lexical or member search partial (exit 1). Keep the confirmed hits and inspect the gaps before ruling out callers. --no-tests can isolate a broken test. Both --no-tests and --file keep dependencies of files still in scope. Demanded JSX dependencies, including contextual JSX, use jsx_typing_required. Gaps name excluded locations, not proven matches; other unsupported dependencies keep their distinct reasons, and resource/internal failures end the whole query. Text prints a header with the selection, its counts, and the filters that bound them, the command that searches one of the members it counts or the place of a shorthand property, which no position on it selects, the gaps, and each group with its declarations and its occurrences by file. A gap is a place that has the name and could not be judged, or an import that leads nowhere. Those of one cause are one line, a missing module being one however its importers spell it, with the number of its places and the first of them to check by hand; --limit all prints every line and place, and JSON has every gap with its dependency path. An occurrence is one row, FILE:LINE:COLUMN ROLES NAME, with a renamed alias's spelling in parentheses before the name of its group. That --limit cut the rows or the gaps is said on stderr, before the text, for each selection by itself; an ambiguous or missing selection is a diagnostic on stderr. --summary prints one row for each symbol in place of its occurrences, FILE:LINE:COLUMN NAME  N uses: N own, N production, N tests, N stories, N scripts; N imports, N re-exports, N literals, without the counts that are zero. own is the file that declares the symbol, and the others are the classes of the other files. A name in an import or in an export { … } is no use, and a literal is an object literal that gives a member its value. no uses means that every file was searched; no uses found, partial, that a gap may hide one; and tests, stories not searched, that --no-tests left them out. A bare FILE stands for each name that it exports; export * has no row, and stderr counts them. The row of a re-export ends with re-exports and the position of the declaration, and its counts are those of the symbol in the whole project, not of the ways through that file. A symbol that a package or a library declares has the position of its import or first use in a searched file, or - without one, and its row ends with declared at and the position of the declaration. A row says how many members of the same name are not counted, with a selector of one, and no file searched where --no-tests leaves out the file of --file. A symbol that several selections name has one row. A selection that fails has a row that says why, or with --jsonl a line on stderr. The first line counts the rows, those without uses and those that failed, and states the coverage that the most rows have; a row with another says so. The rows are input for --show - and --references -. ",
             relative_text!(),
-            " --json writes the result document instead, which also delivers analysis failures as documents and names files relative to the configuration's directory; --pretty without --json writes that document indented. Supported: one configuration and its inherited settings; .ts, .tsx, .mts, and .cts sources and declarations; under allowJs, .js, .jsx, .mjs, and .cjs sources as plain ES modules or with one top-level module.exports = name, where other CommonJS, require, and JSDoc beyond a variable's @type fail loading at the construct; node16, nodenext, and bundler resolution; installed packages with declarations; and JSON modules where resolveJsonModule allows them, though positions inside JSON are not selectable. Standard libraries follow target, lib, noLib, and lib references, from the TypeScript 7.0.2 declarations vendored with this build, or for a project whose installed compiler is TypeScript 5 from that compiler's own lib directory by TypeScript 5.6.3's rules: their declarations join groups, but their files are never searched. Project references are not followed, so a configuration that needs them is rejected rather than searched partially."
+            " --json writes the result document instead, which also delivers analysis failures as documents and names files relative to the configuration's directory; --pretty without --json writes that document indented. Supported: one configuration and its inherited settings; .ts, .tsx, .mts, and .cts sources and declarations; under allowJs, .js, .jsx, .mjs, and .cjs sources as plain ES modules or with one top-level module.exports = name, where other CommonJS, require, and JSDoc beyond a variable's @type fail loading at the construct; node16, nodenext, and bundler resolution; installed packages with declarations; and JSON modules where resolveJsonModule allows them, in which only the name of a property is selectable. Standard libraries follow target, lib, noLib, and lib references, from the TypeScript 7.0.2 declarations vendored with this build, or for a project whose installed compiler is TypeScript 5 from that compiler's own lib directory by TypeScript 5.6.3's rules: their declarations join groups, but their files are never searched. Project references are not followed, so a configuration that needs them is rejected rather than searched partially."
         ),
         usage: &[
-            "tsparse --references --project TSCONFIG SELECTOR [SELECTOR ...] [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [--output OUTPUT]",
+            "tsparse --references --project TSCONFIG (SELECTOR [SELECTOR ...] | -) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [--output OUTPUT]",
             "tsparse --references --project TSCONFIG (--at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --name NAME [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [--output OUTPUT]",
+            "tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --name NAME [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--jsonl] [--output OUTPUT]",
         ],
         flags: &[
             F::Project,
@@ -1394,10 +1535,12 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
             F::At,
             F::Name,
             F::Calls,
+            F::Summary,
             F::NoTests,
             F::File,
             F::Limit,
             F::Json,
+            F::Jsonl,
             F::Pretty,
             F::Output,
         ],
@@ -1412,6 +1555,27 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                     "--no-tests",
                 ],
                 summary: "Two symbols in one project load: a name of one file, and the declaration on a line of another.",
+            },
+            Example {
+                args: &[
+                    "--references",
+                    "--project",
+                    "tsconfig.json",
+                    "--no-tests",
+                    "-",
+                ],
+                summary: "The symbols that a search or a list on stdin names, such as the output of rg -n, each answered once.",
+            },
+            Example {
+                args: &[
+                    "--references",
+                    "--summary",
+                    "--project",
+                    "tsconfig.json",
+                    "src/app.ts",
+                    "src/host.ts:createRunHost",
+                ],
+                summary: "Who uses each name that src/app.ts exports, and one symbol more: a row each, with the uses in its own file, production, tests, stories and scripts.",
             },
             Example {
                 args: &[
@@ -1446,7 +1610,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                     "--calls",
                     "--no-tests",
                 ],
-                summary: "A member, by containment: its calls outside test paths.",
+                summary: "A member, by containment or through a type: its calls outside tests and stories.",
             },
             Example {
                 args: &[
@@ -1475,11 +1639,11 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         exits: &[
             ExitMeaning {
                 code: 0,
-                meaning: "A complete result, including one with no groups for a token-free position or an unmatched name.",
+                meaning: "A complete result, also one without occurrences, such as of a function that --calls finds no call of, and with --summary a complete row for each selection, also of symbols without uses.",
             },
             ExitMeaning {
                 code: 1,
-                meaning: "A partial lexical or member search, an ambiguous or missing dotted name, an unsupported or unresolved selected target, invalid configuration content or inheritance, a syntax error, unsupported required input, invalid binding, a memory or time limit, or a name resolution looks up and does not find (an import, a types entry, or a /// <reference> target). Several selections exit with the highest code of any.",
+                meaning: "A partial lexical or member search, a name or position that selects no symbol, a name that several members have, an unsupported or unresolved selected target, invalid configuration content or inheritance, a syntax error, unsupported required input, invalid binding, a memory or time limit, a hit whose text is not on its line, input of - that selects nothing, a FILE of --summary that exports nothing by name, or a name resolution looks up and does not find (an import, a types entry, or a /// <reference> target). Several selections exit with the highest code of any.",
             },
             ExitMeaning {
                 code: 2,
@@ -1494,7 +1658,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         doc: "docs/references.md",
         repeat: RepeatedValue::LastValue,
         pretty: Some(Pretty::Alone),
-        limits: &[OCCURRENCES],
+        limits: &[OCCURRENCES, SYMBOLS, GAPS, PLACES, CANDIDATES],
     },
     Operation {
         id: OperationId::Definition,
@@ -1504,7 +1668,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         details: concat!(
             project_selectors!(),
             several_selections!(),
-            " --at selects the identifier at the position (one-based line, UTF-16 column); --name selects every declaration, local import, or exported alias spelled exactly NAME, and FILE narrows the candidates to those in FILE, such as a name FILE only imports or re-exports. Each selected symbol is one group listing its declarations: the original declarations behind every import and export alias, in location order. A call or new lists every declaration of the callee, never one signature. Unrelated missing imports do not block a known definition. If a selected alias needs a missing module, the diagnostic names its path (exit 1). Use --at to isolate a single import. Text prints a header with the selection and its counts, then each group and one FILE:LINE:COLUMN per declaration. ",
+            " --at selects the identifier at the position (one-based line, UTF-16 column); --name selects every declaration, local import, or exported alias spelled exactly NAME, and FILE narrows the candidates to those in FILE, such as a name FILE only imports or re-exports. Each selected symbol is one group listing its declarations: the original declarations behind every import and export alias, in location order. A call or new lists every declaration of the callee, never one signature. Unrelated missing imports do not block a known definition. If a selected alias needs a missing module, the diagnostic names its path (exit 1). Use --at to isolate a single import. Text prints a header with the selection and its counts, then each group and one row FILE:LINE:COLUMN declaration NAME per declaration, as --references prints it and --show - reads it. ",
             relative_text!(),
             " --json writes the document instead, naming files relative to the configuration's directory. A position on a member (a property access, a member's name, a literal member name or key, or a parameter property's modifier) is not followed: it exits 1 naming the --references --at search that finds the member's declarations. A position in no identifier, such as a keyword, whitespace, or a module specifier, and a name with no candidate select nothing and exit 1, never an empty result. NAME is one identifier: --show takes a dotted one."
         ),
@@ -1579,7 +1743,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         details: concat!(
             project_selectors!(),
             several_selections!(),
-            " --name takes --show's declaration containment selectors, and FILE narrows the seeds. --at at a use site follows the compiler's control-flow narrowing; declaration selection asks the declaration's type. --expand adds a bounded structural graph, and --depth counts its type edges (default 3, 0 through 32). Semantic dependencies that cannot be established are located failures and partial expansion is explicit; this is not full TypeScript checking. A query runs under TSPARSE_MAX_MEMORY_MB (default ",
+            " --name takes --show's declaration containment selectors, and FILE narrows the seeds. A dotted NAME that no declaration contains is a member of the type of the longest part that one has, or where that lacks it of the next shorter one, as --references finds it, and has the type that it has there. Where only some alternatives of a union have it, that is said beside the type. --at at a use site follows the compiler's control-flow narrowing; declaration selection asks the declaration's type. --expand prints one row for each member of the type, as TypeScript gives them, inherited and computed ones among them: FILE:LINE:COLUMN KIND NAME: TYPE, below a first row for the selection itself. KIND is property, method, getter, setter or what else --outline names it; private, protected and readonly stand before NAME, and ? after the name of an optional member. call, construct and index are signatures. The position is that of the member's declaration, for a computed name its bracket, which --references --at and --show take; a member that the searched files do not declare has -. A union has a row for each alternative with its members below, an enum lists its members, a function with properties lists those, and a primitive, an array, a tuple or another function has the first row alone. A member whose type cannot be established keeps its row, which says why, and the answer is partial; where members may have no row, as those of a missing base class, the first row says so. --expand --depth N prints a bounded graph of the type instead, with N type edges (0 through 32), and --json has that graph always, with the position of each member as anchor and a default of 1. Semantic dependencies that cannot be established are located failures and partial expansion is explicit; this is not full TypeScript checking. An import that leads nowhere matters only where the type needs it: one that needs nothing of the missing module is complete, exit 0, without a word about it; else the failure, or the row of the member, names the module, and any never stands for it. A query runs under TSPARSE_MAX_MEMORY_MB (default ",
             default_memory_mb!(),
             " MiB) and TSPARSE_QUERY_TIMEOUT_MS (default ",
             default_timeout_ms!(),
@@ -1611,6 +1775,16 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                     "src/app.ts:12:8",
                 ],
                 summary: "A declaration's type and a use's, in one project load.",
+            },
+            Example {
+                args: &[
+                    "--type",
+                    "--expand",
+                    "--project",
+                    "tsconfig.json",
+                    "src/schema.ts:Conversation",
+                ],
+                summary: "A row for each member of a type, also of one that is inferred from a schema.",
             },
             Example {
                 args: &[
@@ -1653,7 +1827,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         doc: "docs/types.md",
         repeat: RepeatedValue::Reject,
         pretty: Some(Pretty::WithJson),
-        limits: &[CANDIDATES],
+        limits: &[MEMBERS, TYPE_CHARS, CANDIDATES],
     },
     Operation {
         id: OperationId::Constructs,
@@ -1661,7 +1835,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         flag: Some(F::Constructs),
         summary: "List the object literals that construct the selected interface, class, or type alias in one explicit project, and the properties each does not certainly provide.",
         details: concat!(
-            "--name takes --show's declaration containment selectors and FILE narrows the seeds; --at selects the declaration's name. By default the object literals of the searched files examined are those with a member naming a key the target declares, or with no named member ({}, or only spreads and computed names that are not literals). --all-literals examines every literal, as a target always does when an alternative has an index signature or is an empty object type or the global Object type: also those whose named members name only other keys, which construct the target, for example, under a type assertion such as {other: 1} as Options, beside a union member those keys choose, in a union context with a member accepting any key such as View | {}, or with an excess-property error. A site is one whose contextual type, as declared and as TypeScript discriminates it, is the target or one of its union alternatives, generic instantiations and aliases of intersections included; bases, intersection parts, and mapped forms such as Partial<T> are other types. Each site lists, per constructed alternative, its properties the literal lacks, quoted, marked ? when optional, absent or of unknown presence in the compiler's type of the literal (a spread of an optional property, an index signature, or any); this is not the runtime object. A literal spread into another literal belongs to that literal's site. --missing KEY keeps the sites that lack the string key KEY, compared exactly. Literals whose context cannot be established are located gaps, and the coverage is partial. A query runs under TSPARSE_MAX_MEMORY_MB (default ",
+            "--name takes --show's declaration containment selectors and FILE narrows the seeds; --at selects the declaration's name. By default the object literals of the searched files examined are those with a member naming a key the target declares, or with no named member ({}, or only spreads and computed names that are not literals). --all-literals examines every literal, as a target always does when an alternative has an index signature or is an empty object type or the global Object type: also those whose named members name only other keys, which construct the target, for example, under a type assertion such as {other: 1} as Options, beside a union member those keys choose, in a union context with a member accepting any key such as View | {}, or with an excess-property error. A site is one whose contextual type, as declared and as TypeScript discriminates it, is the target or one of its union alternatives, generic instantiations and aliases of intersections included; bases, intersection parts, and mapped forms such as Partial<T> are other types. Each site lists, per constructed alternative, its properties the literal lacks, quoted, marked ? when optional, absent or of unknown presence in the compiler's type of the literal (a spread of an optional property, an index signature, or any); this is not the runtime object. A literal spread into another literal belongs to that literal's site. --missing KEY keeps the sites that lack the string key KEY, compared exactly. Literals whose context cannot be established are gaps, and the coverage is partial. An import that leads nowhere is a gap too, wherever it is, since what it hides may be a site. Text prints the gaps of one cause as one line, as --references does, and JSON every one. A query runs under TSPARSE_MAX_MEMORY_MB (default ",
             default_memory_mb!(),
             " MiB) and TSPARSE_QUERY_TIMEOUT_MS (default ",
             default_timeout_ms!(),
@@ -1706,7 +1880,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                     "lane",
                     "--no-tests",
                 ],
-                summary: "Only the sites outside test paths that do not certainly provide lane.",
+                summary: "Only the sites outside tests and stories that do not certainly provide lane.",
             },
             Example {
                 args: &[
@@ -1754,14 +1928,14 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         doc: "docs/constructs.md",
         repeat: RepeatedValue::Reject,
         pretty: Some(Pretty::WithJson),
-        limits: &[SITES, LACKS, GAPS, CANDIDATES],
+        limits: &[SITES, LACKS, GAPS, PLACES, CANDIDATES],
     },
     Operation {
         id: OperationId::CallPaths,
         name: "call-paths",
         flag: Some(F::CallPaths),
         summary: "Compare possible calls from entry points to one target and list its other callers.",
-        details: "ENTRY and TARGET are selectors: NAME, exact or dotted, FILE:NAME, FILE:LINE, the innermost declaration around that line, or FILE:LINE:COLUMN. ENTRY may be a comma-separated list after one FILE:. Shared edges appear once. Branches show other calls made in functions along the paths. Evidence comes from authored calls in one value-flow solve over the searched project. Dispatch can combine callers and does not prove execution. Uncertain sites and missing modules make the answer partial, even when no path was found.",
+        details: "ENTRY and TARGET are selectors: NAME, exact or dotted, FILE:NAME, FILE:LINE, the innermost declaration around that line, or FILE:LINE:COLUMN. ENTRY may be a comma-separated list after one FILE:. Shared edges appear once. Branches show other calls made in functions along the paths. Evidence comes from authored calls in one value-flow solve over the searched project. Dispatch can combine callers and does not prove execution. Uncertain sites and missing modules make the answer partial, even when no path was found. Text prints the gaps of one cause as one line, as --references does, and JSON every one.",
         usage: &[
             "tsparse --call-paths --project TSCONFIG ENTRY [ENTRY ...] --to TARGET [--direct] [--limit N|all] [--json [--pretty]] [--output OUTPUT]",
         ],
@@ -1804,7 +1978,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         doc: "docs/call-paths.md",
         repeat: RepeatedValue::Reject,
         pretty: Some(Pretty::WithJson),
-        limits: &[CALL_EDGES, UNKNOWNS, GAPS, CANDIDATES],
+        limits: &[CALL_EDGES, UNKNOWNS, GAPS, PLACES, CANDIDATES],
     },
     Operation {
         id: OperationId::ValueFlow,
@@ -1917,6 +2091,74 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         repeat: RepeatedValue::Reject,
         pretty: Some(Pretty::WithJson),
         limits: &[RESULTS, UNKNOWNS, STEPS, CANDIDATES],
+    },
+    Operation {
+        id: OperationId::Check,
+        name: "check",
+        flag: Some(F::Check),
+        summary: "Check the syntax of one file, or with --project, after an edit, that the names in the changed files and in the files that import from them still resolve.",
+        details: "With --project it reports the names that lead to no declaration, the imports that their module does not export, the modules that are missing and the imports that nothing uses: what TypeScript 7 reports of names and imports, under the project's options, and no type error, such as a missing property. Without FILE the changed files are those that git status reports in the repository of TSCONFIG, staged, unstaged and untracked; outside a repository FILE is required. Checked are these files and those that import a name from them, also through re-exports. After a deletion or a renaming every file with an import that leads nowhere is checked, and after a change of a global declaration every file. One row for each problem, the changed files first: FILE:LINE:COLUMN KIND NAME. KIND is unresolved_name; not_exported, with from and the module; missing_module, which names the module alone; or unused_import. After a ; stands why, where the name has a declaration of another meaning or in types that are not installed, then did you mean NAME where TypeScript suggests one, and exported by with up to 3 places of the project that export it, the nearest first. Places of one file with the same kind, name and module are one row, at the first of them, which ends in ; 5 places and counts as one. The last line, checked 3 changed files and 12 importers: 2 problems, counts all of them, also those that --limit cuts; then, where there are some, the names not judged, which a missing module would declare, with those modules; the problems elsewhere, in files that the change does not reach; and the changed TypeScript and JavaScript files that are not in the project. Without noUnusedLocals in the project unused imports are counted by themselves and are no problem. With --jsonl the last line is on stderr. code is TypeScript's, and suggestion the name after did you mean. --json prints one document with the rows and the counts. It and --jsonl have every place as a row of its own, and count places. The rows are input for --show -. A file that does not parse is reported on stderr as without --project, and then no name is checked. Without --project it checks the syntax of FILE, or of stdin where FILE is omitted or is -, and prints one line, ok: FILE parses as TypeScript 7 (jsx: off), or jsx: on, with - for stdin. JSX is on as when the file is parsed without an operation flag. It also fails, as TypeScript 7 does, on a namespace declared with module (TS1540); --pretty and --output change nothing then.",
+        usage: &[
+            "tsparse --check --project TSCONFIG [--direct] [--limit N|all] [--json [--pretty] | --jsonl] [--output OUTPUT] [FILE ...]",
+            "tsparse --check [--tsx] [--pretty] [--output OUTPUT] [FILE|-]",
+        ],
+        flags: &[
+            F::Project,
+            F::Direct,
+            F::Limit,
+            F::Tsx,
+            F::Json,
+            F::Jsonl,
+            F::Pretty,
+            F::Output,
+        ],
+        examples: &[
+            Example {
+                args: &["--check", "--project", "tsconfig.json"],
+                summary: "Whether the names in the files that git reports as changed, and in the files that import from them, still resolve.",
+            },
+            Example {
+                args: &[
+                    "--check",
+                    "--project",
+                    "tsconfig.json",
+                    "src/app.ts",
+                    "src/host.ts",
+                ],
+                summary: "The same for two files, whatever git reports.",
+            },
+            Example {
+                args: &["--check", "src/app.ts"],
+                summary: "Validate the syntax of one file, printing ok: src/app.ts parses as TypeScript 7 (jsx: off).",
+            },
+            Example {
+                args: &["--check", "--tsx"],
+                summary: "Validate stdin as TSX, printing ok: - parses as TypeScript 7 (jsx: on).",
+            },
+        ],
+        exits: &[
+            ExitMeaning {
+                code: 0,
+                meaning: "The file parses, or with --project there is no problem and every name was judged.",
+            },
+            ExitMeaning {
+                code: 1,
+                meaning: "A syntax error, as FILE:LINE:COLUMN: message on stderr (- for stdin). With --project also a problem, which an unused import is only where the project sets noUnusedLocals, a name that could not be judged, a FILE that is not in the project, or a project that is invalid, unsupported or over a limit.",
+            },
+            ExitMeaning {
+                code: 2,
+                meaning: "A usage error, also without FILE outside a git repository; an input that cannot be read; a service that cannot be started or reached; or a result that cannot be written.",
+            },
+        ],
+        related: &[
+            OperationId::Parse,
+            OperationId::Definition,
+            OperationId::References,
+        ],
+        doc: "docs/navigation.md",
+        repeat: RepeatedValue::LastValue,
+        pretty: Some(Pretty::WithJson),
+        limits: &[PROBLEMS],
     },
     Operation {
         id: OperationId::ReplaceBody,
@@ -2117,18 +2359,14 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         id: OperationId::Parse,
         name: "parse",
         flag: None,
-        summary: "With no operation flag: parse one TypeScript file, or stdin, into a compiler-style JSON AST, or with --check only validate it.",
-        details: "Reads stdin when FILE is omitted or is -. A .tsx, .jsx, .js, .mjs, or .cjs file name, in any case, enables JSX, as --tsx does for stdin, and a JavaScript file name also rejects TypeScript-only syntax, such as a type annotation, as TypeScript does in a JavaScript file. The AST has TypeScript's node kinds and positions; a syntax error is FILE:LINE:COLUMN: message on stderr, with a one-based line and UTF-16 column. --check prints no AST but one line on stdout, ok: FILE parses as TypeScript 7 (jsx: off), or jsx: on, with - for stdin; it checks syntax only, and also fails, as TypeScript 7 does, on a namespace declared with module (TS1540), whose AST is still written without --check; --pretty and --output change nothing then.",
-        usage: &["tsparse [--tsx] [--check] [--pretty] [--output OUTPUT] [FILE|-]"],
-        flags: &[F::Tsx, F::Check, F::Pretty, F::Output],
+        summary: "With no operation flag: parse one TypeScript file, or stdin, into a compiler-style JSON AST.",
+        details: "Reads stdin when FILE is omitted or is -. A .tsx, .jsx, .js, .mjs, or .cjs file name, in any case, enables JSX, as --tsx does for stdin, and a JavaScript file name also rejects TypeScript-only syntax, such as a type annotation, as TypeScript does in a JavaScript file. The AST has TypeScript's node kinds and positions; a syntax error is FILE:LINE:COLUMN: message on stderr, with a one-based line and UTF-16 column. --check validates the syntax without an AST.",
+        usage: &["tsparse [--tsx] [--pretty] [--output OUTPUT] [FILE|-]"],
+        flags: &[F::Tsx, F::Pretty, F::Output],
         examples: &[
             Example {
                 args: &["--pretty", "example.ts"],
                 summary: "Print the indented AST of example.ts.",
-            },
-            Example {
-                args: &["--check", "--tsx"],
-                summary: "Validate stdin as TSX, printing ok: - parses as TypeScript 7 (jsx: on) instead of the AST.",
             },
             Example {
                 args: &["-o", "view.ast.json", "view.tsx"],
@@ -2138,7 +2376,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         exits: &[
             ExitMeaning {
                 code: 0,
-                meaning: "The AST was written, or with --check the input parses and its verdict line was printed.",
+                meaning: "The AST was written.",
             },
             ExitMeaning {
                 code: 1,
@@ -2149,7 +2387,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                 meaning: "A usage error, an input that cannot be read as UTF-8, or a result that cannot be written.",
             },
         ],
-        related: &[OperationId::Outline, OperationId::Show],
+        related: &[OperationId::Outline, OperationId::Show, OperationId::Check],
         doc: "docs/ast-json.md",
         repeat: RepeatedValue::LastValue,
         pretty: Some(Pretty::Alone),
@@ -2280,7 +2518,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         name: "doctor",
         flag: Some(F::Doctor),
         summary: "Check project prerequisites without starting a service. Add --load to test project loading.",
-        details: "Checks, in order: build (the version, build stamp, platform, and whether the project service, --apply, and memory monitoring work here, and on Linux with glibc what /proc shows of this process's transparent huge pages (THP allowed, heap advised, kB on huge pages), where a THP-disable flag that could not be cleared or a state that cannot be read is a finding, and what a service it starts is given: GLIBC_TUNABLES=glibc.malloc.hugetlb=1 unless the environment sets GLIBC_TUNABLES); environment (each TSPARSE_* variable, its value or default, and each invalid value); runtime directory (its path and the rule that chose it, which a finding also names before its failure unless no directory could be chosen, as for a configuration whose service cannot be named or a TSPARSE_SERVICE_DIR that cannot be made absolute: TSPARSE_SERVICE_DIR, TMPDIR/tsparse-UID, or /tmp/tsparse-UID with why TMPDIR was not used; that it is a private directory of this user's with mode 0700, which can be written unless the service runs already, or does not exist yet; and the length of its socket paths beside the longest a socket address holds). With --project: configuration (the spelling as given, its absolute form, and that it can be read; another spelling of the same file has its own service); compatibility (the TypeScript package installed nearest the configuration, by its manifest and version, or none; the dialect it selects, TypeScript 5.6 for any 5.x and TypeScript 7 otherwise, with validated for 5.6.3 only for a 5.x other than 5.6.3; TypeScript 7.0.2 as the semantic authority; and the standard library's source; a manifest that is unreadable or names no version is a finding, as loading would fail); service (no service, with any startup diagnostic an earlier start left, which the next start removes; or its pid, generation, build, idle timeout and the time it has left, and when it started); and service limits (the TSPARSE_MAX_MEMORY_MB and TSPARSE_QUERY_TIMEOUT_MS it started with beside this environment's, since a service keeps the environment it started with; and on Linux with glibc, for a running service, service huge pages (what /proc shows of it: THP allowed, heap advised, kB on huge pages; THP still disabled means the service could not clear its flag, a finding whose remedy is a foreground --references-serve, which prints why). Use --load with --project to load and bind through the service, starting it if needed. The project load check reports the failing stage and whether coverage is partial or unavailable. A partial finding gives the unresolved count and one dependency path with its importer, position and specifier. The service checks for changed inputs, including newly created modules, before reusing a failure. Each check is one line, CHECK: detail; a finding adds its why and next lines, and a last line says ok: N checks pass or findings: and the checks with one. A check that cannot be performed is a finding. --json prints one document with an entry per check: name, status (pass or finding), detail, and a finding's why, next.argv, or remedy. A project load finding adds stage and coverage, plus unresolved, importer, position, specifier and path for partial coverage. Every transport failure of a project query ends with the doctor's command for its configuration. Directory creation/inspection and lock failures also name writable TMPDIR/TSPARSE_SERVICE_DIR remedies, including why TMPDIR was skipped; privacy failures instead name a permission or ownership remedy such as chmod 700. The runtime directory check writes nothing: it finds a read-only mount, and not a sandbox that refuses writes by another rule.",
+        details: "Checks, in order: build (the version, build stamp, platform, and whether the project service, --apply, and memory monitoring work here, and on Linux with glibc what /proc shows of this process's transparent huge pages (THP allowed, heap advised, kB on huge pages), where a THP-disable flag that could not be cleared or a state that cannot be read is a finding, and what a service it starts is given: GLIBC_TUNABLES=glibc.malloc.hugetlb=1 unless the environment sets GLIBC_TUNABLES); environment (each TSPARSE_* variable, its value or default, and each invalid value); runtime directory (its path and the rule that chose it, which a finding also names before its failure unless no directory could be chosen, as for a configuration whose service cannot be named or a TSPARSE_SERVICE_DIR that cannot be made absolute: TSPARSE_SERVICE_DIR, TMPDIR/tsparse-UID, or /tmp/tsparse-UID with why TMPDIR was not used; that it is a private directory of this user's with mode 0700, which can be written unless the service runs already, or does not exist yet; and the length of its socket paths beside the longest a socket address holds). With --project: configuration (the spelling as given, its absolute form, and that it can be read; another spelling of the same file has its own service); compatibility (the TypeScript package installed nearest the configuration, by its manifest and version, or none; the dialect it selects, TypeScript 5.6 for any 5.x and TypeScript 7 otherwise, with validated for 5.6.3 only for a 5.x other than 5.6.3; TypeScript 7.0.2 as the semantic authority; and the standard library's source; a manifest that is unreadable or names no version is a finding, as loading would fail); service (no service, with any startup diagnostic an earlier start left, which the next start removes; or its pid, generation, build, idle timeout and the time it has left, and when it started); and service limits (the TSPARSE_MAX_MEMORY_MB and TSPARSE_QUERY_TIMEOUT_MS it started with beside this environment's, since a service keeps the environment it started with; and on Linux with glibc, for a running service, service huge pages (what /proc shows of it: THP allowed, heap advised, kB on huge pages; THP still disabled means the service could not clear its flag, a finding whose remedy is a foreground --references-serve, which prints why). Use --load with --project to load and bind through the service, starting it if needed. The project load check reports the failing stage and whether coverage is partial or unavailable. A partial finding gives the unresolved count and one dependency path with its importer, position and specifier. For a missing type definition file the finding says whether to install the project's packages, to change typeRoots, which can keep an installed file from being found, or to correct what names it. The service checks for changed inputs, including newly created modules, before reusing a failure. Each check is one line, CHECK: detail; a finding adds its why and next lines, and a last line says ok: N checks pass or findings: and the checks with one. A check that cannot be performed is a finding. --json prints one document with an entry per check: name, status (pass or finding), detail, and a finding's why, next.argv, or remedy. A project load finding adds stage and coverage, plus unresolved, importer, position, specifier and path for partial coverage. Every transport failure of a project query ends with the doctor's command for its configuration. Directory creation/inspection and lock failures also name writable TMPDIR/TSPARSE_SERVICE_DIR remedies, including why TMPDIR was skipped; privacy failures instead name a permission or ownership remedy such as chmod 700. The runtime directory check writes nothing: it finds a read-only mount, and not a sandbox that refuses writes by another rule.",
         usage: &["tsparse --doctor [--project TSCONFIG [--load]] [--json [--pretty]]"],
         flags: &[F::Project, F::Load, F::Json, F::Pretty],
         examples: &[

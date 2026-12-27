@@ -27,6 +27,10 @@ tsparse --apply read.plan.json
 - Do not change the files between the two steps. If one changed, `--apply` writes nothing and
   exits 1. Prepare the plan again. The same holds for a plan from another version of
   `tsparse`.
+- Name the FILE and leave `--project` out for an answer in milliseconds. With `--project` the
+  project is loaded with the new text, about 7 s for 5,000 files, and the answer also lists the
+  names and imports that the edit leaves unresolved, under `new name problems`. It does not refuse
+  for them. For several edits, one `--check` afterwards, as below, costs less.
 - Nothing is type-checked. Run the project's type checker or its tests afterwards.
 - An ambiguous name changes nothing and lists the positions. Pass one to `--at`. After any
   edit, positions below it are old.
@@ -45,6 +49,27 @@ tsparse --apply read.plan.json
 
 A replaced file keeps its permission bits, not its extended attributes, ACLs or owner. A file
 with another hard link is refused.
+
+## Check the names after any edit
+
+Also after an edit with your ordinary tool, or a patch:
+
+```sh
+tsparse --check --project tsconfig.json
+```
+
+```text
+src/host.ts:6:22 unresolved_name Job; exported by src/types.ts:6:18; 5 places
+src/index.ts:1:20 not_exported launchRun from "./host"
+checked 1 changed file and 2 importers: 2 problems
+```
+
+- It checks the files that git reports as changed, and those that import from them. Name files
+  to check others: `tsparse --check --project tsconfig.json src/host.ts`.
+- `exported by` names files that export the name, for the import that you forgot.
+- `not judged` in the last line, with exit 1: a missing module may declare the name.
+- It is no type check: a wrong argument or a missing member passes. It takes a fraction of the
+  time, so use it between edits, and run the type checker of the project before you finish.
 
 ## Replace a body
 
@@ -138,8 +163,9 @@ refuses a member, a parameter property, a shorthand property, a name that would 
 project where some reference cannot be decided.
 
 After `import * as lib from "./lib"`, it renames `lib.run()`. It does not rename `lib["run"]()`, a
-use through a copy of the namespace, `const m = lib; m.run()`, names in strings, or other
-projects. Search for those with `rg`, and run the type checker.
+use through a copy of the namespace, `const m = lib; m.run()`, or through `await import("./lib")`,
+names in strings, or other projects. `--references --summary` before the rename counts the uses
+through a copy too. Search for the others with `rg`, and run the type checker.
 
 `move_declaration` moves one exported top-level declaration to another file of the project. It
 takes the same fields, with `to` naming the other file, which must exist and may be empty. The

@@ -140,7 +140,15 @@ impl Evaluator<'_, '_> {
 
     /// `getPropertiesOfUnionOrIntersectionType`: preserve native constituent
     /// order and stop a union after its first constituent without indexes.
-    pub(in crate::project::semantic::evaluation) fn properties_of_composite_type_completion(
+    ///
+    /// It is without what is assigned to a function, also where another part
+    /// has a property with that name (`all_properties_are_known`). So the
+    /// reduction of an intersection asks whether two of its parts exclude each
+    /// other by one of these alone. A property that only the function has
+    /// excludes none. One that another part has too would only by a value `as
+    /// const`: the type then has the members that TypeScript's `never` lacks,
+    /// but that one fails.
+    pub(in crate::project::semantic::evaluation) fn known_properties_of_composite_type_completion(
         &mut self,
         ty: TypeId,
         consumer: &Location,
@@ -151,11 +159,14 @@ impl Evaluator<'_, '_> {
         let mut sequence = NativeSequence::new();
         let result = (|| -> Result<Vec<Property>, DemandError> {
             let (types, union) = self.composite_constituents(ty)?;
-            let mut checked = HashSet::new();
+            let assigned = sequence.read(self.assigned_completion(ty, consumer))?;
+            // Those are not among the known, and are not asked for again.
+            let mut checked: HashSet<NativePropertyKey> =
+                assigned.into_iter().map(|member| member.key).collect();
             let mut properties = Vec::new();
             for current in types.iter().copied() {
                 for property in
-                    sequence.read(self.properties_of_type_completion(current, consumer))?
+                    sequence.read(self.known_properties_of_type_completion(current, consumer))?
                 {
                     let name = self.property_key(&property, consumer)?;
                     if checked.insert(name.clone()) {

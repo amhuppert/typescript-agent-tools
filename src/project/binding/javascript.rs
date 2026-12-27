@@ -42,13 +42,16 @@
 
 use super::collect::{Alias, AliasBind, Decl, DeclKind, Scope};
 use super::flow::syntax::Facts as Containers;
+use super::meaning;
 use super::member::{MemberKey, declaration_key, literal_key};
-use crate::analysis::InputError;
+use crate::analysis::{InputError, InputErrorKind};
 use crate::parser::jsdoc::{Attachment, TagFacts, TagSyntax, Tags};
+use crate::source::SourceText;
 use crate::syntax::{self, AssignmentDeclarationKind, id, ids};
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId, Span};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 pub(super) mod commonjs;
@@ -142,6 +145,41 @@ pub(in crate::project) enum Construct {
 }
 
 impl JsUnsupported {
+    /// The failure of what cannot do without the construct, in the file `path`
+    /// with this `text`.
+    pub(in crate::project) fn error(&self, text: &SourceText, path: &Path) -> InputError {
+        InputError {
+            kind: InputErrorKind::Unsupported,
+            message: self.message(),
+            path: Some(path.to_path_buf()),
+            position: Some(text.position(self.span.start)),
+        }
+    }
+
+    /// Whether it is in a JSDoc comment: what TypeScript reads there, the
+    /// bindings lack.
+    pub(super) fn is_jsdoc(&self) -> bool {
+        matches!(
+            self.construct,
+            Construct::Tag(_) | Construct::ImportType | Construct::JsdocType
+        )
+    }
+
+    /// The meanings (`super::meaning`) of the names that it may declare in its
+    /// file or for its host, which the bindings lack: a tag that TypeScript
+    /// reparses into a type alias, an import or type parameters
+    /// (`reparseUnhosted`, `gatherTypeParameters`).
+    pub(super) fn declares(&self) -> u8 {
+        match &self.construct {
+            Construct::Tag(name) => match name.as_str() {
+                "import" => meaning::ALL,
+                "typedef" | "callback" | "template" => meaning::TYPE | meaning::NAMESPACE,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
     /// What loading reports at the construct.
     pub(in crate::project) fn message(&self) -> String {
         let construct = match &self.construct {

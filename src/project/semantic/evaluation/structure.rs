@@ -115,11 +115,14 @@ impl Evaluator<'_, '_> {
             let mut properties = Vec::new();
             for property in self.properties_of_object_type(ty, consumer)? {
                 let symbol = self.property_symbol(&property, consumer)?;
-                let original = self.property_raw_type(symbol, consumer)?;
-                let updated = self.regular_object_literal_type(original, consumer)?;
-                properties.push(if original == updated {
+                // What one member lacks stays with it, as in `checkObjectLiteral`.
+                let original = self.property_raw_type_completion(symbol, consumer)?;
+                let ty = *original.value();
+                let updated = self.regular_object_literal_type(ty, consumer)?;
+                properties.push(if ty == updated {
                     property
                 } else {
+                    let updated = original.map(|_| updated);
                     let symbol =
                         self.create_property_with_type(symbol, Some(updated), false, consumer)?;
                     self.project_property_symbol(symbol, consumer)?
@@ -174,7 +177,7 @@ impl Evaluator<'_, '_> {
                     return Ok(false);
                 }
                 let members = sequence
-                    .read(self.structured_type_members_completion(ty, consumer))?
+                    .read(self.members_to_look_in_completion(ty, consumer))?
                     .ok_or_else(|| super::super::internal("object lacks native inventory"))?;
                 return Ok(self.model.is_empty_resolved_type(ty, &members));
             }
@@ -315,6 +318,8 @@ impl Evaluator<'_, '_> {
         let mut sequence = NativeSequence::new();
         let result = (|| {
             let Some(entry) = self.raw_member_entry(ty, members, name, consumer)? else {
+                self.fail_for_assigned_member(ty, name, consumer)?;
+                sequence.read(self.module_type_lacks_completion(ty, Some(name), consumer))?;
                 return Ok(RawPropertyLookup::Absent);
             };
             if check_export_star
@@ -431,19 +436,38 @@ impl Evaluator<'_, '_> {
         let mut sequence = NativeSequence::new();
         let result = (|| -> Result<Vec<Property>, DemandError> {
             let ty = sequence.read(self.reduced_apparent_type_completion(ty, consumer))?;
+            let known = sequence.read(self.known_properties_of_type_completion(ty, consumer))?;
+            sequence.read(self.all_properties_are_known(ty, consumer))?;
+            Ok(known)
+        })();
+        sequence.finish(result)
+    }
+
+    /// The same without a word about what is assigned to a function, for which
+    /// [`Self::all_properties_are_known`] answers.
+    pub(super) fn known_properties_of_type_completion(
+        &mut self,
+        ty: TypeId,
+        consumer: &Location,
+    ) -> NativeResult<Vec<Property>> {
+        let mut sequence = NativeSequence::new();
+        let result = (|| -> Result<Vec<Property>, DemandError> {
+            let ty = sequence.read(self.reduced_apparent_type_completion(ty, consumer))?;
             if self
                 .model
                 .has_type_flags(ty, TypeFlags::UNION | TypeFlags::INTERSECTION)
             {
-                return sequence.read(self.properties_of_composite_type_completion(ty, consumer));
+                return sequence
+                    .read(self.known_properties_of_composite_type_completion(ty, consumer));
             }
-            sequence.read(self.properties_of_object_type_completion(ty, consumer))
+            sequence.read(self.known_properties_of_object_type_completion(ty, consumer))
         })();
         sequence.finish(result)
     }
 
     /// `getPropertiesOfObjectType` deliberately does not acquire an apparent
-    /// wrapper or inspect a composite's properties.
+    /// wrapper or inspect a composite's properties. Of a function whose table
+    /// lacks what is assigned to it, the others are a recovery.
     pub(super) fn properties_of_object_type(
         &mut self,
         ty: TypeId,
@@ -454,6 +478,39 @@ impl Evaluator<'_, '_> {
     }
 
     pub(super) fn properties_of_object_type_completion(
+        &mut self,
+        ty: TypeId,
+        consumer: &Location,
+    ) -> NativeResult<Vec<Property>> {
+        let mut sequence = NativeSequence::new();
+        let result = (|| -> Result<Vec<Property>, DemandError> {
+            let known =
+                sequence.read(self.known_properties_of_object_type_completion(ty, consumer))?;
+            sequence.read(self.all_properties_are_known(ty, consumer))?;
+            Ok(known)
+        })();
+        sequence.finish(result)
+    }
+
+    /// A recovery for each property that is assigned to a function which `ty`
+    /// is the type of, or is made of, and that the known ones are without, and
+    /// for what a module exports with a star that leads nowhere.
+    fn all_properties_are_known(&mut self, ty: TypeId, consumer: &Location) -> NativeResult<()> {
+        let mut sequence = NativeSequence::new();
+        let result = (|| -> Result<(), DemandError> {
+            for part in sequence.read(self.parts_of_type_completion(ty, consumer))? {
+                sequence.read(self.module_type_lacks_completion(part, None, consumer))?;
+            }
+            for member in sequence.read(self.assigned_completion(ty, consumer))? {
+                let failure = self.assigned_member_failure(&member).of_listed_type();
+                sequence.read(NativeCompletion::recovered((), failure))?;
+            }
+            Ok(())
+        })();
+        sequence.finish(result)
+    }
+
+    fn known_properties_of_object_type_completion(
         &mut self,
         ty: TypeId,
         consumer: &Location,
@@ -1074,8 +1131,8 @@ impl Evaluator<'_, '_> {
                     self.structure
                         .reduced
                         .insert(ty, NativeCompletion::clean(ty));
-                    for property in
-                        sequence.read(self.properties_of_composite_type_completion(ty, consumer))?
+                    for property in sequence
+                        .read(self.known_properties_of_composite_type_completion(ty, consumer))?
                     {
                         let symbol = property.symbol.ok_or_else(|| {
                             super::super::internal("intersection property lacks native symbol")
@@ -1301,7 +1358,7 @@ impl Evaluator<'_, '_> {
         ) {
             return Ok(NativeCompletion::clean(Arc::from([])));
         }
-        self.structured_type_members_completion(ty, consumer)?
+        self.members_to_look_in_completion(ty, consumer)?
             .and_then_value(|members| {
                 let members = members.ok_or_else(|| {
                     super::super::internal("native structured type lacks a signature inventory")

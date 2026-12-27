@@ -2,13 +2,13 @@
 //! loader's captured request inventory; this module never scans for imports.
 
 use super::super::model::DemandError;
-use super::{DeclarationIdentity, ExpressionRoot, Source};
+use super::{DeclarationIdentity, ExpressionRoot, ReferenceSite, ReferenceSiteTarget, Source};
 use crate::project::binding::flow::Site;
-use crate::project::binding::{ReferenceModuleSite, RequestKind};
+use crate::project::binding::{self, ReferenceModuleSite, RequestKind};
 use crate::project::sources::FileId;
 use crate::syntax::{self, id, ids};
 use crate::syntax_kind::SyntaxKind as K;
-use crate::{Ast, NodeId};
+use crate::{Ast, NodeId, Span};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::project::semantic) enum ImportNode {
@@ -243,8 +243,7 @@ impl Source<'_, '_> {
         };
         Ok(match n.syntax_kind {
             K::CallExpression => ImportForm::Call {
-                dynamic: id(n, "expression")
-                    .is_some_and(|n| ast.node(n).syntax_kind == K::ImportKeyword),
+                dynamic: syntax::is_import_call(ast, node),
                 variable: captured.parents[node.index()]
                     .filter(|&p| ast.node(p).syntax_kind == K::VariableDeclaration)
                     .and_then(|p| id(ast.node(p), "name"))
@@ -399,25 +398,8 @@ impl Source<'_, '_> {
             SourceFileLike::File(_) => ast.root_id(),
             SourceFileLike::Ambient(d) => d.node,
         };
-        let statements = |node| {
-            if ast.node(node).syntax_kind == K::SourceFile {
-                ids(ast.node(node), "statements")
-            } else {
-                id(ast.node(node), "body")
-                    .map(|body| ids(ast.node(body), "statements"))
-                    .unwrap_or_default()
-            }
-        };
-        let mut pending = Vec::new();
-        for node in statements(node).iter().rev().copied() {
-            (pending).push(node);
-        }
         let mut result = Vec::new();
-        loop {
-            let node = { pending.pop() };
-            let Some(node) = node else {
-                break;
-            };
+        for node in import_or_export_statements(ast, node) {
             let n = ast.node(node);
             if n.syntax_kind == K::ExportDeclaration
                 && id(n, "moduleSpecifier").is_none()
@@ -428,13 +410,49 @@ impl Source<'_, '_> {
                     (result).push(DeclarationIdentity::new(container.file(), element));
                 }
             }
-            if is_ambient_module_declaration(ast, node) {
-                for node in statements(node).iter().rev().copied() {
-                    (pending).push(node);
-                }
-            }
         }
         Ok(result)
+    }
+
+    /// The `default` keyword of each default export of `file`, within `span`
+    /// when it is given. `getPossibleSymbolReferencePositions` finds the
+    /// keyword where it looks for the text `default`.
+    pub(in crate::project::semantic) fn reference_default_exports(
+        &mut self,
+        file: FileId,
+        span: Option<Span>,
+    ) -> Result<Vec<ReferenceSite>, DemandError> {
+        if self.inputs.bindings.file_is_json(file) {
+            return Ok(Vec::new());
+        }
+        let inputs = self.inputs;
+        let ast = &self.syntax(file)?.ast;
+        Ok(import_or_export_statements(ast, ast.root_id())
+            .into_iter()
+            .filter(|&node| {
+                let node = ast.node(node);
+                syntax::has_modifier(ast, node, K::DefaultKeyword)
+                    || node.syntax_kind == K::ExportAssignment
+                        && !syntax::flag(node, "isExportEquals")
+            })
+            .map(|node| (node, binding::default_keyword(ast, ast.node(node))))
+            .filter(|(_, keyword)| {
+                span.is_none_or(|span| (span.start..span.end).contains(&keyword.start))
+            })
+            .map(|(node, keyword)| {
+                let location = super::super::location(inputs, file, keyword);
+                ReferenceSite {
+                    key: "default".into(),
+                    selection: location.clone(),
+                    occurrence: location,
+                    roles: binding::roles::DECLARATION | binding::roles::EXPORT,
+                    call: false,
+                    target: ReferenceSiteTarget::DefaultExport(DeclarationIdentity::new(
+                        file, node,
+                    )),
+                }
+            })
+            .collect())
     }
 
     /// `IsExternalModuleAugmentation`, including global scope augmentations.
@@ -484,6 +502,30 @@ fn root(ast: &Ast<'_>, file: FileId, node: NodeId) -> ExpressionRoot {
         site: Site::new(ast, node),
     }
 }
+
+/// `forEachPossibleImportOrExportStatement`: the statements of a source file
+/// or an ambient module, in order, and those of the ambient modules in it.
+fn import_or_export_statements(ast: &Ast<'_>, container: NodeId) -> Vec<NodeId> {
+    let statements = |node| {
+        if ast.node(node).syntax_kind == K::SourceFile {
+            ids(ast.node(node), "statements")
+        } else {
+            id(ast.node(node), "body")
+                .map(|body| ids(ast.node(body), "statements"))
+                .unwrap_or_default()
+        }
+    };
+    let mut pending: Vec<NodeId> = statements(container).iter().rev().copied().collect();
+    let mut result = Vec::new();
+    while let Some(node) = pending.pop() {
+        result.push(node);
+        if is_ambient_module_declaration(ast, node) {
+            pending.extend(statements(node).iter().rev());
+        }
+    }
+    result
+}
+
 // ImportTracker's `isAmbientModuleDeclaration` deliberately excludes global
 // augmentations, unlike the shared AST `IsAmbientModule` owner above.
 fn is_ambient_module_declaration(ast: &Ast<'_>, node: NodeId) -> bool {

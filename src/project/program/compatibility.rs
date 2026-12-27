@@ -145,6 +145,22 @@ impl CompilerSelection {
         }
     }
 
+    /// An installed TypeScript 5 release that claims `version`.
+    #[cfg(test)]
+    pub(super) fn typescript_5(version: &str) -> Self {
+        let parsed = Version::parse(version).expect("a version");
+        Self {
+            dialect: Dialect::typescript_5_6(&parsed),
+            installed: Some(Installed {
+                manifest: "/c/package.json".into(),
+                real_manifest: "/c/package.json".into(),
+                package_dir: "/c".into(),
+                version: version.into(),
+                parsed,
+            }),
+        }
+    }
+
     pub(super) fn dialect(&self) -> &Dialect {
         &self.dialect
     }
@@ -155,6 +171,16 @@ impl CompilerSelection {
         self.installed
             .as_ref()
             .map(|installed| installed.package_dir.as_str())
+    }
+
+    /// Whether the installed compiler is exactly the release whose rules the
+    /// dialect's are, so that their tables are its own and complete. A build
+    /// of that release, such as `5.6.3+local`, which selects the same
+    /// dialect, is not it.
+    pub(super) fn is_validated_release(&self) -> bool {
+        self.installed
+            .as_ref()
+            .is_some_and(|installed| installed.version == self.dialect.config.version())
     }
 
     /// The installed compiler's version, when it is not the major version
@@ -181,10 +207,9 @@ impl CompilerSelection {
                     text.push_str(&format!(" ({})", installed.real_manifest));
                 }
                 // The dialect's rules are one release's, the only one
-                // validated: exactly that version, so a build of it such as
-                // `5.6.3+local`, which selects the same dialect, is not.
-                let rules = self.dialect.config.version();
-                if self.dialect.major == TYPESCRIPT_5 && installed.version != rules {
+                // validated.
+                if self.dialect.major == TYPESCRIPT_5 && !self.is_validated_release() {
+                    let rules = self.dialect.config.version();
                     text.push_str(&format!(", validated for {rules} only"));
                 }
                 text

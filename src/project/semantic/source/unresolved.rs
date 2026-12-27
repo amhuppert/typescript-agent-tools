@@ -2,8 +2,9 @@
 
 use super::super::model::DemandError;
 use super::{ExpressionRoot, Source};
+use crate::ast::NodeText;
 use crate::syntax_kind::SyntaxKind as K;
-use crate::{Ast, NodeId, Value, syntax};
+use crate::{Ast, NodeId, syntax};
 
 /// `getTypeReferenceName`: a heritage expression contributes a name only
 /// when IsEntityNameExpression accepts it. A call, computed access or outer
@@ -72,10 +73,7 @@ impl Source<'_, '_> {
             let identifier = identifier
                 .ok_or_else(|| super::super::internal("entity has no terminal identifier"))?;
             let identifier = ast.node(identifier);
-            let Some(Value::Text(text)) = identifier
-                .field("escapedText")
-                .or_else(|| identifier.field("text"))
-            else {
+            let Some(NodeText::Text(text)) = identifier.text() else {
                 return Err(super::super::unsupported_demand_at_location(
                     inputs,
                     &super::super::location(inputs, root.file, identifier.span),
@@ -83,7 +81,7 @@ impl Source<'_, '_> {
                     "unresolved symbol name has no exact scalar spelling",
                 ));
             };
-            names.push(std::sync::Arc::from(text.as_ref()));
+            names.push(std::sync::Arc::from(text));
             if text.is_empty() {
                 break;
             }

@@ -3,18 +3,20 @@
 //! generation of a project answers, so that no two selections of a request
 //! are answered from different versions of a file.
 
+use crate::analysis::AnalysisError;
 use crate::navigation::{LineFilter, LineText, NameSelector, ShowQuery, ShowRequest};
 use crate::project::ProjectRequest;
 use crate::references::{ReferenceFilters, ReferenceQuery, ReferenceRequest};
 use crate::source::SourcePosition;
-use crate::types::{TypeQuery, TypeRequest};
+use crate::types::{TypeQuery, TypeRequest, TypeTableRequest};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// What one selection of a request selects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
-    /// A whole file, which only `Question::Show` can answer, by its outline.
+    /// A whole file, which `Question::Show` answers by its outline and
+    /// `Question::Uses` by its exports, and no other can.
     File(PathBuf),
     /// One line of a file, whose declarations decide what it selects
     /// (`crate::navigation`), once `text`, if any, is found on it.
@@ -23,6 +25,21 @@ pub enum Choice {
         line: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<LineText>,
+        /// The one-based column in UTF-16 units that the compiler or a stack
+        /// trace gives, which print no text. An operation that searches for a
+        /// name asks for the one there, or that a text says it is at, and for
+        /// the line's declaration where neither is in a name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<usize>,
+    },
+    /// The declaration whose position begins a row that this tool printed.
+    Row {
+        file: PathBuf,
+        position: SourcePosition,
+        /// What a row of counts calls it (`crate::uses::SymbolUses::name`),
+        /// which tells a member from what else its position denotes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Site(Site),
 }
@@ -46,10 +63,16 @@ pub enum Question {
     /// The declaration's source, of which its reader wants these lines.
     Show(LineFilter),
     References(ReferenceFilters),
+    /// How many references there are, of each kind (`crate::uses`).
+    Uses(ReferenceFilters),
     Definition,
     Type {
         expand: bool,
         depth: usize,
+    },
+    /// The type by a table of its members (`TypeTableRequest`).
+    TypeTable {
+        whole: bool,
     },
 }
 
@@ -59,6 +82,24 @@ pub enum Question {
 pub struct SelectionsRequest {
     pub question: Question,
     pub selections: Vec<Choice>,
+    /// Search a symbol that several selections name once
+    /// (`Unanswered::SameAs`), which only `Question::References` and
+    /// `Question::Uses` do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+}
+
+/// Why a selection of a list has no answer of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unanswered {
+    /// All that it selects is in the answers to earlier ones, which have these
+    /// indexes.
+    SameAs(Vec<usize>),
+    /// A limit of the caller ended the request before its turn
+    /// (`crate::project::Progress`).
+    Unreached(AnalysisError),
+    /// The search of a list that is searched `once` failed.
+    Failed(AnalysisError),
 }
 
 impl Choice {
@@ -67,6 +108,7 @@ impl Choice {
         match self {
             Self::File(file)
             | Self::Line { file, .. }
+            | Self::Row { file, .. }
             | Self::Site(
                 Site::At { file, .. }
                 | Site::Name {
@@ -82,6 +124,7 @@ impl Choice {
         match self {
             Self::File(file)
             | Self::Line { file, .. }
+            | Self::Row { file, .. }
             | Self::Site(
                 Site::At { file, .. }
                 | Site::Name {
@@ -105,13 +148,27 @@ impl Question {
                 query: site.into(),
                 filters: filters.clone(),
             }),
+            Self::Uses(filters) => ProjectRequest::Uses(ReferenceRequest {
+                query: site.into(),
+                filters: filters.clone(),
+            }),
             Self::Definition => ProjectRequest::Definition(site.into()),
             &Self::Type { expand, depth } => ProjectRequest::Type(TypeRequest {
                 query: site.into(),
                 expand,
                 depth,
             }),
+            Self::TypeTable { whole } => ProjectRequest::TypeTable(TypeTableRequest {
+                query: site.into(),
+                whole: *whole,
+            }),
         }
+    }
+}
+
+impl From<Site> for Choice {
+    fn from(site: Site) -> Self {
+        Self::Site(site)
     }
 }
 
@@ -120,6 +177,15 @@ impl From<Site> for TypeQuery {
         match site {
             Site::Name { name, file } => Self::Name { name, file },
             Site::At { file, position } => Self::At { file, position },
+        }
+    }
+}
+
+impl From<ReferenceQuery> for Site {
+    fn from(query: ReferenceQuery) -> Self {
+        match query {
+            ReferenceQuery::Name { name, file } => Self::Name { name, file },
+            ReferenceQuery::At { file, position } => Self::At { file, position },
         }
     }
 }

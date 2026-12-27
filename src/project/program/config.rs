@@ -377,6 +377,11 @@ pub(crate) struct SemanticOptions {
     pub(crate) jsx_factory: Option<String>,
     pub(crate) jsx_fragment_factory: Option<String>,
     pub(crate) react_namespace: Option<String>,
+    /// `noUnusedLocals`: whether an unused import is an error.
+    pub(crate) no_unused_locals: bool,
+    /// `CompilerOptions.UsesWildcardTypes`: `types` has `*`, which the advice
+    /// about a missing type package depends on.
+    pub(crate) uses_wildcard_types: bool,
 }
 
 impl SemanticOptions {
@@ -414,7 +419,7 @@ impl SemanticOptions {
     }
     /// Defaults from `OptionsDeclarations` and `GetStrictOptionValue`.
     /// `alwaysStrict` is a removed false mode, not a strict-family flag.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         target: Target::LATEST_STANDARD,
         module_kind: super::ModuleKind::EsNext,
         module_resolution: Resolution::Bundler,
@@ -448,6 +453,8 @@ impl SemanticOptions {
         jsx_factory: None,
         jsx_fragment_factory: None,
         react_namespace: None,
+        no_unused_locals: false,
+        uses_wildcard_types: false,
     };
 
     /// Capture checker inputs after configuration inheritance and target
@@ -504,6 +511,8 @@ impl SemanticOptions {
             jsx_factory: read.text("jsxFactory")?,
             jsx_fragment_factory: read.text("jsxFragmentFactory")?,
             react_namespace: read.text("reactNamespace")?,
+            no_unused_locals: read.bool("noUnusedLocals").unwrap_or(false),
+            uses_wildcard_types: false,
         })
     }
 }
@@ -2521,6 +2530,10 @@ fn effective_7<'a>(
         read.bool("preserveConstEnums").unwrap_or(false) || semantic.isolated_modules;
     let lib = libraries(read)?;
     let types = type_names(read)?;
+    semantic.uses_wildcard_types = types
+        .iter()
+        .flatten()
+        .any(|(name, _)| *name == TypeName::Wildcard);
     let jsx_import_source = read.text("jsxImportSource")?;
     let paths = paths_setting(read, None)?;
     Ok(Effective {

@@ -125,6 +125,89 @@ fn no_tests_is_an_exact_path_filter_and_does_not_remove_declarations() {
     );
 }
 
+/// `--no-tests` leaves out stories as it does tests, and a script is no test.
+/// What is declared in a test or a story is found, and its uses there are left
+/// out. The first line and the document name both.
+#[test]
+fn no_tests_leaves_out_stories_and_keeps_what_they_declare() {
+    let call = "import { run } from \"../src/decl\"; run();";
+    let fixture = project(&[
+        ("src/decl.ts", "export function run() {}"),
+        ("src/use.ts", "import { run } from \"./decl\"; run();"),
+        ("ui/Button.stories.tsx", call),
+        ("ui/Button.story.ts", call),
+        (".storybook/main.ts", call),
+        ("scripts/build.ts", call),
+        ("scripts/build.test.ts", call),
+        (
+            "ui/Card.stories.ts",
+            "export const args = 1; console.log(args);",
+        ),
+        ("ui/stories.ts", call),
+        (
+            "ui/card.test.ts",
+            "export const mock = 1; console.log(mock);",
+        ),
+        (
+            "ui/both.ts",
+            "import { args } from './Card.stories'; import { mock } from './card.test'; args + mock;",
+        ),
+    ]);
+    let search = |name: &str, format: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsparse"))
+            .args(["--references", "--direct", "--no-tests", "--project"])
+            .arg(fixture.path("tsconfig.json"))
+            .args(["--name", name])
+            .args(format)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let files = |document: &str| {
+        let document: Value = serde_json::from_str(document).unwrap();
+        assert_eq!(
+            document["filters"],
+            serde_json::json!({"calls": false, "excludeTests": true, "excludeStories": true})
+        );
+        let group = &document["groups"][0];
+        let mut files: Vec<String> = group["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|occurrence| occurrence["location"]["file"].as_str().unwrap().to_owned())
+            .collect();
+        files.dedup();
+        let declared = group["declarations"][0]["location"]["file"].clone();
+        (declared.as_str().unwrap().to_owned(), files)
+    };
+    for (name, declared, used) in [
+        (
+            "run",
+            "src/decl.ts",
+            &[
+                "scripts/build.ts",
+                "src/decl.ts",
+                "src/use.ts",
+                "ui/stories.ts",
+            ][..],
+        ),
+        ("args", "ui/Card.stories.ts", &["ui/both.ts"]),
+        ("mock", "ui/card.test.ts", &["ui/both.ts"]),
+    ] {
+        let used: Vec<String> = used.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            files(&search(name, &["--json"])),
+            (declared.to_owned(), used)
+        );
+        let first = search(name, &[]).lines().next().unwrap().to_owned();
+        assert!(
+            first.contains("; filtered by --no-tests (tests and stories); "),
+            "{first}"
+        );
+    }
+}
+
 /// JavaScript inputs follow the same test-path policy, by their own
 /// extensions.
 #[test]
@@ -235,7 +318,7 @@ fn namespace_receivers_and_implicit_decorators_are_not_callees() {
 fn filters_require_reference_queries_and_are_rejected_on_service_administration() {
     for args in [
         vec!["--calls"],
-        vec!["--no-tests", "--outline", "a.ts"],
+        vec!["--no-tests", "--show", "a.ts"],
         vec![
             "--references-status",
             "--project",
@@ -605,8 +688,7 @@ fn file_filters_a_member_search_and_bounds_its_coverage() {
         "fixtures/types/reference-file-filter",
     ));
     let gap = "\
-gap d.ts:3:17: error_type: native non-null checking consumes unknown-type error recovery
-  cause d.ts:3:1: error_type: native non-null checking consumes unknown-type error recovery
+gap: error_type: native non-null checking consumes unknown-type error recovery (d.ts:3:17)
 ";
     let search = |args: &[&str]| {
         both(

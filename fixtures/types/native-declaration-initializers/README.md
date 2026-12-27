@@ -23,10 +23,11 @@ The measured expected files are installed. Every row except quickControl
 actually enters the worker. The duplicate-property rows prove a secondary
 ValueDeclaration branch rather than merely containing duplicate syntax.
 
-Bodyless scalar defaults are unconsumed. In contrast, bodylessPatternSkip
-consumes MissingSkippedPattern under strict/exact: preceding binding-element
-checks demand the parent initializer before the parent bodyless early exit.
-The loose profile omits that strict-null prerequisite. EmptyObjectNull reaches
+Bodyless scalar defaults are unconsumed. In bodylessPatternSkip, preceding
+binding-element checks demand the parent initializer under strict/exact, before
+the parent bodyless early exit. MissingSkippedPattern stays with the one
+property that it is the value of, and nothing asks for the type of that one, so
+the answer is the native `any`. EmptyObjectNull reaches
 native checkNonNullTypeWithReporter(null), which returns actual errorType under
 strict/exact even though the outer function type remains healthy; its final
 Project expectation retains that consumed recovery at the parameter.

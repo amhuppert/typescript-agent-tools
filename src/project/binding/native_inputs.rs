@@ -714,57 +714,6 @@ impl<'p> NativeInputs<'p> {
         self.raw.native.header(parent.0).flags & (flags::CLASS | flags::INTERFACE) != 0
     }
 
-    /// `firstValueDeclaration.Symbol().Parent` observes the original bound
-    /// node's symbol, independently of the merged property's current Parent.
-    pub(in crate::project) fn declaration_symbol_parent(
-        &self,
-        declaration: BoundDeclaration,
-    ) -> Result<Option<NativePropertyParent>, TypeBindingFailure> {
-        let header = self
-            .declaration_header(declaration.file, declaration.id)
-            .ok_or(TypeBindingFailure::NotRetained)?;
-        Ok(self
-            .raw
-            .native
-            .header(header)
-            .parent
-            .map(NativePropertyParent))
-    }
-
-    /// Retrieve the retained final node.Symbol role for an actual declaration.
-    pub(in crate::project) fn native_declaration(
-        &self,
-        file: FileId,
-        kind: crate::syntax_kind::SyntaxKind,
-        anchor: Span,
-    ) -> Result<BoundDeclaration, TypeBindingFailure> {
-        let mut declarations =
-            self.files
-                .file(file)
-                .decls()
-                .iter()
-                .enumerate()
-                .filter(|(_, declaration)| {
-                    declaration.native_kind == kind
-                        && declaration.anchor == anchor
-                        && !(matches!(
-                            kind,
-                            crate::syntax_kind::SyntaxKind::FunctionType
-                                | crate::syntax_kind::SyntaxKind::ConstructorType
-                        ) && matches!(
-                            declaration.kind,
-                            DeclKind::Member(MemberKind::Call | MemberKind::Construct)
-                        ))
-                });
-        let (index, _) = declarations.next().ok_or(TypeBindingFailure::NotRetained)?;
-        if declarations.next().is_some() {
-            return Err(TypeBindingFailure::Pending(
-                "declaration has ambiguous native node.Symbol roles",
-            ));
-        }
-        Ok(self.bound_declaration(file, DeclId::new(index)))
-    }
-
     pub(in crate::project) fn property_value_declaration(
         &self,
         symbol: BoundSymbol,
@@ -1466,11 +1415,14 @@ impl<'p> NativeInputs<'p> {
                 span: self.files.file(site.file).requests()[site.request.index()].span,
                 reason: "imported file is not a module".into(),
             }),
-            super::raw::RawModuleRequest::Ignored => Err(TypeBindingFailure::Dependency {
-                file: site.file,
-                span: self.files.file(site.file).requests()[site.request.index()].span,
-                reason: "module is not resolved".into(),
-            }),
+            super::raw::RawModuleRequest::Ignored => {
+                let request = &self.files.file(site.file).requests()[site.request.index()];
+                Err(TypeBindingFailure::Dependency {
+                    file: site.file,
+                    span: request.span,
+                    reason: request.unresolved(),
+                })
+            }
         }
     }
     /// `resolveExternalModuleName` with `ignoreErrors`, for inventories that

@@ -273,11 +273,25 @@ pub(crate) enum Base {
     Unsupported(String),
 }
 
-/// A file's JSX: its transform and its fallback's base.
+/// A file's JSX: its transform, its fallback's base, and the name that types
+/// its elements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileJsx {
     pub(crate) transform: Transform,
     pub(crate) base: Base,
+    /// `element_namespace`; `None` in a file without JSX syntax.
+    pub(crate) namespace: Option<String>,
+}
+
+/// Port of the checker's `getJsxNamespace` (internal/checker/jsx.go) at any
+/// location but a fragment: the head of the file's element factory. The
+/// checker looks for `JSX` in what it names wherever the file has no
+/// automatic runtime, so unlike the transform it does not depend on
+/// `GetJSXTransformEnabled`.
+pub(super) fn element_namespace(options: JsxOptions<'_>, text: &str) -> String {
+    factory_entity(options, &crate::pragmas::jsx_pragmas(text))
+        .head()
+        .to_owned()
 }
 
 /// Port of `ast.GetJSXImplicitImportBase` (internal/ast/utilities.go): a

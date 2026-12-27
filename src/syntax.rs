@@ -51,10 +51,10 @@ pub(crate) fn is_block_scoped_flags(flags: u32) -> bool {
     flags & (LET | CONST | USING) != 0
 }
 pub(crate) use expression::{
-    DottedNameStep, dotted_name_step, is_dotted_name, is_entity_name_expression,
-    is_entity_name_expression_ex, is_expression, is_expression_node, is_false_expression,
-    is_import_call, is_import_meta_property, is_late_bindable_ast, is_left_hand_side_expression,
-    is_part_of_type_node,
+    DottedNameStep, dotted_name_step, import_call_specifier, is_dotted_name,
+    is_entity_name_expression, is_entity_name_expression_ex, is_expression, is_expression_node,
+    is_false_expression, is_import_call, is_import_meta_property, is_jsx_tag_name,
+    is_late_bindable_ast, is_left_hand_side_expression, is_part_of_type_node,
 };
 pub(crate) use optional::{
     is_expression_of_optional_chain_root, is_optional_chain, is_optional_chain_root,
@@ -62,7 +62,7 @@ pub(crate) use optional::{
 };
 pub(crate) use reference_search::{
     declaration_reference_anchor, is_bindable_object_define_property_call,
-    is_bindable_static_name_expression, is_string_or_numeric_literal_like,
+    is_bindable_static_name_expression, is_string_literal_like, is_string_or_numeric_literal_like,
     is_valid_reference_position, parameter_property_reference_anchor, reference_occurrence_range,
 };
 pub(crate) use returns::{FunctionFlags, function_flags, return_statements};
@@ -324,11 +324,7 @@ pub(crate) fn is_require_call(ast: &Ast<'_>, node: NodeId, string_argument: bool
     ast.node(callee).syntax_kind == SyntaxKind::Identifier
         && ast.identifier_name(callee) == Some("require")
         && arguments.len() == 1
-        && (!string_argument
-            || matches!(
-                ast.node(arguments[0]).syntax_kind,
-                SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
-            ))
+        && (!string_argument || is_string_literal_like(ast, arguments[0]))
 }
 
 /// TypeScript `isEmptyArrayLiteral` (checker `utilities.go`): an array
@@ -1419,12 +1415,24 @@ pub(crate) fn binding_scope(
 ) -> Option<NodeId> {
     let parent = |id: NodeId| parents[id.index()];
     let root = root_declaration(ast, parents, node);
-    let mut scope = enclosing_block_scope_container(ast, parent, root);
+    let scope = enclosing_block_scope_container(ast, parent, root);
     let var = ast.node(root).syntax_kind == SyntaxKind::VariableDeclaration
         && !is_block_scoped_flags(combined_node_flags(ast, parents, root))
         && parent(root).is_none_or(|of| ast.node(of).syntax_kind != SyntaxKind::CatchClause);
-    while var
-        && let Some(id) = scope
+    match var {
+        true => var_scope(ast, parents, scope),
+        false => scope,
+    }
+}
+
+/// `scope`, or around one that is a block the nearest that is none: the
+/// binder's `container` where `scope` is its `blockScopeContainer`.
+fn var_scope(
+    ast: &Ast<'_>,
+    parents: &[Option<NodeId>],
+    mut scope: Option<NodeId>,
+) -> Option<NodeId> {
+    while let Some(id) = scope
         && matches!(
             ast.node(id).syntax_kind,
             SyntaxKind::Block
@@ -1435,9 +1443,42 @@ pub(crate) fn binding_scope(
                 | SyntaxKind::ForOfStatement
         )
     {
-        scope = enclosing_block_scope_container(ast, parent, id);
+        scope = enclosing_block_scope_container(ast, |id| parents[id.index()], id);
     }
     scope
+}
+
+/// The scopes in which the binder looks up the function that the assignment
+/// `node` declares a member of (`bindDeferredExpandoAssignment`): no others
+/// around them.
+pub(crate) fn expando_scopes(
+    ast: &Ast<'_>,
+    parents: &[Option<NodeId>],
+    node: NodeId,
+) -> [Option<NodeId>; 2] {
+    let scope = enclosing_block_scope_container(ast, |id| parents[id.index()], node);
+    [scope, var_scope(ast, parents, scope)]
+}
+
+/// The function that takes the members which assignments declare on the name of
+/// `declaration` (`getInitializerSymbol` outside JavaScript): itself, or the
+/// initializer of a `const` (`IsExpandoInitializer`).
+pub(crate) fn expando_function(
+    ast: &Ast<'_>,
+    parents: &[Option<NodeId>],
+    declaration: NodeId,
+) -> Option<NodeId> {
+    let node = ast.node(declaration);
+    let is_const = || {
+        parents[declaration.index()]
+            .is_some_and(|list| ast.node(list).flags & crate::compiler::node::CONST != 0)
+    };
+    match node.syntax_kind {
+        SyntaxKind::FunctionDeclaration => Some(declaration),
+        SyntaxKind::VariableDeclaration if is_const() => id(node, "initializer")
+            .filter(|&value| is_function_expression_or_arrow_function(ast.node(value).syntax_kind)),
+        _ => None,
+    }
 }
 
 /// TypeScript `isInAmbientOrTypeNode` tests the node's ambient flag before
@@ -1531,7 +1572,9 @@ pub(crate) fn is_module_exports_access_expression(ast: &Ast<'_>, node: NodeId) -
         SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
     ) && id(syntax, "expression")
         .is_some_and(|receiver| ast.identifier_name(receiver) == Some("module"))
-        && element_or_property_access_name(ast, node).is_some_and(|name| matches!(ast.node(name).field("text").or_else(|| ast.node(name).field("escapedText")), Some(Value::Text(text)) if text.as_ref() == "exports"))
+        && element_or_property_access_name(ast, node).is_some_and(|name| {
+            ast.node(name).text() == Some(crate::ast::NodeText::Text("exports"))
+        })
 }
 
 /// TypeScript `GetElementOrPropertyAccessName`: a property access's

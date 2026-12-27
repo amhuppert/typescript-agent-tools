@@ -9,7 +9,9 @@ use super::ids::{
     TypeParameterListId,
 };
 use super::instances::{Instance, Instances};
-use super::member::{MemberBinding, MemberKind, declaration_anchor, declaration_key};
+use super::member::{
+    MemberBinding, MemberKind, declaration_anchor, declaration_key, default_keyword,
+};
 use super::text::{exact_text, is_text};
 use super::{ModuleRequest, RequestKind, ResolutionMode, meaning};
 use crate::analysis::{InputError, InputErrorKind};
@@ -17,7 +19,8 @@ use crate::compiler::node as node_flags;
 use crate::project;
 use crate::source::SourceText;
 use crate::syntax::{
-    child, flag, has_modifier, id as field, ids, is_block_scoped_flags, is_token, number,
+    child, flag, has_modifier, id as field, ids, import_call_specifier, is_block_scoped_flags,
+    is_token, number,
 };
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, Node, NodeId, Span};
@@ -965,9 +968,21 @@ impl<'a, 's> Collector<'a, 's> {
     /// selects: declaration names, local import names, and exported alias
     /// names.
     fn name(&mut self, id: NodeId, target: NameTarget, roles: u8, candidate: bool) -> NameId {
+        self.named_by(id, self.decoded_str(id), target, roles, candidate)
+    }
+
+    /// The same of a token whose name is `text`.
+    fn named_by(
+        &mut self,
+        id: NodeId,
+        text: &str,
+        target: NameTarget,
+        roles: u8,
+        candidate: bool,
+    ) -> NameId {
         debug_assert!(!self.named[id.index()], "identifier {id:?} recorded twice");
         self.named[id.index()] = true;
-        let text = self.intern(self.decoded_str(id));
+        let text = self.intern(text);
         self.facts.names.push(Name {
             node: id,
             span: self.token(id),
@@ -1104,6 +1119,7 @@ impl<'a, 's> Collector<'a, 's> {
             emit_mode: None,
             resolution_mode: None,
             resolved_path: None,
+            missing: None,
         });
         Ok(RequestId::new(self.requests.len() - 1))
     }
@@ -1615,21 +1631,10 @@ impl<'a, 's> Collector<'a, 's> {
                 self.push_field(node, "argumentExpression", cx);
             }
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
-                if child(ast, node, "expression")
-                    .is_some_and(|callee| callee.syntax_kind == SyntaxKind::ImportKeyword)
-                {
-                    if let Some(&argument) = ids(node, "arguments").first() {
-                        let argument = ast.node(argument);
-                        if matches!(
-                            argument.syntax_kind,
-                            SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
-                        ) {
-                            self.request(argument, RequestKind::Dynamic, node)?;
-                        }
-                    }
-                } else {
-                    self.push_field(node, "expression", cx);
+                if let Some(specifier) = import_call_specifier(ast, id) {
+                    self.request(ast.node(specifier), RequestKind::Dynamic, node)?;
                 }
+                self.push_field(node, "expression", cx);
                 self.push_list(node, "typeArguments", cx.types());
                 self.push_list(node, "arguments", cx);
             }
@@ -2531,11 +2536,16 @@ impl<'a, 's> Collector<'a, 's> {
         id
     }
 
-    /// Record a name token of an alias; a string-literal name is no token.
+    /// Record a name token of an alias, which may be a string literal: the
+    /// binder names an export by the text of either (`ModuleExportNameNodeText`).
     fn alias_name(&mut self, id: Option<NodeId>, alias: AliasId, roles: u8, candidate: bool) {
         let Some(id) = id else { return };
+        let target = NameTarget::Alias(alias);
         if self.ast.node(id).syntax_kind == SyntaxKind::Identifier {
-            self.name(id, NameTarget::Alias(alias), roles, candidate);
+            self.name(id, target, roles, candidate);
+        } else if let Ok(text) = exact_text(self.ast, self.ast.node(id)) {
+            // `export_name` has refused one that is no Unicode text.
+            self.named_by(id, text, target, roles, candidate);
         }
     }
 
@@ -3161,27 +3171,6 @@ pub(in crate::project) fn is_entity<'s>(ast: &Ast<'s>, id: NodeId) -> bool {
         && parts
             .iter()
             .all(|&(part, property)| property && identifier(part))
-}
-
-/// The anchor of an anonymous export: the `default` keyword, or the `=` of
-/// `export =`.
-pub(in crate::project) fn default_keyword<'s>(ast: &Ast<'s>, node: &Node<'s>) -> Span {
-    if let Some(&modifier) = ids(node, "modifiers")
-        .iter()
-        .find(|&&id| ast.node(id).syntax_kind == SyntaxKind::DefaultKeyword)
-    {
-        return ast.token_span(modifier);
-    }
-    let mut lexer = crate::lexer::Lexer::new(ast.source(), node.span.start);
-    let mut token = lexer.next();
-    while token.raw != "export" && token.end < node.span.end {
-        token = lexer.next();
-    }
-    let token = lexer.next();
-    Span {
-        start: token.start,
-        end: token.end,
-    }
 }
 
 /// A `resolution-mode` import attribute on an import declaration or type.

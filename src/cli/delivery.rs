@@ -55,6 +55,7 @@ use super::failure::{Category, Code};
 use super::navigation::{Depth, Layout};
 use super::paths;
 use super::registry::{Bounded, FlagId, LINES, LINES_AROUND, List, Operation, OperationId};
+use super::revisions;
 use crate::process_limits;
 use serde_json::{Value, json};
 use std::fs;
@@ -66,6 +67,7 @@ use typescript_parser::analysis::{
 };
 use typescript_parser::editing::{Applied, ApplyFailureKind, Effect, LoadErrorKind};
 use typescript_parser::navigation::LineFilter;
+use typescript_parser::types::at_commit;
 
 /// How a request asks for its outcomes, chosen at the request boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +210,11 @@ impl Display {
         self.withheld.0.store(true, Ordering::Relaxed);
     }
 
+    /// The operand this displays, when the request has others too.
+    pub(crate) fn selected(&self) -> Option<&str> {
+        self.selection.as_deref()
+    }
+
     /// Whether an outcome already laid out with this display was cut.
     pub(crate) fn was_cut(&self) -> bool {
         self.withheld.0.load(Ordering::Relaxed)
@@ -222,7 +229,15 @@ impl Display {
     /// that its command reads that selection alone and leaves the
     /// request's `-o` file as it is.
     pub(crate) fn of(&self, selector: &str) -> Display {
-        let mut args = Vec::with_capacity(self.args.len());
+        Display {
+            selection: Some(selector.to_owned()),
+            ..self.of_each(&[selector])
+        }
+    }
+
+    /// `of` for several of them in one request.
+    pub(crate) fn of_each(&self, selectors: &[&str]) -> Display {
+        let mut args = Vec::with_capacity(self.args.len() + selectors.len());
         let mut selected = false;
         for (word, read) in &self.args {
             match read {
@@ -230,27 +245,90 @@ impl Display {
                 Some(Read::Operand) if selected => {}
                 Some(Read::Operand) => {
                     selected = true;
-                    args.push((selector.to_owned(), *read));
+                    args.extend(
+                        selectors
+                            .iter()
+                            .map(|&selector| (selector.to_owned(), *read)),
+                    );
                 }
                 Some(Read::Flag(_) | Read::Value(_)) | None => args.push((word.clone(), *read)),
             }
         }
         Display {
             args,
-            selection: Some(selector.to_owned()),
             ..self.clone()
         }
     }
 
     /// This display with rows that name their file, which its command asks
-    /// for too, so that it prints the same rows for the file alone.
+    /// for too, so that it prints the same rows for the file alone. Those of a
+    /// file at a commit do without being asked to.
     pub(crate) fn naming_file(mut self) -> Display {
         let flag = FlagId::WithFilename;
-        if !self.gives(Read::Flag(flag)) {
+        if !self.gives(Read::Flag(flag)) && !self.gives(Read::Flag(FlagId::Rev)) {
             self.argument(flag.short(), Read::Flag(flag));
         }
         self.layout.with_file = true;
         self
+    }
+
+    /// The value that the request gives `flag`.
+    pub(crate) fn given(&self, flag: FlagId) -> Option<&str> {
+        let mut args = self.args.iter();
+        let (value, _) = args.find(|(_, read)| *read == Some(Read::Value(flag)))?;
+        Some(value)
+    }
+
+    /// Leave out of the names of files in the request each of `parts` that one
+    /// begins with, what it says of its commit (`revisions::Names`).
+    pub(crate) fn leave_out(&mut self, parts: &[String]) {
+        for (word, read) in &mut self.args {
+            if matches!(read, Some(Read::Operand | Read::Value(FlagId::At)))
+                && let Some(part) = parts.iter().find(|part| word.starts_with(&***part))
+            {
+                word.drain(..part.len());
+            }
+        }
+    }
+
+    /// The command that reads at `commit` what the request names there, unless
+    /// one of its operands is of another commit or on disk.
+    pub(crate) fn at_commit(&self, commit: &str) -> Option<Vec<String>> {
+        let part = at_commit(commit, "");
+        let mut operands = self
+            .args
+            .iter()
+            .filter(|(_, read)| *read == Some(Read::Operand));
+        if !operands.all(|(word, _)| word == "-" || word.starts_with(&part)) {
+            return None;
+        }
+        let mut display = self.clone();
+        display.leave_out(&[part]);
+        let operation = display
+            .args
+            .iter()
+            .position(|(_, read)| matches!(read, Some(Read::Flag(flag)) if self.operation.flag == Some(*flag)));
+        let after = operation.map_or(0, |at| at + 1);
+        let flag = FlagId::Rev;
+        display.args.splice(
+            after..after,
+            [
+                (flag.to_string(), Some(Read::Flag(flag))),
+                (commit.to_owned(), Some(Read::Value(flag))),
+            ],
+        );
+        Some(display.words(|_| true))
+    }
+
+    /// The words of the request that `keep` keeps. The commit of `--rev` has the
+    /// name that moves with no branch.
+    fn words(&self, keep: impl Fn(Option<Read>) -> bool) -> Vec<String> {
+        let kept = self.args.iter().filter(|(_, read)| keep(*read));
+        kept.map(|(word, read)| match (read, revisions::current()) {
+            (Some(Read::Value(FlagId::Rev)), Some(revision)) => revision.short().to_owned(),
+            _ => word.clone(),
+        })
+        .collect()
     }
 
     /// Whether the request may give `flag`, in its form.
@@ -281,7 +359,7 @@ impl Display {
     /// whose whole file an outline repeats. So it states each limit that
     /// its other words do not already set, and no answer to it has less.
     pub(crate) fn reveal(&self, expand: &[FlagId]) -> Vec<String> {
-        let mut argv: Vec<_> = self.args.iter().map(|(word, _)| word.clone()).collect();
+        let mut argv = self.words(|_| true);
         let every_name = expand.contains(&FlagId::All) || self.layout.every_name;
         let everything = self.gives(Read::Flag(FlagId::All));
         let removed = self.spill && !self.gives(Read::Flag(FlagId::Output));
@@ -357,12 +435,9 @@ impl Display {
     /// The command that prints them, where this request has none.
     pub(crate) fn print_all(&self) -> Vec<String> {
         let limits = [Read::Flag(FlagId::Limit), Read::Value(FlagId::Limit)];
-        self.args
-            .iter()
-            .filter(|(_, read)| read.is_none_or(|read| !limits.contains(&read)))
-            .map(|(word, _)| word.clone())
-            .chain([FlagId::All.to_string()])
-            .collect()
+        let mut argv = self.words(|read| read.is_none_or(|read| !limits.contains(&read)));
+        argv.push(FlagId::All.to_string());
+        argv
     }
 
     pub(crate) fn is_show(&self) -> bool {
@@ -417,6 +492,8 @@ impl Display {
             _ => (self.limit, FlagId::Limit),
         };
         let bound = match limit {
+            // A number is one of rows.
+            Limit::At(_) if bounded.list == List::TypeChars => Some(bounded.default),
             Limit::At(bound) => Some(bound),
             Limit::All => None,
             Limit::Default if self.spill || !self.accepts(flag) => None,
@@ -444,6 +521,10 @@ pub(crate) struct Cap<'a> {
     display: &'a Display,
 }
 
+/// What a notice calls types around one another, of which a spelling has only
+/// so many.
+pub(crate) const NESTED: &str = "nested types";
+
 impl Cap<'_> {
     /// Whether every item is shown, however many there are.
     pub(crate) fn unbounded(&self) -> bool {
@@ -462,6 +543,11 @@ impl Cap<'_> {
         debug_assert_eq!(self.list, List::LiteralChars);
         self.entries = (returned < total).then_some((total, returned));
         self
+    }
+
+    /// The command that shows every item.
+    pub(crate) fn command(&self) -> String {
+        command_line::render(&self.reveal())
     }
 
     fn reveal(&self) -> Vec<String> {
@@ -493,32 +579,69 @@ impl Cap<'_> {
     /// them all (`Text::notice`). It begins with `name`, or among several
     /// selections with theirs, as it was given.
     pub(crate) fn notice(&self, name: &str, total: usize, returned: usize) -> String {
-        if returned >= total {
-            return String::new();
-        }
+        self.notice_of_each(name, total, returned, None)
+    }
+
+    /// `notice`, where `parts` of each item, such as `3 places` or
+    /// `200 characters and 32 nested types`, are shown and
+    /// some have more: one command shows both.
+    pub(crate) fn notice_of_each(
+        &self,
+        name: &str,
+        total: usize,
+        returned: usize,
+        parts: Option<String>,
+    ) -> String {
+        let first = match (returned < total, parts) {
+            (false, None) => return String::new(),
+            (true, None) => returned.to_string(),
+            (false, Some(parts)) if total == 1 => parts,
+            (false, Some(parts)) => format!("{parts} of each"),
+            (true, Some(parts)) => format!("{returned} and {parts} of each"),
+        };
         self.display.mark_cut();
         let name = self.display.selection.as_deref().unwrap_or(name);
         format!(
-            "{name}: {total} {}, the first {returned} shown; see all with: {}",
+            "{name}: {total} {}, the first {first} shown; see all with: {}",
             self.items(total),
-            command_line::render(&self.reveal())
+            self.command()
         )
     }
 
     /// What a `notice` of `line` is about, or `None` for another line.
     pub(crate) fn noticed(line: &str) -> Option<&str> {
         let is_count = |text: &str| text.parse::<usize>().is_ok();
+        let is_first = |text: &str| {
+            let mut counts = text.strip_suffix(" of each").unwrap_or(text).split(" and ");
+            counts.all(|count| {
+                let (count, parts) = count.split_once(' ').unwrap_or((count, "places"));
+                let is_part = matches!(
+                    parts,
+                    "place" | "places" | "character" | "characters" | NESTED
+                );
+                is_count(count) && is_part
+            })
+        };
         let (line, _) = line.split_once(" shown; see all with: ")?;
-        let (line, returned) = line.rsplit_once(", the first ")?;
+        let (line, first) = line.rsplit_once(", the first ")?;
         let (name, total) = line.rsplit_once(": ")?;
         let (total, _) = total.split_once(' ')?;
-        (is_count(returned) && is_count(total)).then_some(name)
+        (is_first(first) && is_count(total)).then_some(name)
+    }
+
+    /// Whether `line` is the one that ends a cut list (`end`).
+    pub(crate) fn ended(line: &str) -> bool {
+        let withheld = || line.strip_prefix("… ")?.split_once(" more ");
+        withheld().is_some_and(|(count, items)| {
+            count.parse::<usize>().is_ok() && items.contains("see all with: ")
+        })
     }
 
     /// What `count` items of the list are called.
     fn items(&self, count: usize) -> &'static str {
         let (one, many) = match self.list {
             List::Occurrences => ("occurrence", "occurrences"),
+            List::Symbols => ("symbol", "symbols"),
             List::Entries => ("entry", "entries"),
             List::LiteralChars => ("literal character", "literal characters"),
             List::Candidates => ("candidate", "candidates"),
@@ -526,11 +649,16 @@ impl Cap<'_> {
             List::DiffLines => ("diff line", "diff lines"),
             List::Sites => ("site", "sites"),
             List::Lacks => ("lacking property", "lacking properties"),
-            List::Gaps => ("gap", "gaps"),
+            List::Gaps => ("gap line", "gap lines"),
+            List::Places => ("place", "places"),
             List::Results => ("result", "results"),
             List::Unknowns => ("unknown", "unknowns"),
             List::Steps => ("step", "steps"),
             List::Declarations => ("declaration", "declarations"),
+            List::Members => ("member", "members"),
+            List::Uses => ("used declaration", "used declarations"),
+            List::Problems => ("row", "rows"),
+            List::TypeChars => ("type", "types"),
         };
         if count == 1 { one } else { many }
     }
@@ -565,7 +693,7 @@ impl Cap<'_> {
             line.push_str("; ");
             line.push_str(note);
         }
-        let command = command_line::render(&self.reveal());
+        let command = self.command();
         let operation = self.display.operation;
         match self.list {
             List::Candidates if operation.accepts(FlagId::Name) && operation.accepts(FlagId::At) => {
@@ -582,6 +710,7 @@ impl Cap<'_> {
                 "; narrow the edit's name to a.b or give its at as FILE:LINE:COLUMN, or see all with: {command}"
             )),
             List::Occurrences
+            | List::Symbols
             | List::Entries
             | List::LiteralChars
             | List::Lines
@@ -589,10 +718,15 @@ impl Cap<'_> {
             | List::Sites
             | List::Lacks
             | List::Gaps
+            | List::Places
             | List::Results
             | List::Unknowns
             | List::Steps
-            | List::Declarations => {
+            | List::Declarations
+            | List::Members
+            | List::TypeChars
+            | List::Uses
+            | List::Problems => {
                 line.push_str(&format!("; see all with: {command}"));
                 if !self.display.spill {
                     line.push_str(&format!(
@@ -687,34 +821,43 @@ impl Delivery<'_> {
 /// that asked for it.
 pub(crate) struct Section<'a> {
     pub(crate) label: &'a str,
+    /// The labels of the other selections that this is the answer to.
+    pub(crate) others: &'a [String],
     /// Whether `label` is what the request says; it shows a name that is not
     /// Unicode in another form, which no document names it by.
     pub(crate) exact: bool,
     /// The lines on which a search has hits in it, ascending.
     pub(crate) hits: &'a [usize],
-    /// Its result is about no declaration: a search for a name found
-    /// nothing that declares it.
+    /// A search of the whole project selected no symbol.
     pub(crate) empty: bool,
     /// It selects no one declaration, so it failed, even where the source
     /// of what it lists makes its answer a result (`Delivery::text_is_result`).
     pub(crate) unselected: bool,
+    /// A limit ended the request before this was searched for.
+    pub(crate) unreached: bool,
     pub(crate) delivery: Delivery<'a>,
     /// What `delivery` lays its outcome out with.
     pub(crate) display: &'a Display,
 }
 
-/// What became of one of several selections, in a word. A search that found
-/// nothing is a miss only when it was complete.
+/// What became of one of several selections, in a word.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Found,
     Partial,
     NoMatch,
     Failed,
+    Unsearched,
 }
 
 impl State {
-    const ALL: [Self; 4] = [Self::Found, Self::Partial, Self::NoMatch, Self::Failed];
+    const ALL: [Self; 5] = [
+        Self::Found,
+        Self::Partial,
+        Self::NoMatch,
+        Self::Failed,
+        Self::Unsearched,
+    ];
 
     fn word(self) -> &'static str {
         match self {
@@ -722,6 +865,7 @@ impl State {
             Self::Partial => "partial",
             Self::NoMatch => "no match",
             Self::Failed => "failed",
+            Self::Unsearched => "not searched",
         }
     }
 }
@@ -744,12 +888,14 @@ const NAMED: usize = 5;
 /// up to `NAMED` that failed and that match nothing, and each whose answer
 /// is not all there is, partial or cut. Each selection follows, in request
 /// order, as it would be alone, and their notices are the result's; one that
-/// failed and has only a notice is not repeated there. It exits
+/// failed and has only a notice is not repeated there, nor is one that a limit
+/// left without a search, which `unsearched` says of all of them, last. It exits
 /// with the highest code of any, and none is a selection of nothing.
 pub(crate) fn several<'a>(
     operation: &'static str,
     sections: Vec<Section<'a>>,
     skipped: Skipped,
+    unsearched: String,
 ) -> Delivery<'a> {
     let Skipped {
         count: skipped,
@@ -765,10 +911,12 @@ pub(crate) fn several<'a>(
     let mut texts = Some(Vec::with_capacity(sections.len()));
     for Section {
         label,
+        others,
         exact,
         hits,
         empty,
         unselected,
+        unreached,
         delivery,
         display,
     } in sections
@@ -776,15 +924,17 @@ pub(crate) fn several<'a>(
         code = code.max(delivery.code);
         let answered = delivery.text_is_result && !unselected;
         let state = match (answered, delivery.code) {
+            _ if unreached => State::Unsearched,
+            _ if empty => State::NoMatch,
             (false, _) => State::Failed,
-            (true, 0) if empty => State::NoMatch,
             (true, 0) => State::Found,
             (true, _) => State::Partial,
         };
-        found += usize::from(answered && !empty);
-        selections.push((label, state, display));
+        found += usize::from(answered);
+        selections.push((label, others.len(), state, display));
         documents.push(Selected {
             selector: exact.then_some(label),
+            others,
             hits,
             document: delivery.document,
         });
@@ -816,21 +966,22 @@ pub(crate) fn several<'a>(
                         (notice, body)
                     })
                     .unzip();
-                let in_state = |wanted: State| -> Vec<&str> {
-                    let there = |(label, state, _): &(&'a str, State, &Display)| {
-                        (*state == wanted).then_some(*label)
+                let in_state = |wanted: State| -> Vec<String> {
+                    let there = |(label, _, state, _): &(&'a str, usize, State, &Display)| {
+                        (*state == wanted).then(|| paths::named(label))
                     };
                     selections.iter().filter_map(there).collect()
                 };
-                let cut: Vec<&str> = selections
+                let cut: Vec<String> = selections
                     .iter()
                     .filter(|(.., display)| display.was_cut())
-                    .map(|(label, ..)| *label)
+                    .map(|(label, ..)| paths::named(label))
                     .collect();
                 let mut text = format!("{found} of {} selections found", selections.len());
                 for (word, named, most) in [
                     (State::Failed.word(), in_state(State::Failed), NAMED),
                     (State::NoMatch.word(), in_state(State::NoMatch), NAMED),
+                    (State::Unsearched.word(), in_state(State::Unsearched), NAMED),
                     (State::Partial.word(), in_state(State::Partial), usize::MAX),
                     ("cut", cut, usize::MAX),
                 ] {
@@ -843,14 +994,23 @@ pub(crate) fn several<'a>(
                         text.push_str(&format!(" and {} more", named.len() - shown.len()));
                     }
                 }
-                for ((label, state, _), body) in selections.iter().zip(bodies) {
-                    if *state == State::Failed && body.is_empty() {
+                for ((label, others, state, _), body) in selections.iter().zip(bodies) {
+                    if *state == State::Failed && body.is_empty() || *state == State::Unsearched {
                         continue;
                     }
-                    text.push_str(&format!("\n\n[{label}] {}\n{body}", state.word()));
+                    let others = match others {
+                        0 => String::new(),
+                        others => format!(" and {others} more"),
+                    };
+                    let label = paths::named(label);
+                    text.push_str(&format!("\n\n[{label}{others}] {}\n{body}", state.word()));
                 }
+                let notices = notices.into_iter().zip(&selections);
+                let notices = notices
+                    .filter(|(_, (_, _, state, _))| *state != State::Unsearched)
+                    .map(|(notice, _)| notice);
                 Text {
-                    notice: lines([skipped_notice, lines(notices)]),
+                    notice: lines([skipped_notice, lines(notices), unsearched]),
                     body: text,
                 }
             })
@@ -859,8 +1019,7 @@ pub(crate) fn several<'a>(
 }
 
 /// Whether `line` is one that `several` writes around the outcomes, the count
-/// or a `[SELECTOR] STATE`. A name may hold brackets, `src/[id]/page.ts`, so
-/// the one that ends the selector is the one that closes the first.
+/// or a `[SELECTOR] STATE`.
 pub(crate) fn is_around_several(line: &str) -> bool {
     let count = || {
         let (found, rest) = line.split_once(" of ")?;
@@ -868,20 +1027,30 @@ pub(crate) fn is_around_several(line: &str) -> bool {
         let numbers = [found, all].map(|number| number.parse::<usize>().is_ok());
         Some(numbers == [true; 2] && (rest.is_empty() || rest.starts_with("; ")))
     };
-    let heading = || {
-        let mut open = 0_usize;
-        let (end, _) = line.char_indices().find(|(_, character)| {
-            match character {
-                '[' => open += 1,
-                ']' => open = open.saturating_sub(1),
-                _ => {}
-            }
-            open == 0
-        })?;
-        let state = line[end..].strip_prefix("] ")?;
-        Some(State::ALL.iter().any(|known| known.word() == state))
-    };
-    [count(), heading()].contains(&Some(true))
+    count() == Some(true) || headed(line).is_some()
+}
+
+/// Whether `line` is the one that `several` writes above why a selection
+/// failed.
+pub(crate) fn is_failed(line: &str) -> bool {
+    headed(line) == Some(State::Failed)
+}
+
+/// The state in `line`, if it is a `[SELECTOR] STATE`. A name may hold
+/// brackets, `src/[id]/page.ts`, so the one that ends the selector is the one
+/// that closes the first.
+fn headed(line: &str) -> Option<State> {
+    let mut open = 0_usize;
+    let (end, _) = line.char_indices().find(|(_, character)| {
+        match character {
+            '[' => open += 1,
+            ']' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        open == 0
+    })?;
+    let word = line[end..].strip_prefix("] ")?;
+    State::ALL.into_iter().find(|state| state.word() == word)
 }
 
 /// `parts` below each other, without those that are empty.
@@ -900,13 +1069,14 @@ struct Counts {
 /// One result of that document.
 struct Selected<'a> {
     selector: Option<&'a str>,
+    others: &'a [String],
     hits: &'a [usize],
     document: WriteDocument<'a>,
 }
 
 /// The document of `several`: each result is the document of its selection
-/// alone, with its `selector` first, and its `hits` where they are more than
-/// the line that a selector says.
+/// alone, with its `selector` first, those of the `others` that it answers, and
+/// its `hits` where they are more than the line that a selector says.
 fn write_several(
     writer: &mut dyn Write,
     pretty: bool,
@@ -940,6 +1110,7 @@ fn write_several(
     for (index, selected) in documents.into_iter().enumerate() {
         let Selected {
             selector,
+            others,
             hits,
             document,
         } = selected;
@@ -959,6 +1130,9 @@ fn write_several(
             "{item}{{{field}\"selector\":{space}{},",
             json!(selector),
         )?;
+        if !others.is_empty() {
+            write!(writer, "{field}\"others\":{space}{},", json!(others))?;
+        }
         if hits.len() > 1 {
             write!(writer, "{field}\"hits\":{space}{},", json!(hits))?;
         }
@@ -1339,6 +1513,7 @@ pub(crate) fn failure_json(
         Base::Project(config) => document["project"] = json!(config),
         Base::Files => {}
     }
+    revisions::name_in(&mut document);
     document["error"] = json!({
         "kind": kind,
         "message": message,
@@ -1405,9 +1580,25 @@ fn membership(error: &AnalysisError, base: Base) -> String {
 
 /// What decides that a file or directory is not among the searched files.
 pub(crate) fn searched_by(config: &str) -> String {
-    format!(
-        "; the files, include, and exclude of {config}, or of a configuration it extends, decide which files are searched"
-    )
+    format!("{DECIDED_BY}{config}{DECIDES}")
+}
+
+const DECIDED_BY: &str = "; the files, include, and exclude of ";
+const DECIDES: &str = ", or of a configuration it extends, decide which files are searched";
+
+/// The file or directory of which `line` says that (`searched_by`), or `None`
+/// for another line.
+pub(crate) fn not_searched(line: &str) -> Option<&str> {
+    let (said, _) = line.strip_suffix(DECIDES)?.rsplit_once(DECIDED_BY)?;
+    Some(said.rsplit_once(": ")?.0)
+}
+
+/// The file that the system could not read by `line`, `FILE: REASON (os error
+/// N)`, whose reason `io::Error` writes; `None` for another line.
+pub(crate) fn unread(line: &str) -> Option<&str> {
+    let (failure, code) = line.strip_suffix(')')?.rsplit_once(" (os error ")?;
+    code.parse::<u32>().ok()?;
+    Some(failure.rsplit_once(": ")?.0)
 }
 
 /// Write `document`, a library result serialized from its struct, with the
@@ -1483,8 +1674,13 @@ impl<'a> Stream<'a> {
     /// Write a diagnostic of a part of the request to stderr. The highest
     /// code of any part is the exit code.
     pub(crate) fn failed(&mut self, code: u8, text: &str) {
-        self.code = self.code.max(code);
+        self.exits(code);
         to_stderr(text);
+    }
+
+    /// Exit with `code` at least.
+    pub(crate) fn exits(&mut self, code: u8) {
+        self.code = self.code.max(code);
     }
 
     /// Write a result's `lines`, which may be none, at once: whoever reads

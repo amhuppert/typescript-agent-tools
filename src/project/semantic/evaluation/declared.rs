@@ -236,11 +236,17 @@ impl Evaluator<'_, '_> {
             .control
             .as_ref()
             .map(|control| crate::resources::complete_or_abort(control.enter()));
-        self.check_type_worker_completion(expression)?
-            .and_then(|ty| match expression.root {
-                Some(root) => self.conditional_flow_type_completion(ty, root, &expression.location),
-                None => Ok(NativeCompletion::clean(ty)),
+        self.check_type_worker_completion(expression)
+            .and_then(|checked| {
+                checked.and_then(|ty| match expression.root {
+                    Some(root) => {
+                        self.conditional_flow_type_completion(ty, root, &expression.location)
+                    }
+                    None => Ok(NativeCompletion::clean(ty)),
+                })
             })
+            .map(|checked| checked.observe(DemandError::of_type))
+            .map_err(DemandError::of_type)
     }
 
     pub(super) fn check_type_worker_completion(

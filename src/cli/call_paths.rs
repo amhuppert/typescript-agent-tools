@@ -1,7 +1,8 @@
 //! Shared display budget for the authored call edges, independent of
 //! dispatch uncertainty and module gaps. All counts precede display cuts.
-use super::delivery::{self, Delivery, Display, write_displayed, write_document};
-use super::registry::{CALL_EDGES, CANDIDATES, GAPS, UNKNOWNS};
+use super::delivery::{self, Delivery, Display, Text, write_displayed, write_document};
+use super::gaps;
+use super::registry::{CALL_EDGES, CANDIDATES, UNKNOWNS};
 use serde_json::json;
 use std::fmt::Write;
 use typescript_parser::call_paths::*;
@@ -9,6 +10,20 @@ use typescript_parser::references::{Location, ReferenceOutcome};
 use typescript_parser::types::{SelectionFailure, TypeQuery};
 
 use super::paths::{self, place};
+
+/// The heading of an answer: the target's name before its place, and after it
+/// how much is known.
+const AT: &str = " at ";
+const COMPLETE: &str = "complete";
+const PARTIAL: &str = "partial";
+const MODELED: &str = " under modeled dispatch";
+
+/// The name and the place that `line` gives the target, if it is that heading.
+pub(super) fn target(line: &str) -> Option<(&str, &str)> {
+    let (heading, known) = line.strip_suffix(MODELED)?.rsplit_once("  ")?;
+    let target = heading.rsplit_once(AT)?;
+    [COMPLETE, PARTIAL].contains(&known).then_some(target)
+}
 
 pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> Delivery<'a> {
     let result = match answer {
@@ -20,7 +35,7 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
             outcome,
         } => {
             let candidates = match outcome {
-                SelectionFailure::NotFound { candidates }
+                SelectionFailure::NotFound { candidates, .. }
                 | SelectionFailure::Ambiguous { candidates } => candidates,
             };
             let cap = display.cap(&CANDIDATES);
@@ -63,15 +78,8 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                         ),
                     };
                     for candidate in shown {
-                        let anchor = &candidate.anchor;
-                        write!(
-                            text,
-                            "\n  {}:{}:{}",
-                            place(Some(project), &anchor.file),
-                            anchor.line,
-                            anchor.column
-                        )
-                        .unwrap();
+                        let at = super::types::candidate_place(project, candidate);
+                        write!(text, "\n  {at}").unwrap();
                         if let Some(name) = &candidate.selector {
                             write!(text, "  {name}").unwrap();
                         }
@@ -84,7 +92,6 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
     };
     let edges = display.cap(&CALL_EDGES);
     let uncertain = display.cap(&UNKNOWNS);
-    let modules = display.cap(&GAPS);
     let total = result.paths.len() + result.other_callers.len() + result.branches.len();
     let shown = edges.shown(total);
     let mut left = shown;
@@ -97,7 +104,7 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
     let other = take(&result.other_callers);
     let branches = take(&result.branches);
     let unknowns = &result.unknowns[..uncertain.shown(result.unknowns.len())];
-    let gaps = &result.coverage.gaps[..modules.shown(result.coverage.gaps.len())];
+    let gaps = &result.coverage.gaps[..];
     let full = result.outcome == ReferenceOutcome::Complete;
     Delivery {
         code: if full { 0 } else { delivery::PARTIAL },
@@ -107,7 +114,6 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
             for cut in [
                 edges.display(total, shown),
                 uncertain.display(result.unknowns.len(), unknowns.len()),
-                modules.display(result.coverage.gaps.len(), gaps.len()),
             ]
             .into_iter()
             .flatten()
@@ -128,7 +134,7 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                 pretty,
             )
         }),
-        text: delivery::text(move || {
+        text: Some(Box::new(move || {
             let at = |site: &Location| {
                 format!(
                     "{}:{}:{}",
@@ -138,10 +144,10 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                 )
             };
             let mut text = format!(
-                "{} at {}  {} under modeled dispatch",
+                "{}{AT}{}  {}{MODELED}",
                 result.target.name,
                 at(&result.target.location),
-                if full { "complete" } else { "partial" }
+                if full { COMPLETE } else { PARTIAL }
             );
             for entry in &result.entries {
                 write!(
@@ -199,20 +205,9 @@ pub(crate) fn answer<'a>(answer: &'a CallPathsAnswer, display: &'a Display) -> D
                 }
                 uncertain.end(&mut text, result.unknowns.len(), unknowns.len(), None, None);
             }
-            if !gaps.is_empty() {
-                write!(text, "\nCoverage gaps ({})", result.coverage.gaps.len()).unwrap();
-            }
-            for gap in gaps {
-                write!(text, "\n  {} {}", at(&gap.location), gap.message).unwrap();
-            }
-            modules.end(
-                &mut text,
-                result.coverage.gaps.len(),
-                gaps.len(),
-                None,
-                None,
-            );
-            text
-        }),
+            let (gaps, notice) = gaps::text(&result.project, gaps, display);
+            text.push_str(&gaps);
+            Text { notice, body: text }
+        })),
     }
 }

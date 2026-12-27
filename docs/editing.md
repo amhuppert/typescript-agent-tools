@@ -19,7 +19,8 @@ To use a file named `--help` or `-h`, pass `./--help` or `./-h`. A preview
 that saves a plan with either name prints the explicit path for applying it.
 
 Validation is syntax and edit-boundary validation. A prepared edit parses and
-keeps every protected relationship; it is not type-checked.
+keeps every protected relationship; it is not type-checked. With `--project` the
+preview also says which [names](#new-name-problems) the edit leaves unresolved.
 
 ## Commands
 
@@ -426,9 +427,13 @@ the text the project selected in, which refuses a file changed since then
 (`Stale`), and prepares the edits once, as for named files. Only this process
 writes, so a lost service reply never leaves an unknown write.
 
-For a move or rename the client also loads a fresh project with the proposed
-text in memory. This verifies the import or checks that the new declaration
-has exactly the expected references, including unchanged aliases. A rename
+The client then loads a fresh project with the proposed text in memory, and
+compares its [names](#new-name-problems) with those of the project that
+selected the edits. For a move or rename it also verifies the import or checks
+that the new declaration has exactly the expected references, including
+unchanged aliases. That load takes as long as the first request to a project's
+service, about 7 s for 5,400 files; editing a named FILE without `--project`
+does without it. A rename
 preview reports `verification.renamed`, the number of changed identifier
 tokens, and `verification.remaining`, the number of missed references in
 the selected lexical group. The JSON field `verification.scope` is
@@ -436,12 +441,48 @@ the selected lexical group. The JSON field `verification.scope` is
 counts above the diff. A nonzero remainder prevents a plan. Apply checks
 the recorded files. The next project query refreshes as usual.
 
+## New name problems
+
+With `--project` a preview lists the names that the edit leaves unresolved, in the
+rows of [`--check --project`](navigation.md#checking-names), before the line of what
+was validated:
+
+```text
+src/host.ts:7:17: replace_body function stop (stop): body 7:30-7:32
+new name problems: 2
+src/host.ts:8:14 unresolved_name Log; exported by src/types.ts:2:18; 2 places
+src/host.ts:10:3 unresolved_name retry
+validated: syntax, edit boundaries and names; not type-checked
+```
+
+They are the problems that this check finds with the proposed text and does not
+find without it, in the files that the edits change and in those that import from
+them, or in every file where the edits touch a global declaration. Their places are
+in the proposed text. A problem from before is one of the same file, kind, name and
+module, also on another line. Where a file has more of one than before, those at new
+places are new. Problems that the edits solve are not printed, and without a new one
+there is no line. A line `new names not judged: 1 (missing module "./draft")` counts the
+names that the edits put behind a missing module.
+
+This is a report. No edit is refused for it, the exit code stays 0, and a plan
+holds nothing of it, so `--apply` says nothing of names: after it,
+`--check --project` does. An edit without `--project` has no project to ask. Every edit
+of a project that already has an import that leads nowhere is refused. Where the project
+does not load with the proposed text, for example because it imports a package without
+types, the line `names were not checked: MESSAGE` says why, and `validated: …` does not
+name them. A move or rename is refused then.
+
+JSON has the rows as `nameProblems`, one for each place, and the names not judged as
+`notJudged` (`names`, `modules`), both as in the document of `--check --project`. Where
+the names were not checked both are `null`, and `namesError` has the failure.
+
 ## Output
 
 Text names files [from the working directory](navigation.md#paths-in-text),
 in a diff's header too. It gives per edit its selected site as `FILE:LINE:COLUMN: operation kind label
 (selector)`, where it changes the file (`body L:C-L:C`, or `after the statement
-at L:C-L:C`), then `validated: syntax and edit boundaries; not type-checked`
+at L:C-L:C`), then in a project the [new name problems](#new-name-problems), then
+`validated: syntax and edit boundaries; not type-checked`
 and a unified diff of each changed file (a `# line breaks:` line names breaks
 other than LF), and the plan's path with the command that applies it, as
 `plan: PLAN; apply it with: tsparse --apply PLAN`, or `preview only`. A printed
@@ -469,7 +510,7 @@ JSON (`--json`): one document with `operation` (`edit` or `apply`), `outcome`,
 and `effect`. A preview has `outcome` `preview` or `no_change`, `effect`
 `none`, `validation`, `plan`, `next` when a plan was saved (the command that
 applies it as an argument list, `{"argv": ["tsparse", "--apply", PLAN]}`),
-`project` in project mode, and `files`, each with
+`project`, `nameProblems` and `notJudged` in project mode, and `files`, each with
 `file`, `path`, `changed`, `edits` (index, operation, site, fragment, and
 changes with byte spans, positions, and text), and `diff`. Ambiguous and
 missing selections are `show`'s documents with `operation` `edit` and the
@@ -491,11 +532,12 @@ analysis failures reach the same
 ### Display limits
 
 A preview shows at most 400 lines of each changed file's diff, counting its
-`---`, `+++`, `# line breaks:`, and `@@` header lines, and an ambiguous
+`---`, `+++`, `# line breaks:`, and `@@` header lines, at most 50 rows of new name
+problems, whose cut stderr announces, and an ambiguous
 selection at most 50 candidates, the defaults that
 `tsparse --replace-body --help --json` publishes under `limits`
-(`diff_lines` and `candidates`), as navigation's
-[display limits](navigation.md#display-limits) do. `--limit N|all` sets both,
+(`diff_lines`, `problems` and `candidates`), as navigation's
+[display limits](navigation.md#display-limits) do. `--limit N|all` sets all three,
 in every channel; with `-o` and no `--limit` nothing is cut. A cut withholds
 display only: every changed file is still listed, in text and in `files`,
 with its edits and site; the plan, when `--plan` saved one, holds the complete
@@ -549,8 +591,9 @@ if let Outcome::Ready(batch) = editing::prepare(&request)? {
 
 `editing::prepare` prepares edits of named files; in a project,
 `ProjectSession::execute(ProjectRequest::Edit(request))` answers a
-`Selected`, and `editing::bind` prepares its selection. Both give an
-`Outcome<PreparedBatch>`: `Ready`, `Unselected` (with `show`'s outcome), or
+`Selected`, and `editing::bind` prepares its selection. They give an
+`Outcome<PreparedBatch>` and an `Outcome<Bound>`, which has the `batch` and what it does
+to the project's `names`: `Ready`, `Unselected` (with `show`'s outcome), or
 `Rejected` (a `Rejection` with its `RejectionKind`); inputs that cannot be
 analyzed are `AnalysisError`s. A `PreparedBatch` exposes each file's original
 and proposed text and bytes, edits, and diff, and is constructed only by
@@ -566,6 +609,7 @@ failures injected at each step of applying; `tests/editing_plans.rs` plans;
 `tests/editing_project.rs` project selection and binding; and
 `tests/editing_cli.rs` the command contract, including service and direct
 agreement. `tests/structural_edits.rs` covers import, member and declaration
-edits, cross-file moves, lexical rename and plan replay. `tools/editing-flows.mjs` runs preview, plan, apply, and follow-up
+edits, cross-file moves, lexical rename and plan replay.
+`tests/edit_name_problems.rs` covers the new name problems. `tools/editing-flows.mjs` runs preview, plan, apply, and follow-up
 queries on a disposable project copy; see
 [validation](validation.md#editing-on-command-center).

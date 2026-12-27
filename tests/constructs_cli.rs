@@ -254,16 +254,16 @@ fn partial_unselected_and_refused_answers_exit_one() {
         ),
         "{text}"
     );
-    assert_eq!(text.matches("\ngap ").count(), 3, "{text}");
-    // Gaps are a bounded list too; the library result keeps every one.
+    assert_eq!(text.matches("\ngap: ").count(), 3, "{text}");
+    // Their lines are a bounded list too; the document keeps every gap.
     let output = service.both(&["--constructs", "--name", "View", "--limit", "2"]);
     let text = stdout(&output);
-    assert_eq!(text.matches("\ngap ").count(), 2, "{text}");
+    assert_eq!(text.matches("\ngap: ").count(), 2, "{text}");
     assert!(
-        text.lines().any(|line| line.starts_with(
-            "… 1 more gap; see all with: tsparse --constructs --name View --limit all"
-        )),
-        "{text}"
+        String::from_utf8_lossy(&output.stderr).starts_with(
+            "tsconfig.json: 3 gap lines, the first 2 shown; see all with: tsparse --constructs --name View --limit all"
+        ),
+        "{output:?}"
     );
     let document: Value = serde_json::from_slice(
         &service
@@ -271,11 +271,8 @@ fn partial_unselected_and_refused_answers_exit_one() {
             .stdout,
     )
     .unwrap();
-    assert_eq!(document["coverage"]["gaps"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        document["display"]["gaps"],
-        json!({"total": 3, "returned": 2})
-    );
+    assert_eq!(document["coverage"]["gaps"].as_array().unwrap().len(), 3);
+    assert_eq!(document["display"].get("gaps"), None);
     assert_eq!(document["outcome"], "partial");
 
     let service = self::service();

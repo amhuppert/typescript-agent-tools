@@ -7,7 +7,11 @@
 //! | `FILE:LINE:COLUMN:TEXT` | `rg --column`, `rg --vimgrep` | the same |
 //! | `FILE(LINE,COLUMN): error TS…` | `tsc` | the line |
 //! | `FILE:LINE:COLUMN - error TS…` | `tsc --pretty` | the line |
+//! | `    at NAME (FILE:LINE:COLUMN)`, ` ❯ NAME FILE:LINE:COLUMN` | a stack trace (`frame`) | the line |
 //! | an operand with a FILE (`super::selector`) | `rg -l`, `rg -o`, a list | as that operand |
+//!
+//! A search for references asks for the name at the column of a line where one
+//! is, which counts bytes in a search's output and UTF-16 units in the others.
 //!
 //! FILE stands at the start of the line and ends at the first `:LINE:`, so
 //! that neither it nor TEXT has to be free of `:`. Where that is the end of
@@ -17,22 +21,43 @@
 //! source that `tsc --pretty` quotes and its summary, and a line about a
 //! file that navigation does not read.
 //!
+//! An answer of this tool, both of its streams, selects what its rows do
+//! (`Row`). The lines around them have whole forms (`is_about_an_answer`),
+//! before which a row is looked for, since the name of a file may begin as one
+//! of them does. Why one of several selections failed is any text, and stands
+//! below the heading that says so (`delivery::is_failed`): one line, and what
+//! it goes on with has a form or is indented. No line below it is taken for
+//! more of it, since a search may follow there. A source may hold what these
+//! lines say, so one that reads as a hit is a hit while its text is on its
+//! line (`Search::said`).
+//!
+//! That is all that tells an answer from a search. Why a selection failed
+//! that was asked for alone, or a file of several outlines, is any text
+//! without a heading: `FILE:LINE:COLUMN: MESSAGE` reads as a hit whose text is
+//! gone, and is reported as one. To pass over it would pass over such a hit,
+//! whose text may begin with a space as the message does.
+//!
 //! Lines are bytes until their FILE is known to be text: a cut may end a
 //! TEXT inside a character, and one line that is no UTF-8 says nothing about
 //! the others. Colours are no part of a line, which is read without them
 //! only: with them, a TEXT that quotes a place could pass for the hit.
 
+use super::check::{self, There};
 use super::delivery::{self, Cap};
+use super::navigation::{self, Missed};
+use super::outlines::LeftOut;
 use super::selector::{self, Refused, Selection, navigable};
+use super::{call_paths, constructs, gaps, member_table, references, selections, summary};
 use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::HashSet;
-use std::iter;
+use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::str;
-use typescript_parser::navigation::{Kind, LineText, is_input_name};
-use typescript_parser::references::{ReferenceGapReason, Role};
+use typescript_parser::navigation::{HitRow, Kind, LineText, is_absent_at_commit, is_input_name};
+use typescript_parser::references::Role;
 use typescript_parser::selections::{Choice, Site};
+use typescript_parser::types::TypeRowLabel;
 
 /// What the lines of a search name.
 #[derive(Debug, Default)]
@@ -45,6 +70,14 @@ pub(crate) struct Search {
     /// How many lines there are, and how many of them name nothing.
     pub(crate) lines: usize,
     pub(crate) skipped: usize,
+    /// Which of the selections, by index, are of a line that an answer of
+    /// this tool may have: it names nothing unless its text is on its line.
+    pub(crate) said: HashSet<usize>,
+    /// Which of them are rows that begin with the position of a declaration.
+    pub(crate) rows: HashMap<usize, HitRow>,
+    /// Where the rows declare what they count that begin with another position
+    /// of it: what its reader is shown.
+    pub(crate) declared: HashMap<usize, Selection>,
 }
 
 /// What most lines of a search lack, with the first that does.
@@ -59,6 +92,10 @@ pub(crate) enum Lacks {
 /// What one line names.
 enum Named {
     Selections(Vec<Selection>),
+    /// The declaration of a row, and where that is if the row is elsewhere.
+    Row(Selection, HitRow, Option<Box<Selection>>),
+    /// What a line selects if it is a hit, and no line of an answer.
+    Said(Selection),
     /// A file whose name is not Unicode.
     Unnamable(Vec<u8>),
     NoNumber,
@@ -91,7 +128,10 @@ pub(crate) fn read(input: &[u8]) -> Result<Search, Lacks> {
     // places one.
     let mut under_file = false;
     let mut heading = false;
+    // Whether the line before heads a selection that failed.
+    let mut is_reason = false;
     for (line, without_file) in lines.iter().zip(without_file(&lines)) {
+        let below_failed = mem::replace(&mut is_reason, is_failed(&line.plain));
         if let Some(separator) = without_file {
             search.skipped += 1;
             if separator == b':' {
@@ -105,7 +145,7 @@ pub(crate) fn read(input: &[u8]) -> Result<Search, Lacks> {
             continue;
         }
         under_file = false;
-        match named(line, &searched) {
+        match named(line, &searched, below_failed) {
             Named::Selections(selections) => {
                 placed += 1;
                 under_file = matches!(
@@ -116,6 +156,19 @@ pub(crate) fn read(input: &[u8]) -> Result<Search, Lacks> {
                     }]
                 );
                 search.selections.extend(selections);
+            }
+            Named::Row(selection, row, declared) => {
+                placed += 1;
+                let at = search.selections.len();
+                search.rows.insert(at, row);
+                search
+                    .declared
+                    .extend(declared.map(|declared| (at, *declared)));
+                search.selections.push(selection);
+            }
+            Named::Said(selection) => {
+                search.said.insert(search.selections.len());
+                search.selections.push(selection);
             }
             Named::Unnamable(file) => {
                 placed += 1;
@@ -146,6 +199,10 @@ pub(crate) fn read(input: &[u8]) -> Result<Search, Lacks> {
     }
 }
 
+/// How long git's abbreviation of a commit is at least (`core.abbrev`). One of
+/// digits alone begins a row of `--rev`; no file has a line with such a number.
+const COMMIT_LENGTH: usize = 7;
+
 /// What ends the number of each of `lines` that a search prints without its
 /// file, `LINE:TEXT` of a hit and `LINE-TEXT` of a line around one. A file may
 /// have a name of the second form, so that needs a hit in the same group. Its
@@ -153,8 +210,9 @@ pub(crate) fn read(input: &[u8]) -> Result<Search, Lacks> {
 fn without_file(lines: &[Written]) -> Vec<Option<u8>> {
     let mut separators: Vec<Option<u8>> = lines
         .iter()
-        .map(|line| match digits(&line.plain)?.1.first()? {
-            separator @ (b':' | b'-') => Some(*separator),
+        .map(|line| match digits(&line.plain)? {
+            (number, _) if number.len() >= COMMIT_LENGTH => None,
+            (_, [separator @ (b':' | b'-'), ..]) => Some(*separator),
             _ => None,
         })
         .collect();
@@ -184,7 +242,8 @@ pub(crate) fn pasted(operand: &str) -> Option<Selection> {
     }
     match printed(&line, &HashSet::new())? {
         Named::Selections(selections) => selections.into_iter().next(),
-        Named::Unnamable(_) | Named::NoNumber | Named::Nothing => None,
+        Named::Row(selection, ..) => Some(selection),
+        Named::Said(_) | Named::Unnamable(_) | Named::NoNumber | Named::Nothing => None,
     }
 }
 
@@ -260,7 +319,11 @@ enum Place<'a> {
         rest: &'a [u8],
     },
     /// A message of the compiler, which prints no source.
-    Message { file: &'a [u8], line: &'a [u8] },
+    Message {
+        file: &'a [u8],
+        line: &'a [u8],
+        column: &'a [u8],
+    },
     /// `FILE-LINE-TEXT`, a line around a hit.
     Context,
 }
@@ -281,8 +344,12 @@ fn place<'a>(line: &'a [u8], searched: &HashSet<&[u8]>) -> Option<Place<'a>> {
         match (separator, after.split_first()) {
             (b':', Some((b':', rest))) => {
                 return Some(match digits(rest) {
-                    Some((_, message)) if message.starts_with(b" - error TS") => {
-                        Place::Message { file, line: number }
+                    Some((column, message)) if message.starts_with(b" - error TS") => {
+                        Place::Message {
+                            file,
+                            line: number,
+                            column,
+                        }
                     }
                     _ => Place::Hit {
                         file,
@@ -294,10 +361,16 @@ fn place<'a>(line: &'a [u8], searched: &HashSet<&[u8]>) -> Option<Place<'a>> {
             (b'-', Some((b'-', _))) if navigable(file) || searched.contains(file) => {
                 return Some(Place::Context);
             }
-            (b'(', Some((b',', rest)))
-                if digits(rest).is_some_and(|(_, rest)| rest.starts_with(b"): error TS")) =>
-            {
-                return Some(Place::Message { file, line: number });
+            (b'(', Some((b',', rest))) => {
+                if let Some((column, message)) = digits(rest)
+                    && message.starts_with(b"): error TS")
+                {
+                    return Some(Place::Message {
+                        file,
+                        line: number,
+                        column,
+                    });
+                }
             }
             _ => {}
         }
@@ -319,14 +392,19 @@ fn after_column(rest: &[u8]) -> Option<&[u8]> {
     digits(rest)?.1.strip_prefix(b":")
 }
 
-fn named(line: &Written, searched: &HashSet<&[u8]>) -> Named {
+/// What `line` names, which may be the reason of a failed selection where it
+/// stands `below_failed`, the heading of one.
+fn named(line: &Written, searched: &HashSet<&[u8]>, below_failed: bool) -> Named {
     let plain = &*line.plain;
+    if let Some(frame) = frame(plain) {
+        return frame.named();
+    }
     // The lines after a message, and the source that it quotes.
     if plain.starts_with(b" ") || plain.starts_with(b"\t") || line.raw.starts_with(b"\x1b[7m") {
         return Named::Nothing;
     }
-    if is_about_an_answer(plain) {
-        return Named::Nothing;
+    if !is_row(plain) && (below_failed || is_about_an_answer(plain)) {
+        return said(line, searched);
     }
     if let Some(named) = printed(line, searched) {
         return named;
@@ -345,7 +423,7 @@ fn named(line: &Written, searched: &HashSet<&[u8]>) -> Named {
             let in_file = selections.iter().all(|selection| match &selection.choice {
                 Choice::File(file) => file.to_str().is_some_and(is_input_name),
                 Choice::Site(Site::Name { file, .. }) => file.is_some(),
-                Choice::Line { .. } | Choice::Site(Site::At { .. }) => true,
+                Choice::Line { .. } | Choice::Row { .. } | Choice::Site(Site::At { .. }) => true,
             });
             match in_file {
                 true => Named::Selections(selections),
@@ -355,6 +433,19 @@ fn named(line: &Written, searched: &HashSet<&[u8]>) -> Named {
         Err(Refused::Items { .. }) => Named::NoNumber,
         Err(Refused::Empty | Refused::Stdin | Refused::NoFile) => Named::Nothing,
     }
+}
+
+/// What a line that an answer of this tool may have names: the place of a hit,
+/// which prints the text there.
+fn said(line: &Written, searched: &HashSet<&[u8]>) -> Named {
+    let Some(Named::Selections(selections)) = printed(line, searched) else {
+        return Named::Nothing;
+    };
+    let hit = selections.into_iter().find(|selection| {
+        let choice = &selection.choice;
+        matches!(choice, Choice::Line { text: Some(_), .. })
+    });
+    hit.map_or(Named::Nothing, Named::Said)
 }
 
 /// What a line that is no text names, which is one of the forms of an
@@ -377,9 +468,13 @@ fn undecodable(line: &[u8]) -> Named {
 /// line of another form.
 fn printed(line: &Written, searched: &HashSet<&[u8]>) -> Option<Named> {
     let mut row = None;
+    let mut at = None;
     let (file, number, text) = match place(&line.plain, searched)? {
         Place::Context => return Some(Named::Nothing),
-        Place::Message { file, line } => (file, line, None),
+        Place::Message { file, line, column } => {
+            at = self::number(column);
+            (file, line, None)
+        }
         Place::Hit {
             file,
             line: number,
@@ -390,9 +485,12 @@ fn printed(line: &Written, searched: &HashSet<&[u8]>) -> Option<Named> {
             {
                 return Some(Named::Selections(selections));
             }
-            row = self::row(rest);
-            let text = row.is_none().then(|| LineText::new(readings(rest)));
-            (file, number, text)
+            let text;
+            (row, text) = match self::row(rest) {
+                Some(Row::Occurrence(text)) => (None, text),
+                row => (row, text_of(rest)),
+            };
+            (file, number, Some(text))
         }
     };
     if !navigable(file) {
@@ -406,9 +504,42 @@ fn printed(line: &Written, searched: &HashSet<&[u8]>) -> Option<Named> {
         return Some(Named::Unnamable(file.to_owned()));
     };
     let number = str::from_utf8(number).expect("digits are text");
-    if let Some(Row::Declaration { column }) = row {
-        let selections = selector::listed(file, &format!("{number}:{column}"));
-        return Some(selections.map_or(Named::Nothing, Named::Selections));
+    match row {
+        Some(Row::Declaration {
+            column,
+            member,
+            counted,
+        }) => {
+            let at = |file: &str, place: &str, name: Option<String>| {
+                let selections = selector::listed(file, place)?;
+                let Selection { label, choice } = selections.into_iter().next()?;
+                let Choice::Site(Site::At { file, position }) = choice else {
+                    return None;
+                };
+                let choice = Choice::Row {
+                    file,
+                    position,
+                    name,
+                };
+                Some(Selection { label, choice })
+            };
+            let (name, declared) = counted.map_or((None, None), |(name, declared)| {
+                (Some(name.to_owned()), declared)
+            });
+            let place = format!("{number}:{column}");
+            let Some(row) = at(file, &place, name.clone()) else {
+                return Some(Named::Nothing);
+            };
+            let declared = declared.and_then(|declared| {
+                // Its name may have a `:` too.
+                let (rest, column) = declared.rsplit_once(':')?;
+                let (file, line) = rest.rsplit_once(':')?;
+                at(file, &format!("{line}:{column}"), name.clone()).map(Box::new)
+            });
+            return Some(Named::Row(row, HitRow { member, name }, declared));
+        }
+        Some(Row::Nameless) => return Some(Named::Nothing),
+        Some(Row::Occurrence(_)) | None => {}
     }
     Some(match selector::number(number) {
         Some(line) => Named::Selections(vec![Selection {
@@ -417,49 +548,282 @@ fn printed(line: &Written, searched: &HashSet<&[u8]>) -> Option<Named> {
                 file: file.into(),
                 line,
                 text,
+                column: at,
             },
         }]),
         None => Named::Nothing,
     })
 }
 
+/// A line of a stack trace, whose place is of a file unless it is one of the
+/// runtime's own.
+struct Frame<'a> {
+    /// As the path that a URL stands for.
+    file: Cow<'a, [u8]>,
+    line: &'a [u8],
+    column: &'a [u8],
+}
+
+/// `line` as one of a stack trace: `at NAME (PLACE)` and `at PLACE` as V8 and
+/// Bun print it, the second only indented, and `❯ NAME PLACE` as Vitest does.
+/// A PLACE is `FILE:LINE:COLUMN`, with a path or a `file:` URL, and a path may
+/// hold parentheses. A line of this form without a place, such as one of `eval`,
+/// is of none.
+fn frame(line: &[u8]) -> Option<Frame<'_>> {
+    let called = line.trim_ascii_start();
+    let is_indented = called.len() < line.len();
+    let place = if let Some(called) = called.strip_prefix(b"at ") {
+        let argument = called.windows(2).position(|pair| pair == b" (");
+        match (argument, called.strip_suffix(b")")) {
+            (Some(at), Some(called)) => &called[at + 2..],
+            _ if is_indented => called.strip_prefix(b"async ").unwrap_or(called),
+            _ => return None,
+        }
+    } else {
+        let called = called.strip_prefix("❯ ".as_bytes())?;
+        // A name has no space, and one in a path cannot be told from it.
+        called.rsplit(|&byte| byte == b' ').next()?
+    };
+    let number = |place: &'_ [u8]| -> Option<usize> {
+        let digits = place.iter().rev().take_while(|byte| byte.is_ascii_digit());
+        let at = place.len() - digits.count();
+        (at < place.len() && at > 1 && place[at - 1] == b':').then_some(at)
+    };
+    let column = number(place)?;
+    let line = number(&place[..column - 1])?;
+    let file = &place[..line - 1];
+    Some(Frame {
+        file: match file.strip_prefix(b"file://") {
+            Some(path) => Cow::Owned(path_of_url(path)),
+            None => Cow::Borrowed(file),
+        },
+        line: &place[line..column - 1],
+        column: &place[column..],
+    })
+}
+
+impl Frame<'_> {
+    /// The line of its file, unless that is a dependency's: a trace has many of
+    /// those, and none is about the code that its reader works on.
+    fn named(&self) -> Named {
+        let file = &*self.file;
+        let segments = file.split(|byte| matches!(byte, b'/' | b'\\'));
+        if !navigable(file) || segments.into_iter().any(|name| name == b"node_modules") {
+            return Named::Nothing;
+        }
+        let Ok(file) = str::from_utf8(file) else {
+            return Named::Unnamable(file.to_owned());
+        };
+        let Some(line) = number(self.line) else {
+            return Named::Nothing;
+        };
+        Named::Selections(vec![Selection {
+            label: format!("{file}:{line}"),
+            choice: Choice::Line {
+                file: file.into(),
+                line,
+                text: None,
+                column: number(self.column),
+            },
+        }])
+    }
+}
+
+/// The path that the rest of a URL after `file://` names: without its query and
+/// fragment, and with each `%XX` as the byte that it stands for.
+fn path_of_url(url: &[u8]) -> Vec<u8> {
+    let end = url.iter().position(|byte| matches!(byte, b'?' | b'#'));
+    let mut rest = &url[..end.unwrap_or(url.len())];
+    let mut path = Vec::with_capacity(rest.len());
+    while let Some((&byte, after)) = rest.split_first() {
+        let digits = after.get(..2).filter(|_| byte == b'%');
+        let digits = digits.filter(|digits| digits.iter().all(u8::is_ascii_hexdigit));
+        let escaped = digits.and_then(|digits| str::from_utf8(digits).ok());
+        match escaped.and_then(|digits| u8::from_str_radix(digits, 16).ok()) {
+            Some(escaped) => {
+                path.push(escaped);
+                rest = &after[2..];
+            }
+            None => {
+                path.push(byte);
+                rest = after;
+            }
+        }
+    }
+    path
+}
+
+/// The number that `digits` spell, if a line or a column can have it.
+fn number(digits: &[u8]) -> Option<usize> {
+    selector::number(str::from_utf8(digits).ok()?)
+}
+
 /// A row that this tool prints, which begins `FILE:LINE:COLUMN WORD` and
 /// carries no text of its line.
 enum Row<'a> {
-    /// Of `--outline` or of `--show -`: the declaration there.
-    Declaration { column: &'a str },
-    /// Of `--references`, which asks for the code around it; so does the row
-    /// of an import or export, whose position may be one of its names.
-    Occurrence,
+    /// Of `--outline`, of `--show -`, of `--references --summary` or of
+    /// `--type --expand`: the declaration there.
+    Declaration {
+        column: &'a str,
+        /// What a row of `--type --expand` says is there. One of `--outline`
+        /// may read as such a row: it names what its position selects.
+        member: Option<TypeRowLabel>,
+        /// What a row of `--references --summary` calls it, and where it is
+        /// declared if that is elsewhere.
+        counted: Option<(&'a str, Option<&'a str>)>,
+    },
+    /// Of `--type --expand`, of what is no declaration: an expression.
+    Nameless,
+    /// Of `--references`, `--definition`, `--constructs` or `--check`, which asks
+    /// for the code around it; so does the row of an import or export, whose position
+    /// may be one of its names. The text is what is at the column.
+    Occurrence(LineText),
 }
 
-/// The row that goes on with `rest` after `FILE:LINE:`, by the word that
-/// follows its column.
+/// The name of a default export, and the word that makes one.
+const DEFAULT: &str = "default";
+
+/// The row that goes on with `rest` after `FILE:LINE:`, by the words that
+/// follow its column.
 fn row(rest: &[u8]) -> Option<Row<'_>> {
     let (column, words) = digits(rest)?;
+    let column = str::from_utf8(column).expect("digits are text");
     let words = str::from_utf8(words).ok()?.strip_prefix(' ')?;
-    let word = Value::from(words.split([' ', ',']).next()?);
-    if Role::deserialize(&word).is_ok() {
-        Some(Row::Occurrence)
-    } else if Kind::deserialize(&word).is_ok() {
-        let column = str::from_utf8(column).expect("digits are text");
-        Some(Row::Declaration { column })
-    } else {
-        None
+    if let Some(name) = summary::name_in_row(words) {
+        return Some(match name {
+            // A default export without a name is no declaration that has one, so
+            // the row asks for the code around the word.
+            DEFAULT => {
+                let column = selector::number(column)?;
+                Row::Occurrence(LineText::at(column, vec![name.to_owned()]))
+            }
+            _ => Row::Declaration {
+                column,
+                member: None,
+                counted: Some((name, summary::declared_in_row(words))),
+            },
+        });
     }
+    if let Some(there) = check::there(words) {
+        return Some(match there {
+            There::Token(name) => {
+                let column = selector::number(column)?;
+                Row::Occurrence(LineText::at(column, vec![name]))
+            }
+            There::Statement => {
+                let words = ["import", "export"].map(str::to_owned);
+                Row::Occurrence(LineText::new(words.into()))
+            }
+        });
+    }
+    let word = |words: &str| Value::from(words.split([' ', ',']).next().unwrap_or_default());
+    let occurrence = match constructs::is_site(words) {
+        true => Some(Occurrence::Named(vec![constructs::SITE.to_owned()])),
+        false => occurrence(words),
+    };
+    if let Some(occurrence) = occurrence {
+        let column = selector::number(column)?;
+        return Some(Row::Occurrence(match occurrence {
+            Occurrence::Named(names) => LineText::at(column, names),
+            Occurrence::Declared(name) => LineText::declared(column, name),
+        }));
+    }
+    let member = TypeRowLabel::read(words);
+    let is_declared = match (&member, Kind::deserialize(&word(words))) {
+        (Some(member), _) => member.is_declared(),
+        (None, Ok(_)) => true,
+        (None, Err(_)) => return None,
+    };
+    Some(match is_declared {
+        true => Row::Declaration {
+            column,
+            member,
+            counted: None,
+        },
+        false => Row::Nameless,
+    })
+}
+
+/// What the row of an occurrence says is at its position.
+enum Occurrence {
+    /// One of these.
+    Named(Vec<String>),
+    /// What `LineText::declared` reads.
+    Declared(String),
+}
+
+/// The row that goes on with `words` after its position: `ROLES NAME` and
+/// `ROLES (HERE) NAME` of `references::row_text`, whose names are whole, and
+/// `import NAME, NAME from "m"`, `export NAME` and `export export = VALUE` of an
+/// outline, which has a list. A row of a search for a name may begin as one of
+/// the last does, and so may the first line about the type of an import, so
+/// those have every reading.
+fn occurrence(words: &str) -> Option<Occurrence> {
+    let mut roles = Vec::new();
+    let mut rest = words;
+    let mut is_last = false;
+    while !is_last {
+        // An editor may have dropped the space before an empty name.
+        let (role, after) = rest.split_once(' ').unwrap_or((rest, ""));
+        is_last = !role.ends_with(',');
+        roles.push(Role::deserialize(&Value::from(role.trim_end_matches(','))).ok()?);
+        rest = after;
+    }
+    if roles.contains(&Role::Declaration) {
+        return Some(Occurrence::Declared(rest.to_owned()));
+    }
+    let here = || Some(rest.strip_prefix('(')?.split_once(") ")?.0);
+    let mut names = vec![rest];
+    if let Some(here) = here() {
+        names.push(here);
+    } else if matches!(roles[..], [Role::Import | Role::Export]) {
+        let listed = rest.split_once(" from ").map_or(rest, |(names, _)| names);
+        names.extend(listed.split([' ', ',']).filter(|name| !name.is_empty()));
+    }
+    let mut names: Vec<_> = names.into_iter().map(str::to_owned).collect();
+    let of_type = TypeRowLabel::read(words);
+    names.extend(of_type.and_then(|label| Some(label.other_name()?.to_owned())));
+    Some(Occurrence::Named(names))
+}
+
+/// Whether `line` is a row, of a file that navigation reads.
+fn is_row(line: &[u8]) -> bool {
+    match place(line, &HashSet::new()) {
+        Some(Place::Hit { file, rest, .. }) => navigable(file) && row(rest).is_some(),
+        Some(Place::Message { .. } | Place::Context) | None => false,
+    }
+}
+
+/// Whether `line` heads the reason why one of several selections failed.
+fn is_failed(line: &[u8]) -> bool {
+    str::from_utf8(line).is_ok_and(delivery::is_failed)
 }
 
 /// Whether `line` belongs to an answer of this tool without being a row: one
 /// that `delivery::several` writes around the answers to several selections,
-/// or one that `references` writes about its occurrences,
+/// or one that `references`, `constructs`, `call_paths`, `gaps` or `navigation`
+/// writes about its rows, or for want of them,
 /// - `CONFIG: …`, the header, a failure or a notice; a configuration is JSON;
 /// - `SELECTOR: N …, the first M shown; …`, the notice of one of several;
-/// - `gap FILE:LINE:COLUMN: REASON: …`, a place that could not be searched;
+/// - `gap: … (PLACES)`, what could not be searched;
 /// - `group N: …`, the heading of a symbol;
-/// - `N catalog members … not searched …`.
+/// - `target TYPE, declared at FILE:LINE:COLUMN`;
+/// - `NAME at FILE:LINE:COLUMN  … under modeled dispatch`, the target of paths;
+/// - `… N more …; see all with: …`, the end of a list that was cut;
+/// - `FILE:LINE:COLUMN: …`, what `--definition` does not follow there;
+/// - `FILE:LINE: no declaration covers this line; …`;
+/// - `FILE: no row contains …; N rows searched`, and `FILE: no rows; …`;
+/// - `read one with: …` and `… find its declaration with: …`, of `--show`;
+/// - `FILE: …`, that the project does not search it or that it cannot be read;
+/// - `DIR: --no-tests left out …`, of `--outline`;
+/// - `- KIND NAME: TYPE`, a member of a type that no searched file declares;
+/// - `SELECTOR  not found: …`, a row of `--summary` that counts nothing;
+/// - `- NAME  N uses: …`, one of a symbol that no searched file names.
+///
+/// What such a line goes on with stands indented below it (`named`).
 ///
 /// Each form is whole, since the name of a file may begin with its words.
-fn is_about_an_answer(line: &[u8]) -> bool {
+fn is_about_an_answer<'a>(line: &'a [u8]) -> bool {
     let Ok(line) = str::from_utf8(line) else {
         return false;
     };
@@ -467,47 +831,99 @@ fn is_about_an_answer(line: &[u8]) -> bool {
         let (config, _) = line.split_once(": ")?;
         Some(config.ends_with(".json") && place(config.as_bytes(), &HashSet::new()).is_none())
     };
-    let gap = || {
-        let place = place(line.strip_prefix("gap ")?.as_bytes(), &HashSet::new())?;
-        let Place::Hit { rest, .. } = place else {
+    let after_place = |line: &'a str| match place(line.as_bytes(), &HashSet::new())? {
+        Place::Hit { rest, .. } => str::from_utf8(digits(rest)?.1).ok(),
+        Place::Message { .. } | Place::Context => None,
+    };
+    // Whether a message can be about what stands before it. A hit has its text
+    // there, which may quote a message.
+    let is_file = |name: &str| place(format!("{name}:").as_bytes(), &HashSet::new()).is_none();
+    let is_selector = |name: &str| match place(format!("{name}:").as_bytes(), &HashSet::new()) {
+        Some(Place::Hit { rest, .. }) => {
+            rest.is_empty() || after_column(rest).is_some_and(<[u8]>::is_empty)
+        }
+        Some(Place::Message { .. } | Place::Context) => false,
+        None => true,
+    };
+    let target = || {
+        let (name, place) = match call_paths::target(line) {
+            Some((name, place)) => (Some(name), place),
+            None => (None, constructs::declared_target(line)?),
+        };
+        Some(name.is_none_or(is_selector) && after_place(place)?.is_empty())
+    };
+    let of_file = || {
+        let named = Missed::noticed(line).or_else(|| delivery::not_searched(line));
+        let absent = || {
+            let mut ends = line.match_indices(": ");
+            let (end, _) = ends.find(|(end, _)| is_absent_at_commit(&line[end + 2..]))?;
+            Some(&line[..end])
+        };
+        Some(is_file(
+            named.or_else(|| delivery::unread(line)).or_else(absent)?,
+        ))
+    };
+    let notice = || Cap::noticed(line).map(is_selector);
+    let left_out = || LeftOut::noticed(line).map(is_file);
+    let not_there = || {
+        let Place::Hit { rest, .. } = place(line.as_bytes(), &HashSet::new())? else {
             return None;
         };
-        let message = str::from_utf8(after_column(rest)?.strip_prefix(b" ")?).ok()?;
-        let reason = Value::from(message.split_once(": ")?.0);
-        Some(ReferenceGapReason::deserialize(&reason).is_ok())
+        let rest = str::from_utf8(rest).ok()?;
+        Some(
+            match after_place(line).and_then(|rest| rest.strip_prefix(": ")) {
+                Some(message) => references::is_not_followed(message),
+                None => navigation::is_not_covered(rest.strip_prefix(' ')?),
+            },
+        )
     };
-    let notice = || match place(Cap::noticed(line)?.as_bytes(), &HashSet::new()) {
-        // A hit has its text there, which may quote a notice.
-        Some(Place::Hit { rest, .. }) => Some(digits(rest)?.1.is_empty()),
-        Some(Place::Message { .. } | Place::Context) => None,
-        None => Some(true),
-    };
-    let counted = |start: &str, end: &str| {
-        let after = digits(line.strip_prefix(start)?.as_bytes())?.1;
-        Some(after.starts_with(end.as_bytes()))
+    let group = || {
+        let (_, name) = digits(line.strip_prefix("group ")?.as_bytes())?;
+        Some(name.starts_with(b": "))
     };
     delivery::is_around_several(line)
-        || [of_project(), notice(), gap(), counted("group ", ": ")].contains(&Some(true))
-        || counted("", " catalog member") == Some(true) && line.contains(" not searched")
+        || selections::is_unreached(line)
+        || summary::is_failed(line)
+        || summary::is_without_place(line)
+        || gaps::is_line(line)
+        || Cap::ended(line)
+        || navigation::is_command(line)
+        || member_table::is_without_place(line)
+        || [
+            of_project(),
+            of_file(),
+            notice(),
+            left_out(),
+            not_there(),
+            group(),
+            target(),
+        ]
+        .contains(&Some(true))
 }
 
-/// The texts that what follows `FILE:LINE:` may be: all of it, or what
-/// follows a column, each also without ripgrep's mark of an omission.
-fn readings(rest: &[u8]) -> Vec<String> {
-    let mut readings = Vec::new();
-    for text in iter::once(rest).chain(after_column(rest)) {
-        let text = match str::from_utf8(text) {
-            Ok(text) => text,
-            // It ends inside a character.
-            Err(error) if error.error_len().is_none() => {
-                str::from_utf8(&text[..error.valid_up_to()]).expect("text up to there")
-            }
-            // No source that navigation reads holds it.
-            Err(_) => continue,
-        };
-        readings.push(text.to_owned());
-        readings.extend(before_omission(text).map(str::to_owned));
+/// The text that follows `FILE:LINE:`: all of it, or what follows a column.
+fn text_of(rest: &[u8]) -> LineText {
+    let text = LineText::new(readings(rest));
+    let column = digits(rest).and_then(|(column, _)| number(column));
+    match (column, after_column(rest)) {
+        (Some(column), Some(after)) => text.or_after_column(column, readings(after)),
+        (Some(_) | None, _) => text,
     }
+}
+
+/// What `text` may be, also without ripgrep's mark of an omission.
+fn readings(text: &[u8]) -> Vec<String> {
+    let text = match str::from_utf8(text) {
+        Ok(text) => text,
+        // It ends inside a character.
+        Err(error) if error.error_len().is_none() => {
+            str::from_utf8(&text[..error.valid_up_to()]).expect("text up to there")
+        }
+        // No source that navigation reads holds it.
+        Err(_) => return Vec::new(),
+    };
+    let mut readings = vec![text.to_owned()];
+    readings.extend(before_omission(text).map(str::to_owned));
     readings
 }
 
@@ -564,6 +980,16 @@ mod tests {
             ("a.ts:3", Some("a.ts:3")),
             ("a.ts:x", Some("a.ts:x")),
             ("a.ts", Some("a.ts")),
+            // The rows of a type's members, whose position is a declaration's.
+            ("a.ts:3:4 property x?: string", Some("a.ts:3:4")),
+            ("a.ts:3:4 getter private x: string", Some("a.ts:3:4")),
+            ("a.ts:3:4 call <T>(x: T): T", Some("a.ts:3:4")),
+            ("a.ts:3:4 construct (x: T): T", Some("a.ts:3:4")),
+            ("a.ts:3:4 index readonly [x: string]: T", Some("a.ts:3:4")),
+            ("a.ts:3:4 alternative Base", Some("a.ts:3:4")),
+            ("a.ts:3:4 expression x: string", None),
+            ("- property x: string", None),
+            ("- call (x: b.ts): string", None),
             // No place in a file that navigation reads.
             ("a.md:3:see b.ts:4: x", None),
             ("a.md:3:see b.ts", None),
@@ -587,6 +1013,9 @@ mod tests {
         for (operand, label) in [
             ("a.ts:3:x", Some("a.ts:3")),
             ("a.ts(3,4): error TS1: x", Some("a.ts:3")),
+            ("a.ts:3:4 setter x: string", Some("a.ts:3:4")),
+            ("a.ts:3:4 parameter x: string", Some("a.ts:3:4")),
+            ("a.ts:3:4 expression x: string", None),
             ("a.ts:3:4", None),
             ("a.ts:3:4,x", None),
             ("a.ts:3:0", None),

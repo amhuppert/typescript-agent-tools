@@ -118,7 +118,6 @@ fn retries_reuse_the_service_for_the_original_project_spelling() {
     let service = Service::new(&[("app.ts", &source)]);
     let spelling = "my dir/../tsconfig.json";
     std::fs::create_dir(service.fixture.path("my dir")).unwrap();
-    let _link = service.stops(&service.fixture.root, spelling);
     let status = || {
         document(
             local(

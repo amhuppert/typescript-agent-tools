@@ -15,6 +15,7 @@ mod reference_search;
 mod selection;
 mod source;
 mod value_flow;
+pub(in crate::project) use evaluation::is_library_global;
 pub(super) use selection::references::{PropertySearch, unsearchable};
 use source::Source;
 pub(super) use value_flow::State as FlowState;
@@ -38,7 +39,7 @@ pub(in crate::project) fn initialize_loading(
         raw,
         state,
     })?;
-    state.finish_with_native_facts(program, raw, &evaluator.current_native_facts())
+    state.finish_with_native_facts(program, raw, &evaluator.current_native_facts(), parser)
 }
 
 use super::Project;
@@ -48,19 +49,25 @@ use crate::analysis::{
     AnalysisError, InputError, InputErrorKind, Parser, SemanticError, SemanticErrorKind,
     SemanticFailureReason, SemanticResourceReason,
 };
+use crate::project::binding::SymbolId;
 use crate::references::Location;
 use crate::references::{DefinitionAnswer, ReferenceAnswer, ReferenceQuery, ReferenceRequest};
+use crate::selections::Site;
 use crate::source::SourcePosition;
 use crate::types::{
-    SelectionFailure, TypeAnswer, TypeOperation, TypeOutcome, TypeRequest, TypeResult,
-    TypeSelection,
+    SelectionFailure, TypeAnswer, TypeOperation, TypeOutcome, TypeQuery, TypeRequest, TypeResult,
+    TypeSelection, TypeTableRequest,
 };
+use crate::uses::UsesAnswer;
 use inputs::CheckerInputs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+/// The uses of what `request` selects, without the symbols that other answers
+/// of a list have `answered`.
 pub(super) fn references(
     project: &Project,
     request: ReferenceRequest,
+    answered: &[SymbolId],
     superseded: Option<&Superseded>,
 ) -> Result<ReferenceAnswer, AnalysisError> {
     worker(project, superseded, |parser, control| {
@@ -68,8 +75,23 @@ pub(super) fn references(
             CheckerInputs::from_project(project, Some(&control)),
             parser,
         );
-        evaluator.ensure_initialized()?;
-        reference_search::search(project, &request, &mut evaluator)
+        reference_search::search(project, &request, answered, &mut evaluator)
+    })
+}
+
+/// The places that the same search finds, counted.
+pub(super) fn uses(
+    project: &Project,
+    request: ReferenceRequest,
+    answered: &[SymbolId],
+    superseded: Option<&Superseded>,
+) -> Result<UsesAnswer, AnalysisError> {
+    worker(project, superseded, |parser, control| {
+        let mut evaluator = evaluation::Evaluator::new(
+            CheckerInputs::from_project(project, Some(&control)),
+            parser,
+        );
+        reference_search::uses(project, &request, answered, &mut evaluator)
     })
 }
 
@@ -85,7 +107,6 @@ pub(super) fn definition(
             CheckerInputs::from_project(project, Some(&control)),
             parser,
         );
-        evaluator.ensure_initialized()?;
         definition::definition(project, &query, &mut evaluator)
     })
 }
@@ -106,21 +127,134 @@ pub(super) fn search_positions(
             CheckerInputs::from_project(project, Some(&control)),
             parser,
         );
+        let checker = &mut evaluation::Lazy::of(&mut evaluator);
         let text = &project.sources.get(file).text;
         anchors
             .iter()
             .map(|&anchor| {
-                let offset = selection::references::replay_offset(
-                    project,
-                    &mut evaluator,
-                    file,
-                    anchor,
-                    property,
-                )?;
+                let offset =
+                    selection::references::replay_offset(project, checker, file, anchor, property)?;
                 Ok(offset.map(|offset| text.position(offset)))
             })
             .collect()
     })
+}
+
+/// What the row of a symbol that is called `name` at `position` of `file`
+/// selects (`selection::references::of_row`).
+pub(super) fn row_site(
+    project: &Project,
+    file: FileId,
+    position: SourcePosition,
+    name: &str,
+    superseded: Option<&Superseded>,
+) -> Result<Site, AnalysisError> {
+    worker(project, superseded, |parser, control| {
+        let inputs = CheckerInputs::from_project(project, Some(&control));
+        let mut evaluator = evaluation::Evaluator::new(inputs, parser);
+        let checker = &mut evaluation::Lazy::of(&mut evaluator);
+        let query = selection::references::of_row(project, checker, file, position, name)?;
+        Ok(query.into())
+    })
+}
+
+/// Which answers of a list have what a selection of it stands for.
+#[derive(Debug, Default)]
+pub(super) struct Answered {
+    /// The earlier selections whose answers have some of it.
+    pub(super) before: Vec<usize>,
+    /// Whether they have all of it.
+    pub(super) is_whole: bool,
+    /// The symbols among it that they have, where that is not all.
+    pub(super) symbols: Vec<SymbolId>,
+}
+
+/// For each of `sites` which of the others before it have what it stands for:
+/// a symbol belongs to the answer of the first that selects it. One that
+/// stands for nothing, or fails, which the search for it says, has the answer
+/// of an equal one alone.
+pub(super) fn answered(
+    project: &Project,
+    sites: &[&Site],
+    superseded: Option<&Superseded>,
+) -> Vec<Answered> {
+    use selection::references::Searched;
+    let mut all: Vec<Answered> = Vec::with_capacity(sites.len());
+    let mut first_of = std::collections::HashMap::new();
+    // A failure may leave a checker stopped, so the next has another, whose
+    // members are not to be compared with those of the first.
+    let mut checker = 0;
+    let of_equal = |at: usize| {
+        let equal = sites[..at].iter().position(|site| *site == sites[at]);
+        Answered {
+            before: equal.into_iter().collect(),
+            is_whole: equal.is_some(),
+            symbols: Vec::new(),
+        }
+    };
+    while all.len() < sites.len() {
+        checker += 1;
+        let failed = worker(project, superseded, |parser, control| {
+            let inputs = CheckerInputs::from_project(project, Some(&control));
+            let mut evaluator = evaluation::Evaluator::new(inputs, parser);
+            let evaluator = &mut evaluation::Lazy::of(&mut evaluator);
+            while let Some(&site) = sites.get(all.len()) {
+                let at = all.len();
+                let query = ReferenceQuery::from(site.clone());
+                let stands_for = match selection::references::stands_for(project, evaluator, &query)
+                {
+                    Err(error) if !is_stopped(&error) => Vec::new(),
+                    stands_for => stands_for?,
+                };
+                if stands_for.is_empty() {
+                    all.push(of_equal(at));
+                    continue;
+                }
+                let mut answered = Answered {
+                    is_whole: true,
+                    ..Answered::default()
+                };
+                for searched in stands_for {
+                    let of_checker = match searched {
+                        Searched::Member(_) => checker,
+                        Searched::Symbol(_) | Searched::Unnamed(..) => 0,
+                    };
+                    let symbol = match searched {
+                        Searched::Symbol(symbol) => Some(symbol),
+                        Searched::Unnamed(..) | Searched::Member(_) => None,
+                    };
+                    let first = *first_of.entry((of_checker, searched)).or_insert(at);
+                    if first == at {
+                        answered.is_whole = false;
+                        continue;
+                    }
+                    answered.symbols.extend(symbol);
+                    answered.before.push(first);
+                }
+                answered.before.sort_unstable();
+                answered.before.dedup();
+                all.push(answered);
+            }
+            Ok(())
+        });
+        if failed.is_err() && all.len() < sites.len() {
+            all.push(of_equal(all.len()));
+        }
+    }
+    all
+}
+
+/// Whether `error` may leave its checker stopped, and is not only that it
+/// cannot answer the question.
+fn is_stopped(error: &AnalysisError) -> bool {
+    match error {
+        AnalysisError::Query(_) => false,
+        AnalysisError::Input(error) => error.kind != InputErrorKind::UnresolvedImport,
+        AnalysisError::Semantic(error) => !matches!(
+            error.kind,
+            SemanticErrorKind::UnsupportedSemantic | SemanticErrorKind::InvalidSemantic
+        ),
+    }
 }
 
 /// One semantic worker owns its request-local checker and parser authority.
@@ -133,6 +267,18 @@ pub(super) fn type_of(
 ) -> Result<TypeAnswer, AnalysisError> {
     worker(project, superseded, |parser, control| {
         type_of_here(project, &request, parser, control)
+    })
+}
+
+/// The type a query selects, by a table of its members.
+pub(super) fn type_table(
+    project: &Project,
+    request: TypeTableRequest,
+    superseded: Option<&Superseded>,
+) -> Result<TypeAnswer, AnalysisError> {
+    let TypeTableRequest { query, whole } = request;
+    worker(project, superseded, |parser, control| {
+        described_type(project, &query, Described::Table { whole }, parser, control)
     })
 }
 
@@ -220,18 +366,56 @@ fn type_of_here(
     parser: &Parser,
     control: crate::resources::Control,
 ) -> Result<TypeAnswer, AnalysisError> {
+    described_type(
+        project,
+        &request.query,
+        Described::Graph(request),
+        parser,
+        control,
+    )
+}
+
+/// How a type is described.
+enum Described<'r> {
+    /// As a request asks.
+    Graph(&'r TypeRequest),
+    /// By a table of its members (`TypeTableRequest`).
+    Table { whole: bool },
+}
+
+/// The type that `query` selects, as it is `described`.
+fn described_type(
+    project: &Project,
+    query: &TypeQuery,
+    described: Described,
+    parser: &Parser,
+    control: crate::resources::Control,
+) -> Result<TypeAnswer, AnalysisError> {
     let mut evaluator =
         evaluation::Evaluator::new(CheckerInputs::from_project(project, Some(&control)), parser);
     evaluator.ensure_initialized()?;
-    let selected = match selection::select(project, &mut evaluator, &request.query)? {
+    let mut selection = selection::select(project, &mut evaluator, query)?;
+    let mut missed = None;
+    let mut alternatives = Vec::new();
+    if matches!(selection, selection::Selection::Absent) {
+        match selection::through(project, &mut evaluator, query)? {
+            Ok((through, some)) => {
+                selection = through;
+                alternatives = some;
+            }
+            Err(member) => missed = Some(member),
+        }
+    }
+    let selected = match selection {
         selection::Selection::One(selected) => selected,
         selection::Selection::Absent => {
             return Ok(TypeAnswer::Unselected(TypeSelection {
                 operation: TypeOperation::Type,
                 project: project.config.clone(),
-                selection: request.query.clone(),
+                selection: query.clone(),
                 outcome: SelectionFailure::NotFound {
                     candidates: Vec::new(),
+                    member: missed,
                 },
             }));
         }
@@ -239,20 +423,29 @@ fn type_of_here(
             return Ok(TypeAnswer::Unselected(TypeSelection {
                 operation: TypeOperation::Type,
                 project: project.config.clone(),
-                selection: request.query.clone(),
+                selection: query.clone(),
                 outcome: SelectionFailure::Ambiguous { candidates },
             }));
         }
     };
-    let root = evaluator.establish(&selected)?;
-    let presented = presentation::present(&mut evaluator, root, request, &selected.target.location)
-        .map_err(|failure| {
-            observe_recovery(
-                evaluator.checker_inputs(),
-                failure.into(),
-                &selected.target.location,
-            )
-        })?;
+    let presented = match described {
+        Described::Table { whole } => {
+            let root = evaluator.establish_completion(&selected)?;
+            presentation::table::present(project, &mut evaluator, root, &selected, whole)
+        }
+        Described::Graph(request) => {
+            let root = evaluator.establish(&selected)?;
+            let location = &selected.target.location;
+            presentation::present(project, &mut evaluator, root, request, location)
+        }
+    };
+    let presented = presented.map_err(|failure| {
+        observe_recovery(
+            evaluator.checker_inputs(),
+            failure.into(),
+            &selected.target.location,
+        )
+    })?;
     Ok(TypeAnswer::Selected(TypeResult {
         operation: TypeOperation::Type,
         outcome: if presented.issues.is_empty() {
@@ -262,6 +455,7 @@ fn type_of_here(
         },
         project: project.config.clone(),
         target: selected.target,
+        alternatives,
         description: presented.description,
         issues: presented.issues,
     }))
@@ -453,11 +647,11 @@ fn invalid_at_location(
 /// Associate product provenance with the first matching captured input.
 /// This is exact display-name equality, not filesystem resolution or case folding.
 /// Inputs are scanned in id order and compared by their exact display bytes.
-fn location_file(inputs: CheckerInputs<'_>, location: &Location) -> FileId {
+fn location_file(inputs: CheckerInputs<'_>, display: &str) -> FileId {
     inputs
         .sources
         .ids()
-        .find(|&file| inputs.sources.get(file).display.as_bytes() == location.file.as_bytes())
+        .find(|&file| inputs.sources.get(file).display.as_bytes() == display.as_bytes())
         .expect("semantic location belongs to one captured source")
 }
 
@@ -468,7 +662,7 @@ fn classified_at_location(
     reason: SemanticFailureReason,
     message: impl Into<String>,
 ) -> AnalysisError {
-    let file = location_file(inputs, location);
+    let file = location_file(inputs, &location.file);
     SemanticError {
         kind,
         reason: reason.into(),
@@ -540,7 +734,7 @@ fn observe_recovery(
     }
     if let AnalysisError::Semantic(error) = failure.error_mut() {
         error.observe_recovery(consumer, || {
-            let file = location_file(inputs, consumer);
+            let file = location_file(inputs, &consumer.file);
             inputs.sources.get(file).path.as_path()
         });
     }

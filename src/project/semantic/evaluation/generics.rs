@@ -1191,9 +1191,12 @@ impl Evaluator<'_, '_> {
                 &expression.location,
             )
             .and_then(|completion| {
+                // The failure of an alias that leads nowhere is why it has no
+                // type.
+                let has_failed = completion.clean_value().is_none();
                 completion.and_then(|(resolved, missing)| {
                     if let Some(symbol) = resolved {
-                        if self.is_unknown_reference_symbol(symbol) {
+                        if self.is_unknown_reference_symbol(symbol) && !has_failed {
                             return NativeCompletion::recovered(
                                 symbol,
                                 self.unknown_type_target_failure(&expression.location),
@@ -1759,16 +1762,22 @@ impl Evaluator<'_, '_> {
                 let Some(anchor) = base.entity_anchor else {
                     continue;
                 };
-                let (symbol, _) = self
-                    .reference_entity_at_completion(
-                        declaration.file,
-                        anchor,
-                        true,
-                        crate::project::binding::NativeLookupMeaning::TYPE,
-                        false,
-                        &base.expression.location,
-                    )?
-                    .admit()?;
+                let resolved = self.reference_entity_at_completion(
+                    declaration.file,
+                    anchor,
+                    true,
+                    crate::project::binding::NativeLookupMeaning::TYPE,
+                    false,
+                    &base.expression.location,
+                )?;
+                // An import that leads nowhere is no interface either. The base
+                // type fails for it (`resolveBaseTypesOfInterface`).
+                if let (Some(symbol), _) = resolved.value()
+                    && self.is_unknown_reference_symbol(*symbol)
+                {
+                    return Ok(false);
+                }
+                let (symbol, _) = resolved.admit()?;
                 let Some(symbol) = symbol else {
                     return Ok(false);
                 };
@@ -2234,6 +2243,38 @@ impl Evaluator<'_, '_> {
         result
     }
 
+    /// Whether the class or interface `ty` declares the member `name` itself,
+    /// which hides one that it inherits (`addInheritedMembers`). All that the
+    /// member takes is established then, so that a failure to list the members
+    /// is one of the base types and says nothing of it.
+    pub(super) fn declares_member(
+        &mut self,
+        ty: TypeId,
+        name: &crate::project::binding::NativePropertyKey,
+        consumer: &Location,
+    ) -> Result<bool, DemandError> {
+        let TypeView::Reference(reference) = self.model.get(ty)? else {
+            return Ok(false);
+        };
+        if !self.generics.targets.contains_key(&reference.target) {
+            return Ok(false);
+        }
+        let arguments = self.get_type_arguments_completion(ty)?;
+        let declared = self.declared_target_members_completion(reference.target)?;
+        let (Some(_), Some(declared)) = (arguments.clean_value(), declared.clean_value()) else {
+            return Ok(false);
+        };
+        for property in declared.properties.iter() {
+            if self.property_key(property, consumer)? == *name {
+                return Ok(match property.symbol {
+                    Some(symbol) => self.property_symbol_flags(symbol)?.types.value,
+                    None => false,
+                });
+            }
+        }
+        Ok(false)
+    }
+
     /// `resolveDeclaredMembers` and TypeLiteral `resolveAnonymousTypeMembers`
     /// share table, signature and index acquisitions. Only declared targets
     /// publish their declaredMembers slot before acquiring signatures.
@@ -2372,7 +2413,11 @@ impl Evaluator<'_, '_> {
             let mut keys = Vec::new();
             for index in recipes {
                 let value = match &index.value_type {
-                    Some(value) => sequence.read(self.check_type_completion(value))?,
+                    // Of an index that is listed all the same.
+                    Some(value) => sequence.read(
+                        self.check_type_completion(value)
+                            .map(|value| value.observe(DemandError::of_listed_type)),
+                    )?,
                     None => self.model.special(SpecialName::Any),
                 };
                 let key = sequence.read(self.check_type_completion(&index.key_type))?;

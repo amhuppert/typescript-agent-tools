@@ -374,7 +374,7 @@ fn help_says_where_a_cut_is_announced() {
         let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
         let on_stderr = help.contains("a cut is announced on stderr, before the rows, with the");
         let at_the_end = help.contains("a cut's last line names the command");
-        let rows = matches!(name, "outline" | "references");
+        let rows = matches!(name, "outline" | "references" | "type" | "check");
         assert_eq!((on_stderr, at_the_end), (rows, !rows), "{name}: {help}");
     }
 }
@@ -535,7 +535,7 @@ fn a_flag_with_a_meaning_of_its_own_in_an_operation_states_it_there() {
         let flag = flags.iter().find(|flag| flag["name"] == name).unwrap();
         flag["summary"].as_str().unwrap()
     };
-    let varying = ["--match", "--limit", "--all", "--depth"];
+    let varying = ["--match", "--limit", "--all", "--depth", "--jsonl"];
     for operation in operations(&registry) {
         let name = operation["name"].as_str().unwrap();
         for flag in operation["flags"].as_array().unwrap() {
@@ -697,6 +697,7 @@ fn the_index_lists_the_reads_first() {
             "constructs",
             "call-paths",
             "value-flow",
+            "check",
         ],
         &["replace-body", "insert-after", "edit-batch", "apply"],
         &["parse"],

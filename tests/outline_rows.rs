@@ -294,6 +294,7 @@ box.id;
 box.run();
 Box.run();
 box["my key"];
+box.lit;
 Foo.Bar.Baz.x;
 Foo.Other.y;
 export { inside as again };
@@ -346,13 +347,15 @@ fn every_position_finds_what_its_row_names_in_a_project() {
         let groups =
             |document: &str| serde_json::from_str::<Value>(document).unwrap()["groups"].take();
         let (code, at, _) = references(place);
-        assert_eq!(code, 0, "{row}: {at}");
         // A callback is skipped for the declaration around it on a line, and
-        // no name can be asked about for one, a constructor, or a name in
-        // brackets.
-        let named = !rest.contains(" in ") && !rest.contains(" callback") && !rest.contains(".[");
+        // no name can be asked about for one, a constructor, or a module that
+        // a string names.
+        let nameless = [" in ", " callback", "declare module \""];
+        let named = !nameless.iter().any(|part| rest.contains(part));
+        assert_eq!(code, i32::from(!named), "{row}: {at}");
         if !named {
-            assert_eq!(groups(&at), serde_json::json!([]), "{row}");
+            let miss: Value = serde_json::from_str(&at).unwrap();
+            assert_eq!(miss["outcome"], "not_found", "{row}");
             continue;
         }
         let (code, by_line, _) = references(line);
@@ -419,6 +422,11 @@ fn every_position_finds_what_its_row_names_in_a_project() {
         (
             "namespace namespace Foo.Other",
             &["namespace Foo.Other {", "Foo.Other.y;"],
+        ),
+        // Its position is the bracket.
+        (
+            "property Box.[\"lit\"] = 4",
+            &["[\"lit\"] = 4;", "box.lit;"],
         ),
         (
             "method static Box.run()",

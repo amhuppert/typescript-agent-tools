@@ -664,28 +664,10 @@ impl<'a, 'src> Projection<'a, 'src> {
         }
     }
 
-    /// The kind of a site its syntax alone decides: every site except
-    /// modules, import clauses, and exports, whose visitors choose theirs.
     fn kind(&self, node: NodeId) -> Kind {
-        use SyntaxKind::*;
-        match self.ast.node(node).syntax_kind {
-            FunctionDeclaration | FunctionExpression | ArrowFunction => Kind::Function,
-            ClassDeclaration | ClassExpression => Kind::Class,
-            InterfaceDeclaration => Kind::Interface,
-            EnumDeclaration => Kind::Enum,
-            EnumMember => Kind::EnumMember,
-            TypeAliasDeclaration => Kind::Type,
-            MethodDeclaration | MethodSignature => Kind::Method,
-            GetAccessor | SetAccessor => Kind::Accessor,
-            Constructor => Kind::Constructor,
-            CallSignature | ConstructSignature | IndexSignature => Kind::Signature,
-            PropertySignature | PropertyDeclaration | PropertyAssignment | Parameter => {
-                Kind::Property
-            }
-            VariableDeclaration | BindingElement => Kind::Variable,
-            ImportEqualsDeclaration => Kind::Import,
-            other => unreachable!("{other:?} is not a declaration site"),
-        }
+        let syntax = self.ast.node(node).syntax_kind;
+        Kind::of_syntax(syntax)
+            .unwrap_or_else(|| unreachable!("{syntax:?} is not a declaration site"))
     }
 
     /// A site with its own range, named by its `name` or else by

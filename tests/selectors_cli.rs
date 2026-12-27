@@ -1171,8 +1171,7 @@ fn project_operations_take_one_or_more_selectors() {
             "outside.ts:1",
         ]);
         let shown = result(&output, 2);
-        // A search for a name nothing declares is complete and exits 0, as
-        // it does alone, but it is no selection found.
+        // A name that nothing declares is no failure of the request.
         let empty = operation == "--references";
         let failures = if empty {
             "failed: src/lib.ts:4, outside.ts:1; no match: src/lib.ts:absent"
@@ -1198,16 +1197,13 @@ fn project_operations_take_one_or_more_selectors() {
             "{shown}"
         );
         let output = project.both(&[operation, "--json", "src/lib.ts:parseRow,absent"]);
-        let combined = document(&output, if empty { 0 } else { 1 });
+        let combined = document(&output, 1);
         assert_eq!(combined["operation"], operation[2..]);
         assert_eq!(combined["outcome"], "partial");
         assert_eq!(combined["found"], 1);
         assert_eq!(combined["results"][0]["selector"], "src/lib.ts:parseRow");
         assert_eq!(combined["results"][0]["operation"], operation[2..]);
-        assert_eq!(
-            combined["results"][1]["outcome"],
-            if empty { "complete" } else { "not_found" }
-        );
+        assert_eq!(combined["results"][1]["outcome"], "not_found");
     }
     assert_eq!(project.generation(), 1, "one load for every selection");
     drop(root);
@@ -1486,17 +1482,14 @@ fn a_failure_of_the_whole_call_is_reported_once() {
             ("src/a.ts", source),
         ]))
     };
-    let source = "import { gone } from \"./gone\";\nexport const a = gone;\nexport const b = 1;\n";
-    let missing = service(CONFIG, source);
     let broken = service(CONFIG, "export const = 1;\n");
     let unreadable = service("{ \"include\": 1 }", "export const a = 1;\n");
-    // Syntax and configuration errors stop every operation, and a missing
-    // import those that need every module.
+    // Syntax and configuration errors stop every operation. A missing import
+    // stops none that takes selections (`tests/type_missing_imports.rs`).
     for (project, operations) in [
-        (&missing, &["--show", "--type"][..]),
         (
             &broken,
-            &["--show", "--type", "--references", "--definition"],
+            &["--show", "--type", "--references", "--definition"][..],
         ),
         (
             &unreadable,
@@ -1559,9 +1552,17 @@ fn a_type_that_omits_details_is_named_as_cut() {
     let cut = |labels: &str| format!("3 of 3 selections found; cut: {labels}");
     assert_eq!(first(&[]), cut("src/t.ts:wide"));
     let deep = "src/t.ts:nested, src/t.ts:wide";
-    assert_eq!(first(&["--expand"]), cut(deep));
+    assert_eq!(first(&["--expand", "--depth", "3"]), cut(deep));
     assert_eq!(first(&["--expand", "--depth", "4"]), cut(deep));
     assert_eq!(first(&["--expand", "--depth", "5"]), cut("src/t.ts:wide"));
+    // Rows of members say on stderr what they leave out.
+    let output = project.both(&["--type", "--expand", "src/t.ts:short,nested,wide"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let first = text(&output.stdout).lines().next().unwrap().to_owned();
+    assert_eq!(first, cut("src/t.ts:wide"));
+    let notice = "src/t.ts:wide: 120 members, the first 200 characters of each shown; \
+         see all with: tsparse --type --expand src/t.ts:wide --project tsconfig.json --limit all\n";
+    assert_eq!(text(&output.stderr), notice);
     let output = project.both(&["--type", "--expand", "--depth", "1", "src/t.ts:short,2"]);
     assert!(
         result(&output, 0).starts_with("2 of 2 selections found; cut: src/t.ts:2\n"),
@@ -1585,7 +1586,6 @@ fn a_line_names_its_file_as_the_project_does() {
         ),
         ("outside.ts", "export const a = 1; export const b = 2;\n"),
     ]));
-    let _stop = project.stops(&project.fixture.root, "suite/tsconfig.json");
     let run = |args: &[&str]| {
         let command = |direct: &[&str]| {
             project
@@ -1654,8 +1654,8 @@ fn a_line_names_its_file_as_the_project_does() {
     assert_eq!(shown["project"], config.to_str().unwrap());
 }
 
-/// A search that found nothing says so only when it was complete: one with
-/// gaps is partial, though it found no declaration either.
+/// A name that nothing declares is no search, whatever the project misses, and
+/// one that is found is partial for what its search could not reach.
 #[test]
 fn a_search_with_gaps_is_announced_as_partial() {
     let project = Service::of(Fixture::new(&[
@@ -1669,11 +1669,10 @@ fn a_search_with_gaps_is_announced_as_partial() {
     let shown = result(&output, 1);
     assert!(
         shown.starts_with(
-            "1 of 3 selections found; partial: absent, missingName, flag\n\n[absent] partial\n"
+            "1 of 3 selections found; no match: absent, missingName; partial: flag\n\n[absent] no match\n"
         ),
         "{shown}"
     );
-    assert!(!shown.contains("no match"), "{shown}");
     let combined = document(
         &project.both(&["--references", "--json", "absent", "flag"]),
         1,

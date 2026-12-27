@@ -130,6 +130,17 @@ fn words(name: &str) -> Vec<String> {
     words
 }
 
+/// How many different words of `name` are words of `other` too, for the
+/// choice among declarations that are in other containers than `name`.
+pub(crate) fn shared_words(name: &str, other: &str) -> usize {
+    let other = words(other);
+    let mut shared = words(name);
+    shared.sort_unstable();
+    shared.dedup();
+    shared.retain(|word| other.contains(word));
+    shared.len()
+}
+
 /// Whether `part`, which has a word, is a run of the words of `whole`.
 fn holds(whole: &[String], part: &[String]) -> bool {
     !part.is_empty() && whole.windows(part.len()).any(|run| run == part)

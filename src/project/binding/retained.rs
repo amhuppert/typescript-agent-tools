@@ -22,11 +22,13 @@ pub(in crate::project) struct Bindings {
     pub(super) files: Vec<File>,
     /// By file, the names its JSX calls read (`jsx_names`).
     pub(super) jsx: Vec<super::jsx_names::JsxNames>,
-    /// By file, its module namespace object (`module_namespaces`).
-    pub(super) modules: Vec<super::module_namespaces::ModuleNamespace>,
+    /// The module namespace objects (`module_namespaces`).
+    pub(super) modules: super::module_namespaces::ModuleNamespaces,
     /// What each lexical reference that reads no declaration's binding
     /// denotes (`value_denotation`).
     pub(super) value_denotations: super::ValueDenotations,
+    /// The names and imports that do not resolve.
+    pub(in crate::project) unresolved: super::link::unresolved::UnresolvedNames,
 }
 
 /// The successful link result before Project transfers its owned file facts.
@@ -37,8 +39,9 @@ pub(in crate::project) struct Linked {
     pub(super) index: Index,
     pub(super) reference_sources: Vec<Vec<OccurrenceId>>,
     pub(super) jsx: Vec<super::jsx_names::JsxNames>,
-    pub(super) modules: Vec<super::module_namespaces::ModuleNamespace>,
+    pub(super) modules: super::module_namespaces::ModuleNamespaces,
     pub(super) value_denotations: super::ValueDenotations,
+    pub(super) unresolved: super::link::unresolved::UnresolvedNames,
     pub(super) raw: super::raw::RawBindingSnapshot,
     /// The linker's working state, which publication leaves behind.
     pub(super) link_state: super::link::LinkState,
@@ -107,7 +110,79 @@ impl Bindings {
             .min_by_key(|(file, span)| (file.index(), span.start))
     }
 
-    #[cfg(test)]
+    /// `getSymbolOfDeclaration`, before `getMergedSymbol`, of the member that
+    /// each of `names` in `file` declares, with the declaration's anchor: the
+    /// name itself, or the brackets around a computed one. `names` ascend, and
+    /// one that declares no member has none.
+    pub(in crate::project) fn member_symbols(
+        &self,
+        file: crate::project::sources::FileId,
+        names: &[crate::Span],
+    ) -> Vec<Option<(super::NativeSymbolIdentity, crate::Span)>> {
+        use super::collect::{Decl, DeclKind};
+        use super::member::MemberKind as M;
+        let native = self.native_inputs();
+        let declarations = super::inputs::BindingFiles::Retained(self)
+            .file(file)
+            .decls();
+        let is_member = |declaration: &Decl| {
+            matches!(
+                declaration.kind,
+                DeclKind::EnumMember
+                    | DeclKind::Member(
+                        M::Property
+                            | M::AutoAccessor
+                            | M::Method
+                            | M::Getter
+                            | M::Setter
+                            | M::ParameterProperty
+                    )
+            )
+        };
+        // Declarations are mostly collected in the order of their names, so
+        // that of a name is one of the last two before it, as a parameter and
+        // its property have one name.
+        let near = |name: &crate::Span| {
+            let end =
+                declarations.partition_point(|declaration| declaration.anchor.start <= name.start);
+            (end.saturating_sub(2)..end).rev().find(|&index| {
+                let declaration = &declarations[index];
+                let anchor = declaration.anchor;
+                anchor.start <= name.start && name.end <= anchor.end && is_member(declaration)
+            })
+        };
+        let mut found: Vec<Option<usize>> = names.iter().map(near).collect();
+        if found.contains(&None) {
+            // One was collected out of order, or nothing declares the name.
+            let members = declarations.iter().enumerate();
+            for (index, declaration) in members.filter(|(_, declaration)| is_member(declaration)) {
+                let anchor = declaration.anchor;
+                let at = names.partition_point(|name| name.start < anchor.start);
+                if names.get(at).is_some_and(|name| name.end <= anchor.end) {
+                    found[at] = Some(index);
+                }
+            }
+        }
+        let symbol = |index: Option<usize>| {
+            let index = index?;
+            let symbol = native.declaration_header(file, super::ids::DeclId::new(index))?;
+            let anchor = declarations[index].anchor;
+            Some((super::NativeSymbolIdentity::Bound(symbol), anchor))
+        };
+        found.into_iter().map(symbol).collect()
+    }
+
+    /// The symbol of a captured JSON module's property, which declares it.
+    pub(in crate::project) fn json_member_symbol(
+        &self,
+        file: crate::project::sources::FileId,
+        property: super::JsonPropertyId,
+    ) -> Option<super::NativeSymbolIdentity> {
+        let declaration = super::JsonDeclaration::Property(property);
+        let symbol = self.raw.json.nodes.get(&(file, declaration))?;
+        Some(super::NativeSymbolIdentity::Bound(*symbol))
+    }
+
     pub(in crate::project) fn native_inputs(&self) -> super::NativeInputs<'_> {
         super::NativeInputs::new(super::inputs::BindingFiles::Retained(self), &self.raw)
     }
@@ -142,6 +217,7 @@ impl Linked {
             jsx: self.jsx,
             modules: self.modules,
             value_denotations: self.value_denotations,
+            unresolved: self.unresolved,
         };
         let load_only = LoadOnly {
             _link_state: self.link_state,

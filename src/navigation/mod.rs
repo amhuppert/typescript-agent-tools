@@ -30,8 +30,10 @@
 //! with the captured source they describe; `file` owns the complete file
 //! operation, from reading the file to its parsing policy; `line` owns what
 //! a whole line selects; `hit` when several hits of a search are one
-//! selection, and whether each is still on its line; `directory` owns which files a directory stands
-//! for; `recovery` owns when a read that selects no one
+//! selection, and whether each is still on its line; `one_line` how a row writes a
+//! text with line breaks; `directory` owns which files a directory stands for;
+//! `revision` what a file was at a commit, for which the file is read as it is on
+//! disk; `git` how git is run for both; `recovery` owns when a read that selects no one
 //! declaration gives source all the same. The test view is
 //! no declaration catalog: `test_outline` owns which statements are test
 //! calls, a question TypeScript does not ask, and answers from the syntax
@@ -41,12 +43,15 @@
 mod catalog;
 mod directory;
 mod file;
+mod git;
 mod hit;
 mod line;
 mod names;
 mod needle;
+mod one_line;
 mod projection;
 mod recovery;
+mod revision;
 mod signature;
 mod test_outline;
 
@@ -55,23 +60,27 @@ pub(crate) fn name_key(ast: &crate::Ast<'_>, name: crate::NodeId) -> Option<Stri
     names::declared(ast, name).key
 }
 
-pub(crate) use catalog::{Catalog, Index, Reads, SiteSyntax, Syntax, outcome};
+pub(crate) use catalog::{Catalog, Index, Reads, SiteSyntax, Syntax, outcome, shared_words};
 pub(crate) use directory::path_order;
-pub use directory::{DirectoryFiles, directory_files};
+pub use directory::{Changes, DirectoryFiles, changed_files, directory_files};
 pub use file::{
-    FileAnswer, FileQuestion, answer_files, hits_in_file, outline_file, show_file, show_file_lines,
-    show_files, test_outline_file,
+    FileAnswer, FileQuestion, answer_files, hits_in_file, outline_file, outline_file_at, show_file,
+    show_file_lines, show_files, test_outline_file,
 };
-pub use hit::{FileHits, Hit, HitSelection, LineText};
+pub(crate) use hit::gone;
+pub use hit::{FileHits, Hit, HitRow, HitSelection, LineText};
 pub use needle::Needle;
+pub use one_line::{on_one_line, push_on_one_line};
 pub use recovery::{DeclarationSource, LineFilter, UNSELECTED_LINES};
 pub(crate) use recovery::{Listed, sources};
+pub use revision::{Revision, is_absent_at_commit};
 pub use test_outline::TestPath;
 
 use crate::analysis::{InputError, InputErrorKind, QueryError};
 use crate::input::{Case, InputKind};
 use crate::source::PositionError;
 use crate::source::SourcePosition;
+use crate::syntax_kind::SyntaxKind;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -107,6 +116,31 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind of a declaration its syntax alone decides: of every one except
+    /// modules, import clauses, and exports. A parameter is the property that
+    /// one with a modifier declares.
+    pub(crate) fn of_syntax(syntax: SyntaxKind) -> Option<Self> {
+        use SyntaxKind::*;
+        Some(match syntax {
+            FunctionDeclaration | FunctionExpression | ArrowFunction => Self::Function,
+            ClassDeclaration | ClassExpression => Self::Class,
+            InterfaceDeclaration => Self::Interface,
+            EnumDeclaration => Self::Enum,
+            EnumMember => Self::EnumMember,
+            TypeAliasDeclaration => Self::Type,
+            MethodDeclaration | MethodSignature => Self::Method,
+            GetAccessor | SetAccessor => Self::Accessor,
+            Constructor => Self::Constructor,
+            CallSignature | ConstructSignature | IndexSignature => Self::Signature,
+            PropertySignature | PropertyDeclaration | PropertyAssignment | Parameter => {
+                Self::Property
+            }
+            VariableDeclaration | BindingElement => Self::Variable,
+            ImportEqualsDeclaration => Self::Import,
+            _ => return None,
+        })
+    }
+
     /// The spelling text and JSON output use.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -443,6 +477,12 @@ pub struct Show {
     /// most three, the closest kind first. Never selected implicitly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub close: Vec<CloseName>,
+    /// The longest part of a missed dotted name, before its last segment, that
+    /// a declaration of the project has, or an import of `file`. The rest may be
+    /// a member of its type, which a reference search asks for and this does
+    /// not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
     /// What a reader would be shown next, where that is short
     /// (`UNSELECTED_LINES`): the source of each ambiguous candidate, in
     /// their order, or only that of the declaration that contains a missed
@@ -494,6 +534,54 @@ pub struct Found {
     /// first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enclosing: Vec<String>,
+    /// What its text uses, where that was asked for (`LineFilter::uses`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Used>,
+}
+
+/// What the text of a declaration uses that is declared outside it, by the
+/// names that it reads. What it reads of a value after a `.` needs types and
+/// is none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Used {
+    /// Each once, in the order of its first use.
+    pub declarations: Vec<UsedDeclaration>,
+    /// The names that nothing declares, in the order of their first uses:
+    /// nothing in the file, or in a project nothing at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undeclared: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsedDeclaration {
+    /// The part of the outline of its file that its row is made of: its entry
+    /// is the last, below those of the declarations around it.
+    pub outline: Outline,
+    /// Whether it is an import that leads nowhere in the project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unresolved: bool,
+}
+
+impl Show {
+    /// Add what each declaration whose source it gives uses, where `filter` asks
+    /// for that: `used` finds it for the one at an index, that of its candidate
+    /// or 0, by its range and its source.
+    pub(crate) fn with_used(
+        mut self,
+        filter: &LineFilter,
+        mut used: impl FnMut(usize, SourceRange, &str) -> Result<Used, crate::analysis::AnalysisError>,
+    ) -> Result<Self, crate::analysis::AnalysisError> {
+        if !filter.uses {
+            return Ok(self);
+        }
+        if let ShowOutcome::Found(found) = &mut self.outcome {
+            found.used = Some(used(0, found.declaration.range, &found.source)?);
+        }
+        for (index, listed) in self.sources.iter_mut().enumerate() {
+            listed.used = Some(used(index, listed.range, &listed.source)?);
+        }
+        Ok(self)
+    }
 }
 
 impl Found {
@@ -544,6 +632,16 @@ pub fn is_input_name(name: &str) -> bool {
     match InputKind::of(name, Case::detect()) {
         InputKind::TypeScript | InputKind::JavaScript => true,
         InputKind::Json | InputKind::Other => false,
+    }
+}
+
+/// The failure of a path that cannot be read.
+fn unreadable(path: &Path, message: &str) -> InputError {
+    InputError {
+        kind: InputErrorKind::Io,
+        message: message.to_owned(),
+        path: Some(path.to_path_buf()),
+        position: None,
     }
 }
 

@@ -29,6 +29,9 @@ pub struct LineFilter {
     pub needle: Option<Needle>,
     #[serde(default)]
     pub context: usize,
+    /// Whether the reader also asks what those lines use (`Used`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uses: bool,
 }
 
 impl LineFilter {
@@ -93,6 +96,9 @@ pub struct DeclarationSource {
     pub range: SourceRange,
     /// The source slice of `range`.
     pub source: String,
+    /// `Found::used`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<super::Used>,
 }
 
 /// Where a listed declaration's source is.
@@ -138,6 +144,7 @@ pub(crate) fn sources<'a>(
         .map(|(range, source)| DeclarationSource {
             range,
             source: source.to_owned(),
+            used: None,
         })
         .collect()
 }

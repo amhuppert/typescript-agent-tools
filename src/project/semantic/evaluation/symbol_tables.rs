@@ -393,8 +393,7 @@ impl Evaluator<'_, '_> {
     ) -> NativeResult<ReferenceSymbol> {
         let property = self.register_reference_symbol(symbol, consumer)?;
         if !self.property_symbol_flags(property)?.class_member()
-            || self.reference_symbol_key(symbol, consumer)?.fixed_bytes()
-                != Some(b"\xfecomputed".as_slice())
+            || !self.reference_symbol_key(symbol, consumer)?.is_computed()
         {
             return Ok(NativeCompletion::clean(symbol));
         }

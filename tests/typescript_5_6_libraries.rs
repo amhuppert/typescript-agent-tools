@@ -1,9 +1,11 @@
 // validation: run alone: it starts a project service, which must become ready within ten seconds.
 //! Standard libraries under the TypeScript 5.6 dialect at their final
 //! outcomes: a project's binding, `--type` answers, a session's refreshed
-//! answers, and the CLI from another directory. Each project installs a copy
-//! of the pinned TypeScript 5.6.3 package (`support::typescript_5_6`) as its
-//! compiler, whose own declarations the dialect reads. Expected answers are
+//! answers, and the CLI from another directory. Most projects install a copy
+//! of the pinned TypeScript 5.6.3 package (`support::typescript_5_6`) as their
+//! compiler, whose own declarations the dialect reads; those about another
+//! release's libraries write a few small ones (`small_compiler`). Expected
+//! answers are
 //! TypeScript 5.6.3's (`tools/ts56-oracle.mjs`, `tsc --incremental false`)
 //! and, for the same project under TypeScript 7, 7.0.2's native compiler.
 #![cfg(unix)]
@@ -14,6 +16,7 @@ use support::service::Service;
 use support::{Fixture, manifest};
 use typescript_parser::analysis::InputErrorKind;
 use typescript_parser::project::{Project, ProjectRequest, ProjectResponse, ProjectSession};
+use typescript_parser::references::{DefinitionAnswer, ReferenceQuery};
 use typescript_parser::source::SourcePosition;
 use typescript_parser::types::{TypeAnswer, TypeQuery, TypeRequest};
 
@@ -1067,4 +1070,347 @@ fn replacements_are_found_beside_the_configuration_from_any_directory() {
     // Without `libReplacement`, the vendored `lib.dom.d.ts` declares no
     // `replaced`.
     assert_eq!(answer("tsconfig.json"), None);
+}
+
+/// What every library fixture below needs: the globals each program has.
+const SMALL_ES5: &str = "interface Array<T> {}\ninterface Boolean {}\ninterface CallableFunction {}\ninterface Function {}\ninterface IArguments {}\ninterface NewableFunction {}\ninterface Number {}\ninterface Object {}\ninterface RegExp {}\ninterface String {}\n";
+
+/// A project whose installed compiler claims `version` and whose `lib`
+/// directory holds `libraries`, named as `lib.NAME.d.ts` names them, beside
+/// a small `es5`.
+fn small_compiler(version: &str, libraries: &[(&str, &str)], files: &[(&str, &str)]) -> Fixture {
+    let libraries: Vec<(String, &str)> = libraries
+        .iter()
+        .chain(&[("es5", SMALL_ES5)])
+        .map(|&(name, text)| (format!("node_modules/typescript/lib/lib.{name}.d.ts"), text))
+        .collect();
+    let config = config(r#", "lib": ["esnext"], "skipLibCheck": true"#);
+    let mut all = vec![("tsconfig.json", config.as_str())];
+    all.extend(libraries.iter().map(|(path, text)| (path.as_str(), *text)));
+    all.extend(files);
+    let fixture = Fixture::new(&all);
+    fixture.claim_compiler(version);
+    fixture
+}
+
+/// The file and range of each declaration of the name at `line:column` of
+/// `a.ts`, as `--definition` lists them, or the failure's message.
+fn definition(fixture: &Fixture, line: usize, column: usize) -> Result<Vec<String>, String> {
+    let project = fixture.try_load().map_err(|error| error.to_string())?;
+    let answer = project
+        .definition(ReferenceQuery::At {
+            file: fixture.path("a.ts"),
+            position: SourcePosition { line, column },
+        })
+        .map_err(|error| error.to_string())?;
+    let DefinitionAnswer::Selected(result) = answer else {
+        panic!("{line}:{column} selected nothing: {answer:?}");
+    };
+    Ok(result
+        .groups
+        .iter()
+        .flat_map(|group| &group.declarations)
+        .map(|declaration| support::describe(&declaration.location))
+        .collect())
+}
+
+/// Assert that the project loads and that the name at `line:column` of
+/// `a.ts`, `name`, has no declaration in it.
+fn assert_missing(fixture: &Fixture, line: usize, column: usize, name: &str) {
+    let message = definition(fixture, line, column).unwrap_err();
+    let expected = format!("a.ts:{line}:{column}: `{name}`: cannot find `{name}`");
+    assert!(message.ends_with(&expected), "{message}");
+}
+
+/// The libraries of a compiler whose `esnext` reaches `es2024`, a name that
+/// 5.6.3's table lacks, and through it `es2024.promise`, another one.
+const CHAINED: &[(&str, &str)] = &[
+    (
+        "esnext",
+        "/// <reference lib=\"es5\" />\n/// <reference lib=\"es2024\" />\n",
+    ),
+    (
+        "es2024",
+        "/// <reference lib=\"ES2024.Promise\" />\ninterface FromEs2024 {}\n",
+    ),
+    ("es2024.promise", "interface FromPromise {}\n"),
+];
+
+/// TypeScript 5.9.3's own `lib.esnext.d.ts` references `es2024`, which its
+/// table has and 5.6.3's does not. A library of the installed compiler
+/// names the files beside it, so the reference is followed there, and from
+/// there the next one. Expected declarations are 5.9.3's: with its
+/// `lib/tsc.js` in the fixture's `lib`, both names resolve.
+#[test]
+fn an_installed_librarys_reference_follows_beyond_5_6_3s_table() {
+    let files = [(
+        "a.ts",
+        "export declare const year: FromEs2024;\nexport declare const chained: FromPromise;\n",
+    )];
+    let fixture = small_compiler("5.9.3", CHAINED, &files);
+    assert_eq!(
+        definition(&fixture, 1, 28),
+        Ok(vec![
+            "node_modules/typescript/lib/lib.es2024.d.ts:2:11-2:21".into()
+        ])
+    );
+    assert_eq!(
+        definition(&fixture, 2, 31),
+        Ok(vec![
+            "node_modules/typescript/lib/lib.es2024.promise.d.ts:1:11-1:22".into()
+        ])
+    );
+    // 5.6.3 reads the same files by its own table, which has neither name:
+    // its `tsc.js` reports TS2304 at both uses.
+    let five = small_compiler("5.6.3", CHAINED, &files);
+    assert_missing(&five, 1, 28, "FromEs2024");
+    assert_missing(&five, 2, 31, "FromPromise");
+    // TypeScript 7 reads its own vendored libraries, whatever is installed.
+    let seven = small_compiler("7.0.2", CHAINED, &files);
+    assert_missing(&seven, 1, 28, "FromEs2024");
+}
+
+/// A name that neither the table nor the directory has selects a file that
+/// is absent, which fails as any missing library does: an `Io` failure that
+/// names the file, also under `skipLibCheck`.
+#[test]
+fn an_installed_librarys_reference_to_an_absent_file_fails_as_a_missing_library() {
+    let libraries = [(
+        "esnext",
+        "/// <reference lib=\"es5\" />\n/// <reference lib=\"es2099\" />\n",
+    )];
+    let files = [("a.ts", "export {};\n")];
+    let fixture = small_compiler("5.9.3", &libraries, &files);
+    let error = fixture.try_load().unwrap_err();
+    let known = small_compiler(
+        "5.9.3",
+        &[("esnext", "/// <reference lib=\"dom\" />\n")],
+        &files,
+    );
+    let missing = known.try_load().unwrap_err();
+    assert_eq!(
+        (missing.kind, missing.path.as_deref()),
+        (
+            InputErrorKind::Io,
+            Some(
+                known
+                    .path("node_modules/typescript/lib/lib.dom.d.ts")
+                    .as_path()
+            )
+        )
+    );
+    assert_eq!(
+        (error.kind, error.path.as_deref(), error.message),
+        (
+            missing.kind,
+            Some(
+                fixture
+                    .path("node_modules/typescript/lib/lib.es2099.d.ts")
+                    .as_path()
+            ),
+            missing.message
+        )
+    );
+}
+
+/// A `lib.es2024.d.ts` that links to `store/lib.es2024.d.ts`, outside the
+/// installed `lib`, in a compiler whose `esnext` holds `esnext`.
+fn linked_library(version: &str, esnext: &str, files: &[(&str, &str)]) -> Fixture {
+    let mut all = vec![(
+        "store/lib.es2024.d.ts",
+        "/// <reference lib=\"es2024.promise\" />\ninterface FromEs2024 {}\n",
+    )];
+    all.extend(files);
+    let libraries = [
+        ("esnext", esnext),
+        ("es2024.promise", "interface FromPromise {}\n"),
+    ];
+    let fixture = small_compiler(version, &libraries, &all);
+    std::os::unix::fs::symlink("../../../store/lib.es2024.d.ts", fixture.path(LINKED)).unwrap();
+    fixture
+}
+
+const LINKED: &str = "node_modules/typescript/lib/lib.es2024.d.ts";
+const LINKED_PROMISE: &str = "node_modules/typescript/lib/lib.es2024.promise.d.ts";
+const TO_LINK: &str = "/// <reference path=\"./node_modules/typescript/lib/lib.es2024.d.ts\" />\n";
+const TO_TARGET: &str = "/// <reference path=\"./store/lib.es2024.d.ts\" />\n";
+
+/// Whether a file is one of the installed compiler's libraries depends on the
+/// file, not on what reached it first: a linked library names the libraries
+/// beside its link by every route to it, and one that is absent is reported
+/// by each. With its own `lib/tsc.js` in the fixture's `lib`, 5.9.3 resolves
+/// both names in every one of these projects.
+#[test]
+fn a_linked_library_names_the_installed_ones_by_every_route() {
+    const REACHED: &str = "/// <reference lib=\"es5\" />\n/// <reference lib=\"es2024\" />\n";
+    const UNREACHED: &str = "/// <reference lib=\"es5\" />\n";
+    for (esnext, path) in [
+        (REACHED, ""),
+        (REACHED, TO_LINK),
+        (REACHED, TO_TARGET),
+        // Only the reference path reaches the library.
+        (UNREACHED, TO_LINK),
+        (UNREACHED, TO_TARGET),
+    ] {
+        // The path is met before the libraries, in the root file, or after
+        // them, two imports behind it.
+        for (a, c) in [(path, ""), ("import \"./b\";\n", path)] {
+            let route = format!("{esnext:?} {path:?} from {a:?}");
+            let line = 1 + a.lines().count();
+            let files = [
+                (
+                    "a.ts",
+                    &*format!(
+                        "{a}export declare const year: FromEs2024;\nexport declare const chained: FromPromise;\n"
+                    ),
+                ),
+                ("b.ts", "import \"./c\";\n"),
+                ("c.ts", &*format!("{c}export {{}};\n")),
+            ];
+            let fixture = linked_library("5.9.3", esnext, &files);
+            assert_eq!(
+                definition(&fixture, line, 28),
+                Ok(vec!["store/lib.es2024.d.ts:2:11-2:21".into()]),
+                "{route}"
+            );
+            assert_eq!(
+                definition(&fixture, line + 1, 31),
+                Ok(vec![format!("{LINKED_PROMISE}:1:11-1:22")]),
+                "{route}"
+            );
+            let promise = fixture.path(LINKED_PROMISE);
+            std::fs::remove_file(&promise).unwrap();
+            let error = fixture.try_load().unwrap_err();
+            assert_eq!(
+                (error.kind, error.path.as_deref()),
+                (InputErrorKind::Io, Some(promise.as_path())),
+                "{route}"
+            );
+        }
+    }
+}
+
+/// What makes a file one of the installed libraries is a link that nothing
+/// else in this project reads: a session sees it appear and lead elsewhere,
+/// as a fresh load does.
+#[test]
+fn a_session_refreshes_when_a_link_makes_a_file_an_installed_library() {
+    let a = format!("{TO_TARGET}export declare const chained: FromPromise;\n");
+    let files = [
+        ("a.ts", a.as_str()),
+        ("store/other.d.ts", "interface Other {}\n"),
+    ];
+    let fixture = linked_library("5.9.3", "/// <reference lib=\"es5\" />\n", &files);
+    let link = fixture.path(LINKED);
+    std::fs::remove_file(&link).unwrap();
+    let config = fixture.path("tsconfig.json");
+    let request = || {
+        ProjectRequest::Definition(ReferenceQuery::At {
+            file: fixture.path("a.ts"),
+            position: SourcePosition {
+                line: 2,
+                column: 31,
+            },
+        })
+    };
+    let mut session = ProjectSession::new(&config).unwrap();
+    let mut ask = |step: &str| {
+        let refreshed = session
+            .execute(request())
+            .map_err(|error| error.to_string());
+        let fresh = Project::load(&config)
+            .and_then(|project| project.execute(request()))
+            .map_err(|error| error.to_string());
+        assert_eq!(format!("{refreshed:?}"), format!("{fresh:?}"), "{step}");
+        refreshed.is_ok()
+    };
+    assert!(!ask("a file of the project"));
+    std::os::unix::fs::symlink("../../../store/lib.es2024.d.ts", &link).unwrap();
+    assert!(ask("the file a library links to"));
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("../../../store/other.d.ts", &link).unwrap();
+    assert!(!ask("a library links to another file"));
+}
+
+/// Outside the installed compiler's own libraries 5.6.3's table stays the
+/// rule: the name that `lib.esnext.d.ts` may use is unknown in a project
+/// file, which reports it, and in a dependency, which does not, and neither
+/// selects the file.
+#[test]
+fn a_reference_outside_the_installed_libraries_keeps_5_6_3s_names() {
+    let esnext = [
+        ("esnext", "/// <reference lib=\"es5\" />\n"),
+        ("es2024", "interface FromEs2024 {}\n"),
+    ];
+    let project = small_compiler(
+        "5.9.3",
+        &esnext,
+        &[(
+            "a.ts",
+            "/// <reference lib=\"es2024\" />\nexport declare const year: FromEs2024;\n",
+        )],
+    );
+    let error = project.try_load().unwrap_err();
+    assert_eq!(
+        (
+            error.kind,
+            error.path.as_deref(),
+            error.position,
+            error.message.as_str()
+        ),
+        (
+            InputErrorKind::UnresolvedImport,
+            Some(project.path("a.ts").as_path()),
+            Some(SourcePosition {
+                line: 1,
+                column: 21
+            }),
+            "Cannot find lib definition for 'es2024'. Did you mean 'es2020'?"
+        )
+    );
+    let dependency = small_compiler(
+        "5.9.3",
+        &esnext,
+        &[
+            (
+                "a.ts",
+                "import \"reaches\";\nexport declare const year: FromEs2024;\n",
+            ),
+            (
+                "node_modules/reaches/index.d.ts",
+                "/// <reference lib=\"es2024\" />\nexport {};\n",
+            ),
+        ],
+    );
+    assert_missing(&dependency, 2, 28, "FromEs2024");
+}
+
+/// A library that only the installed directory names is located as every
+/// referenced library is (`pathForLibFile`), so a `@typescript/lib-*`
+/// package replaces it, and a replacement is no file of the installed
+/// directory, so its own references keep 5.6.3's names.
+#[test]
+fn a_library_beyond_5_6_3s_table_is_replaced_as_any_other() {
+    let files = [
+        (
+            "a.ts",
+            "export declare const year: FromEs2024;\nexport declare const chained: FromPromise;\n",
+        ),
+        (
+            "node_modules/@typescript/lib-es2024/package.json",
+            r#"{ "name": "@typescript/lib-es2024", "types": "index.d.ts" }"#,
+        ),
+        (
+            "node_modules/@typescript/lib-es2024/index.d.ts",
+            "/// <reference lib=\"es2024.promise\" />\ninterface FromEs2024 {}\n",
+        ),
+    ];
+    let fixture = small_compiler("5.9.3", CHAINED, &files);
+    assert_eq!(
+        definition(&fixture, 1, 28),
+        Ok(vec![
+            "node_modules/@typescript/lib-es2024/index.d.ts:2:11-2:21".into()
+        ])
+    );
+    assert_missing(&fixture, 2, 31, "FromPromise");
 }

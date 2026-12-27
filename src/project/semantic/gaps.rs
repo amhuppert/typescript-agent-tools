@@ -76,6 +76,7 @@ impl Gaps {
             reason,
             location,
             message: bounded.message,
+            module: None,
             causes,
             omitted_causes: bounded.omitted_causes,
         });
@@ -141,5 +142,46 @@ fn reason_name(reason: SemanticFailureReason) -> &'static str {
         SubtypeComplexityLimit => "subtype_complexity_limit",
         RelationDepthLimit => "relation_depth_limit",
         RelationComplexityLimit => "relation_complexity_limit",
+        ModuleObject => "module_object",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::SemanticResourceReason;
+    use crate::source::SourcePosition;
+
+    fn at() -> Location {
+        let start = SourcePosition { line: 1, column: 1 };
+        Location {
+            file: "a.ts".to_owned(),
+            start,
+            end: SourcePosition { line: 1, column: 5 },
+        }
+    }
+
+    /// A candidate's broken invariant is no property of the candidate: it
+    /// ends the search it was found in, whatever the search has recorded.
+    #[test]
+    fn an_internal_failure_is_no_gap() {
+        let mut gaps = Gaps::new(None);
+        for message in [
+            "canonical semantic declaration association is not retained",
+            "required declaration has no native symbol",
+            "native symbol lacks a retained declaration location",
+        ] {
+            let failure = crate::project::semantic::internal(message);
+            let Err(AnalysisError::Semantic(error)) = gaps.record(at(), failure.into()) else {
+                panic!("{message}: recorded as a gap");
+            };
+            assert_eq!(error.kind, SemanticErrorKind::Internal);
+            assert_eq!(
+                error.reason,
+                SemanticReason::Resource(SemanticResourceReason::InternalFailure)
+            );
+            assert_eq!(error.message, message);
+        }
+        assert!(gaps.finish().is_empty());
     }
 }

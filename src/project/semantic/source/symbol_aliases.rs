@@ -157,6 +157,26 @@ impl Source<'_, '_> {
         })
     }
 
+    /// Where the name is that `declaration` exports something by, or for
+    /// `export default x.y` the name `y` of what it exports.
+    pub(in crate::project::semantic) fn exported_name(
+        &mut self,
+        declaration: DeclarationIdentity,
+    ) -> Result<usize, DemandError> {
+        let captured = self.syntax(declaration.file)?;
+        let ast = &captured.ast;
+        let node = ast.node(declaration.node);
+        let name = (node.syntax_kind == K::ExportAssignment)
+            .then(|| syntax::id(node, "expression"))
+            .flatten()
+            .filter(|&expression| syntax::is_entity_name_expression(ast, expression))
+            .map(|expression| syntax::id(ast.node(expression), "name").unwrap_or(expression));
+        Ok(match name {
+            Some(name) => ast.token_span(name).start,
+            None => captured.declaration_anchor(declaration.node).start,
+        })
+    }
+
     pub(in crate::project::semantic) fn symbol_alias_target(
         &mut self,
         declaration: DeclarationIdentity,

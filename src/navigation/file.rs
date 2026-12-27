@@ -3,14 +3,19 @@
 //! answer; the test view answers from the syntax tree instead, after the
 //! same read, classification, and parse (`parsed`). Nothing outside the file
 //! is read; the file's project, if any, is irrelevant, and its failures
-//! cannot affect the answer.
+//! cannot affect the answer. An operation that takes a `Revision` reads the file
+//! there, and on disk without one.
 
 use super::catalog::{Catalog, Reads};
 use super::test_outline;
-use super::{FileHits, FileShow, Hit, LineFilter, Outline, Selector, Show, TestOutline};
+use super::{
+    FileHits, FileShow, Hit, HitSelection, LineFilter, Outline, Revision, Selector, Show,
+    TestOutline,
+};
 use crate::Ast;
-use crate::analysis::{AnalysisError, InputError, InputErrorKind};
+use crate::analysis::{AnalysisError, InputError, InputErrorKind, Parser};
 use crate::input::{Case, InputKind};
+use crate::project::BoundFile;
 use crate::source::{self, SourceText};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -19,7 +24,12 @@ use std::sync::Arc;
 
 /// The complete declaration outline of a TypeScript or JavaScript file.
 pub fn outline_file(path: &Path) -> Result<Outline, AnalysisError> {
-    navigate(path, std::iter::empty(), |file, catalog| {
+    outline_file_at(path, None)
+}
+
+/// `outline_file` of the file as `at` has it.
+pub fn outline_file_at(path: &Path, at: Option<&Revision>) -> Result<Outline, AnalysisError> {
+    navigate(path, at, Reads::default(), |file, catalog, _| {
         Ok(catalog.outline(None, file.to_owned()))
     })
 }
@@ -29,19 +39,36 @@ pub fn outline_file(path: &Path) -> Result<Outline, AnalysisError> {
 /// nothing lists the file's specifiers that spell it and the names close to
 /// it.
 pub fn show_file(path: &Path, selector: &Selector) -> Result<Show, AnalysisError> {
-    show_file_lines(path, selector, &LineFilter::default())
+    show_file_lines(path, selector, &LineFilter::default(), None)
 }
 
 /// `show_file` for a reader of the lines that `filter` asks for, which
 /// decide whether a selector that selects no one declaration gives source
-/// (`Show::sources`).
+/// (`Show::sources`), of the file as `at` has it.
 pub fn show_file_lines(
     path: &Path,
     selector: &Selector,
     filter: &LineFilter,
+    at: Option<&Revision>,
 ) -> Result<Show, AnalysisError> {
-    navigate(path, std::iter::once(selector), |file, catalog| {
-        catalog.show(file, Path::new(file), selector, filter)
+    let reads = Reads::of(std::iter::once(selector)).with(filter);
+    navigate(path, at, reads, |file, catalog, bound| {
+        let show = catalog.show(file, Path::new(file), selector, filter)?;
+        used(show, catalog, bound, filter)
+    })
+}
+
+/// `show`, with what the declarations it gives use where `filter` asks for it,
+/// which `bound` then says.
+fn used(
+    show: Show,
+    catalog: &Catalog,
+    bound: Option<&BoundFile>,
+    filter: &LineFilter,
+) -> Result<Show, AnalysisError> {
+    show.with_used(filter, |_, range, source| {
+        let bound = bound.expect("a read of what is used binds the file");
+        bound.used(catalog, range, source, filter)
     })
 }
 
@@ -50,7 +77,8 @@ pub fn show_file_lines(
 pub enum FileQuestion {
     Outline,
     /// `show_file_lines`, or the failure that the hit is not on its line.
-    Show(Hit, LineFilter),
+    /// Boxed, as it is far larger than nothing.
+    Show(Box<Hit>, LineFilter),
 }
 
 /// A `FileQuestion`'s answer, of the same kind.
@@ -69,13 +97,13 @@ pub fn show_files(selections: Vec<(PathBuf, Selector)>) -> Vec<FileShow> {
         .map(|(file, selector)| {
             (
                 file.clone(),
-                FileQuestion::Show(selector.clone().into(), LineFilter::default()),
+                FileQuestion::Show(Box::new(selector.clone().into()), LineFilter::default()),
             )
         })
         .collect();
     selections
         .into_iter()
-        .zip(answer_files(&questions))
+        .zip(answer_files(&questions, None))
         .map(|((file, selector), answer)| FileShow {
             file,
             selector,
@@ -88,11 +116,12 @@ pub fn show_files(selections: Vec<(PathBuf, Selector)>) -> Vec<FileShow> {
 }
 
 /// Answer in request order, reading and projecting each absolute path
-/// once. Group by path so the next file never retains this one's catalog.
+/// once, as `at` has it. Group by path so the next file never retains this one's catalog.
 /// Read and parse errors affect every question about a file, a bad position
 /// only its own selection.
 pub fn answer_files(
     questions: &[(PathBuf, FileQuestion)],
+    at: Option<&Revision>,
 ) -> Vec<Result<FileAnswer, AnalysisError>> {
     // Path comparison drops trailing separators, but input classification
     // distinguishes "host.ts/" from "host.ts".
@@ -111,7 +140,12 @@ pub fn answer_files(
                 FileQuestion::Show(hit, _) => Some(&hit.selector),
                 FileQuestion::Outline => None,
             });
-        let read = navigate(Path::new(&path), selectors, |file, catalog| {
+        let filters = indices.iter().map(|&index| &questions[index].1);
+        let reads = filters.fold(Reads::of(selectors), |reads, question| match question {
+            FileQuestion::Show(_, filter) => reads.with(filter),
+            FileQuestion::Outline => reads,
+        });
+        let read = navigate(Path::new(&path), at, reads, |file, catalog, bound| {
             for &index in &indices {
                 answers[index] = Some(match &questions[index].1 {
                     FileQuestion::Outline => Ok(FileAnswer::Outline(Box::new(
@@ -120,6 +154,7 @@ pub fn answer_files(
                     FileQuestion::Show(hit, filter) => catalog
                         .checked(hit, Path::new(file))
                         .and_then(|()| catalog.show(file, Path::new(file), &hit.selector, filter))
+                        .and_then(|show| used(show, catalog, bound, filter))
                         .map(|show| FileAnswer::Show(Box::new(show))),
                 });
             }
@@ -138,17 +173,25 @@ pub fn answer_files(
 }
 
 /// What the hits of a search select in one file, each declaration once, and
-/// the file's outline. `filter` is as for `show_file_lines`.
+/// the file's outline. `filter` and `at` are as for `show_file_lines`.
 pub fn hits_in_file(
     path: &Path,
     hits: &[Hit],
     filter: &LineFilter,
+    at: Option<&Revision>,
 ) -> Result<FileHits, AnalysisError> {
-    let selectors = hits.iter().map(|hit| &hit.selector);
-    navigate(path, selectors, |file, catalog| {
+    let reads = Reads::of_hits(hits).with(filter);
+    navigate(path, at, reads, |file, catalog, bound| {
+        let selections = catalog.hits(file, Path::new(file), hits, filter);
+        let selections = selections.into_iter().map(|selection| HitSelection {
+            answer: selection
+                .answer
+                .and_then(|show| used(show, catalog, bound, filter)),
+            ..selection
+        });
         Ok(FileHits {
             outline: catalog.outline(None, file.to_owned()),
-            selections: catalog.hits(file, Path::new(file), hits, filter),
+            selections: selections.collect(),
         })
     })
 }
@@ -156,7 +199,7 @@ pub fn hits_in_file(
 /// The test calls of a TypeScript or JavaScript file, its test view, answered from its
 /// syntax tree (`test_outline`).
 pub fn test_outline_file(path: &Path) -> Result<TestOutline, AnalysisError> {
-    parsed(path, |file, ast, source| {
+    parsed(path, None, |file, ast, source, _| {
         Ok(TestOutline {
             file: file.to_owned(),
             entries: test_outline::entries(&ast, source),
@@ -174,17 +217,23 @@ fn failure(kind: InputErrorKind, message: impl Into<String>, path: &Path) -> Ana
 }
 
 /// Read, classify, and parse `path`, then answer from its catalog, with the
-/// file's absolute name, on the parsing thread. The syntax tree is dropped
-/// before answering.
-fn navigate<'s, T: Send>(
+/// file's absolute name, on the parsing thread. A read of what a declaration
+/// uses also has the file's bindings. The syntax tree is dropped before
+/// answering.
+fn navigate<T: Send>(
     path: &Path,
-    selectors: impl Iterator<Item = &'s Selector> + Send,
-    answer: impl FnOnce(&str, &Catalog) -> Result<T, AnalysisError> + Send,
+    at: Option<&Revision>,
+    reads: Reads,
+    answer: impl FnOnce(&str, &Catalog, Option<&BoundFile>) -> Result<T, AnalysisError> + Send,
 ) -> Result<T, AnalysisError> {
-    parsed(path, |file, ast, source| {
-        let catalog = Catalog::for_reads(&ast, Arc::clone(source), Reads::of(selectors));
+    parsed(path, at, |file, ast, source, parser| {
+        let catalog = Catalog::for_reads(&ast, Arc::clone(source), reads);
+        let bound = reads
+            .uses
+            .then(|| BoundFile::new(&ast, source, file, parser))
+            .transpose()?;
         drop(ast);
-        answer(file, &catalog)
+        answer(file, &catalog, bound.as_ref())
     })
 }
 
@@ -193,12 +242,14 @@ fn absolute(path: &Path) -> Result<PathBuf, AnalysisError> {
 }
 
 /// Read, classify, and parse `path`, then answer from its syntax tree and
-/// the source it was parsed from, with the file's absolute name, on the
-/// parsing thread: the one input step of file navigation, whose failures
+/// the source it was parsed from, with the file's absolute name and what
+/// parsed it, on the parsing thread: the one input step of file navigation, whose failures
 /// every file operation shares.
 fn parsed<T: Send>(
     path: &Path,
-    answer: impl for<'s> FnOnce(&str, Ast<'s>, &'s Arc<SourceText>) -> Result<T, AnalysisError> + Send,
+    at: Option<&Revision>,
+    answer: impl for<'s> FnOnce(&str, Ast<'s>, &'s Arc<SourceText>, &Parser) -> Result<T, AnalysisError>
+    + Send,
 ) -> Result<T, AnalysisError> {
     let file = absolute(path)?;
     let name = crate::input::exact_path(&file)?;
@@ -212,14 +263,17 @@ fn parsed<T: Send>(
             ),
         });
     }
-    let work = |parser: &crate::analysis::Parser| {
-        let text = source::read_text(&file)
-            .map_err(|error| failure(InputErrorKind::Io, error.to_string(), &file))?;
+    let work = |parser: &Parser| {
+        let text = match at {
+            Some(revision) => revision.text(&file)?,
+            None => source::read_text(&file)
+                .map_err(|error| failure(InputErrorKind::Io, error.to_string(), &file))?,
+        };
         let source = Arc::new(SourceText::new(text));
         let ast = parser
             .parse(source.as_str(), name)
             .map_err(|error| AnalysisError::Input(InputError::unparsable(error, &source, &file)))?;
-        answer(name, ast, &source)
+        answer(name, ast, &source, parser)
     };
     crate::analysis::on_parsing_thread("tsparse-navigation", work).unwrap_or_else(|error| {
         Err(failure(

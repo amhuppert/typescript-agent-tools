@@ -13,8 +13,8 @@
 //! (`is_input_name`), ordered by the bytes of their paths, as `git ls-files`
 //! and `LC_ALL=C sort` order them. A link to a directory is not followed.
 
-use super::is_input_name;
-use crate::analysis::{InputError, InputErrorKind};
+use super::{git, is_input_name, unreadable};
+use crate::analysis::InputError;
 use crate::input::is_absence;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 
 /// The files of a directory, and what of it could not be read.
 #[derive(Debug, Default)]
@@ -67,15 +67,6 @@ pub fn directory_files(directory: &Path) -> Result<DirectoryFiles, InputError> {
 /// that of their paths' bytes.
 pub(crate) fn path_order(a: &Path, b: &Path) -> Ordering {
     a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes())
-}
-
-fn unreadable(path: &Path, message: &str) -> InputError {
-    InputError {
-        kind: InputErrorKind::Io,
-        message: message.to_owned(),
-        path: Some(path.to_path_buf()),
-        position: None,
-    }
 }
 
 /// Whether a file of this name is listed. The lossy form of a name that is
@@ -230,6 +221,67 @@ fn walk(
     Ok(())
 }
 
+/// `git ARGS` in `directory`, or `None` without a git to run.
+fn asked(directory: &Path, args: &[&OsStr]) -> Result<Option<Output>, InputError> {
+    git::output(directory, args).map_err(|error| unreadable(directory, &error.to_string()))
+}
+
+fn cannot(directory: &Path, why: &str) -> InputError {
+    unreadable(directory, &format!("git cannot list the files here: {why}"))
+}
+
+/// Whether git has a say about the files of `directory`: it is in the work tree
+/// of a repository that does not ignore it, and there is a git to run. What git
+/// says beside its answer is added to `found`.
+fn has_say(directory: &Path, found: &mut DirectoryFiles) -> Result<bool, InputError> {
+    let git = |args: &[&OsStr]| asked(directory, args);
+    let cannot = |why: &str| cannot(directory, why);
+    let place = git(&["rev-parse", "--is-inside-work-tree", "--show-prefix"].map(OsStr::new))?;
+    let Some(place) = place else {
+        return Ok(false);
+    };
+    if !place.status.success() {
+        return match git::in_no_repository(directory, &place) {
+            Ok(()) => Ok(false),
+            Err(why) => Err(cannot(&why)),
+        };
+    }
+    // In a bare repository, or inside `.git`, there is no prefix.
+    let Some(prefix) = place.stdout.strip_prefix(b"true\n") else {
+        return Ok(false);
+    };
+    let prefix = trim(prefix.strip_suffix(b"\n").unwrap_or(prefix));
+    if !prefix.is_empty() {
+        let below = prefix.split(|&byte| byte == b'/').count();
+        if let Some(why) = git::unreadable_repository(directory, below) {
+            return Err(cannot(&why));
+        }
+        // Asked by its name from inside it, because `.` also counts as
+        // ignored where only everything in the directory is.
+        let name = prefix.rsplit(|&byte| byte == b'/').next().unwrap_or(prefix);
+        let name = OsString::from_vec([b"../", name].concat());
+        let ignored = git(&[
+            OsStr::new("check-ignore"),
+            OsStr::new("-q"),
+            OsStr::new("--"),
+            &name,
+        ])?;
+        match ignored {
+            Some(output) => match output.status.code() {
+                Some(0) => {
+                    hear(directory, &output.stderr, found);
+                    return Ok(false);
+                }
+                // The list below reads all that this did, and says the same.
+                Some(1) => {}
+                _ => return Err(cannot(&git::said(&output))),
+            },
+            None => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// What git tracks or would track in `directory`, or `None` where it has no
 /// say. Git reads the directory it is started in by its real path, so a link
 /// to one is answered for where it leads. What it says beside its answer is
@@ -238,74 +290,10 @@ fn git_files(
     directory: &Path,
     found: &mut DirectoryFiles,
 ) -> Result<Option<Vec<OsString>>, InputError> {
-    let cannot =
-        |why: &str| unreadable(directory, &format!("git cannot list the files here: {why}"));
-    let failed = |output: &Output| {
-        let said = String::from_utf8_lossy(&output.stderr);
-        match said.trim() {
-            "" => cannot(&output.status.to_string()),
-            said => cannot(&said.replace('\n', "; ")),
-        }
-    };
-    let place = git(
-        directory,
-        &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
-    )?;
-    let Some(place) = place else {
+    if !has_say(directory, found)? {
         return Ok(None);
-    };
-    if !place.status.success() {
-        // `setup_git_directory_gently` words a directory without a
-        // repository around it so, and one whose `.git` leads nowhere
-        // otherwise.
-        return if !place
-            .stderr
-            .starts_with(b"fatal: not a git repository (or any")
-        {
-            Err(failed(&place))
-        } else if let Some(why) = unreadable_repository(directory, usize::MAX) {
-            Err(cannot(&why))
-        } else {
-            Ok(None)
-        };
     }
-    // In a bare repository, or inside `.git`, there is no prefix.
-    let Some(prefix) = place.stdout.strip_prefix(b"true\n") else {
-        return Ok(None);
-    };
-    let prefix = trim(prefix.strip_suffix(b"\n").unwrap_or(prefix));
-    if !prefix.is_empty() {
-        let below = prefix.split(|&byte| byte == b'/').count();
-        if let Some(why) = unreadable_repository(directory, below) {
-            return Err(cannot(&why));
-        }
-        // Asked by its name from inside it, because `.` also counts as
-        // ignored where only everything in the directory is.
-        let name = prefix.rsplit(|&byte| byte == b'/').next().unwrap_or(prefix);
-        let name = OsString::from_vec([b"../", name].concat());
-        let ignored = git(
-            directory,
-            &[
-                OsStr::new("check-ignore"),
-                OsStr::new("-q"),
-                OsStr::new("--"),
-                &name,
-            ],
-        )?;
-        match ignored {
-            Some(output) => match output.status.code() {
-                Some(0) => {
-                    hear(directory, &output.stderr, found);
-                    return Ok(None);
-                }
-                // The list below reads all that this did, and says the same.
-                Some(1) => {}
-                _ => return Err(failed(&output)),
-            },
-            None => return Ok(None),
-        }
-    }
-    let listed = git(
+    let listed = asked(
         directory,
         &[
             "ls-files",
@@ -313,7 +301,8 @@ fn git_files(
             "--cached",
             "--others",
             "--exclude-standard",
-        ],
+        ]
+        .map(OsStr::new),
     )?;
     match listed {
         Some(output) if output.status.success() => {
@@ -327,34 +316,72 @@ fn git_files(
                     .collect(),
             ))
         }
-        Some(output) => Err(failed(&output)),
+        Some(output) => Err(cannot(directory, &git::said(&output))),
         None => Ok(None),
     }
 }
 
-/// Why git passed over a repository at `directory` or above it, within
-/// `levels` directories, that is one but cannot be read. `is_git_directory`
-/// takes a `.git` for none unless it can use these three in it, whatever
-/// keeps it from that, and `setup_git_directory_gently` then looks further up.
-fn unreadable_repository(directory: &Path, levels: usize) -> Option<String> {
-    let real = directory.canonicalize();
-    let real = real.as_deref().unwrap_or(directory);
-    for around in real.ancestors().take(levels) {
-        let repository = around.join(".git");
-        if !fs::symlink_metadata(&repository).is_ok_and(|metadata| metadata.is_dir()) {
-            continue;
-        }
-        let head = fs::File::open(repository.join("HEAD")).map(drop);
-        let inside = |name: &str| fs::symlink_metadata(repository.join(name)).map(drop);
-        for used in [head, inside("objects/."), inside("refs/.")] {
-            if let Err(error) = used
-                && !is_absence(&error)
-            {
-                return Some(format!("{}: {error}", repository.display()));
+/// The files of a repository that differ from its last commit.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Those that are there, staged or not, and those that git does not track
+    /// and would: absolute paths in the order of their bytes.
+    pub files: Vec<PathBuf>,
+    /// Those that are not there, deleted or known by another name now.
+    pub gone: Vec<PathBuf>,
+}
+
+/// What `git status` reports of the whole repository around `directory`, or
+/// `None` where git has no say.
+pub fn changed_files(directory: &Path) -> Result<Option<Changes>, InputError> {
+    let mut found = DirectoryFiles::default();
+    if !has_say(directory, &mut found)? {
+        return Ok(None);
+    }
+    let git =
+        |args: &[&str]| match asked(directory, &args.iter().map(OsStr::new).collect::<Vec<_>>())? {
+            Some(output) if output.status.success() => Ok(output),
+            Some(output) => Err(cannot(directory, &git::said(&output))),
+            None => Err(cannot(directory, "it is gone")),
+        };
+    let top = git(&["rev-parse", "--show-toplevel"])?.stdout;
+    let top = Path::new(OsStr::from_bytes(top.strip_suffix(b"\n").unwrap_or(&top)));
+    let status = git(&["status", "--porcelain=v2", "-z", "--untracked-files=all"])?;
+    hear(directory, &status.stderr, &mut found);
+    if let Some(unread) = found.unread.into_iter().next() {
+        return Err(unread);
+    }
+    let mut changes = Changes::default();
+    let mut entries = status.stdout.split(|&byte| byte == 0);
+    while let Some(entry) = entries.next() {
+        // The fields before the path, which may hold spaces itself.
+        let fields = match entry.first() {
+            Some(b'1') => 8,
+            Some(b'2') => 9,
+            Some(b'u') => 10,
+            Some(b'?') => 1,
+            Some(_) | None => continue,
+        };
+        let path = entry.splitn(fields + 1, |&byte| byte == b' ').last();
+        // The other name of a renamed file is an entry of its own.
+        let other = (fields == 9).then(|| entries.next()).flatten();
+        for name in path.into_iter().chain(other) {
+            let path = top.join(OsStr::from_bytes(name));
+            // What is staged and what is there may differ, and a file that is
+            // there is one that changed. Of one that cannot be read its reader
+            // says so.
+            match fs::symlink_metadata(&path) {
+                Err(error) if is_absence(&error) => changes.gone.push(path),
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) | Err(_) => changes.files.push(path),
             }
         }
     }
-    None
+    for paths in [&mut changes.files, &mut changes.gone] {
+        paths.sort_unstable_by(|a, b| path_order(a, b));
+        paths.dedup();
+    }
+    Ok(Some(changes))
 }
 
 /// Keep what git `said` beside its answer about `directory`. It answers in
@@ -389,31 +416,4 @@ fn hear(directory: &Path, said: &[u8], found: &mut DirectoryFiles) {
 fn is_of_user(line: &str) -> bool {
     line.strip_prefix("warning: unable to access '")
         .is_some_and(|rest| rest.starts_with('/') && rest.contains("': "))
-}
-
-/// `git ARGS` in `directory`, or `None` without a git to run. It speaks
-/// English, for its words are read, and finds the repository of the directory
-/// itself, whatever repository a hook that runs this process is for.
-fn git(directory: &Path, args: &[impl AsRef<OsStr>]) -> Result<Option<Output>, InputError> {
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(directory)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null());
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_PREFIX",
-    ] {
-        command.env_remove(variable);
-    }
-    match command.output() {
-        Ok(output) => Ok(Some(output)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(unreadable(directory, &format!("cannot run git: {error}"))),
-    }
 }

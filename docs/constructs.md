@@ -20,7 +20,9 @@ Construction queries use the same compiler selection, resolver, libraries and
 package identities as type queries. Under `allowJs`, admitted JavaScript
 literals participate, including a variable context supplied by JSDoc `@type`.
 Loading refusals prevent the query; unsupported checker demands remain located
-gaps. A selection or file filter naming a duplicate package file is refused.
+gaps. A module that an import cannot find is a gap too, one line for each module as in
+[`--references`](references.md#gaps), so the answer is partial: a literal whose context
+depends on the module cannot be judged. A selection or file filter naming a duplicate package file is refused.
 Generated type spellings use the captured module-naming environment, including
 5.6 `baseUrl`/`paths` and redirect alternatives.
 
@@ -163,10 +165,17 @@ not examined and names `--all-literals`. `--json` writes the result
 document, with locations relative to the configuration's directory and each
 literal's whole span.
 
-At most 200 sites, 20 lacking properties per construction, and 50 gaps are
-shown; `--limit N|all` sets all three, and `-o FILE` writes everything. A cut
-is the last text lines and `display` in JSON (`omittedLacks` on a cut
-construction); it never changes `outcome` or `coverage`.
+Gaps with one cause are one line, as [for references](references.md#gaps):
+at most 10 lines, each with the number of its places and the first three.
+JSON has every gap.
+
+At most 200 sites and 20 lacking properties per construction are
+shown; `--limit N|all` sets these and the lines and places of gaps, and
+`-o FILE` writes everything. A cut
+is the last text lines, or for gaps a notice on stderr, and `display` in JSON
+(`omittedLacks` on a cut construction); it never changes `outcome` or
+`coverage`. [`--show -`](navigation.md#input-from-a-search) reads the text and
+selects the code around each site.
 
 ## Coverage and failures
 

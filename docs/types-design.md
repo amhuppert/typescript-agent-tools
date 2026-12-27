@@ -422,7 +422,9 @@ their JSON makes partial status prominent.
 
 One parsed-request owner rejects invalid combinations: `--calls`/`--no-tests`
 only on references; `--expand` only on type; type `--depth` only with `--expand`.
-Type depth defaults to 3, accepts integers 0–32, and does not accept `all`.
+Type depth accepts integers 0–32, and does not accept `all`. Without it, text is a
+[table of the members](types.md#the-members-of-a-type) and a document the graph of
+depth 1.
 `--pretty` requires JSON except that reference results already are JSON; preserve
 existing format validation where it is stricter. Administration gains no
 semantic options. New queries always require an explicit project.
@@ -705,7 +707,9 @@ exit 1. They are typed `Unselected` results, not nonexistent legacy error shapes
 ### Q4: useful, bounded type descriptions
 
 Q4 returns an established root type, a bounded summary and, with `--expand`, a
-structured graph. Aliases are semantic facts supplied by type construction,
+structured graph, or without `--depth` in text a [table of the
+members](types.md#the-members-of-a-type), whose rows and spellings are whole and which
+the renderer cuts. Aliases are semantic facts supplied by type construction,
 not invented by the presenter. Preserve alias identity and actual type arguments;
 qualify named graph labels with their actual symbol declaration locations.
 `TypeDescription.summary` retains the bounded compiler spelling. Every named
@@ -755,10 +759,10 @@ document, assigned in discovery order; they are not cache keys.
 | Node kinds | `any`, `unknown`, `never`, `void`, `undefined`, `null`, `primitive`, `literal`, `unique_symbol`, `enum`, `type_parameter`, `object`, `function`, `array`, `tuple`, `union`, `intersection`, `operator`, `unsupported`. Functions are types with callable/constructable structure. |
 | Scalar / parameter / operator | Primitive `name` in `string, number, boolean, bigint, symbol, object`; literal `base` and exact value text; enum/unique symbol `origins`; parameter `name`, optional constraint/default edges; operator `operator` in `keyof, indexed_access, conditional, mapped, template_literal, string_mapping, substitution`, ordered `operands`, and bound parameter descriptors; `omittedOperands` and `omittedParameters` report established unshown counts. A deferred compiler operator is not an unsupported node. |
 | Object/function fields | `properties`, `callSignatures`, `constructSignatures`, `indexSignatures`; optional `blockedCollections: [{field, issue}]`, where field is one of those four collection names and issue is `{reason,location,message}` with an unsupported reason; the blocked collection is absent. Each established collection can end early with corresponding `omittedProperties`, `omittedCallSignatures`, `omittedConstructSignatures`, `omittedIndexSignatures` counts. |
-| Property | `key`, `kind: "property" | "method" | "accessor"`, `type` (read TypeRef), optional distinct `writeType`, `optional`, `readonly`, `accessibility: "public" | "protected" | "private"`, `origins`. |
+| Property | `key`, `kind: "property" | "method" | "accessor"`, `type` (read TypeRef), optional distinct `writeType`, `optional`, `readonly`, `accessibility: "public" | "protected" | "private"`, `origins`; `anchor: {file, line, column}`, the position that selects the member, where a searched file declares it. |
 | Key | `{kind: "string", name}` for exact decoded string/numeric property identity; `{kind: "private", name, origins}`; `{kind: "symbol", name, origins}`. A display name alone is not identity. Numeric spellings that name one property share its string key. |
-| Signature | Ordered `typeParameters`, optional `thisParameter`, ordered `parameters: [{name,type,optional,rest}]`, `returnType`, optional `predicate: {kind: "is" | "asserts_is" | "asserts", subject: "this" | parameterIndex, type?}`, and `origins`. Type parameter descriptors have name/constraint/default and variance when declared. |
-| Index / array / tuple | Index `{keyType,valueType,readonly}`; array `element`, `readonly`; tuple ordered `elements: [{type,label?,optional,rest,variadic}]`, `readonly`, and `omittedElements` when established elements remain unshown. Arrays/tuples may also carry bounded object fields. |
+| Signature | Ordered `typeParameters`, optional `thisParameter`, ordered `parameters: [{name,type,optional,rest}]`, `returnType`, optional `predicate: {kind: "is" | "asserts_is" | "asserts", subject: "this" | parameterIndex, type?}`, and `origins`. Type parameter descriptors have name/constraint/default and variance when declared. `anchor` as for a property, at its start. |
+| Index / array / tuple | Index `{keyType,valueType,readonly}` with `anchor` as a signature; array `element`, `readonly`; tuple ordered `elements: [{type,label?,optional,rest,variadic}]`, `readonly`, and `omittedElements` when established elements remain unshown. Arrays/tuples may also carry bounded object fields. |
 | Union/intersection | Ordered `alternatives: TypeRef[]`; `omittedAlternatives` if a wide list is elided. |
 | Unsupported leaf | `kind: "unsupported"`, `reason`, `location`, `message`; an encountered failure always retains its issue and partial outcome. Its graph record may be elided by display budgets. |
 
@@ -783,7 +787,8 @@ Cycles and repeated types reuse IDs without setting `truncated`.
 `Box<string>` and `Box<number>` remain distinct; `Grow<T[]>` is not a cycle of
 `Grow<T>` merely because it has the same declaration.
 
-Display depth counts type edges, defaults to 3 and is bounded to 32. Depth zero
+Display depth counts type edges and is bounded to 32. It defaults to 1 in a document
+of the command, and to 3 in `TypeRequest::new`. Depth zero
 emits the real root kind and bounded summary. The request owner validates this bound
 for library and service requests as well as CLI input; invalid operation options
 report `InvalidRequest` (exit 2), without clamping or starting semantic work.
@@ -805,7 +810,7 @@ constraint or remapped name even at depth zero. Subsequent operator operands
 and parameter edges remain subject to ordinary display admission; syntax alone
 does not establish genericity.
 Proposed defaults are at most **2,000 nodes**, **256 KiB (262,144 UTF-8 bytes)**
-for compact serialization of the complete `type` field, and **512 UTF-8 bytes**
+for compact serialization of the complete `type` field but for each `anchor`, and **512 UTF-8 bytes**
 per summary, including elision markers. Count before pretty indentation, which
 does not alter graph contents. Pretty JSON and text render the same admitted
 graph. Root metadata too large to represent losslessly yields `OutputLimit`.

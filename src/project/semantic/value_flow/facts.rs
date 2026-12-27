@@ -900,7 +900,7 @@ const PROTO: &str = "__proto__";
 /// Which shared owner spells a property operation's key.
 #[derive(Clone, Copy)]
 enum Name {
-    /// `o.p`: the name's runtime key (`access_name_key`).
+    /// `o.p`: the name's runtime key (`access_name_text`).
     Dot,
     /// `o[k]`: the literal-key syntax (`element_access_name_syntax`).
     Element,
@@ -968,7 +968,7 @@ impl Pending {
 }
 
 /// An anonymous `export default function`, whose binder declaration is
-/// anchored at its `default` keyword (`collect.rs` `default_keyword`).
+/// anchored at its `default` keyword (`member.rs` `default_keyword`).
 struct DefaultExport {
     file: FileId,
     anchor: Span,
@@ -1504,7 +1504,7 @@ impl Facts {
             }
         }
         for (deletion, root) in std::mem::take(&mut self.deletion_names) {
-            match source.access_name_key(root) {
+            match source.access_name_text(root) {
                 Ok(key) => self.graph.deletions[deletion].name = Some(key.into()),
                 // No exact spelling: the deletion may remove any key.
                 Err(AnalysisError::Semantic(error))
@@ -1635,7 +1635,7 @@ impl Facts {
                     Ok(None)
                 }
                 Name::Fixed(index, _) => Ok(Some(self.fixed_names[index].clone())),
-                Name::Dot => source.access_name_key(pending.name).map(Some),
+                Name::Dot => source.access_name_text(pending.name).map(Some),
                 Name::Element => match source.element_access_name_syntax(pending.name) {
                     Ok(ElementAccessName::Text(key)) => Ok(Some(key)),
                     Ok(kind @ (ElementAccessName::Entity | ElementAccessName::None)) => {
@@ -2938,7 +2938,7 @@ impl Facts {
         let mut reads = FastMap::default();
         for (id, receiver, dot, name, declaration) in candidates {
             let spelled = if dot {
-                source.access_name_key(name).map(Some)
+                source.access_name_text(name).map(Some)
             } else {
                 source
                     .element_access_name_syntax(name)
@@ -3536,7 +3536,7 @@ impl Facts {
         // examined script); `None` for a non-literal specifier (row 18),
         // whose request the binder does not record.
         let import_target = |call: NodeId| -> Option<Option<FileId>> {
-            let specifier = *syntax::ids(ast.node(call), "arguments").first()?;
+            let specifier = syntax::import_call_specifier(ast, call)?;
             inputs
                 .bindings
                 .dynamic_import_file(file, ast.token_span(specifier))

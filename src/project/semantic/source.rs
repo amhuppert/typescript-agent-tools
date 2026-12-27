@@ -15,6 +15,7 @@ mod effects;
 pub(super) mod elaboration;
 mod emit_helpers;
 pub(super) mod enums;
+pub(super) mod expando;
 mod functions;
 mod generics;
 pub(super) mod identifiers;
@@ -22,8 +23,11 @@ mod import_types;
 mod instantiation_expressions;
 mod iteration;
 mod javascript;
+mod jsx;
+pub(super) use jsx::IntrinsicTag;
 pub(super) mod mapped;
 mod members;
+pub(super) mod module_objects;
 mod module_specifiers;
 mod narrowing;
 mod native_display;
@@ -757,7 +761,6 @@ enum AttachmentRole {
     Node,
     NativeNode,
     Name,
-    NativeDeclaration,
     FirstToken,
     NamelessDeclaration,
 }
@@ -894,17 +897,6 @@ impl<'s> CapturedSyntax<'s> {
             if let (Some(text), Some(positions)) = (text, positions.as_mut()) {
                 positions.record(id, super::span_positions(text, span));
             }
-            insert(
-                AttachmentRole::NativeDeclaration,
-                node.syntax_kind,
-                match control {
-                    Some(control) => {
-                        crate::project::binding::declaration_anchor_controlled(ast, id, control)?
-                    }
-                    None => crate::project::binding::declaration_anchor(ast, id),
-                },
-                id,
-            )?;
             if let Some(name) = syntax::id(node, "name") {
                 insert(
                     AttachmentRole::Name,
@@ -1007,16 +999,6 @@ impl<'s> CapturedSyntax<'s> {
             }
         }
         Ok(found)
-    }
-
-    /// Attach a retained Symbol.Declarations entry using the binder's own
-    /// declaration-anchor rule, including anonymous and reserved symbols.
-    fn native_declaration_at(
-        &self,
-        kind: SyntaxKind,
-        anchor: Span,
-    ) -> Result<Option<NodeId>, AnalysisError> {
-        self.attachment(AttachmentRole::NativeDeclaration, kind, anchor)
     }
 
     /// Join an actual native node fact by its complete span and syntax role;

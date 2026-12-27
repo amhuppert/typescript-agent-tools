@@ -339,7 +339,7 @@ impl Evaluator<'_, '_> {
                     continue;
                 };
                 let key = self.reference_symbol_key(symbol, consumer)?;
-                if key.fixed_bytes() == Some(b"\xfecomputed") {
+                if key.is_computed() {
                     continue;
                 }
                 let property =

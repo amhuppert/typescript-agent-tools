@@ -97,22 +97,9 @@ fn follow(service: &Service, line: &str) -> Output {
         .unwrap()
 }
 
-/// Stops the service of another spelling of the configuration on drop.
-struct Spelled<'a>(&'a Service, &'a str);
-
-impl Drop for Spelled<'_> {
-    fn drop(&mut self) {
-        let _ = self
-            .0
-            .command()
-            .args(["--references-stop", "--project", self.1])
-            .output();
-    }
-}
-
 const FORMAT_TITLE: &str = "tsconfig.json: at src/app.ts:1:10: 1 group, 1 declaration
 group 1: formatTitle
-  src/lib.ts:1:17
+src/lib.ts:1:17 declaration formatTitle
 ";
 
 /// The design's examples: the import specifier, a use, and the re-export
@@ -167,7 +154,7 @@ fn a_name_a_file_imports_prints_its_original_declaration() {
         &output,
         "tsconfig.json: `formatTitle` 1 group, 1 declaration; candidates narrowed to src/app.ts
 group 1: formatTitle
-  src/lib.ts:1:17
+src/lib.ts:1:17 declaration formatTitle
 ",
     );
     let output = definition(&service, &["--name", "formatTitle", "src/app.ts", "--json"]);
@@ -186,7 +173,7 @@ group 1: formatTitle
         &output,
         "tsconfig.json: `formatTitle` 1 group, 1 declaration
 group 1: formatTitle
-  src/lib.ts:1:17
+src/lib.ts:1:17 declaration formatTitle
 ",
     );
     let output = definition(&service, &["--name", "formatTitle", "--json"]);
@@ -229,8 +216,8 @@ fn groups_count_their_declarations_and_show_other_names() {
         &output,
         "tsconfig.json: at src/augment.ts:1:13: 1 group, 2 declarations
 group 1: ./lib
-  src/augment.ts:2:16
-  src/lib.ts:1:1 (src/lib.ts)
+src/augment.ts:2:16 declaration ./lib
+src/lib.ts:1:1 declaration (src/lib.ts) ./lib
 ",
     );
     let output = definition(&service, &["--at", "src/use.ts:1:8"]);
@@ -238,9 +225,9 @@ group 1: ./lib
         &output,
         "tsconfig.json: at src/use.ts:1:8: 1 group, 3 declarations
 group 1: over
-  src/over.ts:1:17
-  src/over.ts:2:17
-  src/over.ts:3:17
+src/over.ts:1:17 declaration over
+src/over.ts:2:17 declaration over
+src/over.ts:3:17 declaration over
 ",
     );
     // A synthetic anchor (K2) is named by its own spelling.
@@ -249,7 +236,7 @@ group 1: over
         &output,
         "tsconfig.json: at src/use.ts:3:18: 1 group, 1 declaration
 group 1: default
-  src/def.ts:1:8
+src/def.ts:1:8 declaration default
 ",
     );
     // Two shadowed parameters matched by one name are two groups, ordered
@@ -259,9 +246,9 @@ group 1: default
         &output,
         "tsconfig.json: `x` 2 groups, 2 declarations; candidates narrowed to src/use.ts
 group 1: x
-  src/use.ts:4:12
+src/use.ts:4:12 declaration x
 group 2: x
-  src/use.ts:5:12
+src/use.ts:5:12 declaration x
 ",
     );
 }
@@ -306,7 +293,6 @@ fn the_member_command_keeps_the_project_spelling() {
         "my dir/tsconfig.json",
         "{ \"extends\": \"../tsconfig.json\", \"include\": [\"../src\"] }\n",
     )]);
-    let _stop = Spelled(&service, "./my dir/tsconfig.json");
     let output = service
         .command()
         .args([
@@ -548,7 +534,6 @@ fn usage_errors_are_refused_before_anything_loads() {
     assert_eq!(document(&output, 2)["error"]["code"], "usage.selection");
     // No usage error started a service.
     assert!(!service.runtime.exists());
-    let _stop = Spelled(&service, "./tsconfig.json");
     let next = next
         .lines()
         .find_map(|line| line.strip_prefix("  next: "))
@@ -760,26 +745,20 @@ fn semantic_failures_while_selecting_keep_their_kind_reason_and_channel() {
             failure["error"]["message"].as_str().unwrap()
         ),
     );
-    // Every character of a JSX namespaced attribute, the colon included:
-    // Internal today, exit 2, with no location.
+    // Every character of a JSX namespaced attribute, the colon included, has
+    // no symbol, as a member of `any` has none; the name's start is named.
     for at in ["src/jsx.tsx:5:26", "src/jsx.tsx:5:31", "src/jsx.tsx:5:32"] {
         let output = definition(&service, &["--at", at]);
         diagnostic(
             &output,
-            2,
-            "canonical semantic declaration association is not retained\n",
+            1,
+            "src/jsx.tsx:5:26: `xlink:href` has no reference symbol at this site\n",
         );
-        let failure = same_as_references(at, 2);
+        let failure = same_as_references(at, 1);
+        assert_eq!(failure["error"]["kind"], "UnresolvedTarget", "{failure}");
         assert_eq!(
-            failure["error"],
-            json!({
-                "kind": "Internal",
-                "reason": "internal_failure",
-                "message": "canonical semantic declaration association is not retained",
-                "path": null,
-                "position": null,
-            }),
-            "{at}"
+            failure["error"]["position"],
+            json!({"line": 5, "column": 26})
         );
     }
 }

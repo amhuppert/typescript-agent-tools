@@ -424,6 +424,7 @@ fn select(
                 Some(selected) => Selection::One(selected),
                 None => Selection::Other(SelectionFailure::NotFound {
                     candidates: Vec::new(),
+                    member: None,
                 }),
             })
         }
@@ -494,6 +495,7 @@ fn select(
             Ok(match selected.len() {
                 0 => Selection::Other(SelectionFailure::NotFound {
                     candidates: Vec::new(),
+                    member: None,
                 }),
                 1 => Selection::One(selected.remove(0).0),
                 _ => {
@@ -522,11 +524,12 @@ fn select(
                                 file: location.file.clone(),
                                 question: selected.question,
                                 declarations,
-                                anchor: TypeAnchor {
+                                anchor: Some(TypeAnchor {
                                     file: location.file,
                                     line: location.start.line,
                                     column: location.start.column,
-                                },
+                                }),
+                                named: None,
                             }
                         })
                         .collect();

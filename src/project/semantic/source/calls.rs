@@ -364,6 +364,32 @@ impl Source<'_, '_> {
                 }),
         })
     }
+
+    /// The module request of an import call that names a module
+    /// (`import_call_specifier`). The binder records one for every such call,
+    /// so a call without its request is an internal failure.
+    pub(in crate::project::semantic) fn import_call_module_site(
+        &mut self,
+        root: CallRoot,
+    ) -> Result<
+        Option<crate::project::binding::ReferenceModuleSite>,
+        super::super::model::DemandError,
+    > {
+        let bindings = self.inputs.bindings;
+        let captured = self.syntax(root.file)?;
+        let ast = &captured.ast;
+        let call = captured.node_at(root.site())?;
+        let Some(specifier) = syntax::import_call_specifier(ast, call) else {
+            return Ok(None);
+        };
+        super::reference_import_tracker::retained_module_site(
+            bindings, captured, root.file, specifier,
+        )?
+        .map(Some)
+        .ok_or_else(|| {
+            super::super::internal("import call lacks its retained module request").into()
+        })
+    }
 }
 
 /// `isSymbolOrSymbolForCall`'s syntax precondition. The evaluator must still

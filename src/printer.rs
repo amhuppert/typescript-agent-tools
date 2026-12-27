@@ -1,6 +1,8 @@
 //! The sole TypeScript literal-printing and escape policy. Navigation and
 //! semantic summaries supply exact cooked values; neither redecodes source.
 
+use crate::syntax_kind::SyntaxKind;
+
 /// `GetTypeNodePrecedence` values for emitted type syntax. The caller owns
 /// which syntax was produced; this owner handles its position in the printer.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,6 +93,47 @@ pub(crate) fn quoted_bytes(mut bytes: &[u8], quote: char) -> String {
         bytes = &bytes[width..];
     }
     quoted(&chars, quote)
+}
+
+/// `classifyPropertyName` is shared by fresh names and existing-node reuse.
+pub(crate) fn property_name_kind(name: &str, string_named: bool, method: bool) -> SyntaxKind {
+    use SyntaxKind as K;
+    if method && name == "new" {
+        return K::StringLiteral;
+    }
+    if crate::lexer::is_identifier_text(name) {
+        return K::Identifier;
+    }
+    if !string_named
+        && crate::numbers::numeric_literal_name_value(name).is_some_and(|value| value >= 0.0)
+    {
+        K::NumericLiteral
+    } else {
+        K::StringLiteral
+    }
+}
+
+/// `createPropertyNameNodeForIdentifierOrLiteral` prints the classified node.
+pub(crate) fn property_name(
+    name: &str,
+    single_quote: bool,
+    string_named: bool,
+    method: bool,
+) -> String {
+    if property_name_kind(name, string_named, method) == SyntaxKind::StringLiteral {
+        quoted_text(name, if single_quote { '\'' } else { '"' })
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether `printed` is what `property_name` prints for `name`, however the
+/// declarations of the property wrote it.
+pub(crate) fn is_property_name(printed: &str, name: &str) -> bool {
+    printed == name && property_name_kind(name, false, false) != SyntaxKind::StringLiteral
+        || ['"', '\'']
+            .iter()
+            .any(|&quote| printed.starts_with(quote) && quoted_text(name, quote) == printed)
 }
 
 /// `quote` + TypeScript's `printer.EscapeString(text, quote)` + `quote`, with

@@ -106,7 +106,7 @@ const FAILURES: &[Failure] = &[
         file: "node_modules/broken/index.d.ts",
         line: 1,
         reason: SemanticFailureReason::UnresolvedSymbol,
-        message: "module is not resolved",
+        message: "cannot resolve package \"not-installed\"",
         at: At::Diagnostic,
     },
     Failure {
@@ -115,7 +115,7 @@ const FAILURES: &[Failure] = &[
         file: "node_modules/broken/index.d.ts",
         line: 2,
         reason: SemanticFailureReason::UnresolvedSymbol,
-        message: "module is not resolved",
+        message: "cannot resolve package \"not-installed\"",
         at: At::Diagnostic,
     },
     Failure {

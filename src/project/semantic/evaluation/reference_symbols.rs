@@ -524,6 +524,25 @@ impl Evaluator<'_, '_> {
         )
     }
 
+    /// The property that `symbol` is, as the members of a type have it: none of
+    /// a symbol that is no member of a type.
+    pub(in crate::project::semantic) fn property_of_symbol(
+        &mut self,
+        symbol: ReferenceSymbol,
+        consumer: &Location,
+    ) -> Result<Option<super::super::model::Property>, DemandError> {
+        let flags = self.reference_symbol_flags(symbol, consumer)?;
+        if !(flags.property || flags.accessor || flags.method || flags.enum_member) {
+            return Ok(None);
+        }
+        let property = match self.reference_current_header(symbol).0 {
+            Symbol::Property(property) => property,
+            Symbol::Bound(ReadOrigin::Direct(bound)) => self.register_property_symbol(bound)?,
+            Symbol::Bound(ReadOrigin::Alias(_)) => return Ok(None),
+        };
+        self.project_property_symbol(property, consumer).map(Some)
+    }
+
     /// Equality-only name observation. Generated keys retain owner identity;
     /// no display conversion or lazy identity ordering is performed here.
     pub(in crate::project::semantic) fn reference_symbol_key(
@@ -832,6 +851,23 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// `Type.symbol` where it has declarations, a value or exports to ask for:
+    /// the type `{}` has one of the checker's own (`emptyTypeLiteralSymbol`),
+    /// which has none of them and stands for no declaration.
+    pub(super) fn declared_symbol_of_type(
+        &self,
+        ty: super::super::model::TypeId,
+        consumer: &Location,
+    ) -> Result<Option<ReferenceSymbol>, DemandError> {
+        use super::super::model::TypeSymbol;
+        match self.model.type_symbol(ty) {
+            TypeSymbol::Synthetic { .. } => Ok(None),
+            TypeSymbol::Absent | TypeSymbol::Bound { .. } | TypeSymbol::Property { .. } => {
+                self.reference_symbol_of_type(ty, consumer)
+            }
+        }
+    }
+
     /// Attach an actual symbol to a newly allocated native type. This does not
     /// resolve aliases or substitute a declaration's merged symbol.
     pub(super) fn type_symbol_of_reference(
@@ -897,6 +933,16 @@ impl Evaluator<'_, '_> {
             .copied()
             .unwrap_or_else(|| self.reference_current_header(symbol)))
     }
+    /// `getMergedSymbol` of a symbol that a declaration has in its own file.
+    pub(in crate::project::semantic) fn merged_symbol_identity(
+        &self,
+        declared: NativeSymbolIdentity,
+    ) -> Result<NativeSymbolIdentity, DemandError> {
+        match self.symbol_tables.merged.get(&declared) {
+            Some(&symbol) => self.reference_symbol_identity_at(symbol, None),
+            None => Ok(declared),
+        }
+    }
     /// Auxiliary navigation association copied by cloneSymbol. It is not an
     /// input to native identities, type caches, aliases, or header selection.
     pub(super) fn reference_symbol_projection(
@@ -961,6 +1007,19 @@ impl Evaluator<'_, '_> {
             .and_then(|name| self.initialization.pattern_augmentations.get(name).copied())
             .unwrap_or_else(|| selected.symbol.into());
         self.get_merged_reference_symbol_at(symbol, consumer)
+    }
+    /// `resolveExternalModuleName`: nil for a module that is not found, beside
+    /// the failure that names it, so that what has a type without the module
+    /// keeps it.
+    pub(super) fn external_module_symbol_completion(
+        &self,
+        site: binding::ReferenceModuleSite,
+        consumer: &Location,
+    ) -> NativeResult<Option<ReferenceSymbol>> {
+        match self.reference_module_symbol(site, consumer) {
+            Ok(module) => Ok(NativeCompletion::clean(Some(module))),
+            Err(failure) => NativeCompletion::recovered(None, failure),
+        }
     }
     /// For inventories that skip a module TypeScript does not find; which
     /// requests those are is `module_selection_ignore_errors`'s decision. A
@@ -1295,35 +1354,26 @@ impl Evaluator<'_, '_> {
         .map(|result| result.map(|(symbol, _)| symbol))
     }
 
+    /// `GetExportSpecifierLocalTargetSymbol`: the name a local export finds in
+    /// scope, which may be an alias, or the resolved member of the module a
+    /// re-export names.
     pub(in crate::project::semantic) fn reference_export_specifier_local_target(
         &mut self,
         declaration: DeclarationIdentity,
         consumer: &Location,
     ) -> Result<Option<ReferenceSymbol>, DemandError> {
-        let name = self.source.symbol_alias_target(declaration)?;
-        match name {
-            super::super::source::symbol_aliases::SymbolAliasTarget::LocalExport(Some(name)) => {
-                let anchor = self.source.reference_entity_name_anchor(name)?;
-                self.reference_entity_at_completion(
-                    name.file,
-                    anchor,
-                    false,
-                    binding::NativeLookupMeaning::ALL.with_alias(),
-                    true,
-                    consumer,
-                )
-                .map(|completed| completed.map(|(symbol, _)| symbol))
-                .and_then(NativeCompletion::admit)
+        use super::super::source::symbol_aliases::SymbolAliasTarget;
+        match self.source.symbol_alias_target(declaration)? {
+            SymbolAliasTarget::LocalExport(Some(name)) => {
+                self.reference_entity_name_symbol_completion(name, consumer)
             }
-            super::super::source::symbol_aliases::SymbolAliasTarget::LocalExport(None) => Ok(None),
-            _ => {
-                let symbol = self
-                    .reference_symbol_of_declaration_completion(declaration)?
-                    .admit()?;
-                self.checker_alias_target_completion(symbol, consumer)?
-                    .admit()
+            SymbolAliasTarget::LocalExport(None) => return Ok(None),
+            SymbolAliasTarget::External { name: Some(name) } => {
+                self.reexported_member_completion(declaration, &name, consumer)
             }
-        }
+            _ => Err(super::super::internal("declaration is not an export specifier").into()),
+        }?
+        .admit()
     }
     pub(in crate::project::semantic) fn reference_umd_alias(
         &mut self,
@@ -1485,6 +1535,39 @@ impl Evaluator<'_, '_> {
                     .map(Some)
             })
     }
+
+    /// The member that a computed name declares, by its own `declaration`.
+    /// There is none where the expression is no constant, whose symbol keeps
+    /// the binder's `InternalSymbolNameComputed`, or where the name is the
+    /// key that a binding reads.
+    pub(in crate::project::semantic) fn computed_name_symbol_completion(
+        &mut self,
+        declaration: DeclarationIdentity,
+    ) -> NativeResult<Option<ReferenceSymbol>> {
+        if self.source.declaration_kind(declaration)?
+            == crate::syntax_kind::SyntaxKind::BindingElement
+        {
+            return Ok(NativeCompletion::clean(None));
+        }
+        let consumer = self.source.declaration_location(declaration)?;
+        self.reference_symbol_of_declaration_completion(declaration)?
+            .and_then_value(|symbol| {
+                let key = self.reference_symbol_key(symbol, &consumer)?;
+                Ok((!key.is_computed()).then_some(symbol))
+            })
+    }
+
+    /// `isKnownSymbol`: the key is a unique symbol's.
+    pub(in crate::project::semantic) fn is_keyed_by_a_symbol(
+        &mut self,
+        symbol: ReferenceSymbol,
+        consumer: &Location,
+    ) -> Result<bool, DemandError> {
+        Ok(self
+            .reference_symbol_key(symbol, consumer)?
+            .is_known_symbol())
+    }
+
     pub(in crate::project::semantic) fn reference_declaration_location(
         &mut self,
         declaration: ReferenceDeclaration,
@@ -1546,10 +1629,13 @@ impl Evaluator<'_, '_> {
         symbol: ReferenceSymbol,
         site: &ReferenceSite,
     ) -> Result<ReferenceSymbol, DemandError> {
-        let Some(parent) = self.reference_symbol_parent(symbol, &site.selection)? else {
+        // The raw Parent of a member that several files declare is the first
+        // file's own symbol, whose table lacks the merged member.
+        let Some(parent) = self.reference_parent_of_symbol(symbol, &site.selection)? else {
             return Ok(symbol);
         };
-        if !self.reference_parent_is_class_or_interface(parent)? {
+        let flags = self.reference_symbol_flags(parent, &site.selection)?;
+        if !(flags.class || flags.interface) {
             return Ok(symbol);
         }
         let mut is_static = false;
@@ -1574,20 +1660,11 @@ impl Evaluator<'_, '_> {
     /// the table's late-name prerequisite. This never searches base types.
     pub(super) fn resolved_reference_parent_member(
         &mut self,
-        parent: SymbolParent,
+        parent: ReferenceSymbol,
         exports: bool,
         name: &NativePropertyKey,
         consumer: &Location,
     ) -> Result<Option<ReferenceSymbol>, DemandError> {
-        let parent = match parent {
-            SymbolParent::Bound(parent) => self
-                .source
-                .bindings()
-                .raw_parent_symbol(parent)
-                .map(ReferenceSymbol::from)
-                .map_err(|error| self.generic_binding_failure(error, consumer))?,
-            SymbolParent::Created(parent) => ReferenceSymbol::from_property(parent),
-        };
         let table = if exports {
             self.reference_exports_of_symbol(parent, consumer)?
         } else {
@@ -1624,6 +1701,14 @@ impl Evaluator<'_, '_> {
                     .map_err(|error| self.generic_binding_failure(error, &site.selection))?;
                 return Ok(Some(ReferenceSymbol::from(symbol)));
             }
+            // `getSymbolAtLocation` of a DefaultKeyword is `getSymbolOfNode`
+            // of its parent.
+            ReferenceSiteTarget::DefaultExport(declaration) => {
+                return self
+                    .reference_node_declaration_symbol_completion(declaration)?
+                    .admit();
+            }
+            ReferenceSiteTarget::Named => return Ok(None),
         };
         // Selection setup must run before the raw question's cache lookup:
         // an earlier checker query cannot satisfy or poison this prelude.
@@ -1634,6 +1719,11 @@ impl Evaluator<'_, '_> {
         if role == binding::ReferenceTokenRole::ParameterPropertyModifier {
             let declaration = self.source.selected_parameter_property_declaration(root)?;
             return self.reference_symbol_of_declaration(declaration).map(Some);
+        }
+        // The node TypeScript's search touches inside `a:b` is one of its two
+        // identifiers, and `getSymbolAtLocation` gives neither a symbol.
+        if role == binding::ReferenceTokenRole::JsxNamespacedAttribute {
+            return Ok(None);
         }
         // A JSX attribute's own symbol belongs to its JsxAttributes object;
         // it relates to any other member only through the contextual props
@@ -1664,11 +1754,7 @@ impl Evaluator<'_, '_> {
             // getSymbolOfNameOrPropertyAccessExpression first probes all
             // meanings for an export assignment. Only nil/unknown falls
             // through to its ordinary expression interpretation.
-            if let ReferenceSymbolRecipe::Identifier {
-                root,
-                export_assignment: true,
-            }
-            | ReferenceSymbolRecipe::Access {
+            if let ReferenceSymbolRecipe::Access {
                 root,
                 export_assignment: true,
             } = &recipe
@@ -1689,9 +1775,6 @@ impl Evaluator<'_, '_> {
                 }
             }
             match recipe {
-                ReferenceSymbolRecipe::Declaration(declaration) => sequence
-                    .read(self.reference_symbol_of_declaration_completion(declaration))
-                    .map(Some),
                 ReferenceSymbolRecipe::Node(declaration) => {
                     sequence.read(self.reference_node_declaration_symbol_completion(declaration))
                 }
@@ -1749,7 +1832,7 @@ impl Evaluator<'_, '_> {
                     sequence
                         .read(self.reference_immediate_aliased_symbol_completion(symbol, consumer))
                 }
-                ReferenceSymbolRecipe::Identifier { root, .. } => {
+                ReferenceSymbolRecipe::Identifier(root) => {
                     let anchor = self.source.reference_entity_name_anchor(root)?;
                     let (symbol, _) = sequence.read(self.reference_entity_at_completion(
                         root.file,
@@ -1809,6 +1892,15 @@ impl Evaluator<'_, '_> {
                         &object,
                         super::contextual::CheckMode::NORMAL,
                     ))?;
+                    let property = sequence
+                        .read(self.reference_property_symbol_completion(ty, &name, consumer))?;
+                    if property.is_some() {
+                        return Ok(property);
+                    }
+                    // TypeScript stops here, and so has no symbol for the key of
+                    // `value?.["name"]`, though the access itself reads one.
+                    let ty =
+                        sequence.read(self.non_nullable_type_if_needed_completion(ty, consumer))?;
                     sequence.read(self.reference_property_symbol_completion(ty, &name, consumer))
                 }
                 ReferenceSymbolRecipe::BindingProperty { pattern, name } => {
@@ -1818,6 +1910,9 @@ impl Evaluator<'_, '_> {
                 ReferenceSymbolRecipe::TypeProperty { object, name } => {
                     let ty = sequence.read(self.check_type_completion(&object))?;
                     sequence.read(self.reference_property_symbol_completion(ty, &name, consumer))
+                }
+                ReferenceSymbolRecipe::IntrinsicTag(tag) => {
+                    sequence.read(self.intrinsic_tag_symbol_completion(&tag, consumer))
                 }
                 ReferenceSymbolRecipe::ImportTypeQualifier { import, name } => {
                     sequence.read(self.import_type_symbol_completion(&import, name))
@@ -2236,7 +2331,7 @@ impl Evaluator<'_, '_> {
 
     /// Actual declaration.Kind, including captured JSON nodes. Syntax-family
     /// predicates do not reconstruct a JSON declaration's kind from spelling.
-    pub(super) fn reference_declaration_kind(
+    pub(in crate::project::semantic) fn reference_declaration_kind(
         &mut self,
         declaration: ReferenceDeclaration,
     ) -> Result<crate::syntax_kind::SyntaxKind, DemandError> {

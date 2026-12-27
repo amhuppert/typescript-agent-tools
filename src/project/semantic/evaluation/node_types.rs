@@ -320,7 +320,10 @@ impl Evaluator<'_, '_> {
         let mut export = None;
         let mut sequence = NativeSequence::new();
         let result = (|| {
-            let target = sequence.read(self.resolve_alias_target_completion(symbol, consumer))?;
+            let resolved = self.resolve_alias_target_completion(symbol, consumer);
+            // The failure of an alias that leads nowhere is why it has no type.
+            let has_failed = resolved.as_ref().is_ok_and(|to| to.clean_value().is_none());
+            let target = sequence.read(resolved)?;
             export = sequence.read(self.checker_alias_target_completion(symbol, consumer))?;
             if let Some(TypeState::Installed(value)) = self.node_types.alias_values.get(&identity) {
                 return sequence.read(Ok(value.clone()));
@@ -331,6 +334,9 @@ impl Evaluator<'_, '_> {
                         .read(self.reference_combined_symbol_flags_completion(target, consumer))?
                         .value =>
                 {
+                    if has_failed && self.is_unknown_reference_symbol(target) {
+                        return Ok(self.model.native_error_type());
+                    }
                     sequence.read(self.value_reference_type_completion(target, consumer))
                 }
                 _ => sequence.read(NativeCompletion::recovered(

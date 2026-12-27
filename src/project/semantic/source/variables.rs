@@ -454,6 +454,29 @@ impl Source<'_, '_> {
         pattern_element(&captured.ast, root.file, captured.node_at(root.site)?)
     }
 
+    /// An `ExportAssignment`'s own type annotation, which TypeScript reads
+    /// first, and the expression it exports.
+    pub(in crate::project::semantic) fn export_assignment_value(
+        &mut self,
+        declaration: DeclarationIdentity,
+    ) -> Result<(Option<super::TypeExpression>, ExpressionRoot), DemandError> {
+        let inputs = self.inputs;
+        let captured = self.syntax(declaration.file)?;
+        let ast = &captured.ast;
+        let node = ast.node(declaration.node);
+        let expression = syntax::id(node, "expression")
+            .ok_or_else(|| super::super::internal("export assignment lacks its expression"))?;
+        Ok((
+            syntax::id(node, "type").map(|ty| {
+                super::type_expression(inputs, declaration.file, captured, &captured.parents, ty)
+            }),
+            ExpressionRoot {
+                file: declaration.file,
+                site: crate::project::binding::flow::Site::new(ast, expression),
+            },
+        ))
+    }
+
     /// Syntax observations for `getTypeForVariableLikeDeclaration`. The early
     /// loop/binding dispatch is retained separately from annotation acquisition.
     pub(in crate::project::semantic) fn variable_facts(

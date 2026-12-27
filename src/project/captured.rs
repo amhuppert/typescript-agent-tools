@@ -82,7 +82,7 @@ impl CapturedFile {
         hits: &[Hit],
         filter: &LineFilter,
     ) -> Result<FileHits, AnalysisError> {
-        let reads = Reads::of(hits.iter().map(|hit| &hit.selector));
+        let reads = Reads::of_hits(hits);
         let catalog = navigation::catalog(&self.path, &self.source, reads)?;
         let mut selections = catalog.hits(&self.file, &self.path, hits, filter);
         for selection in &mut selections {

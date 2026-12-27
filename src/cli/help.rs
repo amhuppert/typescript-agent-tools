@@ -148,7 +148,10 @@ fn rules(operation: &Operation) -> String {
             first => format!("{} and {last}", first.join(", ")),
         };
         let cut = match operation.id {
-            OperationId::Outline | OperationId::References => {
+            OperationId::Outline
+            | OperationId::References
+            | OperationId::Type
+            | OperationId::Check => {
                 "a cut is announced on stderr, before the rows, with the command that shows all of them"
             }
             _ => "a cut's last line names the command that shows the rest",

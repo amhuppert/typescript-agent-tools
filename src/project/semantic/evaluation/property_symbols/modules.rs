@@ -177,8 +177,10 @@ impl Evaluator<'_, '_> {
                 }),
                 value: CreatedPropertyValue::Known,
             });
+            // The copy lists the same exports, so that a failure to list them is
+            // one of its own members too, and not one of the copy.
             let resolved = sequence
-                .read(self.structured_type_members_completion(module_type, consumer))?
+                .read(self.members_to_look_in_completion(module_type, consumer))?
                 .ok_or_else(|| {
                     super::super::super::internal(
                         "native module clone input lacks structured members",
@@ -187,7 +189,7 @@ impl Evaluator<'_, '_> {
             let table = self.structured_member_table(module_type, &resolved);
             let native_symbol =
                 self.type_symbol_of_reference(ReferenceSymbol::from_property(symbol), consumer)?;
-            let ty = sequence.read(self.new_resolved_anonymous_type_completion(
+            let ty = self.new_resolved_anonymous_type_completion(
                 native_symbol,
                 table,
                 MembersView {
@@ -198,7 +200,12 @@ impl Evaluator<'_, '_> {
                 },
                 ObjectFlags::default(),
                 consumer,
-            ))?;
+            )?;
+            let ty = if self.lists_exports_alone(module_type)? {
+                *ty.value()
+            } else {
+                sequence.read(Ok(ty))?
+            };
             Ok((symbol, ty))
         })();
         let completed = sequence.finish(result)?;

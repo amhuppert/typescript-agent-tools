@@ -549,22 +549,18 @@ impl Source<'_, '_> {
         })
     }
 
+    /// `declaration.Symbol().Parent` of the raw node symbol.
     pub(in crate::project::semantic) fn declaration_symbol_parent(
         &mut self,
         declaration: DeclarationIdentity,
     ) -> Result<Option<NativePropertyParent>, DemandError> {
-        let bindings = self.bindings();
-        let inputs = self.inputs;
-        let captured = self.syntax(declaration.file)?;
-        let kind = captured.ast.node(declaration.node).syntax_kind;
-        let anchor = captured.declaration_anchor(declaration.node);
-        let location = super::super::location(inputs, declaration.file, anchor);
-        let bound = bindings
-            .native_declaration(declaration.file, kind, anchor)
-            .map_err(|error| super::super::binding_failure_at(inputs, &location, error))?;
-        bindings
-            .declaration_symbol_parent(bound)
-            .map_err(|error| super::super::binding_failure_at(inputs, &location, error))
+        let Some(symbol) = self.raw_node_symbol_origin(declaration)? else {
+            return Ok(None);
+        };
+        let location = self.declaration_location(declaration)?;
+        self.bindings()
+            .read_origin_parent(symbol)
+            .map_err(|error| super::super::binding_failure_at(self.inputs, &location, error))
     }
 
     /// The declaration-backed and checker-created symbol paths share the

@@ -74,7 +74,7 @@ impl Evaluator<'_, '_> {
         {
             return Ok(false);
         }
-        Ok(match self.reference_symbol_of_type(ty, consumer)? {
+        Ok(match self.declared_symbol_of_type(ty, consumer)? {
             Some(symbol) => self.reference_symbol_flags(symbol, consumer)?.const_enum,
             None => false,
         })

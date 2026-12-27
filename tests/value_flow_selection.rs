@@ -502,8 +502,8 @@ fn duplicate_keys_share_a_field_and_distinct_owners_keep_the_catalog_contract() 
                 .iter()
                 .map(|c| (
                     c.selector.as_deref().unwrap(),
-                    c.anchor.file.as_str(),
-                    c.anchor.line
+                    c.anchor.as_ref().unwrap().file.as_str(),
+                    c.anchor.as_ref().unwrap().line
                 ))
                 .collect::<Vec<_>>(),
             expected,

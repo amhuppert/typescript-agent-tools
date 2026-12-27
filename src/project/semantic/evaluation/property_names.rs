@@ -638,11 +638,14 @@ impl Evaluator<'_, '_> {
             if !self.model.has_type_flags(ty, TypeFlags::OBJECT) {
                 return Ok(None);
             }
-            let members = sequence
-                .read(self.structured_type_members_completion(ty, consumer))?
-                .ok_or_else(|| {
-                    super::super::internal("native object lacks a structured inventory")
-                })?;
+            let listed = self.members_to_look_in_completion(ty, consumer)?;
+            let listed = match listed.clean_value() {
+                None if self.declares_member(ty, name, consumer)? => listed.value().clone(),
+                _ => sequence.read(Ok(listed))?,
+            };
+            let members = listed.ok_or_else(|| {
+                super::super::internal("native object lacks a structured inventory")
+            })?;
             match sequence.read(self.property_in_raw_members_completion(
                 ty,
                 &members,

@@ -1,7 +1,7 @@
 //! Missing-property diagnostics perform native semantic acquisitions even
 //! though the query product does not publish a project diagnostic list.
 #[path = "missing_features.rs"]
-mod features;
+pub(in crate::project) mod features;
 
 use super::super::{Evaluator, ReferenceDeclaration, ReferenceSymbol};
 use crate::project::binding::NativePropertyKey;
@@ -174,7 +174,7 @@ impl Evaluator<'_, '_> {
         containing: TypeId,
         consumer: &Location,
     ) -> NativeResult<bool> {
-        let Some(symbol) = self.reference_symbol_of_type(containing, consumer)? else {
+        let Some(symbol) = self.declared_symbol_of_type(containing, consumer)? else {
             return Ok(NativeCompletion::clean(false));
         };
         self.value_reference_type_completion(symbol, consumer)?
@@ -208,7 +208,7 @@ impl Evaluator<'_, '_> {
     ) -> NativeResult<Option<&'static str>> {
         self.apparent_type_completion(containing, consumer)?
             .and_then_value(|apparent| {
-                let Some(symbol) = self.reference_symbol_of_type(apparent, consumer)? else {
+                let Some(symbol) = self.declared_symbol_of_type(apparent, consumer)? else {
                     return Ok(None);
                 };
                 let name_of_type = self.reference_symbol_name(symbol, consumer)?;
@@ -232,7 +232,7 @@ impl Evaluator<'_, '_> {
             _ => vec![containing],
         };
         for ty in types {
-            let Some(symbol) = self.reference_symbol_of_type(ty, consumer)? else {
+            let Some(symbol) = self.declared_symbol_of_type(ty, consumer)? else {
                 return Ok(NativeCompletion::clean(false));
             };
             let name = self.reference_symbol_name(symbol, consumer)?;

@@ -86,8 +86,25 @@ impl Source<'_, '_> {
         &mut self,
         site: &ReferenceSite,
     ) -> Result<Option<ReferenceImportExportSyntax>, DemandError> {
-        let ReferenceSiteTarget::Captured { root, .. } = site.target else {
-            return Ok(None);
+        let root = match site.target {
+            ReferenceSiteTarget::Captured { root, .. } => root,
+            ReferenceSiteTarget::Json { .. } | ReferenceSiteTarget::Named => return Ok(None),
+            ReferenceSiteTarget::DefaultExport(declaration) => {
+                let kind = ReferenceExportKind::Default;
+                return Ok(Some(ReferenceImportExportSyntax {
+                    property_access: false,
+                    parent_export_kind: kind,
+                    export: if self.declaration_kind(declaration)? == K::ExportAssignment {
+                        ReferenceExportSyntax::Assignment { declaration, kind }
+                    } else {
+                        ReferenceExportSyntax::Declaration {
+                            kind,
+                            import_equals_lhs: None,
+                        }
+                    },
+                    import: false,
+                }));
+            }
         };
         let captured = self.syntax(root.file)?;
         let ast = &captured.ast;

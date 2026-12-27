@@ -534,9 +534,9 @@ fn type_members_and_data_member_returns_stay_refused() {
 }
 
 #[test]
-fn computed_names_stay_absent_from_the_catalog_and_from_q4_brackets() {
-    // The catalog lists no computed name, even a literal one. Q4 asks no new
-    // question at a bracket, and its literal keeps its expression type.
+fn computed_names_stay_absent_from_the_catalog_and_q4_brackets_select_the_member() {
+    // The catalog lists no computed name, even a literal one. Q4 asks for the
+    // member at a bracket, and its literal keeps its expression type.
     let text = "const a = {tag: \"a\"};\nconst box = {[\"item\"]: a};\n";
     let fixture = support::module_project(&[("app.ts", text)]);
     let project = fixture.load();
@@ -549,14 +549,11 @@ fn computed_names_stay_absent_from_the_catalog_and_from_q4_brackets() {
                 &fixture, "app.ts", text, context, token,
             )))
             .unwrap();
-        assert!(
-            matches!(
-                answer,
-                TypeAnswer::Unselected(ref selection)
-                    if matches!(selection.outcome, SelectionFailure::NotFound { .. })
-            ),
-            "{token}: {answer:?}"
-        );
+        let TypeAnswer::Selected(member) = answer else {
+            panic!("{token}: {answer:?}");
+        };
+        assert_eq!(member.target.kind, TypeQuestion::Value);
+        assert_eq!(member.description.summary, "{ tag: string; }", "{token}");
     }
     let TypeAnswer::Selected(literal) = project
         .type_of(TypeRequest::new(at(

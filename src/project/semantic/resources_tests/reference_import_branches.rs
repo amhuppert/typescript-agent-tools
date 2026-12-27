@@ -106,7 +106,8 @@ pub(super) fn check_matrix(matrix: Matrix) {
                     parser,
                 );
                 evaluator.ensure_initialized()?;
-                let answer = reference_search::search(&fixture.project, &request, &mut evaluator)?;
+                let answer =
+                    reference_search::search(&fixture.project, &request, &[], &mut evaluator)?;
                 Ok((answer, control.usage()))
             })
         };

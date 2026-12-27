@@ -2,17 +2,20 @@
 //! Canonical binding identity decides collapse; display origins never do.
 
 pub(super) mod references;
+pub(super) mod through;
 
 use super::super::Project;
 use super::super::binding::NativeSymbolIdentity;
 use super::super::sources::FileId;
+use super::evaluation::member_paths::Side;
 use super::evaluation::{Evaluator, ReferenceSymbol};
-use super::model::{NativeCompletion, NativeSequence};
+use super::model::{NativeCompletion, NativeSequence, TypeId};
 use super::source::{
     CallRoot, DeclarationKind, Expression, MemberRoot, SelectedSyntax, TypeExpression,
 };
 use crate::analysis::{AnalysisError, QueryError, QueryErrorKind, SemanticFailureReason};
-use crate::references::NamedLocation;
+use crate::references::{MissedMember, NamedLocation, SomeAlternatives};
+use crate::source::SourcePosition;
 use crate::types::{TypeAnchor, TypeCandidate, TypeQuery, TypeQuestion, TypeTarget};
 use std::collections::HashSet;
 
@@ -124,7 +127,19 @@ pub(super) fn select(
                 }
                 Ok(match selected.len() {
                     0 => Selection::Absent,
-                    1 => Selection::One(Box::new(selected.remove(0).0)),
+                    1 => {
+                        let mut selected = selected.remove(0).0;
+                        // A dotted name is the member through its head, as it
+                        // is where the head only has it.
+                        if let SelectedSeed::ResolvedSymbol { symbol } = &mut selected.seed
+                            && name.contains('.')
+                        {
+                            let at = &selected.target.location;
+                            let member = evaluator.member_of_its_type(*symbol.value(), at)?;
+                            *symbol = symbol.clone().map(|_| member);
+                        }
+                        Selection::One(Box::new(selected))
+                    }
                     _ => Selection::Ambiguous(
                         selected
                             .into_iter()
@@ -152,6 +167,85 @@ pub(super) fn select(
     }
 }
 
+/// The type that a type query gives for `position` of `file`, unless it
+/// answers nothing there: a namespace has none.
+fn type_at(
+    project: &Project,
+    evaluator: &mut Evaluator<'_, '_>,
+    file: FileId,
+    position: SourcePosition,
+) -> Result<Option<TypeId>, AnalysisError> {
+    let offset = project.sources.get(file).text.offset(position);
+    let offset = offset.map_err(|_| super::internal("a declaration is outside its source"))?;
+    let established = at(project, evaluator, file, offset).and_then(|selected| {
+        let selected = selected.map(|selected| evaluator.establish(&selected));
+        selected.transpose()
+    });
+    match established {
+        Err(error) if references::has_no_symbol(&error) => Ok(None),
+        established => established,
+    }
+}
+
+/// What a dotted name selects, with the parts of it that only some
+/// alternatives of a union have, or the member that a type lacks.
+type Through = Result<(Selection, Vec<SomeAlternatives>), Box<MissedMember>>;
+
+/// The type query that no declaration answers, a dotted name, through the type
+/// of its head, with the parts of it that only some alternatives of a union
+/// have.
+pub(super) fn through(
+    project: &Project,
+    evaluator: &mut Evaluator<'_, '_>,
+    query: &TypeQuery,
+) -> Result<Through, AnalysisError> {
+    let TypeQuery::Name { name, file } = query else {
+        return Ok(Ok((Selection::Absent, Vec::new())));
+    };
+    if !name.contains('.') {
+        return Ok(Ok((Selection::Absent, Vec::new())));
+    }
+    let only = file.as_deref().map(|file| project.searched_file(file));
+    let only = only.transpose()?;
+    let question = through::Question::Type;
+    let found = match through::find(project, evaluator, name, only, question)? {
+        through::Through::Found(found) => found,
+        through::Through::Missed(missed) => return Ok(Err(missed)),
+    };
+    let kind = |found: &through::Found| match found.member.typed() {
+        Some(Side::Type) => TypeQuestion::Declared,
+        _ => TypeQuestion::Value,
+    };
+    if let [found] = &found[..] {
+        let selected = Selected {
+            seed: SelectedSeed::ResolvedSymbol {
+                symbol: NativeCompletion::clean(found.member.symbol),
+            },
+            target: found.target(evaluator, kind(found))?,
+            checking_prelude: Vec::new(),
+        };
+        let selection = Selection::One(Box::new(selected));
+        return Ok(Ok((selection, found.alternatives.clone())));
+    }
+    let mut candidates = Vec::new();
+    for found in &found {
+        let (anchor, named) = found.selecting(project, evaluator, name, only, question)?;
+        candidates.push(TypeCandidate {
+            selector: None,
+            file: found.place(evaluator)?.file,
+            question: kind(found),
+            declarations: found.declarations(evaluator)?,
+            anchor: anchor.map(|anchor| TypeAnchor {
+                file: anchor.file,
+                line: anchor.position.line,
+                column: anchor.position.column,
+            }),
+            named,
+        });
+    }
+    Ok(Ok((Selection::Ambiguous(candidates), Vec::new())))
+}
+
 fn at(
     project: &Project,
     evaluator: &mut Evaluator<'_, '_>,
@@ -159,9 +253,7 @@ fn at(
     offset: usize,
 ) -> Result<Option<Selected>, AnalysisError> {
     let syntax = match evaluator.source().select(file, offset)? {
-        // A computed name's bracket anchors only a runtime member root;
-        // Q4 asks nothing there, so it acquires no checking prelude either.
-        None | Some(SelectedSyntax::ComputedName { .. }) => return Ok(None),
+        None => return Ok(None),
         Some(syntax) => syntax,
     };
     let checking_prelude = evaluator.source().enclosing_calls(file, offset)?;
@@ -227,10 +319,7 @@ fn at(
             let location = expression.location.clone();
             return Ok(Some(Selected {
                 seed: SelectedSeed::Type(expression),
-                target: TypeTarget {
-                    location,
-                    kind: TypeQuestion::Type,
-                },
+                target: TypeTarget::at(location, TypeQuestion::Type),
                 checking_prelude,
             }));
         }
@@ -238,10 +327,7 @@ fn at(
             let location = expression.location.clone();
             return Ok(Some(Selected {
                 seed: SelectedSeed::Expression(expression),
-                target: TypeTarget {
-                    location,
-                    kind: TypeQuestion::Expression,
-                },
+                target: TypeTarget::at(location, TypeQuestion::Expression),
                 checking_prelude,
             }));
         }
@@ -249,10 +335,7 @@ fn at(
             let location = expression.location.clone();
             return Ok(Some(Selected {
                 seed: SelectedSeed::ValueAt(expression),
-                target: TypeTarget {
-                    location,
-                    kind: TypeQuestion::Value,
-                },
+                target: TypeTarget::at(location, TypeQuestion::Value),
                 checking_prelude,
             }));
         }
@@ -280,9 +363,17 @@ fn at(
             }
             .into());
         }
-        // Already answered before the prelude; restated so no reordering
-        // above can turn the role into a panic.
-        SelectedSyntax::ComputedName { .. } => return Ok(None),
+        // A bracket selects the member that the name declares, and what is
+        // between them stays an expression.
+        SelectedSyntax::ComputedName { name, declaration } => {
+            let symbol = evaluator.computed_name_symbol_completion(declaration)?;
+            let Some(member) = *symbol.value() else {
+                return Ok(None);
+            };
+            let symbol = symbol.map(|_| member);
+            let seed = SelectedSeed::ResolvedSymbol { symbol };
+            (seed, name, TypeQuestion::Value)
+        }
         SelectedSyntax::Pending { token }
         | SelectedSyntax::ShorthandProperty { anchor: token, .. } => {
             return Err(super::failure(
@@ -297,7 +388,7 @@ fn at(
     let location = super::location(evaluator.checker_inputs(), file, token);
     Ok(Some(Selected {
         seed,
-        target: TypeTarget { location, kind },
+        target: TypeTarget::at(location, kind),
         checking_prelude,
     }))
 }
@@ -342,10 +433,11 @@ fn candidate(
         file: location.file.clone(),
         question: selected.target.kind,
         declarations,
-        anchor: TypeAnchor {
+        anchor: Some(TypeAnchor {
             file: location.file.clone(),
             line: location.start.line,
             column: location.start.column,
-        },
+        }),
+        named: None,
     })
 }

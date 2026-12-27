@@ -133,12 +133,13 @@ fn same_alias_target_with_different_questions_stays_ambiguous_and_replays() {
     assert_eq!(candidates[0].declarations, candidates[1].declarations);
     assert_eq!(candidates[0].declarations.len(), 1);
     for candidate in candidates {
+        let anchor = candidate.anchor.as_ref().unwrap();
         let answer = project
             .type_of(TypeRequest::new(TypeQuery::At {
-                file: fixture.path(&candidate.anchor.file),
+                file: fixture.path(&anchor.file),
                 position: SourcePosition {
-                    line: candidate.anchor.line,
-                    column: candidate.anchor.column,
+                    line: anchor.line,
+                    column: anchor.column,
                 },
             }))
             .unwrap();

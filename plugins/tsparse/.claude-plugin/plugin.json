@@ -1,7 +1,7 @@
 {
   "name": "tsparse",
   "description": "Read, search and edit TypeScript by declaration with tsparse: several declarations in one call, the code around search hits, outlines of files and directories, uses and callers, types, the literals that build a type, value flow, and edits that are previewed before they are written",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": {
     "name": "Alex Huppert"
   },

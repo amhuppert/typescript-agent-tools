@@ -101,12 +101,13 @@ fn separate_combined_factories_do_not_collapse_identical_origins() {
     assert_eq!(candidates[0].declarations.len(), 2);
     for candidate in candidates {
         assert_eq!(candidate.question, TypeQuestion::Value);
+        let anchor = candidate.anchor.as_ref().unwrap();
         let answer = project
             .type_of(TypeRequest::new(TypeQuery::At {
-                file: fixture.path(&candidate.anchor.file),
+                file: fixture.path(&anchor.file),
                 position: SourcePosition {
-                    line: candidate.anchor.line,
-                    column: candidate.anchor.column,
+                    line: anchor.line,
+                    column: anchor.column,
                 },
             }))
             .unwrap();

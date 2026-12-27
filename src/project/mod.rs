@@ -20,19 +20,26 @@
 
 mod binding;
 mod captured;
-pub(crate) use binding::top_level_names;
+pub(crate) use binding::{declaration_anchor, declared_name, default_keyword, top_level_names};
 pub(crate) use editing::verify_refactoring;
+pub(crate) use used::BoundFile;
 mod editing;
+mod name_check;
 mod navigation;
 mod pattern;
 mod program;
+mod progress;
 mod references;
 mod selections;
 mod semantic;
 mod session;
 mod sources;
+mod used;
+mod uses;
 
 pub use captured::{CapturedFile, CapturedFiles, FilesOf};
+pub use program::{MissingTypes, TypesProvider};
+pub use progress::Progress;
 pub use session::ProjectSession;
 
 #[cfg(debug_assertions)]
@@ -51,12 +58,14 @@ pub fn before_flow_drop(wait: impl FnOnce() + 'static) {
 use crate::analysis::{AnalysisError, InputError, InputErrorKind, QueryError, QueryErrorKind};
 use crate::call_paths::{CallPathsAnswer, CallPathsRequest};
 use crate::constructs::{ConstructsAnswer, ConstructsRequest};
+use crate::name_check::{CheckedNames, NamesRequest};
 use crate::navigation::{Outline, Show, ShowQuery, ShowRequest};
 use crate::references::{
     DefinitionAnswer, ReferenceAnswer, ReferenceQuery, ReferenceRequest, ReferenceResult,
 };
-use crate::selections::{Choice, Question, SelectionsRequest};
-use crate::types::{TypeAnswer, TypeQuery, TypeRequest};
+use crate::selections::{Choice, Question, SelectionsRequest, Site, Unanswered};
+use crate::types::{TypeAnswer, TypeQuery, TypeRequest, TypeTableRequest};
+use crate::uses::{FileExports, UsesAnswer};
 use crate::value_flow::{ValueFlowAnswer, ValueFlowRequest};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -87,7 +96,8 @@ pub struct Project {
 }
 
 /// Definitions, references and load diagnostics can use a generation
-/// with unresolved imports. Other requests still see the strict error.
+/// with unresolved imports, and so can outlines and declarations, which are
+/// read from syntax alone. Other requests still see the strict error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ImportPolicy {
     Strict,
@@ -239,8 +249,9 @@ impl Project {
         })
     }
 
-    /// Parse and bind a proposal in isolation. This never changes a
-    /// service generation, its observations, or the files on disk.
+    /// Parse and bind a proposal in isolation, also one with an import that
+    /// leads nowhere (`unresolved_import`). This never changes a service
+    /// generation, its observations, or the files on disk.
     pub(crate) fn preview(
         config: &Path,
         files: &[crate::editing::PreparedFile],
@@ -251,7 +262,7 @@ impl Project {
                 &program::disk::Disk::for_preview(files)?,
                 parser,
                 Release::Inline,
-                ImportPolicy::Strict,
+                ImportPolicy::Navigation,
             )
         })
     }
@@ -333,28 +344,33 @@ impl Project {
         Ok(project)
     }
 
+    /// The failure of the first import that leads nowhere, which a load with
+    /// `ImportPolicy::Strict` has.
+    fn unresolved_import(&self) -> Option<&InputError> {
+        let mut missing = self.bindings.missing.iter();
+        missing.find_map(|missing| missing.diagnostic.as_ref())
+    }
+
     /// Answer one request from this snapshot. This is the one dispatch over
     /// the operations, shared by `ProjectSession::execute`; each operation
     /// is also available directly.
     pub fn execute(&self, request: ProjectRequest) -> Result<ProjectResponse, AnalysisError> {
-        self.execute_unless(request, None, &mut None)
+        self.execute_unless(request, None, &mut None, &Progress::default())
     }
 
     /// `execute`, whose semantic operations stop at their next check once
     /// `superseded` is set: the answer is then no longer wanted, and the
-    /// failure returned instead is for nobody.
+    /// failure returned instead is for nobody. A list keeps in `progress` what
+    /// it has answered.
     fn execute_unless(
         &self,
         request: ProjectRequest,
         superseded: Option<&semantic::Superseded>,
         state: &mut Option<Box<semantic::FlowState>>,
+        progress: &Progress,
     ) -> Result<ProjectResponse, AnalysisError> {
         if request.import_policy() == ImportPolicy::Strict
-            && let Some(error) = self
-                .bindings
-                .missing
-                .iter()
-                .find_map(|m| m.diagnostic.as_ref())
+            && let Some(error) = self.unresolved_import()
         {
             return Err(error.clone().into());
         }
@@ -370,6 +386,12 @@ impl Project {
             ProjectRequest::ReferenceSearch(request) => ProjectResponse::ReferenceSearch(Box::new(
                 self.references_unless(request, superseded)?,
             )),
+            ProjectRequest::Uses(request) => {
+                ProjectResponse::Uses(Box::new(semantic::uses(self, request, &[], superseded)?))
+            }
+            ProjectRequest::CheckNames(request) => {
+                ProjectResponse::CheckNames(Box::new(self.check_names(request)?))
+            }
             ProjectRequest::Outline { file } => ProjectResponse::Outline(self.outline(&file)?),
             ProjectRequest::Files(operands) => self.captured(operands),
             ProjectRequest::Show(request) => {
@@ -383,13 +405,16 @@ impl Project {
                 Err(line) => ProjectResponse::Show(line),
             },
             ProjectRequest::Selections(request) => {
-                ProjectResponse::Selections(self.selections(request, superseded))
+                ProjectResponse::Selections(self.selections(request, superseded, progress))
             }
             ProjectRequest::ValueFlow(request) => ProjectResponse::ValueFlow(Box::new(
                 semantic::value_flow(self, request, superseded, state)?,
             )),
             ProjectRequest::Type(request) => {
                 ProjectResponse::Type(Box::new(self.type_of_unless(request, superseded)?))
+            }
+            ProjectRequest::TypeTable(request) => {
+                ProjectResponse::Type(Box::new(semantic::type_table(self, request, superseded)?))
             }
             ProjectRequest::Definition(query) => {
                 ProjectResponse::Definition(Box::new(self.definition_unless(query, superseded)?))
@@ -406,7 +431,21 @@ impl Project {
     /// that is not Unicode names no file (`FileLookup::find`).
     pub fn find_references(&self, query: ReferenceQuery) -> Result<ReferenceResult, AnalysisError> {
         let selection = references::selection(self, &query)?;
-        references::lexical(self, query, references::Filters::default(), selection)
+        let members = match &query {
+            ReferenceQuery::Name { name, file } if !name.contains('.') => {
+                let only = file.as_deref().map(|file| self.searched_file(file));
+                let only = only.transpose()?;
+                // Without a checker, declarations of one symbol in several
+                // files stay apart.
+                let members = references::members::declared(self, name, only, Ok)?;
+                references::members::unsearched(self, name, &members)
+            }
+            ReferenceQuery::Name { .. } | ReferenceQuery::At { .. } => Default::default(),
+        };
+        let filters = references::Filters::default();
+        let mut result = references::lexical(self, query, filters, selection, &[])?.result;
+        result.unsearched_members = members;
+        Ok(result)
     }
 
     /// Find reference groups with explicit call and test-path filters.
@@ -421,7 +460,7 @@ impl Project {
         request: ReferenceRequest,
         superseded: Option<&semantic::Superseded>,
     ) -> Result<ReferenceAnswer, AnalysisError> {
-        semantic::references(self, request, superseded)
+        semantic::references(self, request, &[], superseded)
     }
 
     /// Find the declarations that the identifier at a position, or every
@@ -457,6 +496,12 @@ impl Project {
     ) -> Result<TypeAnswer, AnalysisError> {
         request.validate()?;
         semantic::type_of(self, request, superseded)
+    }
+
+    /// Establish the selected type as `type_of` does, and describe it by a
+    /// table of its members (`TypeDescription::table`).
+    pub fn type_table(&self, request: TypeTableRequest) -> Result<TypeAnswer, AnalysisError> {
+        semantic::type_table(self, request, None)
     }
 
     /// Find the object literals that construct the selected interface, class
@@ -522,6 +567,18 @@ pub fn compatibility(config: &Path) -> Result<String, InputError> {
     program::compatibility(config, &program::disk::Disk::default())
 }
 
+/// What a load of `config` that failed with `failure` needs, where that is a
+/// type definition file, for a caller that says what to do about it.
+pub fn missing_types(
+    config: &Path,
+    failure: &InputError,
+) -> Result<Option<MissingTypes>, AnalysisError> {
+    Project::on_loading_thread(config, |parser| {
+        let disk = program::disk::Disk::default();
+        Ok(program::missing_types::of(config, failure, &disk, parser)?)
+    })
+}
+
 /// The `tsconfig.json` nearest above `file`, as TypeScript finds the one of
 /// a directory it runs in, or `None` where there is none: a project to name
 /// to a caller who gave none. It is found by name and not read, so it may
@@ -538,7 +595,14 @@ pub enum ProjectRequest {
     CheckLoad,
     References(ReferenceQuery),
     ReferenceSearch(ReferenceRequest),
+    /// The same search, with the places that it finds counted.
+    Uses(ReferenceRequest),
+    /// Whether the names of changed files, and of those that import from them,
+    /// still resolve (`Project::check_names`).
+    CheckNames(NamesRequest),
     Type(TypeRequest),
+    /// The type with a row for each of its members (`Project::type_table`).
+    TypeTable(TypeTableRequest),
     /// A line among its selections is the declaration it names, or without
     /// one the answer is that line's (`ProjectResponse::Show`).
     CallPaths(CallPathsRequest<Choice>),
@@ -566,15 +630,27 @@ impl ProjectRequest {
     fn import_policy(&self) -> ImportPolicy {
         match self {
             Self::Selections(request) => match request.question {
-                Question::References(_) | Question::Definition => ImportPolicy::Navigation,
-                Question::Show(_) | Question::Type { .. } => ImportPolicy::Strict,
+                Question::References(_)
+                | Question::Uses(_)
+                | Question::Definition
+                | Question::Show(_)
+                | Question::Type { .. }
+                | Question::TypeTable { .. } => ImportPolicy::Navigation,
             },
             Self::CheckLoad
             | Self::References(_)
             | Self::ReferenceSearch(_)
+            | Self::Uses(_)
+            | Self::CheckNames(_)
             | Self::CallPaths(_)
-            | Self::Definition(_) => ImportPolicy::Navigation,
-            _ => ImportPolicy::Strict,
+            | Self::Definition(_)
+            | Self::Outline { .. }
+            | Self::Files(_)
+            | Self::Show(_)
+            | Self::Type(_)
+            | Self::TypeTable(_)
+            | Self::Constructs(_) => ImportPolicy::Navigation,
+            Self::ValueFlow(_) | Self::Edit(_) => ImportPolicy::Strict,
         }
     }
 
@@ -618,8 +694,8 @@ impl ProjectRequest {
         })
     }
 
-    /// The files a request names.
-    fn operands(&mut self) -> Vec<&mut PathBuf> {
+    /// The files a request names, to spell them otherwise.
+    pub fn operands(&mut self) -> Vec<&mut PathBuf> {
         fn show<N>(query: &mut ShowQuery<N>) -> Option<&mut PathBuf> {
             match query {
                 ShowQuery::At { file, .. }
@@ -646,7 +722,7 @@ impl ProjectRequest {
             Self::CheckLoad
             | Self::References(ReferenceQuery::Name { file: None, .. })
             | Self::Definition(ReferenceQuery::Name { file: None, .. }) => vec![],
-            Self::ReferenceSearch(request) => match &mut request.query {
+            Self::ReferenceSearch(request) | Self::Uses(request) => match &mut request.query {
                 ReferenceQuery::At { file, .. }
                 | ReferenceQuery::Name {
                     file: Some(file), ..
@@ -664,8 +740,13 @@ impl ProjectRequest {
                 .collect(),
             Self::Selections(request) => {
                 let filter = match &mut request.question {
-                    Question::References(filters) => filters.file.as_mut(),
-                    Question::Show(_) | Question::Definition | Question::Type { .. } => None,
+                    Question::References(filters) | Question::Uses(filters) => {
+                        filters.file.as_mut()
+                    }
+                    Question::Show(_)
+                    | Question::Definition
+                    | Question::Type { .. }
+                    | Question::TypeTable { .. } => None,
                 };
                 request
                     .selections
@@ -675,7 +756,8 @@ impl ProjectRequest {
                     .collect()
             }
             Self::ValueFlow(ValueFlowRequest { query, .. })
-            | Self::Type(TypeRequest { query, .. }) => match query {
+            | Self::Type(TypeRequest { query, .. })
+            | Self::TypeTable(TypeTableRequest { query, .. }) => match query {
                 TypeQuery::At { file, .. }
                 | TypeQuery::Name {
                     file: Some(file), ..
@@ -693,6 +775,9 @@ impl ProjectRequest {
             .chain(request.filters.file.as_mut())
             .collect(),
             Self::Show(request) => show(&mut request.query).into_iter().collect(),
+            Self::CheckNames(request) => {
+                request.files.iter_mut().chain(&mut request.gone).collect()
+            }
             Self::Files(operands) => operands.iter_mut().map(FilesOf::path_mut).collect(),
             Self::Edit(request) => request
                 .edits
@@ -723,7 +808,12 @@ impl SpelledOperand {
         match answer {
             Ok(ProjectResponse::Selections(answers)) => {
                 for (answer, own) in answers.iter_mut().zip(&self.selections) {
-                    if let Err(error) = answer {
+                    if let Err(error)
+                    | Ok(ProjectResponse::Unanswered {
+                        why: Unanswered::Failed(error),
+                        ..
+                    }) = answer
+                    {
                         respell(error, own.iter().chain(&self.spelled));
                     }
                 }
@@ -780,6 +870,8 @@ pub enum ProjectResponse {
     CheckLoad(Option<Box<UnresolvedImports>>),
     References(ReferenceResult),
     ReferenceSearch(Box<ReferenceAnswer>),
+    Uses(Box<UsesAnswer>),
+    CheckNames(Box<CheckedNames>),
     Type(Box<TypeAnswer>),
     CallPaths(Box<CallPathsAnswer>),
     ValueFlow(Box<ValueFlowAnswer>),
@@ -787,6 +879,21 @@ pub enum ProjectResponse {
     Constructs(Box<ConstructsAnswer>),
     /// Each selection's answer, in request order.
     Selections(Vec<Result<ProjectResponse, AnalysisError>>),
+    /// Among those, why one has none of its own, and what it selects by itself
+    /// where that is one symbol.
+    Unanswered {
+        site: Option<Site>,
+        why: Unanswered,
+    },
+    /// Among those, the answer for what a selection selects that no earlier one
+    /// does. The rest is in the answers to these.
+    Rest {
+        answer: Box<ProjectResponse>,
+        same_as: Vec<usize>,
+    },
+    /// Among the answers to `Question::Uses`, that a selection is a file: the
+    /// answers to its exports come after it.
+    Exports(FileExports),
     Outline(Outline),
     Files(CapturedFiles),
     /// Boxed: a found declaration is far larger than the other responses.

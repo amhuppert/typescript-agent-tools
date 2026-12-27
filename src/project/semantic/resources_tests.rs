@@ -142,6 +142,7 @@ mod emit_helpers;
 mod enum_cache;
 mod error_source_lookup;
 mod late_symbol_fallback;
+mod lazy;
 mod mapping_depth;
 mod named_declarations;
 mod recovery_child;

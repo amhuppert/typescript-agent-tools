@@ -91,9 +91,12 @@ impl Evaluator<'_, '_> {
             } else {
                 NativeLookupMeaning::TYPE
             };
-            // resolveExternalModuleName: a module the loader could not
-            // resolve fails at its specifier, as it does for an import.
-            let inner = self.reference_module_symbol(module, consumer)?;
+            let inner = sequence.read(self.external_module_symbol_completion(module, consumer))?;
+            let Some(inner) = inner else {
+                let unknown = self.unknown_reference_symbol();
+                self.import_types.symbols.insert(root, unknown);
+                return Ok(self.model.native_error_type());
+            };
             let module_symbol = sequence
                 .read(self.reference_external_module_symbol_completion(inner, false, consumer))?
                 .ok_or_else(|| {

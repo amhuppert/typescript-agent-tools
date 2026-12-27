@@ -23,7 +23,7 @@ fn named(loaded: &typescript_parser::project::Project, name: &str) -> Value {
 }
 
 #[test]
-fn exact_empty_member_names_have_advisories_with_unspellable_selectors() {
+fn exact_empty_member_names_are_candidates_with_unspellable_selectors() {
     let fixture = project(&[(
         "a.ts",
         "export const object = { '': 1 }; export class Host { '': number = 1; }",
@@ -41,9 +41,9 @@ fn exact_empty_member_names_have_advisories_with_unspellable_selectors() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(result["groups"], json!([]));
-    assert_eq!(result["unsearchedMembers"]["count"], 2);
-    let suggestions = result["unsearchedMembers"]["selectors"].as_array().unwrap();
+    assert_eq!(result["outcome"], "ambiguous");
+    let suggestions = result["candidates"].as_array().unwrap();
+    assert_eq!(suggestions.len(), 2);
     assert!(suggestions.iter().all(|entry| entry["selector"].is_null()));
     for entry in suggestions {
         let selected = loaded
@@ -56,7 +56,7 @@ fn exact_empty_member_names_have_advisories_with_unspellable_selectors() {
             })
             .unwrap();
         let ShowOutcome::Found(found) = selected.outcome else {
-            panic!("empty-key advisory anchor did not replay");
+            panic!("empty-key candidate anchor did not replay");
         };
         assert_eq!(found.declaration.key.as_deref(), Some(""));
         assert_eq!(found.declaration.selector, None);
@@ -76,15 +76,11 @@ fn decoded_keys_match_exactly_and_distinct_display_selectors_preserve_replay_rol
     )]);
     let loaded = fixture.load();
     let numeric = named(&loaded, "16");
-    assert_eq!(numeric["unsearchedMembers"]["count"], 1);
-    assert_eq!(
-        numeric["unsearchedMembers"]["selectors"][0]["selector"],
-        "numerics.16"
-    );
-    assert_eq!(named(&loaded, "0x10")["unsearchedMembers"]["count"], 0);
+    assert_eq!(numeric["selectedMember"]["selector"], "numerics.16");
+    assert_eq!(named(&loaded, "0x10")["outcome"], "not_found");
     let result = named(&loaded, "run");
     assert_eq!(result["groups"].as_array().unwrap().len(), 1);
-    assert_eq!(result["unsearchedMembers"]["count"], 4);
+    assert_eq!(result["unsearchedMembers"]["count"], 5);
     let suggestions = result["unsearchedMembers"]["selectors"].as_array().unwrap();
     let selectors: Vec<_> = suggestions
         .iter()
@@ -94,8 +90,11 @@ fn decoded_keys_match_exactly_and_distinct_display_selectors_preserve_replay_rol
         selectors,
         [None, None, Some("Host.run"), Some("Parameter.run")]
     );
-    assert_eq!(named(&loaded, "Run")["unsearchedMembers"]["count"], 1);
-    assert_eq!(named(&loaded, "RUN")["unsearchedMembers"]["count"], 0);
+    assert_eq!(
+        named(&loaded, "Run")["selectedMember"]["selector"],
+        "Host.Run"
+    );
+    assert_eq!(named(&loaded, "RUN")["outcome"], "not_found");
     for entry in suggestions {
         let anchor = &entry["anchor"];
         let position = SourcePosition {
@@ -117,7 +116,8 @@ fn decoded_keys_match_exactly_and_distinct_display_selectors_preserve_replay_rol
         );
         if entry["selector"] == "Host.run" {
             // Display dedup preserves the earliest instance declaration,
-            // although the later static member is a distinct semantic symbol.
+            // although the later static member is a distinct semantic symbol,
+            // which the count has.
             assert!(found.source.starts_with("'\\u0072un'"));
         }
         if entry["selector"] == "Parameter.run" {
@@ -152,17 +152,16 @@ fn private_astral_and_replacement_keys_do_not_merge_with_unkeyed_names() {
     let loaded = fixture.load();
     for (name, selector) in [("😀", "keys.😀"), ("�", "keys.�"), ("#run", "Host.#run")] {
         let result = named(&loaded, name);
-        assert_eq!(result["unsearchedMembers"]["count"], 1);
-        assert_eq!(
-            result["unsearchedMembers"]["selectors"][0]["selector"],
-            selector
-        );
+        assert_eq!(result["selectedMember"]["selector"], selector);
     }
-    // Q2 assigns no lookup key to a lone-surrogate or computed name. Their
-    // presentation labels must not become identities for this advisory.
-    for name in ["\\ud800", "computed"] {
-        assert_eq!(named(&loaded, name)["unsearchedMembers"]["count"], 0);
-    }
+    // Q2 assigns no lookup key to a lone-surrogate name. Its presentation
+    // label must not become an identity for this advisory.
+    assert_eq!(named(&loaded, "\\ud800")["outcome"], "not_found");
+    // TypeScript gives a literal in brackets the symbol of its text
+    // (`isStringOrNumericLiteralLike`), though no selector can call it that.
+    let computed = named(&loaded, "computed");
+    assert_eq!(computed["selectedMember"]["selector"], Value::Null);
+    assert_eq!(computed["groups"][0]["declarations"][0]["name"], "computed");
 }
 
 #[test]
@@ -175,8 +174,7 @@ fn advisory_anchors_follow_utf16_columns_and_all_typescript_line_breaks() {
                 let fixture = project(&[("a.ts", &text)]);
                 let loaded = fixture.load();
                 let result = named(&loaded, "run");
-                assert_eq!(result["unsearchedMembers"]["count"], 1);
-                let entry = &result["unsearchedMembers"]["selectors"][0];
+                let entry = &result["selectedMember"];
                 assert_eq!(entry["selector"], "Host.run");
                 // All separators start the second line. The astral comment adds
                 // two UTF-16 units, while each space-class variant adds one.
@@ -214,6 +212,7 @@ fn lexical_target_failures_and_trivia_positions_do_not_become_member_metadata_su
         filters: ReferenceFilters {
             calls: true,
             exclude_tests: true,
+            exclude_stories: false,
             file: None,
         },
     };
@@ -233,15 +232,8 @@ fn lexical_target_failures_and_trivia_positions_do_not_become_member_metadata_su
     assert_eq!(member["groups"][0]["occurrences"], json!([]));
     for column in [text.find("run").unwrap() + 1, text.find("/*").unwrap()] {
         let result = serde_json::to_value(loaded.references(at(column)).unwrap()).unwrap();
-        assert_eq!(result["groups"], json!([]));
-        assert_eq!(
-            result["unsearchedMembers"],
-            json!({"count":0,"selectors":[]})
-        );
-        assert_eq!(
-            result["coverage"],
-            json!({"baseline":"lexical","status":"complete","gaps":[]})
-        );
+        assert_eq!(result["outcome"], "not_found");
+        assert_eq!(result["candidates"], json!([]));
     }
     let outside = loaded
         .references(ReferenceRequest {
@@ -252,6 +244,7 @@ fn lexical_target_failures_and_trivia_positions_do_not_become_member_metadata_su
             filters: ReferenceFilters {
                 calls: true,
                 exclude_tests: true,
+                exclude_stories: false,
                 file: None,
             },
         })
@@ -317,12 +310,8 @@ fn service_metadata_matches_direct_bytes_and_refreshes_without_stale_advisories(
         assert_eq!(remote.stdout, direct.stdout);
         assert_eq!(remote.stderr, direct.stderr);
         let document = support::service::json(remote);
-        assert_eq!(document["groups"], json!([]));
-        assert_eq!(document["unsearchedMembers"]["count"], 1);
-        assert_eq!(
-            document["unsearchedMembers"]["selectors"][0]["selector"].as_str(),
-            selector
-        );
+        assert_eq!(document["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(document["selectedMember"]["selector"].as_str(), selector);
     }
     let scoped = compare(&["seed.test.ts"]);
     assert_eq!(scoped["unsearchedMembers"]["count"], 1);

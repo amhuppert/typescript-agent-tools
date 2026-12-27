@@ -30,7 +30,7 @@ impl Evaluator<'_, '_> {
             }
             let mut selected = None;
             for property in
-                sequence.read(self.properties_of_composite_type_completion(ty, consumer))?
+                sequence.read(self.known_properties_of_composite_type_completion(ty, consumer))?
             {
                 let symbol = self.property_symbol(&property, consumer)?;
                 if sequence
@@ -41,8 +41,8 @@ impl Evaluator<'_, '_> {
                 }
             }
             if selected.is_none() {
-                for property in
-                    sequence.read(self.properties_of_composite_type_completion(ty, consumer))?
+                for property in sequence
+                    .read(self.known_properties_of_composite_type_completion(ty, consumer))?
                 {
                     let symbol = self.property_symbol(&property, consumer)?;
                     if self.is_conflicting_private_property(symbol, consumer)? {

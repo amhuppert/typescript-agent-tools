@@ -13,15 +13,18 @@
 use super::Failure;
 use super::delivery::{self, Base, Delivered, Display, Ended, Format, Stream};
 use super::failure::Code;
-use super::navigation::Rows;
+use super::navigation::{Missed, Rows};
 use super::paths;
-use super::query::{self, Answer};
+use super::query;
+use super::references::NO_TESTS;
 use super::registry::{ENTRIES, FlagId, OperationId};
 use super::request::{FileOperation, Outlines, Query, Target};
+use super::revisions;
 use crate::process_limits::Environment;
 use std::path::{Path, PathBuf};
 use typescript_parser::analysis::{AnalysisError, InputError, InputErrorKind};
-use typescript_parser::navigation::{DirectoryFiles, Outline, directory_files, outline_file};
+use typescript_parser::file_class::FileClass;
+use typescript_parser::navigation::{DirectoryFiles, Outline, directory_files, outline_file_at};
 use typescript_parser::project::{
     CapturedFile, CapturedFiles, FilesOf, ProjectRequest, ProjectResponse,
 };
@@ -42,6 +45,75 @@ enum Files<'a> {
     Captured(&'a Path, &'a [CapturedFile]),
     /// It failed.
     None(AnalysisError),
+}
+
+/// How many of the files of a directory or a search `--no-tests` leaves out.
+pub(super) struct LeftOut {
+    count: usize,
+    of: usize,
+}
+
+impl LeftOut {
+    /// Take from `files` those whose class it leaves out, if `no_tests`.
+    pub(super) fn of<T>(
+        no_tests: bool,
+        files: &mut Vec<T>,
+        class: impl Fn(&T) -> FileClass,
+    ) -> Self {
+        let of = files.len();
+        if no_tests {
+            files.retain(|file| !FileClass::NO_TESTS.contains(&class(file)));
+        }
+        Self {
+            count: of - files.len(),
+            of,
+        }
+    }
+
+    /// Say so of the files of `label`. Where none is left, nothing was
+    /// selected.
+    pub(super) fn say(&self, stream: &mut Stream, label: &str) {
+        let files = match (self.count, self.of) {
+            (0, _) => return,
+            (1, 1) => "its one file".to_owned(),
+            (count, of) if count == of => format!("all {of} files"),
+            (count, of) => format!("{count} of {of} files"),
+        };
+        let notice = format!("{label}{LEFT_OUT}{files} ({NO_TESTS})");
+        match self.count == self.of {
+            true => stream.failed(delivery::UNSELECTED, &notice),
+            false => stream.notice(&notice),
+        }
+    }
+
+    /// The label of `line`, if it is what `say` says.
+    pub(super) fn noticed(line: &str) -> Option<&str> {
+        let (label, files) = line.split_once(LEFT_OUT)?;
+        files.ends_with(&format!(" ({NO_TESTS})")).then_some(label)
+    }
+}
+
+/// What `LeftOut::say` says after the label.
+const LEFT_OUT: &str = ": --no-tests left out ";
+
+/// The class of the file at `path`, as a request spells it: by its path from
+/// the directory of the `project`, or without one from the working directory.
+/// Outside that directory it counts from where the two paths part.
+pub(super) fn class_of(project: Option<&(String, bool)>, path: &Path) -> FileClass {
+    let from = match project {
+        Some((config, _)) => paths::project(config).parent().map(Path::to_path_buf),
+        None => std::env::current_dir().ok(),
+    };
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = paths::resolved(&path);
+    let mut from = from.iter().flat_map(|from| from.components());
+    let apart = path
+        .components()
+        .skip_while(|&component| from.next() == Some(component));
+    let segments: Vec<_> = apart
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect();
+    FileClass::of(&segments.join("/"))
 }
 
 pub(super) fn run(
@@ -77,8 +149,9 @@ fn answered<'a>(
         .operands
         .iter()
         .map(|label| {
-            // One that cannot be read says so when it is read as a file.
-            let directory = Path::new(label).is_dir();
+            // One that cannot be read says so when it is read as a file, and
+            // one at a commit is refused before.
+            let directory = revisions::current().is_none() && Path::new(label).is_dir();
             Operand {
                 label,
                 directory,
@@ -105,6 +178,8 @@ fn answered<'a>(
         held: Vec::new(),
         found: false,
         streams: query.display.cap(&ENTRIES).unbounded(),
+        searched: outlines.searched.then(Default::default),
+        no_tests: outlines.no_tests,
     };
     for (index, operand) in operands.iter().enumerate() {
         match &captured {
@@ -117,6 +192,11 @@ fn answered<'a>(
                 answer.operand(operand, files)?;
             }
         }
+    }
+    let missed = answer.searched.take();
+    let layout = &query.display.layout;
+    if let Some(notice) = missed.and_then(|(files, missed)| missed.notice(layout, files)) {
+        answer.stream.failed(delivery::UNSELECTED, &notice);
     }
     if answer.found && !answer.streams {
         answer.stream.lines(&answer.held)?;
@@ -140,9 +220,10 @@ pub(super) fn refuse_directory(query: &Query) -> Result<(), Failure> {
         | Target::Project { .. }
         | Target::Selections(_)
         | Target::Outlines(_)
-        | Target::Search(_) => return Ok(()),
+        | Target::Search(_)
+        | Target::Names(_) => return Ok(()),
     };
-    if query.format == Format::Json && file.is_dir() {
+    if query.format == Format::Json && revisions::current().is_none() && file.is_dir() {
         return Err(one_document(", not a directory"));
     }
     Ok(())
@@ -191,16 +272,7 @@ pub(super) fn captured(
     environment: &Environment,
 ) -> Result<CapturedFiles, Delivered> {
     let request = ProjectRequest::Files(asked);
-    let answer: Answer = match direct {
-        // The service guards its own process.
-        false => query::project_then(config, request, false, std::convert::identity),
-        true => query::guarded(query, environment, |finish| {
-            query::project_then(config, request, true, |answer| {
-                finish()?;
-                Ok(answer)
-            })
-        })?,
-    };
+    let answer = query::asked(query, config, *direct, request, environment)?;
     match answer {
         Ok(Ok(ProjectResponse::Files(files))) => Ok(files),
         Ok(Ok(_)) => unreachable!("files are answered by files"),
@@ -235,6 +307,11 @@ struct Answering<'a> {
     found: bool,
     /// Whether nothing waits.
     streams: bool,
+    /// The files of a search that were read, and those without a row that
+    /// `--match` asks for, which are said last; `None` for operands.
+    searched: Option<(usize, Missed)>,
+    /// Whether a directory is read without its tests and stories.
+    no_tests: bool,
 }
 
 impl Answering<'_> {
@@ -244,14 +321,19 @@ impl Answering<'_> {
         if !operand.directory {
             // Reading a file asks first whether its name is that of one,
             // which a directory that does not exist need not have.
-            let files = match std::fs::metadata(&path) {
-                Ok(_) => Files::Named(vec![path]),
+            // At a commit git says so when it is read.
+            let found = match revisions::current() {
+                Some(_) => Ok(()),
+                None => std::fs::metadata(&path).map(drop),
+            };
+            let files = match found {
+                Ok(()) => Files::Named(vec![path]),
                 Err(error) => Files::None(unreadable(path, &error)),
             };
             return self.operand(operand, files);
         }
         let DirectoryFiles {
-            files,
+            mut files,
             unread,
             said,
             by_git,
@@ -277,6 +359,8 @@ impl Answering<'_> {
             );
             return Ok(());
         }
+        let left_out = LeftOut::of(self.no_tests, &mut files, |file| class_of(None, file));
+        left_out.say(&mut self.stream, operand.label);
         self.operand(operand, Files::Named(files))
     }
 
@@ -291,7 +375,7 @@ impl Answering<'_> {
             }
             Files::Named(files) => {
                 for file in files {
-                    let answer = self.limited(|| outline_file(&file))?;
+                    let answer = self.limited(|| outline_file_at(&file, revisions::current()))?;
                     found |= self.file(operand, answer, &mut rows)?;
                 }
             }
@@ -307,6 +391,12 @@ impl Answering<'_> {
                 );
             }
             Files::Captured(project, files) => {
+                let mut files: Vec<&CapturedFile> = files.iter().collect();
+                let left_out =
+                    LeftOut::of(self.no_tests && operand.directory, &mut files, |file| {
+                        FileClass::of(&file.file)
+                    });
+                left_out.say(&mut self.stream, operand.label);
                 for file in files {
                     let answer = self.limited(|| file.outline(project))?;
                     found |= self.file(operand, answer, &mut rows)?;
@@ -315,6 +405,14 @@ impl Answering<'_> {
         }
         if !found {
             return Ok(());
+        }
+        // They are one question, and a reader who sent it may not know them.
+        if let (Some((files, missed)), false) = (&mut self.searched, operand.directory) {
+            *files += 1;
+            if rows.missed() {
+                missed.add(&rows);
+                return Ok(());
+            }
         }
         if let Some(notice) = rows.notice() {
             match rows.missed() {
@@ -344,7 +442,7 @@ impl Answering<'_> {
     ) -> Result<bool, Ended> {
         match answer {
             Ok(outline) => {
-                let file = paths::place(outline.project.as_deref(), &outline.file);
+                let file = paths::operand(outline.project.as_deref(), &outline.file);
                 rows.add(&outline, &file);
                 if operand.directory && self.streams {
                     let lines = rows.take();

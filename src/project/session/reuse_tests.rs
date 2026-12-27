@@ -2,6 +2,9 @@
 //! file products. These tests cross the public session request boundary.
 use super::*;
 use crate::references::ReferenceQuery;
+use crate::source::SourcePosition;
+use crate::types::TypeQuery;
+use crate::value_flow::{Direction, ValueFlowRequest};
 use std::sync::atomic::AtomicUsize;
 
 struct Fixture(PathBuf);
@@ -84,20 +87,31 @@ fn a_failed_load_is_shared_across_targets_until_a_negative_probe_changes() {
     );
     fixture.write("main.ts", "export * from './draft';");
     let mut session = fixture.session();
-    let outline = |file: &str| ProjectRequest::Outline {
-        file: fixture.0.join(file),
+    // A request that needs every import to resolve.
+    let flow_in = |file: &str, column| {
+        ProjectRequest::ValueFlow(ValueFlowRequest {
+            query: TypeQuery::At {
+                file: fixture.0.join(file),
+                position: SourcePosition { line: 1, column },
+            },
+            direction: Direction::Sinks,
+            returns: false,
+        })
     };
-    let failure = session.execute(outline("main.ts")).unwrap_err();
+    let failure = session.execute(flow_in("main.ts", 1)).unwrap_err();
     assert!(
         matches!(&failure, AnalysisError::Input(error) if error.kind == InputErrorKind::UnresolvedImport)
     );
-    assert_eq!(session.execute(outline("other.ts")).unwrap_err(), failure);
+    assert_eq!(
+        session.execute(flow_in("other.ts", 1)).unwrap_err(),
+        failure
+    );
     assert_eq!(session.generation(), 0);
     assert_eq!(session.tests.load_attempts, 1);
     fixture.write("draft.ts", "export const ready = true;");
     assert!(matches!(
-        session.execute(outline("main.ts")),
-        Ok(ProjectResponse::Outline(_))
+        session.execute(flow_in("draft.ts", 14)),
+        Ok(ProjectResponse::ValueFlow(_))
     ));
     assert_eq!(session.generation(), 1);
     assert_eq!(session.tests.load_attempts, 2);

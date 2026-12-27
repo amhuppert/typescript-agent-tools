@@ -6,7 +6,7 @@
 //! definition follows import and export aliases exactly as a reference
 //! search's groups do.
 
-use super::evaluation::Evaluator;
+use super::evaluation::{Evaluator, Lazy};
 use super::selection::references::{ReferenceSelected, ReferenceSelection, select};
 use crate::analysis::{AnalysisError, QueryError, QueryErrorKind};
 use crate::project::{Project, references};
@@ -38,7 +38,7 @@ pub(super) fn definition(
         }
         .into());
     }
-    let selected = select(project, evaluator, query)?;
+    let selected = select(project, &mut Lazy::of(evaluator), query)?;
     let selection = references::selection(project, query)?;
     let unselected = |outcome| {
         Ok(DefinitionAnswer::Unselected(DefinitionSelection {
@@ -49,14 +49,24 @@ pub(super) fn definition(
         }))
     };
     let symbols = match selected {
-        ReferenceSelection::One(ReferenceSelected::Lexical(query)) => {
+        ReferenceSelection::One(ReferenceSelected::Lexical(query), _) => {
             references::lexical_symbols(project, &query)?
         }
-        ReferenceSelection::One(ReferenceSelected::Member { site, .. }) => {
+        ReferenceSelection::One(ReferenceSelected::Member { site, .. }, _) => {
             return unselected(DefinitionSelectionFailure::Member { name: site.key });
         }
+        // An export that is read from a module object is followed as an import
+        // of it is. A default export without a name has none to follow (K5).
+        ReferenceSelection::One(ReferenceSelected::Export(exported), _) => {
+            let index = &project.bindings.index;
+            let mut symbols = exported.symbols;
+            symbols.retain(|&symbol| !index.sites(symbol).is_empty());
+            symbols
+        }
+        // A bare name is no member's.
+        ReferenceSelection::OnlyMember(..) | ReferenceSelection::Members(_) => Vec::new(),
         // Only a dotted name selects by catalog, and none reaches here.
-        ReferenceSelection::Absent | ReferenceSelection::Ambiguous(_) => {
+        ReferenceSelection::Absent(_) | ReferenceSelection::Ambiguous(_) => {
             return Err(super::internal(
                 "a position or bare name selected by catalog declaration",
             ));

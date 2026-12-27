@@ -5,8 +5,9 @@
 //! target, and lays out each outcome, which `super::delivery` delivers.
 //!
 //! Text output for a preview is, per edit, its selected site and where it
-//! changes the file, then a unified diff of every changed file, then the
-//! saved plan and the command that applies it. JSON gives the same outcome,
+//! changes the file, then in a project the names it leaves unresolved, then a
+//! unified diff of every changed file, then the saved plan and the command
+//! that applies it. JSON gives the same outcome,
 //! files, changes, and diffs as one document, with that command as `next`.
 //! Every edit document names its `effect` on the files, independently of
 //! any error. A preview shows at most its cap of each changed file's diff
@@ -16,24 +17,27 @@
 
 use super::Failure;
 use super::batch::{self, Fragment, Pending};
+use super::check::{self, NotJudged, Row};
 use super::command_line;
 use super::delivery::{
-    self, Base, Delivered, Delivery, Display, Route, Undelivered, write_document,
+    self, Base, Delivered, Delivery, Display, Route, Text, Undelivered, write_document,
 };
 use super::failure::Code;
 use super::help;
 use super::navigation;
 use super::paths;
 use super::query;
-use super::registry::{DIFF_LINES, FlagId, OperationId};
+use super::registry::{DIFF_LINES, FlagId, NEW_PROBLEMS, OperationId};
 use super::request::{EditAction, EditCommand, EditSource};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
+use typescript_parser::analysis::AnalysisError;
 use typescript_parser::editing::{
     self, Applied, Edit, EditRequest, Effect, FileState, LoadError, LoadErrorKind, Operation,
     Outcome, PreparedBatch, Rejection, Unselected,
 };
+use typescript_parser::name_check::NewNames;
 use typescript_parser::navigation::{Show, ShowQuery};
 use typescript_parser::project::{ProjectRequest, ProjectResponse};
 
@@ -77,6 +81,7 @@ pub(crate) fn documents(operation: OperationId) -> Option<Documents> {
         | OperationId::ValueFlow
         | OperationId::Definition
         | OperationId::Constructs
+        | OperationId::Check
         | OperationId::ReferencesStatus
         | OperationId::ReferencesStop
         | OperationId::ReferencesServe
@@ -226,6 +231,7 @@ fn prepare(
         .and_then(|()| unreserved(command.output.as_deref(), plan, &reserved))
         .map_err(|failure| delivery::fail(route, failure))?;
     let request = request(pending).map_err(|failure| delivery::fail(route, failure))?;
+    let mut names = None;
     let prepared = match project {
         None => editing::prepare(&request),
         Some((config, direct)) => {
@@ -233,7 +239,12 @@ fn prepare(
                 Err(failure) => return Err(delivery::fail(route, failure)),
                 Ok(Err(error)) => Err(error),
                 Ok(Ok(ProjectResponse::Edit(selected))) => match *selected {
-                    Outcome::Ready(selection) => editing::bind(&selection),
+                    Outcome::Ready(selection) => editing::bind(&selection).map(|bound| {
+                        bound.map(|bound| {
+                            names = Some(bound.names);
+                            bound.batch
+                        })
+                    }),
                     Outcome::Unselected(unselected) => Ok(Outcome::Unselected(unselected)),
                     Outcome::Rejected(rejection) => Ok(Outcome::Rejected(rejection)),
                 },
@@ -265,7 +276,8 @@ fn prepare(
                     ),
                 ));
             }
-            let preview = preview(batch, plan, display);
+            let names = names.as_ref().map(|names| Names { names, base });
+            let preview = preview(batch, plan, names, display);
             return match (delivery::try_deliver(route, Ok(preview)), plan) {
                 (Ok(()), _) => Ok(()),
                 (Err(Undelivered::Outcome(delivered)), _) => Err(delivered),
@@ -445,13 +457,88 @@ impl Diffs {
     }
 }
 
-/// The forms of a prepared batch: its edits and the diffs its cap shows.
+/// What a batch does to the names of its project.
+#[derive(Clone, Copy)]
+struct Names<'a> {
+    /// Or why they could not be checked.
+    names: &'a Result<NewNames, AnalysisError>,
+    base: Base<'a>,
+}
+
+impl Names<'_> {
+    /// Add to the document of a preview what `--check --project` has in its
+    /// own, and the cut of its rows to `display`.
+    fn name_in(self, document: &mut Value, cap: delivery::Cap) {
+        let names = match self.names {
+            Ok(names) => names,
+            Err(error) => {
+                let failure = delivery::failure_json(PREPARED.operation, self.base, error, &[]);
+                document["nameProblems"] = Value::Null;
+                document["notJudged"] = Value::Null;
+                document["namesError"] = failure["error"].clone();
+                return;
+            }
+        };
+        let total = names.problems.len();
+        let shown = cap.shown(total);
+        let rows = names.problems[..shown].iter();
+        let rows: Vec<Row> = rows.map(|row| Row::new(row, str::to_owned)).collect();
+        document["nameProblems"] = json!(rows);
+        document["notJudged"] = json!(NotJudged {
+            names: names.unjudged,
+            modules: &names.missing,
+        });
+        if let Some(mut display) = cap.display(total, shown) {
+            if let Some(Value::Object(others)) = document.get_mut("display").map(Value::take) {
+                display.as_object_mut().expect("a display").extend(others);
+            }
+            document["display"] = display;
+        }
+    }
+
+    /// The lines of a preview about names, and the notice of a cut.
+    fn text(self, project: &Path, cap: delivery::Cap) -> (String, String) {
+        let names = match self.names {
+            Ok(names) => names,
+            Err(error) => {
+                let why = delivery::failure_text(self.base, error);
+                return (format!("names were not checked: {why}\n"), String::new());
+            }
+        };
+        let mut text = String::new();
+        let rows = names.rows();
+        let shown = cap.shown(rows.len());
+        if !rows.is_empty() {
+            text.push_str(&format!("{NEW_NAMES}: {}\n", rows.len()));
+        }
+        for row in &rows[..shown] {
+            text.push_str(&check::text(project, row));
+            text.push('\n');
+        }
+        if names.unjudged > 0 {
+            text.push_str(&format!(
+                "new names not judged: {} {}\n",
+                names.unjudged,
+                check::behind(&names.missing)
+            ));
+        }
+        (text, cap.notice(NEW_NAMES, rows.len(), shown))
+    }
+}
+
+/// The line over the rows of the names that an edit leaves unresolved.
+const NEW_NAMES: &str = "new name problems";
+
+/// The forms of a prepared batch: its edits, in a project what they do to its
+/// names, and the diffs its cap shows.
 fn preview<'a>(
     batch: &'a PreparedBatch,
     plan: Option<&'a Path>,
+    names: Option<Names<'a>>,
     display: &'a Display,
 ) -> Delivery<'a> {
     let cap = display.cap(&DIFF_LINES);
+    let names_cap = display.cap(&NEW_PROBLEMS);
     let renamed = batch
         .files()
         .iter()
@@ -498,9 +585,13 @@ fn preview<'a>(
             if let Some(display) = cap.display(diffs.total, diffs.returned) {
                 document["display"] = display;
             }
+            if let Some(names) = names {
+                names.name_in(&mut document, names_cap);
+            }
             write_document(writer, &document, pretty)
         }),
-        text: delivery::text(move || {
+        text: Some(Box::new(move || {
+            let mut notice = String::new();
             let diffs = Diffs::new(batch, cap, |file| paths::place(batch.project(), file));
             let mut text = String::new();
             if renamed > 0 {
@@ -559,7 +650,15 @@ fn preview<'a>(
             if batch.is_empty() {
                 text.push_str("no change: the edits leave every file as it is\n");
             } else {
-                text.push_str("validated: syntax and edit boundaries; not type-checked\n");
+                if let (Some(names), Some(project)) = (names, batch.project()) {
+                    let (lines, cut) = names.text(project, names_cap);
+                    text.push_str(&lines);
+                    notice = cut;
+                }
+                text.push_str(match names.is_some_and(|names| names.names.is_ok()) {
+                    true => "validated: syntax, edit boundaries and names; not type-checked\n",
+                    false => "validated: syntax and edit boundaries; not type-checked\n",
+                });
                 for (index, file) in batch.files().iter().enumerate() {
                     let (diff, whole) = diffs.shown(index);
                     text.push_str(diff);
@@ -589,8 +688,8 @@ fn preview<'a>(
                 Some(&scope),
                 note.as_deref(),
             );
-            text
-        }),
+            Text { notice, body: text }
+        })),
     }
 }
 
@@ -608,6 +707,7 @@ fn unselected_delivery<'a>(
         outcome: unselected.outcome.clone(),
         suggestions: Vec::new(),
         close: Vec::new(),
+        head: None,
         sources: Vec::new(),
     };
     let edit = unselected.edit;
@@ -1012,10 +1112,10 @@ mod tests {
             false,
             vec!["tsparse".into()],
         );
-        let text = (preview(&batch, Some(plan), &display).text.unwrap())().body;
+        let text = (preview(&batch, Some(plan), None, &display).text.unwrap())().body;
         assert!(text.ends_with("\nplan: plan-\u{FFFD}.json"), "{text}");
         let mut document = Vec::new();
-        (preview(&batch, Some(plan), &display).document)(&mut document, false).unwrap();
+        (preview(&batch, Some(plan), None, &display).document)(&mut document, false).unwrap();
         let document: Value = serde_json::from_slice(&document).unwrap();
         assert_eq!(document["plan"], Value::Null);
         assert_eq!(document.get("next"), None, "{document}");

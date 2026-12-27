@@ -63,13 +63,12 @@ for (const service of [false, true]) {
       assert.ifError(run.error);
       assert.equal(run.resourceMeasurementFailure, undefined);
       assert.equal(run.resourceCleanupFailure, undefined);
-      assert.equal(run.status, 0, run.stderr);
+      // Nothing has the name, so the project is loaded and nothing searched.
+      assert.equal(run.status, 1, run.stderr);
       const answer = JSON.parse(run.stdout);
-      assert.equal(answer.outcome, 'complete');
-      assert.equal(answer.coverage.baseline, 'lexical');
-      assert.equal(answer.coverage.status, 'complete');
-      assert.deepEqual(answer.coverage.gaps, []);
-      assert.deepEqual(answer.groups, []);
+      assert.equal(answer.outcome, 'not_found');
+      assert.deepEqual(answer.candidates, []);
+      assert.equal(answer.spelled, undefined);
       assert.deepEqual([run.status, run.stdout, run.stderr],
         [report.journeys[0].exitCode, report.journeys[0].stdout, report.journeys[0].stderr]);
       if (service) {

@@ -3,6 +3,7 @@
 
 mod accessibility;
 pub(super) mod missing;
+pub(in crate::project) use missing::features::is_library_global;
 mod private;
 mod references;
 pub(super) use references::AccessReferencesState;
@@ -415,7 +416,7 @@ impl Evaluator<'_, '_> {
                     None
                 };
                 let Some(index) = index else {
-                    let type_symbol = self.reference_symbol_of_type(left_type, name_location)?;
+                    let type_symbol = self.declared_symbol_of_type(left_type, name_location)?;
                     let is_unchecked_js = self.is_unchecked_js_suggestion(
                         recipe.root,
                         type_symbol,

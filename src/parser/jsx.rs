@@ -238,7 +238,7 @@ impl<'src> Parser<'src> {
                 result.push_str("this");
                 break;
             } else if node.syntax_kind == Identifier {
-                let Some(Value::Text(text)) = node.field("escapedText") else {
+                let Some(text) = node.identifier_name() else {
                     unreachable!()
                 };
                 result.push_str(text);
@@ -255,7 +255,7 @@ impl<'src> Parser<'src> {
                 let Some(Value::Node(right)) = node.field("name") else {
                     unreachable!()
                 };
-                let Some(Value::Text(text)) = self.nodes[right.0].field("escapedText") else {
+                let Some(text) = self.nodes[right.0].identifier_name() else {
                     unreachable!()
                 };
                 suffixes.push((
@@ -286,9 +286,7 @@ impl<'src> Parser<'src> {
                 fields![("namespace", name.into()), ("name", right.into())],
             );
         }
-        if dotted
-            && matches!(self.nodes[name.0].field("escapedText"), Some(Value::Text(text)) if text == "this")
-        {
+        if dotted && self.nodes[name.0].identifier_name() == Some("this") {
             self.set_kind(name, ThisKeyword)?;
             self.nodes[name.0].fields.clear();
         }
@@ -321,14 +319,7 @@ impl<'src> Parser<'src> {
         }
         let text = &self.lexer.src[actual_start..end];
         self.reset_at(end)?;
-        let escaped = if text.starts_with("__") {
-            let mut escaped = String::new();
-            escaped.push('_');
-            escaped.push_str(text);
-            Value::from(escaped)
-        } else {
-            text.into()
-        };
+        let escaped = escape_leading_underscores(text.into());
         self.make(Identifier, start, end, fields![("escapedText", escaped)])
     }
 }

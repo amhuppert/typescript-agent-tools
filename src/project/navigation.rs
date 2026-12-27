@@ -11,14 +11,14 @@
 
 use super::Project;
 use super::sources::FileId;
+use super::used::Reading;
 use crate::Ast;
 use crate::analysis::{AnalysisError, InputError, InputErrorKind};
 use crate::input::InputKind;
 use crate::navigation::{
-    self, Catalog, Hit, Index, LineFilter, LineText, Listed, NameFilter, NameSelector, Outline,
-    Reads, Selector, Show, ShowOutcome, ShowQuery, ShowRequest,
+    self, Catalog, Hit, Index, Kind, LineFilter, LineText, Listed, NameFilter, NameSelector,
+    Outline, Reads, Selector, Show, ShowOutcome, ShowQuery, ShowRequest,
 };
-use crate::references::{MemberSuggestion, ReferenceAnchor, UnsearchedMembers};
 use crate::source::{SourcePosition, SourceText};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -43,6 +43,21 @@ impl NameSite<'_> {
     /// Where its captured source is.
     fn listed(&self) -> Listed<'_> {
         self.index.listed(self.site)
+    }
+}
+
+/// A part of a dotted name, and what has it.
+pub(super) struct NameHead<'p, 'n> {
+    pub(super) name: &'n str,
+    pub(super) sites: Vec<NameSite<'p>>,
+    /// The offsets of the imports with that name in the file that is asked, or
+    /// why one of them names nothing: its module is missing.
+    pub(super) imports: Result<Vec<usize>, AnalysisError>,
+}
+
+impl NameHead<'_, '_> {
+    fn is_any(&self) -> bool {
+        !self.sites.is_empty() || self.imports.as_ref().map_or(true, |all| !all.is_empty())
     }
 }
 
@@ -99,54 +114,6 @@ impl Navigation {
 }
 
 impl Project {
-    /// Matching Q2 member declarations omitted by a lexical name query. Reads
-    /// captured selection indexes only, never disk or the semantic evaluator.
-    pub(super) fn unsearched_members(&self, name: &str, only: Option<FileId>) -> UnsearchedMembers {
-        let mut selectors = Vec::new();
-        for (id, captured) in self.sources.ids().zip(&self.navigation.files) {
-            if only.is_some_and(|only| only != id) {
-                continue;
-            }
-            let Some(Captured::Index(index)) = captured else {
-                continue;
-            };
-            let display = &self.sources.get(id).display;
-            selectors.extend(
-                index
-                    .member_candidates(name, display)
-                    .into_iter()
-                    .map(|candidate| MemberSuggestion {
-                        file: candidate.file.clone(),
-                        selector: candidate.selector,
-                        anchor: ReferenceAnchor {
-                            file: candidate.file,
-                            position: candidate.anchor,
-                        },
-                        // A semantic request names it (`reference_search`).
-                        search: None,
-                    }),
-            );
-        }
-        // Stable ordering keeps the earliest declaration anchor when overloads,
-        // merged sites, or getter/setter syntax share one display selector.
-        selectors.sort_by(|a, b| {
-            (&a.file, &a.selector, a.anchor.position).cmp(&(
-                &b.file,
-                &b.selector,
-                b.anchor.position,
-            ))
-        });
-        selectors.dedup_by(|a, b| {
-            a.file == b.file
-                && a.selector == b.selector
-                && (a.selector.is_some() || a.anchor.position == b.anchor.position)
-        });
-        UnsearchedMembers {
-            count: selectors.len(),
-            selectors,
-        }
-    }
-
     /// The complete declaration outline of one searched file. Relative paths
     /// use the current working directory and are matched lexically; a path
     /// that is not Unicode names no file (`FileLookup::find`).
@@ -180,6 +147,24 @@ impl Project {
         }
     }
 
+    /// The kind that the outline of `file` gives the declaration or import
+    /// anchored at `offset`.
+    pub(super) fn declared_kind(&self, file: FileId, offset: usize) -> Option<Kind> {
+        match &self.navigation.files[file.index()] {
+            Some(Captured::Index(index)) => index.kind_at(offset),
+            Some(Captured::Json) | None => None,
+        }
+    }
+
+    /// The selector of the declaration that an outline of `file` anchors at
+    /// `offset`, if it has one.
+    pub(super) fn declared_selector(&self, file: FileId, offset: usize) -> Option<String> {
+        match &self.navigation.files[file.index()] {
+            Some(Captured::Index(index)) => index.selector_at(offset),
+            Some(Captured::Json) | None => None,
+        }
+    }
+
     /// Raw selector sites before semantic identity/meaning normalization.
     /// Navigation decides its own syntax-site ambiguity; semantic selection
     /// can resolve these same sites before deciding its different question.
@@ -189,6 +174,46 @@ impl Project {
         only: Option<FileId>,
     ) -> Result<Vec<NameSite<'_>>, AnalysisError> {
         self.name_sites(name, only, NameFilter::default())
+    }
+
+    /// The parts of `name` before its last segment that something is named, the
+    /// longest first: a declaration, or in `only` an import too. The one owner
+    /// of what a dotted name may begin with, for `--show`, which asks no type
+    /// and names the first, and for `semantic::selection::through`, which asks
+    /// the type of each. A selector spells no empty segment, whatever has an
+    /// empty key, so a name with one begins with nothing.
+    pub(super) fn name_heads<'p, 'n>(
+        &'p self,
+        name: &'n str,
+        only: Option<FileId>,
+    ) -> impl Iterator<Item = Result<NameHead<'p, 'n>, AnalysisError>> {
+        let is_spelled = !name.split('.').any(str::is_empty);
+        let prefixes = name.rmatch_indices('.').filter(move |_| is_spelled);
+        prefixes.filter_map(move |(end, _)| {
+            self.name_head(&name[..end], only)
+                .map(|head| head.is_any().then_some(head))
+                .transpose()
+        })
+    }
+
+    fn name_head<'n>(
+        &self,
+        name: &'n str,
+        only: Option<FileId>,
+    ) -> Result<NameHead<'_, 'n>, AnalysisError> {
+        let sites = self.declaration_name_sites(name, only)?;
+        let imports = only.map(|file| super::references::imported(self, file, name));
+        let imports = match imports.unwrap_or_else(|| Ok(Vec::new())) {
+            Err(AnalysisError::Input(error)) if error.kind == InputErrorKind::UnresolvedImport => {
+                Err(AnalysisError::Input(error))
+            }
+            imports => Ok(imports?),
+        };
+        Ok(NameHead {
+            name,
+            sites,
+            imports,
+        })
     }
 
     /// The sites a name selects in the searched files, or only in `only`,
@@ -293,7 +318,27 @@ impl Catalogs<'_> {
         catalog.checked(hit, file)?;
         let mut show = catalog.show(display, file, &hit.selector, filter)?;
         show.project = Some(self.project.config.clone());
-        Ok(show)
+        self.used(show, |_| id, filter)
+    }
+
+    /// `show`, with what the declarations it gives use where `filter` asks for
+    /// it. `file` is that of the one at an index (`Show::with_used`).
+    fn used(
+        &self,
+        show: Show,
+        file: impl Fn(usize) -> FileId,
+        filter: &LineFilter,
+    ) -> Result<Show, AnalysisError> {
+        show.with_used(filter, |index, range, source| {
+            self.project.used(
+                file(index),
+                range,
+                source,
+                filter,
+                Reading::Project,
+                |file| self.of(file),
+            )
+        })
     }
 
     /// The file of a line, and the anchor there of the one declaration that
@@ -309,7 +354,14 @@ impl Catalogs<'_> {
         let display = &self.project.sources.get(id).display;
         let catalog = self.of(id)?;
         let selector = Selector::Line(line);
-        catalog.checked(&Hit { selector, text }, file)?;
+        catalog.checked(
+            &Hit {
+                selector,
+                text,
+                row: None,
+            },
+            file,
+        )?;
         let declared = catalog.declared(display, file, line)?;
         let declared = declared.map_err(|mut show| {
             show.project = Some(self.project.config.clone());
@@ -336,9 +388,17 @@ impl Catalogs<'_> {
         let sites = project.name_sites(&name.name, only, name.filter)?;
         let mut close = Vec::new();
         let mut sources = Vec::new();
+        let head = match sites.is_empty() && name.filter == NameFilter::default() {
+            true => {
+                let mut heads = project.name_heads(&name.name, only);
+                heads.next().transpose()?.map(|head| head.name.to_owned())
+            }
+            false => None,
+        };
         if sites.len() > 1 {
             sources = navigation::sources(sites.iter().map(NameSite::listed), filter);
         }
+        let files: Vec<FileId> = sites.iter().map(|site| site.file).collect();
         let outcome = match (Named::of(sites), only) {
             (Named::Other(ShowOutcome::NotFound { .. }), Some(file)) => {
                 let source = project.sources.get(file);
@@ -367,15 +427,17 @@ impl Catalogs<'_> {
                 ShowOutcome::Found(Box::new(catalog.found(record, display)))
             }
         };
-        Ok(Show {
+        let show = Show {
             project: Some(project.config.clone()),
             file: only.map(|id| project.sources.get(id).display.clone()),
             query: Selector::Name(name),
             outcome,
             suggestions: Vec::new(),
             close,
+            head,
             sources,
-        })
+        };
+        self.used(show, |index| files[index], filter)
     }
 
     /// The complete catalog of a searched file, projected on the parsing

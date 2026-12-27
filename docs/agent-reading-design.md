@@ -1,11 +1,12 @@
 # Agent reading: technical design
 
-Status: step 1 in progress since 2026-12-24, for ticket
-`typescript-agent-tools#2`. Steps 2 and 3 have not started. Parts the user has
+Status, for ticket `typescript-agent-tools#2`: step 1 was released on 2026-12-25,
+and step 2 is built and waits for its release. Step 3 has not started. Parts the user has
 approved are marked *approved* below. This document reviews the ticket's nine
 proposals against the raw transcripts and decides an interface for each.
-[Step 1 in detail](#step-1-in-detail) is the contract for the work in progress and
-prevails where an earlier section is less exact. The document extends [the CLI design](agent-cli-design.md) and keeps that document's contracts
+[Step 1 in detail](#step-1-in-detail) and [Step 2 in detail](#step-2-in-detail) are
+the contracts of those steps and prevail where an earlier section is less exact.
+The document extends [the CLI design](agent-cli-design.md) and keeps that document's contracts
 except where a section below says otherwise.
 
 ## Summary
@@ -383,16 +384,16 @@ uses" and so invites a wrong deletion.
 ## What a declaration uses
 
 Ticket proposal 7, changed from source to a list. `--show --uses` prints one line
-per declaration that the selection uses directly:
+per declaration that the selection uses directly, a row of `--outline`:
 
 ```text
 uses:
-  src/lib/a.ts:toRow function, 12 lines
-  src/lib/schemas.ts:runSchema variable, 40 lines (imported)
+src/lib/a.ts:30:10 function function toRow(cells: string[]): Row  12 lines
+src/lib/schemas.ts:8:14 variable export const runSchema = z.object({ … })  40 lines
 ```
 
 - Names in the same file need no project. Imported names need `--project` to
-  resolve, and print their module text without it. A name whose module cannot be
+  resolve, and are the row of their import without it. A name whose module cannot be
   resolved is listed as unresolved, not left out.
 - The median declaration uses two others in its file and one imported. At the 90th
   percentile it uses seven and eight. The list stays short, while over 90% of
@@ -404,23 +405,22 @@ uses:
 
 ## Old revisions
 
-Ticket proposal 6. Add `--rev REV` to file-only `--show` and `--outline`. It
-applies to every operand and headings carry the revision. Agents ran
-`git show REV:FILE.ts` 135 times, mostly at a single revision.
-Stdin cannot carry several files and would need its language stated, so leave it
-out. An unknown revision, a path absent at that revision and a failure to run
-`git` are distinct errors.
+Ticket proposal 6, implemented as [navigation](navigation.md#old-revisions) describes.
+Agents ran `git show REV:FILE.ts` 135 times, mostly at a single revision, so `--rev REV`
+gives file-only `--show` and `--outline` the reading that they have on disk, for every
+operand of a call. A source on stdin is left out: it cannot carry several files and would
+need its language stated.
 
 ## Coverage gaps
 
 Ticket proposal 8. Group gaps by cause, not only by reason:
 
 ```text
-gap: cannot resolve "src/lib/build-info/build-info.generated" (10 imports; first src/cli/transport.ts:9:28)
+gap: cannot resolve "src/lib/build-info/build-info.generated" (10 imports: src/cli/transport.ts:9:28, src/cli/version.ts:3:28, src/lib/about.ts:5:28, …)
 ```
 
 In the reproduced case all ten gap lines had this one cause. `--json` keeps every
-location.
+location. [Step 2](#step-2-in-detail) settles the form.
 
 An unresolved module still makes coverage partial, whatever names are imported from
 it. An earlier version of this design assumed that a named import hides only a
@@ -799,6 +799,436 @@ and record the installed version and which skill each transcript loaded.
 
 If Claude agents still prefer `sed` after `FILE:LINE` ships, read those
 transcripts before deciding why.
+
+### Step 2 in detail
+
+Step 2 is built in seven parts, in this order. Each keeps the registry, the generated
+`docs/cli-reference.md`, `COMMANDS.md`, `docs/navigation.md` and `docs/references.md`
+true. Only the last one touches the skill and the shared block. The
+[contracts every output shares](#contracts-every-new-output-shares) hold for each.
+
+"The project" below is Command Center at the revision of the transcripts, with its
+dependencies installed: about 5,800 TypeScript files, TypeScript 5.9.3, `lib` `esnext`. Its
+type check is clean apart from one property error.
+
+**1. Member searches that answer**
+
+Measured before the design was settled, on 13 members of one Zod schema:
+
+- 5 of 13 `--references` searches ended with exit 2 and an internal message, `required
+  declaration has no native symbol` or `canonical semantic declaration association is
+  not retained`. One candidate that the search cannot place must not end it. Find what
+  TypeScript answers for such a declaration and answer that. Where this tool does not
+  support the form, the candidate is a gap of a partial answer.
+- The project's `lib.esnext.d.ts` refers to `es2024`, a name that TypeScript 5.6.3's
+  table does not have. The reference was dropped in silence, and with it every library
+  from ES2021 to ES2024. A library reference in a file of the installed compiler's own
+  `lib` directory names a file of that directory. It is followed also where 5.6.3's
+  table lacks the name, and fails as any missing library does if the file is absent.
+  The `lib` and `target` options keep their present values and refusal.
+- With that one change in a scratch build, a search for `source` that printed 2,874
+  lines for 21 occurrences printed 923, and the whole project had no unresolved name.
+  Before it, there were ten, all of them false.
+
+**2. Misses and gaps**
+
+- `--references NAME` that matches no declaration, import or export, and
+  `--references` at a position that holds no name, exit 1 with outcome `not_found`.
+  - If the members with that name are one symbol, the answer is that member's, and the
+    first line says so. If they are several symbols, the outcome is `ambiguous`, and each
+    is listed by a position that selects it. A symbol is what TypeScript calls one, so
+    `static run()` and `run()` are two, and overloads are one. Only the list is cut at
+    the limit of candidates, and the count is exact: the binder holds the symbol of every
+    declaration, so no type is asked for. In the project, `id` has 9,563 members, and its
+    search takes as long as before.
+  - If nothing declares the name but a searched file spells it, as with a member of a
+    library type, the miss gives the number of places and the command that searches the
+    symbol at the first that has one, of at most 50 tried. When there are more and none
+    of the 50 has one, it says so. A miss never reads as "no uses".
+  - `FILE:NAME` that misses in FILE, where another file declares the name, gives the
+    command without FILE.
+- With lexical matches and members of the same name, the first line gives the number of
+  members not searched. The exit code is 0 when coverage is complete. Shorthand
+  properties are among them. No command searches one, because its name is a use of the
+  value, so the text gives its place and says that a position on a use searches it.
+- Gaps with one cause are one line in text, in every operation that prints gaps. A
+  missing module is one cause however its importers spell it, and is named by the path
+  that could not be found, or as `package "NAME"`. Any other gaps are one cause when their reason and
+  message are the same. A line gives the number of its places and names the first three,
+  because a gap is a place that spells the name and could not be judged, and an agent
+  checks a few of them by hand:
+
+  ```text
+  gap: cannot resolve "src/lib/build-info/build-info.generated" (14 imports: scripts/bind-editor-fixtures.ts:27:28, scripts/build-agentd.test.ts:19:28, scripts/build-agentd.ts:5:28, …)
+  gap: jsx_typing_required: JSX result types require deferred JSX typing (122 places: src/a.tsx:3:5, src/b.tsx:9:1, src/c.tsx:4:2, …)
+  gap: error_type: MESSAGE (src/a.ts:3:5)
+  ```
+
+  Missing modules come first, and then the lines with the most places. A cause is not
+  repeated below a gap that says the same. At most 10 lines are shown, one notice on
+  stderr gives the command that shows the lines and places left out, and `--limit` sets
+  both numbers: `--limit all` prints every line and every place. JSON keeps every gap.
+- A row of `--definition` is `FILE:LINE:COLUMN declaration NAME`, as `--references`
+  prints it, so that `--show -` reads it.
+- `--show` and `--outline` with `--project` answer despite unresolved imports, exit 0 and
+  print no note, because a missing module cannot change what they read.
+- `--type` answers there too. A type that needs nothing of the missing module is complete,
+  exit 0, without a word about it, since a type is no claim about the whole project. Where
+  the type or one member needs it, that part is a located failure that names the module: in
+  a table the row keeps its place with the reason and the answer is partial, else the answer
+  fails, exit 1. Neither `any` nor `unknown` stands for a missing module, although
+  TypeScript has its error type there. A name that may come through a missing `export *`
+  needs that module. One that an ambient `declare module` provides lacks nothing.
+- `--constructs` asks about the whole project, so a missing module is a gap there, in the
+  grouped lines of `--references`, and the answer is partial. `--value-flow` and edits
+  still refuse the project.
+- `--doctor --load` says what to do where a type definition file is missing: install the
+  project's packages if the package that should provide it is absent, change `typeRoots`
+  or the entry where an installed one has the file outside the type roots, and otherwise
+  correct what names it.
+- `--outline - --match` gives one line on stderr for all files without a matching row.
+- `--show -` keeps recognizing each line that is about an answer by its whole form,
+  in the new forms too, and looks for a row before it. A line whose text is on its line
+  is a hit, whatever it looks like. The line below `[SELECTOR] failed` belongs to that
+  failure. Any other failure in free words reads as a hit that is out of date, since a
+  false one costs little and a hidden hit costs a lot.
+
+**3. Members through a type**
+
+Implemented, as [references](references.md#members-through-a-type) and
+[types](types.md#the-members-of-a-type) describe it.
+
+- `--references` and `--type` accept a dotted name whose last segments are found through
+  a type. `HEAD.a.b` is the property `b` of the type of the property `a` of the type that
+  `HEAD` names. Containment decides first, as now, and for the whole name. Otherwise the
+  head is the longest prefix that containment finds, or in `FILE:NAME` a name that FILE
+  imports, and gives a type, declared by an interface, a class, an alias or an
+  enum, or that of a value. Each remaining segment is a property of it, or an export of a
+  module. The type that a name declares comes first, then the exports of a namespace and
+  then its value, so for a class the instance side comes before the static side. A miss
+  tells of the side that was asked first. An inherited member is found. Null and undefined
+  are removed between two segments. Arrays, promises and return types are not entered.
+- A name asks for all that it names, and a position for one thing. Where a name is both a
+  type and a value, `NAME`, `FILE:NAME` and `ns.NAME` give the groups of both: whoever
+  deletes it needs both. The answer by name is that of the declaration's own `FILE:NAME`,
+  and the union of the groups at its uses. `--type`, a member below the name and a miss
+  keep the type first.
+- An export of a module or a namespace is followed as a use of `ns.name` follows it, in the
+  binder and with every import and re-export that leads to it. The checker finds only the
+  members of types and values. So a default, renamed or starred export has the answer of
+  its uses, and an export that may come from a missing module is a failure.
+- Where the type of the longest prefix has no such member, the next shorter one is tried,
+  down to the first segment, before the name is a miss. A prefix whose type cannot be
+  established ends the search as a located failure. The miss tells of the longest one.
+- Where a union has no such property, those of its alternatives that have it answer, and
+  the first line says how many: `` `Shape.r` in 1 of 2 alternatives ``. The same holds for
+  a middle segment. Null and undefined are no alternatives.
+- The answer names the member's declarations as for a position on a use of it, with the
+  same groups, coverage and exit code, also for an export of a package. Once the symbol
+  of the member is known, the search starts where that of a position on a use does, so
+  that no kind of member has a rule of its own. The property that a union has is
+  TypeScript's, whose declarations are those of each member. `--type` prints the type
+  that the member has through the head, at the member's declaration.
+- Each declaration of the head gives its member. One member from several is one answer.
+  Different ones are ambiguous, each listed by the position that selects it, or by the
+  `FILE:NAME` that does where none can: a shorthand property has no such position
+  (K8), a position on a name that is a type and a value selects one of the two, and one
+  member may have another type through each head. What is printed selects all that its row
+  stands for.
+- A type with an unsupported part, or one that needs a missing module, is a located
+  failure, also when it is that of one declaration of the head among several. It is never
+  a missing member. A property that an assignment gives a function is such a part, by
+  every name and position that leads to it, and a type made from all members of the
+  function, as `Readonly<typeof f>`, fails for each of its names. Its places are no uses
+  of another member, and no gaps in the search of one. `any`, `unknown` and `never` have
+  no members to find, and the miss says which it is.
+- A miss names the head that was found, with the command that lists its members, and up
+  to three declarations whose last segment is the name asked for:
+  `conversationStateSchema.promptCount` lists
+  `conversationStateFieldsSchema.promptCount`. Those in the file of the head come first,
+  and then those whose container shares the most words with the one asked for. Their
+  count is of members.
+- A miss in FILE says that a search without FILE finds nothing either only where that is
+  established. Where that search fails, the miss prints it.
+- What a miss, an ambiguous answer or a suggestion prints to select something works in
+  the operation that prints it. A name that `FILE:NAME` cannot hold is printed as `--name
+  NAME FILE`, and what nothing selects has its place alone.
+- `--show --project` with such a name stays a miss, since it reads syntax only. It gives
+  the `--references` command that asks the type, and does not say that there is such a
+  member.
+- Where an answer tells of a shorthand property, it gives the search by the name of its
+  object, `FILE:api.launch`, once that is known to select it.
+- `--type --expand` without `--depth` prints the selection and then one row for each
+  property that TypeScript gives the type: `FILE:LINE:COLUMN KIND NAME: TYPE`. Those that
+  only a library declares follow the others, each of the two in TypeScript's order, and in
+  a union so within each alternative. A list cut at 200 rows otherwise hides what the
+  project declares: the props of a component have hundreds of a library's before
+  their own. A row needs no other, and there are no `tN` references. KIND is the word of
+  `--outline`, with `getter` and `setter` for accessors.
+- The position is that of the member's declaration, which `--references --at` and `--show
+  -` take. A member without one in the project's files has `-` in its place. That of a
+  shorthand property is a use of its value (K8), and stderr has the search by name.
+- Call, construct and index signatures are rows. A union has a row for each alternative
+  with its members below it, and an enum one for each member. What has no members of its
+  own, as a primitive or an array, is its first line.
+- A member whose type cannot be established keeps its row, with the reason in place of the
+  type, and the answer is partial. So is one where a base class, or a part of an
+  intersection or a union, cannot be established: the first row says that members may be
+  missing.
+- A row whose member is no longer at its position fails in `--show -`, and never selects
+  another declaration.
+- At most 200 rows are printed, and TYPE ends with `…` after 200 characters. stderr says
+  what was cut, with the command that prints it, and what no command prints: a type without
+  a name that contains itself.
+- `--depth N` prints the graph as before. It starts from the type that plain `--type` of the
+  same name gives, so that a member of `Builder` whose type is `this` has `Builder` there.
+  JSON has only the graph, by default of depth 1, with the position of each member.
+
+**4. Who uses these**
+
+- One owner decides a file's class from its path, for every operation: `tests` as
+  `--no-tests` decides now; then `stories`, a name that ends in `.stories` or `.story`
+  before the extension, or a `.storybook` directory; then `scripts`, a `scripts`
+  directory; otherwise `production`.
+  `src/file_class.rs` is that owner. The path is relative to the project, or without one
+  to the working directory, and one outside it counts by its last segments. A directory
+  counts at any depth, and the case is exact. `x.stories.d.ts` is `production`, as
+  `x.test.d.ts` was. The classes are a choice of this tool; TypeScript has none.
+- `--no-tests` leaves out tests and stories everywhere. `--outline` takes it too, for a
+  directory and for the files that `-` names, and says on stderr how many it left out. A
+  file that is named itself is an answer in any case. A symbol that a test or a story
+  declares is found, and its uses there are left out. The first line says
+  `filtered by --no-tests (tests and stories)`, and JSON has `excludeStories` beside
+  `excludeTests`.
+- `--references --summary` prints one row for each symbol instead of its occurrences:
+
+  ```text
+  src/a.ts:9:17 toRow  6 uses: 2 own, 3 production, 1 tests; 2 imports, 1 re-export
+  src/a.ts:3:17 parseRow  no uses; 1 import
+  src/a.ts:30:17 old  no uses found, partial
+  ```
+
+  `own` is the declaring file. An import, a re-export and an `export { … }` are not
+  uses. A class without a use is left out of the list, and one that `--no-tests` did not
+  search is named as not searched: `no uses; tests, stories not searched`.
+- A bare FILE operand means the names that the file exports, its re-exports included.
+  `export *` has no row, and a notice counts them.
+- `-` is accepted by `--references`, with and without `--summary`, for selectors and for
+  the lines that `--show -` reads. A symbol that several lines name has one row.
+  Without `--summary`:
+  - One reader serves `--show -`, `--outline -` and `--references -`. It also reads the
+    frames of a stack trace now, but for those in `node_modules`.
+  - A line with a column on a name selects the name, a row what it is printed for, and any
+    other line what `FILE:LINE` does. A line that imports several names lists them.
+  - An answer has the label of the first line that names its symbol and the number of the
+    others, `[src/a.ts:9 and 3 more] found`; JSON lists those in `others`. For a line with a
+    column the label is the position that was searched, so it selects the same symbol.
+  - Which symbols a selection stands for has one owner, which the search, the list and the
+    counts ask. The symbols are merged one by one, in the order of first mention: a name
+    of a type and a value after a position on the value has a row for the type alone, and
+    is one of the others of the value's.
+  - A whole FILE in a list fails with exit 2 without `--summary`.
+  - A limit of the process keeps the answers that are finished, for operands too. The
+    others are `not searched`, and one notice names the limit and the command that
+    searches them. Exit 1. The search that the limit interrupted is one of these, unless
+    it was the first: then it needs more than the limit by itself, and fails with it.
+  - The searches run in the order of how many places have the name of the member, the
+    fewest first, so a limit costs the fewest answers. The answer keeps the order of the
+    list.
+  - Each search has its own checker, which is dropped at its end, so nothing grows with
+    the length of a list. One checker for 39 members took 67 s and 10.3 GB, separate ones
+    303 s and 8.0 GB. But what a checker resolved before changes what it finds: four of
+    the 39 answers had one use more. (That one lost a use, as this said before, was wrong:
+    the use more had pushed it below the display limit.) That order dependence is a fault
+    by itself, and until it is found the checkers stay apart.
+  - A checker starts when a search first asks for a type, which most lexical searches never
+    do. That is the evaluator itself, held behind an owner that starts it (`Lazy`), so no
+    search can use one that has not started. It took 65 ms for each selection.
+  - Measured in a project of the ticket with `--direct` (load 7 s, 3.1 GB): `--summary` of
+    158 selections took 17.5 s when each started a checker, and takes 10.2 s; from a warm
+    service it took 9.2 s and takes 2.9 s. The peak is that of the load. Of
+    the rows of `--type --expand` for a type of 43 members, 30 of 44 are answered within
+    the default 120 s at 5.0 GB, and 41 after the commands that the notices print. The
+    last three, `id`, `name` and `status`, need more than 8 GB each.
+- The first line counts the symbols, those without a use and the failures. `--jsonl`
+  prints one flat object for each row, for `jq`. Exit 0 needs every selection found and
+  complete coverage. A symbol without a use is no failure.
+- The project is loaded once, and one coverage statement serves all rows that share it.
+- A recipe turns `knip`'s JSON report into selectors, and a test runs it.
+- Settled for `--summary` ([references.md](references.md#counts) describes the result):
+  - Each occurrence of the search is counted once, and the sum is that of the search
+    without `--summary`. A declaration of the symbol is not counted. An occurrence that is
+    only an import is an import, one of an `export { … }` a re-export, and an object
+    literal that gives a member its value a literal, since deleting the member breaks it.
+    Everything else is a use. `own` is the declaring file, whatever its class is.
+  - There are three kinds of none, in text and in JSON: `no uses`, `no uses found,
+    partial`, and `no uses; tests, stories not searched`. A class that was not searched is
+    `null` and never 0. `--calls` says `calls`, since no call is not no use. A package's
+    files are never searched, so a symbol that one declares has `own file not searched`.
+  - A row starts with a position and a name that together select the symbol it counts, in a
+    searched file. The first of these that does is taken, each tried by reading it back:
+    the export in the file that was asked about, the declaration, an import, a use. Where
+    that is not the declaration, the row ends in `re-exports PLACE` or `declared at PLACE`.
+    The counts of a re-export are of the whole project.
+  - The name is needed because one position can denote two symbols: a shorthand property and
+    its value, a parameter property and its parameter. A member has its name through the
+    object, class or type. One owner reads a position with a name, for the printer and for
+    the reader.
+  - A symbol that no searched file names has `-` for its position, as in the member table,
+    and the row selects nothing. So has a type or a value that a package declares by one
+    name, where no position selects one of them alone, and the row says so.
+  - A row says what the first line of the plain search says of members with the same name:
+    how many there are, and what searches one.
+  - Where two filters leave no file, the row says which one left out the named file, and
+    has no count.
+  - A failed selection has a row with the reason, or with `--jsonl` a line on stderr. The
+    order is that of the selections, and `--limit` counts rows.
+  - The first line states the coverage that the most rows have. A row with another says so.
+  - `--summary` is an output, so it combines with every way to select and to filter, and
+    not with `--json`.
+  - A bare FILE in a list without `--summary` still fails with exit 2, and the message
+    names `--summary`.
+- Uses through a module object, such as `const { run } = await import("./a")`, were in no
+  search before: a lexical answer said `complete` without them. The real project of the
+  ticket has 560 dynamic imports of its own files, so `no uses` would have been wrong.
+  The search asks the checker about such names now, with and without `--summary`. An
+  object is followed only where the text says what is read of it, and every other use of it
+  is a gap of each export of the module, so that a form nobody thought of is no `no uses`.
+  In the real project that made none of 99 complete `no uses` partial, and 21 of 42 rows
+  with uses.
+- An export has one identity: a position on a use that is read from a module object, and one
+  on a property that a mapped, a spread or an instantiated type makes of a member, select
+  what the declaration does. A property that an object literal declares, and a variable that
+  a pattern does, are symbols of their own at their position.
+- `no uses` with complete coverage says that the declaration can go, so the test is a
+  deletion: without the declaration the pinned compiler has no new error in the project.
+  The language server is no measure of that. It does not find a key of an assignment
+  pattern that reads a property of an object literal, a key in quotes of a declared
+  pattern, one of `api?.["live"]`, or a named import of a property of `export = api`, and
+  each breaks. This tool finds the first three, and the last is a gap. A name in a string,
+  as in `Pick`, stays unseen by both, and
+  [references.md](references.md#unused-exports-from-knip) says how to look for it.
+- `fixtures/symbol-uses.json` holds this: each kind of declaration with every use that the
+  pinned language server finds, asked about by name, by each use, alone and in lists, and
+  what a deletion of it breaks.
+
+**5. What it uses, and older revisions**
+
+Implemented, as navigation describes [what a declaration
+uses](navigation.md#what-a-declaration-uses) and [old revisions](navigation.md#old-revisions).
+
+- `--show --uses` prints the source and then one outline row for each declaration that
+  the selection uses directly, in the order of first use. Its own members and what it
+  declares inside are left out. An imported name is the row of its import, and with
+  `--project` the row of its declaration. A name that does not resolve is listed as
+  unresolved. Library names are left out.
+  - The heading `uses:` stands once for a selection, after its source, and `uses: nothing
+    outside itself` where there is none. The rows are those of `--outline`, so `--show -`
+    and `--references -` take them.
+  - A use is a name, of a value or a type, whose declaration is at the top level of the file
+    or in an enclosing scope. `this.x` is none, because that needs types. Overloads and
+    merged declarations are the first of them. What surrounds a nested declaration counts,
+    its locals too. A parameter or a type parameter there has no row, so the row is that of
+    the declaration whose header has it.
+  - With `--project` an import is followed through re-exports. The row stays that of the
+    import for a name of a package, for one that names a whole module, and for what no row
+    declares.
+  - Names that the file does not declare are the last line, `not declared in this file:
+    fetch`. With `--project` that line is `unresolved: NAME`, the import of a missing module
+    or export ends with `unresolved`, and globals of the project's own files are rows.
+  - With `--lines` or `--match` the rows are of what those lines use. A line inside a long
+    declaration has the list of all of it. `--uses` is refused for a whole FILE, which
+    prints no source, and for `-` with `--project`, since hits are read from their files
+    alone.
+  - 50 rows are shown for a selection, a cut is on stderr with the command, and `--limit`
+    sets the number. The rows do not count as lines of the source. JSON has `uses` with the
+    fields of `--outline --jsonl`, and `undeclared`. The exit code is that of the source.
+  - A file that the binder refuses fails, and so does a declaration of JavaScript that has,
+    or whose names may come from, JSDoc that the binder does not read. No list says less
+    than it seems to.
+- Names are resolved by the binder that project queries use, not by a second rule. Without
+  `--project` it binds the one file as a program without a library, in which every import
+  leads nowhere.
+- `--rev REV` works for `--show` and `--outline` on files, without `--project`. A
+  directory is a usage error that names `git ls-tree`, whose list `-` takes.
+- FILE is a path as on disk, relative to the working directory or absolute, and need not
+  exist there. The repository is that of the nearest directory around the first file.
+- REV is any name of a commit, resolved once for the call and never read as an option.
+- Text names a file of that revision as `git grep` does, `COMMIT:FILE:LINE:COLUMN`, with
+  the abbreviated commit and FILE from the working directory, so that it cannot be taken
+  for the file on disk. So a row of a single file names it too, without `-H`. Every printed
+  command repeats `--rev` with that commit. JSON has it whole as `rev`, and a row of
+  `--jsonl` has `rev` without the flag too, as `null`.
+- `-` with `--rev` takes rows of that commit, by any of its names, or without one. Another
+  commit is a refusal. Without the flag, such a row, or `REV:FILE` as an operand, is refused
+  with the command that has it. An operation on a project refuses it and says why.
+- No git, no repository, an unknown revision, a path absent at it and a path outside the
+  repository are different messages, and any other failure of git has its own words. An
+  absent path names those near it at the commit, or how to ask git for its old name. A miss
+  on disk names none.
+- A file is read as `git show` prints it, but for a link, which is followed as on disk. One
+  process reads all files of a call.
+
+**6. Checking names after an edit**
+
+- `tsparse --check --project CONFIG [FILE…]` prints one row for each problem:
+
+  ```text
+  src/app.ts:12:9 unresolved_name retryPolicy; exported by src/lib/retry.ts:4:14
+  src/app.ts:2:10 not_exported checkRun from "./index"
+  src/app.ts:4:10 unused_import Job from "./types"
+  src/app.ts:5:21 missing_module "./draft"
+  ```
+
+  Up to three files that export an unresolved name are named, since the missing import is
+  the usual next edit. Where TypeScript suggests a name, the row says `did you mean X`, and
+  no other guess is made.
+- Checked are the files given, or without any those that git reports as changed or
+  untracked, and in both cases the files that import from them, also through re-exports.
+  If one was deleted or renamed, every file with an import that does not resolve is
+  checked, and after a change of a global declaration every file. Changed files that are not
+  in the project are counted, and a FILE that is not is exit 1. Outside a repository a FILE
+  is required.
+- A checked file that does not parse is reported as `--check` reports it, and no name is
+  checked then.
+- The last line gives the files checked, the problems and the names not judged because
+  their module is missing, and the problems elsewhere in the project that the change
+  does not reach.
+- Exit 1 for a problem and for a name not judged. An unused import is a problem where the
+  project sets `noUnusedLocals`. Otherwise it is printed and does not change the exit
+  code.
+- A problem is reported exactly where TypeScript 7.0.2 reports one of the codes in the
+  table of [Checking names](navigation.md#checking-names) for a name or an import. A
+  directive that suppresses the error, `skipLibCheck`, and JavaScript that is not
+  checked are respected. The project has 68,843 imports, and none of its names has a row,
+  as `tsc` has none of the codes for it. 37 edits that break or leave over names gave the
+  same 110 places and codes as `tsc`, which also reported one import for side effects that
+  the dialect of the project's own compiler allows.
+- The linker finds the problems of all searched files when the project loads, so that a
+  request only selects those of its files, and the count elsewhere costs nothing more.
+- Places of one file with the same kind, name and module are one row, at the first of
+  them, which ends in `; 5 places`. The last line and `--limit` count rows. `--json` and
+  `--jsonl` keep every place.
+- An edit with `--project` reports the problems of the proposed text that the original
+  did not have, before the line `validated: …`, and does not refuse. The exit code stays
+  0. A plan stores nothing about them.
+  - Compared are the results of this same check, over the files that the edit changes and
+    those that import from them, in the captured project and in the proposed text loaded in
+    memory. A problem is the same if file, kind, name and module are the same; of three
+    where there were two, one is new. A project with a missing import is refused as before.
+  - `new name problems: 2` is followed by at most 50 rows with places in the proposed text,
+    a cut announced on stderr. Solved problems are not printed, and names that the edit
+    puts behind a missing module are one line. `validated: …` says that names were
+    checked, or a line before it why they could not be. JSON has `nameProblems`.
+  - A move or rename loaded the proposed text already and takes no longer. Every other edit
+    with `--project` did not, and now takes a load of the project, about 7 s instead of
+    0.1 s on the reference project. An edit of a named file without `--project` is as quick
+    as before.
+
+**7. Reach.** The page and the references gain only what changes a habit: the summary
+before a deletion, the check after an edit, `--rev` in place of `git show`, and members of
+inferred types. The plugin version is raised, and two agents try the build on a large
+project before release.
 
 ## Limits of this evidence
 

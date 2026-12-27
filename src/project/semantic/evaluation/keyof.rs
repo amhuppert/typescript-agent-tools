@@ -2,8 +2,8 @@
 //! property cache captures member-resolution state before asking inventories.
 
 use super::super::model::{
-    DemandError, IndexFlags, NativeResult, NativeSequence, ObjectFlags, SpecialName, TypeFlags,
-    TypeId, TypeView,
+    DemandError, IndexFlags, NativeCompletion, NativeResult, NativeSequence, ObjectFlags,
+    SpecialName, TypeFlags, TypeId, TypeView,
 };
 use super::super::source::TypeExpression;
 use super::Evaluator;
@@ -133,6 +133,13 @@ impl Evaluator<'_, '_> {
             }
             if self.model.has_type_flags(ty, TypeFlags::UNKNOWN) {
                 return Ok(self.model.special(SpecialName::Never));
+            }
+            if self.model.is_error_type(ty) {
+                // TypeScript goes on with the keys of `any`, which a mapped
+                // type lists as if the type had them. None are known here.
+                let failure = self.node_type_error(consumer);
+                let keys = self.model.special(SpecialName::Never);
+                return sequence.read(NativeCompletion::recovered(keys, failure));
             }
             if self
                 .model

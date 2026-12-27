@@ -7,8 +7,10 @@
 mod collect;
 pub(crate) use collect::top_level_names;
 pub(in crate::project) mod environments;
+mod file_exports;
 pub(super) mod flow;
 mod ids;
+mod importers;
 mod index;
 pub(super) mod inputs;
 mod instances;
@@ -17,7 +19,9 @@ mod json;
 pub(in crate::project) mod jsx_names;
 mod link;
 pub(in crate::project) mod module_namespaces;
-pub(in crate::project) use collect::{default_keyword, is_entity};
+pub(in crate::project) use collect::is_entity;
+pub(in crate::project) use file_exports::DEFAULT;
+pub(in crate::project) use link::unresolved;
 
 /// What a lexical value reference denotes when value flow reads no
 /// declaration's binding for it, as linking resolves it
@@ -63,7 +67,9 @@ pub(super) use native_inputs::{NativeInputs, RawDeclaration};
 pub(super) use resolution::names::{Names as NameSymbols, ScopeSymbols};
 mod native_facts;
 pub(super) use native_facts::{LookupFailure, NativeFacts, ScopeExportRead};
-pub(super) use resolution::names::{ScopeExportLookup, scope_export_lookup};
+pub(super) use resolution::names::{
+    ScopeExportLookup, local_symbol_for_export_default, scope_export_lookup,
+};
 mod native_symbol_table;
 pub(super) use native_symbol_table::{Entries as NativeTableEntries, NativeSymbolTable};
 pub(in crate::project) mod module_exports;
@@ -79,15 +85,19 @@ mod site_map;
 mod store;
 mod targets;
 mod text;
+mod used_names;
 pub(in crate::project) use instances::{Instance as ModuleInstanceState, module_instance_state};
 pub(super) use json::{JsonDeclaration, JsonPropertyId};
-pub(super) use member::{declaration_anchor, declaration_anchor_controlled};
+pub(crate) use member::declaration_anchor;
+pub(super) use member::declaration_anchor_controlled;
+pub(crate) use member::default_keyword;
 pub(super) use ordering::{
     IdentityOrder, NativeByteInput, NativeDeclaration, NativeNodeIdentity, NativePropertyKey,
     NativePropertyKeyKind, NativeStringError, NativeStringPart, NativeStringPosition,
     NativeStringSegment, NativeStringValue, NativeSymbol, NativeSymbolIdentity, try_sort_by,
 };
 pub(super) use reference_modules::ReferenceModuleSite;
+pub(crate) use reference_tokens::declared_name;
 pub(super) use reference_tokens::{
     ReferenceToken, ReferenceTokenFacts, ReferenceTokenRole, ReferenceTokenSource,
 };
@@ -119,12 +129,26 @@ pub(super) struct ModuleRequest {
     /// Raw `ResolvedModule.ResolvedFileName`, before program admission.
     /// None means the resolver found no file, even for unchecked requests.
     pub(super) resolved_path: Option<String>,
+    /// Where resolution found no file, what it looked for, a path of it as
+    /// `Location::file` names files.
+    pub(super) missing: Option<Box<crate::references::MissingModule>>,
     /// Where diagnostics report the request: the specifier's string literal
     /// token, or the start of the first JSX tag for the JSX runtime.
     pub(super) span: Span,
     /// Program-created specifiers are actual synthetic import nodes, not a
     /// source literal whose token happens to have a zero-width range.
     pub(super) implicit: Option<ImplicitImport>,
+}
+
+impl ModuleRequest {
+    /// Why what is imported by this has no declaration, in words that all the
+    /// imports of one missing module share.
+    pub(super) fn unresolved(&self) -> String {
+        match &self.missing {
+            Some(module) => format!("cannot resolve {}", module.named(str::to_owned)),
+            None => format!("module {:?} is not resolved", self.specifier),
+        }
+    }
 }
 
 /// `forEachImport` visits JSX before helpers; program resolution deliberately
@@ -274,6 +298,7 @@ pub(super) use semantic::{
     ReferenceSymbol, TypeBindingFailure, TypeSymbolFlags,
 };
 pub(super) use store::should_replace_value_declaration;
+pub(super) use used_names::{UsedSite, UsedTarget};
 
 /// Occurrence role bits.
 pub(super) mod roles {
@@ -473,6 +498,16 @@ impl FileFacts {
         self.javascript_refusals
             .iter()
             .find(|refusal| rules.refuses(refusal))
+    }
+
+    /// The refused JSDoc of a JavaScript file, in source order: what a reader
+    /// of its bindings alone cannot know from them.
+    pub(super) fn unread_jsdoc(&self, rules: javascript::Rules) -> Vec<javascript::JsUnsupported> {
+        self.javascript_refusals
+            .iter()
+            .filter(|refusal| rules.refuses(refusal) && refusal.is_jsdoc())
+            .cloned()
+            .collect()
     }
 }
 

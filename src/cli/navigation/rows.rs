@@ -9,13 +9,17 @@
 
 use super::super::command_line;
 use super::super::delivery::{Cap, Display, Text};
+use super::super::paths;
 use super::super::registry::{ENTRIES, FlagId, LITERAL_CHARS};
+use super::super::revisions;
 use super::super::selector;
 use super::{Depth, inline_json, shown, split_literal};
 use serde::Serialize;
 use std::fmt::Write as _;
 use std::ops::Range;
-use typescript_parser::navigation::{Declaration, Kind, Needle, Outline, SourceRange};
+use typescript_parser::navigation::{
+    Declaration, Kind, Needle, Outline, Revision, SourceRange, push_on_one_line,
+};
 
 /// What an outline's rows show, besides the limits of its display.
 #[derive(Clone, Default)]
@@ -57,6 +61,74 @@ pub(crate) struct Rows<'a> {
     names: bool,
 }
 
+/// What is searched of a request and has no row that `--match` asks for, which
+/// one line says.
+#[derive(Default)]
+pub(crate) struct Missed {
+    count: usize,
+    /// The first of them.
+    name: String,
+    searched: usize,
+    hidden: usize,
+}
+
+impl Missed {
+    /// Count a file, or an operand, whose `rows` missed (`Rows::missed`).
+    pub(crate) fn add(&mut self, rows: &Rows) {
+        if self.count == 0 {
+            self.name.clone_from(&rows.name);
+        }
+        self.count += 1;
+        self.searched += rows.searched;
+        self.hidden += rows.hidden;
+    }
+
+    /// The line, unless nothing missed: one is named, and more are counted
+    /// among the `files` that a search names. `layout` is that of their rows.
+    pub(crate) fn notice(&self, layout: &Layout, files: usize) -> Option<String> {
+        let literals = layout.needle.as_ref()?.literals().iter();
+        let literals = literals.map(inline_json).collect::<Vec<_>>().join(" or ");
+        let mut text = match self.count {
+            0 => return None,
+            1 => format!("{}{NO_ROW}{literals}", self.name),
+            count => format!("-{NO_ROW}{literals} in {count} of {files} files"),
+        };
+        let _ = write!(text, "; {}{SEARCHED}", rows(self.searched));
+        if let (1.., Depth::Levels(levels)) = (self.hidden, layout.depth) {
+            let _ = write!(
+                text,
+                ", not the {} that {} {levels} hides",
+                self.hidden,
+                FlagId::Depth
+            );
+        }
+        Some(text)
+    }
+
+    /// The file of which `line` is such a line, or says that it has no rows at
+    /// all; `None` for another line.
+    pub(crate) fn noticed(line: &str) -> Option<&str> {
+        if let Some(file) = line.strip_suffix(NO_ROWS) {
+            return Some(file);
+        }
+        let (file, said) = line.split_once(NO_ROW)?;
+        let (literals, end) = said.rsplit_once("; ")?;
+        let (searched, hidden) = end.split_once(SEARCHED)?;
+        let (count, _) = searched.split_once(' ')?;
+        let is_count = searched == rows(count.parse().ok()?);
+        let is_end = hidden.is_empty() || hidden.starts_with(", not the ");
+        (literals.starts_with('"') && is_count && is_end).then_some(file)
+    }
+}
+
+/// What stands between the name of what missed and the texts that it lacks, and
+/// after the count of its rows.
+const NO_ROW: &str = ": no row contains ";
+const SEARCHED: &str = " searched";
+
+/// What follows the name of a file without declarations.
+const NO_ROWS: &str = ": no rows; export * and imports for side effects have none";
+
 impl<'a> Rows<'a> {
     pub(crate) fn new(name: String, display: &'a Display) -> Self {
         Rows {
@@ -73,8 +145,8 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// Lay out the rows of `outline`, whose file rows and selectors name
-    /// `file`, as far as the limit reaches, and count the others.
+    /// Lay out the rows of `outline`, whose file is the operand `file`, as far as
+    /// the limit reaches, and count the others.
     pub(crate) fn add(&mut self, outline: &Outline, file: &str) {
         let layout = &self.display.layout;
         let limit = self.display.cap(&ENTRIES);
@@ -131,7 +203,7 @@ impl<'a> Rows<'a> {
         }
         let mut line = String::new();
         if layout.with_file {
-            let _ = write!(line, "{file}:");
+            let _ = write!(line, "{}:", paths::named(file));
         }
         row.print(&gaps, &mut line);
         self.lines.push(line);
@@ -161,27 +233,13 @@ impl<'a> Rows<'a> {
     pub(crate) fn notice(&self) -> Option<String> {
         let (name, returned) = (&self.name, self.returned);
         let layout = &self.display.layout;
-        if let (Some(needle), 0) = (&layout.needle, self.matching) {
-            let literals: Vec<String> = needle.literals().iter().map(inline_json).collect();
-            let mut text = format!(
-                "{name}: no row contains {}; {} searched",
-                literals.join(" or "),
-                rows(self.searched)
-            );
-            if let (1.., Depth::Levels(levels)) = (self.hidden, layout.depth) {
-                let _ = write!(
-                    text,
-                    ", not the {} that {} {levels} hides",
-                    self.hidden,
-                    FlagId::Depth
-                );
-            }
-            return Some(text);
+        if self.missed() {
+            let mut missed = Missed::default();
+            missed.add(self);
+            return missed.notice(layout, 1);
         }
         if self.searched == 0 {
-            return Some(format!(
-                "{name}: no rows; export * and imports for side effects have none"
-            ));
+            return Some(format!("{name}{NO_ROWS}"));
         }
         let cut = returned < self.matching;
         // A row of text says itself how many are hidden in it, and one of
@@ -252,6 +310,8 @@ impl<'a> Rows<'a> {
 #[derive(Serialize)]
 struct JsonRow<'a> {
     file: &'a str,
+    /// The commit that the file is read at, whole; none for the disk.
+    rev: Option<&'a str>,
     /// The position that finds the declaration in every operation.
     line: usize,
     column: usize,
@@ -260,7 +320,7 @@ struct JsonRow<'a> {
     end: usize,
     kind: Kind,
     /// Its qualified name, as its text row writes it, for reading.
-    name: Option<&'a str>,
+    name: Option<String>,
     exported: bool,
     /// What its text row prints after the kind, or none for a name alone.
     signature: Option<&'a str>,
@@ -273,52 +333,48 @@ struct JsonRow<'a> {
 /// The JSON row of the entry `index`, which `row` is the text row of, alone
 /// or with the other names of its import.
 fn json(outline: &Outline, file: &str, index: usize, row: &Row, parent: Option<&Name>) -> String {
+    let row = json_row(outline, file, index, row, parent);
+    serde_json::to_string(&row).expect("strings and numbers serialize")
+}
+
+fn json_row<'a>(
+    outline: &'a Outline,
+    file: &'a str,
+    index: usize,
+    row: &'a Row,
+    parent: Option<&Name>,
+) -> JsonRow<'a> {
     let entry = &outline.entries[index];
     let position = outline.position(index);
-    let name = Name::new(outline, index, parent).qualified;
     let unique = outline.unique_name(index);
-    let row = JsonRow {
+    JsonRow {
         file,
+        rev: revisions::current().map(Revision::commit),
         line: position.line,
         column: position.column,
         end: entry.range.end.line,
         kind: entry.kind,
-        name: name.as_deref(),
+        name: Name::new(outline, index, parent).qualified,
         exported: outline.exported(index),
         signature: row.signature.clone().map(|part| &row.text[part]),
         module: outline.module_name(index),
         selector: unique
             .and_then(|name| selector::named(file, name))
             .unwrap_or_else(|| selector::at(file, position)),
-    };
-    serde_json::to_string(&row).expect("strings and numbers serialize")
-}
-
-/// Add `text` to the row `line`, with its control characters and line
-/// separators, which a literal or a name may hold as they are, written as
-/// escapes, so that a row is one line for every reader of lines. A tab stays
-/// a tab. Returns whether it holds any.
-fn push_line(line: &mut String, text: &str) -> bool {
-    let mut escaped = false;
-    for c in text.chars() {
-        match c {
-            '\u{2028}' | '\u{2029}' => escaped = true,
-            c if c.is_control() && c != '\t' => escaped = true,
-            c => {
-                line.push(c);
-                continue;
-            }
-        }
-        let _ = write!(line, "\\u{:04X}", c as u32);
     }
-    escaped
 }
 
-/// `text` as a row writes it, on one line.
-pub(crate) fn on_one_line(text: &str) -> String {
-    let mut line = String::with_capacity(text.len());
-    push_line(&mut line, text);
-    line
+/// The JSON row of the entry `index` alone, as `--outline --jsonl` has it.
+pub(super) fn json_of(
+    outline: &Outline,
+    index: usize,
+    file: &str,
+    display: &Display,
+) -> serde_json::Value {
+    let around = around(outline, index);
+    let row = alone(outline, index, around.last(), display, true);
+    let row = json_row(outline, file, index, &row, around.last());
+    serde_json::to_value(row).expect("strings and numbers serialize")
 }
 
 fn rows(count: usize) -> String {
@@ -345,10 +401,19 @@ pub(crate) fn row_of(
             ..
         } = declaration;
         let mut line = format!("{file}:{}:{} {kind} ", anchor.line, anchor.column);
-        push_line(&mut line, label);
+        push_on_one_line(&mut line, label);
         line.push_str(&spanned(range).unwrap_or_default());
         return line;
     };
+    let around = around(outline, index);
+    let row = alone(outline, index, around.last(), display, false);
+    let mut line = format!("{file}:");
+    row.print(&row.gaps(None), &mut line);
+    line
+}
+
+/// The declarations around the entry `index`, the innermost last.
+fn around(outline: &Outline, index: usize) -> Vec<Name> {
     let entries = &outline.entries;
     let mut outer = Vec::new();
     let mut depth = entries[index].depth;
@@ -365,25 +430,33 @@ pub(crate) fn row_of(
     for &at in outer.iter().rev() {
         around.push(Name::new(outline, at, around.last()));
     }
+    around
+}
+
+/// The row of the entry `index` inside `parent`, whatever the levels shown.
+fn alone(
+    outline: &Outline,
+    index: usize,
+    parent: Option<&Name>,
+    display: &Display,
+    raw: bool,
+) -> Row {
     let site = Site {
-        entries: index..index + names(entries, index),
+        entries: index..index + names(&outline.entries, index),
         rows: 1,
         inside: 0,
     };
-    let name = Name::new(outline, index, around.last());
-    let (layout, literals) = (&display.layout, display.cap(&LITERAL_CHARS));
-    let row = Row::new(
+    let name = Name::new(outline, index, parent);
+    let literals = display.cap(&LITERAL_CHARS);
+    Row::new(
         outline,
         &site,
         &name,
-        around.last(),
-        layout,
+        parent,
+        &display.layout,
         literals,
-        false,
-    );
-    let mut line = format!("{file}:");
-    row.print(&row.gaps(None), &mut line);
-    line
+        raw,
+    )
 }
 
 /// How many rows `outline` has at its first level.
@@ -638,7 +711,7 @@ impl Row {
         if self.raw {
             return self.text.push_str(text);
         }
-        self.escaped |= push_line(&mut self.text, text);
+        self.escaped |= push_on_one_line(&mut self.text, text);
     }
 
     /// Add `part` of `text`, marking what `limit` withholds of the literals

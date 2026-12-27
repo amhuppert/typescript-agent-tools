@@ -16,6 +16,8 @@
 //!   prepared as a batch, previewed, and applied.
 //! - `constructs`: object literals that construct a declared type, and the
 //!   properties each does not certainly provide.
+//! - `name_check`: whether the names and imports of the changed files, and of
+//!   those that import from them, still resolve.
 //! - `analysis`: the failures every operation reports (`AnalysisError`).
 //! - `selections`: what a request selects, and one question of several
 //!   selections.
@@ -33,12 +35,14 @@ mod checking;
 mod compiler;
 pub mod constructs;
 pub mod editing;
+pub mod file_class;
 mod hash;
 mod identifier_exclusions;
 mod input;
 mod javascript_syntax;
 mod json;
 mod lexer;
+pub mod name_check;
 pub mod navigation;
 mod numbers;
 mod parser;
@@ -60,6 +64,7 @@ mod syntax_kind;
 #[path = "../tests/support/allocations.rs"]
 mod test_allocations;
 pub mod types;
+pub mod uses;
 pub use ast::{Ast, Diagnostic, Fields, Node, NodeId, NodeView, Span, Value};
 pub use source_diagnostics::source_errors;
 

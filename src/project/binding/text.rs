@@ -2,9 +2,10 @@
 //! be exact; navigation's optional lookup keys have their own owner and
 //! never use this conversion.
 
-use crate::{Ast, Node, Value};
+use crate::ast::NodeText;
+use crate::{Ast, Node};
 
-/// The exact text of an identifier's `escapedText` or a literal's `text`, or
+/// The exact name of an identifier or text of a literal (`Node::text`), or
 /// empty for a node with neither. A string literal with an unpaired UTF-16
 /// surrogate has no exact Rust form, and replacing the surrogate would make
 /// distinct names equal, so it is an error holding display text for messages,
@@ -13,15 +14,15 @@ pub(super) fn exact_text<'n>(ast: &Ast<'_>, node: &'n Node<'_>) -> Result<&'n st
     if let Some(bytes) = ast.cooked_literal(node) {
         return std::str::from_utf8(bytes).map_err(|_| crate::printer::quoted_bytes(bytes, '"'));
     }
-    match node.field("escapedText").or_else(|| node.field("text")) {
-        Some(Value::Text(text)) => Ok(text),
-        Some(Value::Utf16(units)) => Err(char::decode_utf16(units.iter().copied())
+    match node.text() {
+        Some(NodeText::Text(text)) => Ok(text),
+        Some(NodeText::Utf16(units)) => Err(char::decode_utf16(units.iter().copied())
             .map(|unit| match unit {
                 Ok(c) => c.to_string(),
                 Err(error) => format!("\\u{:04X}", error.unpaired_surrogate()),
             })
             .collect()),
-        _ => Ok(""),
+        None => Ok(""),
     }
 }
 

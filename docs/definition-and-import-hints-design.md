@@ -76,7 +76,8 @@ These premises were checked against the code; the design relies on each.
   specifier, a re-export, or a use already denotes the final declared symbols
   (`src/project/binding/link.rs:3513-3517`). A specifier's property name
   (`a` in `{ a as b }`) is a token of the same alias (`collect.rs:2517`,
-  `:2657`). A string-literal specifier name is no token (`collect.rs:2443-2449`).
+  `:2657`). So is a string-literal specifier name, since the summary rows of
+  exports needed it (`Collector::alias_name`).
 - **A symbol's declarations are `Index::sites`.** Each is a name token or a
   synthetic anchor, ordered by file display name and then position, and
   deduplicated (`index.rs:400-402`, `:627-639`), including the sites an
@@ -307,7 +308,7 @@ is for both operations.
 | The `import` of an import declaration | `app.ts:1:1` | nothing | 0 groups | `not_found`, the same answer |
 | A module specifier, `"./index"` | `app.ts:1:41` | the file, `index.ts:1:1` | 0 groups | `not_found`: K6 |
 | The argument of `typeof import("./lib")` in a type | `short.ts:6:32` | the file, `lib.ts:2:1-18:1` | 0 groups | `not_found`: K6 |
-| A string specifier name, `"f-g"` in `export { "f-g" } from "./strings"` | `kw.ts:24:11` | `fg`, `strings.ts:1:7` | 0 groups | `not_found`: K6 |
+| A string specifier name, `"f-g"` in `export { "f-g" } from "./strings"` | `kw.ts:24:11` | `fg`, `strings.ts:1:7` | 0 groups | the same as TypeScript, since `--references --summary` lists such exports |
 
 ### Known differences
 
@@ -363,11 +364,10 @@ definition case is out of scope, and each difference is recorded in
   compiler answers the `import` of an import declaration, and 7.0.2 does not
   answer the `static` of a class static block (5.9.3 returns the static
   blocks), so `not_found` there is the same answer.
-- **K6. File references and string names.** TypeScript answers a module
-  specifier string with its file, the argument of a type's `import("./m")`
-  with its file, a `/// <reference>` with its target, and a string-literal
-  specifier name (`export { "f-g" } from`) with its target. None is an
-  identifier or a member name or key here, so each is a missing selection.
+- **K6. File references.** TypeScript answers a module specifier string with
+  its file, the argument of a type's `import("./m")` with its file, and a
+  `/// <reference>` with its target. None is an identifier or a member name or
+  key here, so each is a missing selection.
 - **K7. The lexical model's differences.** Every documented difference of the
   lexical model applies unchanged, such as a name that two `export *`
   declarations supply with different targets being unresolved
@@ -928,7 +928,7 @@ comparison `--name` uses: exact, case-sensitive, after escape decoding, so
 | `import { a as b }`, `export { a as b }` (renaming) | keyed `b` | no: `--name b` finds the entry; `a` is not a local name |
 | `import * as ns`, `import x = require(…)` | keyed | no: `--name` finds them |
 | `export * as ns from "m"`, `export * from "m"` | no entry | no: nothing in the catalog spells the name (`--definition --name ns FILE` still answers, since the binding index counts `ns` as a candidate, `collect.rs:2629`) |
-| `export { "a-b" } from "m"` (string name) | `export`, no key | no: a string name is no identifier token, so `--definition --at` on it selects nothing (K6) |
+| `export { "a-b" } from "m"` (string name) | `export`, no key | no: the catalog gives it no key, though `--definition --at` on it follows it |
 | `export = x` | `export`, labelled `export=`, no key | no: its label is no identifier |
 | `export default x` | no entry | no |
 

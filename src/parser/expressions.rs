@@ -607,175 +607,185 @@ impl<'src> Parser<'src> {
     }
     pub(super) fn primary_expression(&mut self) -> Result<NodeId> {
         self.nest(|p| {
-        p.check_token()?;
-        let start = p.pos();
-        match p.current.kind {
-            Kind::Number | Kind::String => return p.literal(),
-            Kind::TemplateHead | Kind::NoSubstitutionTemplate => return p.template(false),
-            Kind::Eof => return if p.context.contains(node_flags::JSDOC) {
-                p.missing_jsdoc_identifier("Expected expression, found end of input")
-            } else { Err(p.error("Expected expression, found end of input")) },
-            _ => {}
-        }
-        match p.current.raw {
-            "(" => {
-                p.bump()?;
-                let expression = p.expression_allow_in()?;
-                p.expect(")")?;
-                Ok(p.finish_native_jsdoc(
-                    ParenthesizedExpression,
-                    start,
-                    fields![("expression", expression.into())],
-                )?)
-            }
-            "[" => {
-                p.bump()?;
-                let mut elements = vec![];
-                while !p.at("]") {
-                    let pos = p.pos();
-                    if p.at(",") {
-                        p.bump()?;
-                        elements.push(p.make(OmittedExpression, pos, pos, vec![])?);
-                        continue;
-                    }
-                    if p.eat("...")? {
-                        let expression = p.assignment_expression()?;
-                        elements.push(p.finish(
-                            SpreadElement,
-                            pos,
-                            fields![("expression", expression.into())],
-                        )?);
-                    } else {
-                        elements.push(p.assignment_expression()?);
-                    }
-                    if !p.eat(",")? {
-                        break;
-                    }
-                }
-                p.expect("]")?;
-                Ok(p.finish(
-                    ArrayLiteralExpression,
-                    start,
-                    fields![("elements", elements.into())],
-                )?)
-            }
-            "{" => p.object_literal(),
-            "function" => p.function(start, FunctionExpression, vec![]),
-            "async" if p.peek_at("function")? && !p.peek()?.newline => {
-                let modifier = p.token_node()?;
-                p.function(start, FunctionExpression, Vec::from([modifier]))
-            }
-            "class" => p.class(start, ClassExpression, vec![]),
-            "@" => {
-                let modifiers = p.modifiers(false)?;
-                if !p.at("class") {
-                    return Err(p.error("Expected a class expression after decorators"));
-                }
-                p.class(start, ClassExpression, modifiers)
-            }
-            "new" => p.new_expression(),
-            "import" if p.peek_at(".")? => {
-                p.bump()?;
-                p.expect(".")?;
-                let name = p.identifier()?;
-                if matches!(p.nodes[name.0].field("escapedText"), Some(Value::Text(text)) if text == "defer")
-                {
-                    if p.at("(") || p.at("<") {
-                        p.source_flags |= node_flags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT;
-                    }
-                } else {
-                    p.source_flags |= node_flags::POSSIBLY_CONTAINS_IMPORT_META;
-                }
-                Ok(p.finish(
-                    MetaProperty,
-                    start,
-                    fields![
-                        ("keywordToken", Value::Number(ImportKeyword.number())),
-                        ("name", name.into())
-                    ],
-                )?)
-            }
-            "super" => {
-                if !matches!(p.peek()?.raw, "(" | "." | "[") {
-                    return Err(p.error("'super' must be followed by a call or member access"));
-                }
-                p.token_node()
-            }
-            "null" | "true" | "false" | "this" => p.token_node(),
-            "/" | "/=" => {
-                let token = p.lexer.regex_controlled(p.current.start, p.control.as_ref())?;
-                if let Some(error) = token.error {
-                    return Err(Diagnostic {
-                        message: error.into(),
-                        span: Span {
-                            start: token.start,
-                            end: token.end,
-                        },
-                    }.into());
-                }
-                p.end = token.end;
-                p.current = p.lexer.next_controlled(p.control.as_ref())?;
-                Ok(p.make(
-                    RegularExpressionLiteral,
-                    start,
-                    token.end,
-                    fields![("text", token.raw.into())],
-                )?)
-            }
-            "<" if p.options.jsx => p.jsx_element(),
-            "await" if p.context.contains(AWAIT) => {
-                Err(p.error("Expected a left-hand-side expression before await"))
-            }
-            "yield" if p.context.contains(YIELD) => {
-                Err(p.error("Expected a left-hand-side expression before yield"))
-            }
-            "import" => {
-                if matches!(p.peek()?.raw, "(" | "<" | "<<") {
-                    p.source_flags |= node_flags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT;
-                    return p.token_node();
-                }
-                Err(p.error("Expected '(' or '.' after import"))
-            }
-            _ if p.current.kind == Kind::Word || p.current.kind == Kind::Private => {
-                if matches!(
-                    p.current.raw,
-                    "else"
-                        | "return"
-                        | "throw"
-                        | "for"
-                        | "while"
-                        | "if"
-                        | "switch"
-                        | "case"
-                        | "default"
-                        | "try"
-                        | "catch"
-                        | "finally"
-                        | "const"
-                        | "var"
-                        | "export"
-                        | "extends"
-                        | "implements"
-                        | "break"
-                        | "continue"
-                        | "debugger"
-                        | "do"
-                        | "with"
-                        | "enum"
-                ) {
+            p.check_token()?;
+            let start = p.pos();
+            match p.current.kind {
+                Kind::Number | Kind::String => return p.literal(),
+                Kind::TemplateHead | Kind::NoSubstitutionTemplate => return p.template(false),
+                Kind::Eof => {
                     return if p.context.contains(node_flags::JSDOC) {
-                        p.missing_jsdoc_identifier("Unexpected keyword in expression")
-                    } else { Err(p.error("Unexpected keyword in expression")) };
+                        p.missing_jsdoc_identifier("Expected expression, found end of input")
+                    } else {
+                        Err(p.error("Expected expression, found end of input"))
+                    };
                 }
-                if p.current.kind == Kind::Private {
-                    p.identifier()
-                } else {
-                    p.binding_identifier()
-                }
+                _ => {}
             }
-            _ if p.context.contains(node_flags::JSDOC) => p.missing_jsdoc_identifier("Expected expression"),
-            _ => Err(p.error(format!("Expected expression, found '{}'", p.current.raw))),
-        }
+            match p.current.raw {
+                "(" => {
+                    p.bump()?;
+                    let expression = p.expression_allow_in()?;
+                    p.expect(")")?;
+                    Ok(p.finish_native_jsdoc(
+                        ParenthesizedExpression,
+                        start,
+                        fields![("expression", expression.into())],
+                    )?)
+                }
+                "[" => {
+                    p.bump()?;
+                    let mut elements = vec![];
+                    while !p.at("]") {
+                        let pos = p.pos();
+                        if p.at(",") {
+                            p.bump()?;
+                            elements.push(p.make(OmittedExpression, pos, pos, vec![])?);
+                            continue;
+                        }
+                        if p.eat("...")? {
+                            let expression = p.assignment_expression()?;
+                            elements.push(p.finish(
+                                SpreadElement,
+                                pos,
+                                fields![("expression", expression.into())],
+                            )?);
+                        } else {
+                            elements.push(p.assignment_expression()?);
+                        }
+                        if !p.eat(",")? {
+                            break;
+                        }
+                    }
+                    p.expect("]")?;
+                    Ok(p.finish(
+                        ArrayLiteralExpression,
+                        start,
+                        fields![("elements", elements.into())],
+                    )?)
+                }
+                "{" => p.object_literal(),
+                "function" => p.function(start, FunctionExpression, vec![]),
+                "async" if p.peek_at("function")? && !p.peek()?.newline => {
+                    let modifier = p.token_node()?;
+                    p.function(start, FunctionExpression, Vec::from([modifier]))
+                }
+                "class" => p.class(start, ClassExpression, vec![]),
+                "@" => {
+                    let modifiers = p.modifiers(false)?;
+                    if !p.at("class") {
+                        return Err(p.error("Expected a class expression after decorators"));
+                    }
+                    p.class(start, ClassExpression, modifiers)
+                }
+                "new" => p.new_expression(),
+                "import" if p.peek_at(".")? => {
+                    p.bump()?;
+                    p.expect(".")?;
+                    let name = p.identifier()?;
+                    if p.nodes[name.0].identifier_name() == Some("defer") {
+                        if p.at("(") || p.at("<") {
+                            p.source_flags |= node_flags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT;
+                        }
+                    } else {
+                        p.source_flags |= node_flags::POSSIBLY_CONTAINS_IMPORT_META;
+                    }
+                    Ok(p.finish(
+                        MetaProperty,
+                        start,
+                        fields![
+                            ("keywordToken", Value::Number(ImportKeyword.number())),
+                            ("name", name.into())
+                        ],
+                    )?)
+                }
+                "super" => {
+                    if !matches!(p.peek()?.raw, "(" | "." | "[") {
+                        return Err(p.error("'super' must be followed by a call or member access"));
+                    }
+                    p.token_node()
+                }
+                "null" | "true" | "false" | "this" => p.token_node(),
+                "/" | "/=" => {
+                    let token = p
+                        .lexer
+                        .regex_controlled(p.current.start, p.control.as_ref())?;
+                    if let Some(error) = token.error {
+                        return Err(Diagnostic {
+                            message: error.into(),
+                            span: Span {
+                                start: token.start,
+                                end: token.end,
+                            },
+                        }
+                        .into());
+                    }
+                    p.end = token.end;
+                    p.current = p.lexer.next_controlled(p.control.as_ref())?;
+                    Ok(p.make(
+                        RegularExpressionLiteral,
+                        start,
+                        token.end,
+                        fields![("text", token.raw.into())],
+                    )?)
+                }
+                "<" if p.options.jsx => p.jsx_element(),
+                "await" if p.context.contains(AWAIT) => {
+                    Err(p.error("Expected a left-hand-side expression before await"))
+                }
+                "yield" if p.context.contains(YIELD) => {
+                    Err(p.error("Expected a left-hand-side expression before yield"))
+                }
+                "import" => {
+                    if matches!(p.peek()?.raw, "(" | "<" | "<<") {
+                        p.source_flags |= node_flags::POSSIBLY_CONTAINS_DYNAMIC_IMPORT;
+                        return p.token_node();
+                    }
+                    Err(p.error("Expected '(' or '.' after import"))
+                }
+                _ if p.current.kind == Kind::Word || p.current.kind == Kind::Private => {
+                    if matches!(
+                        p.current.raw,
+                        "else"
+                            | "return"
+                            | "throw"
+                            | "for"
+                            | "while"
+                            | "if"
+                            | "switch"
+                            | "case"
+                            | "default"
+                            | "try"
+                            | "catch"
+                            | "finally"
+                            | "const"
+                            | "var"
+                            | "export"
+                            | "extends"
+                            | "implements"
+                            | "break"
+                            | "continue"
+                            | "debugger"
+                            | "do"
+                            | "with"
+                            | "enum"
+                    ) {
+                        return if p.context.contains(node_flags::JSDOC) {
+                            p.missing_jsdoc_identifier("Unexpected keyword in expression")
+                        } else {
+                            Err(p.error("Unexpected keyword in expression"))
+                        };
+                    }
+                    if p.current.kind == Kind::Private {
+                        p.identifier()
+                    } else {
+                        p.binding_identifier()
+                    }
+                }
+                _ if p.context.contains(node_flags::JSDOC) => {
+                    p.missing_jsdoc_identifier("Expected expression")
+                }
+                _ => Err(p.error(format!("Expected expression, found '{}'", p.current.raw))),
+            }
         })
     }
 
@@ -915,12 +925,17 @@ impl<'src> Parser<'src> {
                     if self.nodes[name.0].syntax_kind != Identifier {
                         return Err(self.error("Expected ':' after property name"));
                     }
-                    if matches!(self.nodes[name.0].field("escapedText"), Some(Value::Text(text)) if reserved_word(text))
+                    if self.nodes[name.0]
+                        .identifier_name()
+                        .is_some_and(reserved_word)
                     {
                         return Err(self.error("Expected ':' after reserved property name"));
                     }
-                    if matches!(self.nodes[name.0].field("escapedText"), Some(Value::Text(text)) if text == "await" && self.context.contains(AWAIT) || text == "yield" && self.context.contains(YIELD))
-                    {
+                    if match self.nodes[name.0].identifier_name() {
+                        Some("await") => self.context.contains(AWAIT),
+                        Some("yield") => self.context.contains(YIELD),
+                        _ => false,
+                    } {
                         return Err(self.error("Expected ':' after a contextual property name"));
                     }
                     if self.at("=") {

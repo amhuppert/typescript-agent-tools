@@ -989,7 +989,7 @@ fn the_operation_accepts_exactly_its_flags() {
         (&["--tsx", operand], "usage.flag_scope: --tsx applies to: "),
         (
             &["--check", operand],
-            "usage.flag_scope: --check applies to: ",
+            "usage.operation: Choose one operation: --test-outline, --check",
         ),
         (
             &["--from", "x.ts", operand],

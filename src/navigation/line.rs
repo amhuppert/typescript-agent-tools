@@ -189,6 +189,19 @@ impl Lines {
         Ok(all(&selected.groups, &selected.on, sites))
     }
 
+    /// The innermost declaration, test or hook around the character at
+    /// `offset`: of several that designate one statement, the one whose own
+    /// part it is in.
+    pub(super) fn innermost_at(&self, offset: usize) -> Option<SelectedSite> {
+        let group = self
+            .groups
+            .iter()
+            .filter(|group| group.cover.contains(&offset))
+            .min_by_key(|group| group.cover.len())?;
+        let own = group.sites.iter().find(|(_, own)| own.contains(&offset));
+        own.or_else(|| group.sites.first()).map(|&(site, _)| site)
+    }
+
     /// What shows the reader more than `line`: the smallest declaration,
     /// test or hook of several lines that holds the innermost one, or
     /// without one what `innermost` selects.

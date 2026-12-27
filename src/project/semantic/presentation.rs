@@ -10,18 +10,20 @@ use super::model::{
 };
 use crate::analysis::{AnalysisError, SemanticError, SemanticErrorKind, SemanticResourceReason};
 use crate::printer::{TypePosition as SummaryPosition, TypePrecedence as SummaryPrecedence};
+use crate::project::Project;
 use crate::references::Location;
 use crate::types::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod literals;
 use literals::LiteralPresentation;
+pub(super) mod table;
 
 const MAX_NODES: usize = 2_000;
 const MAX_BYTES: usize = 262_144;
 const MAX_SUMMARY_BYTES: usize = 512;
 // Summary nesting is independent of a request's graph expansion depth.
-const MAX_SUMMARY_NESTING: usize = 32;
+const MAX_SUMMARY_NESTING: usize = TYPE_NESTING;
 
 // These are the four structural collection fields in the public vocabulary.
 // A deferred whole inventory cannot infer that any one of them is empty.
@@ -40,6 +42,7 @@ pub(super) struct Presented {
 /// Present one established root; unsupported child issues remain distinct from
 /// display elision, and invalid/resource/internal child failures stay errors.
 pub(super) fn present(
+    project: &Project,
     evaluator: &mut Evaluator<'_, '_>,
     root: TypeId,
     request: &TypeRequest,
@@ -59,15 +62,31 @@ pub(super) fn present(
     } else {
         None
     };
-    let description = TypeDescription {
+    let mut description = TypeDescription {
         summary: summary.text,
-        summary_truncated: summary.truncated,
+        summary_truncated: summary.cuts.any(),
         expansion,
+        table: None,
     };
     if graph.sizes.encoded_size(&description)? > MAX_BYTES {
         return Err(output_limit(
             "type description cannot fit its display byte budget",
         ));
+    }
+    // Positions come on top of that budget, so that they cost no answer any
+    // detail of its types.
+    let inventories = std::mem::take(&mut graph.inventories);
+    if let Some(expansion) = &mut description.expansion {
+        for (node, members) in inventories {
+            let shown = match &mut expansion.nodes[node].data {
+                TypeNodeData::Object { members }
+                | TypeNodeData::Function { members }
+                | TypeNodeData::Array { members, .. }
+                | TypeNodeData::Tuple { members, .. } => members,
+                _ => continue,
+            };
+            table::attach(project, graph.evaluator, &members, shown, consumer)?;
+        }
     }
     Ok(Presented {
         description,
@@ -102,7 +121,7 @@ pub(super) fn bounded_summary(
     }
     Ok(crate::constructs::Summary {
         summary: summary.text,
-        summary_truncated: summary.truncated,
+        summary_truncated: summary.cuts.any(),
     })
 }
 
@@ -111,24 +130,59 @@ pub(super) fn bounded_summary(
 /// clause; all exit paths restore the enclosing context.
 struct SummaryContext {
     consumer: Location,
+    /// How many bytes a spelling may have before clauses are left out of it.
+    maximum: usize,
+    /// `NodeBuilderFlags.InTypeAlias`: spell what the alias of the next type
+    /// stands for, and not its name. It holds for that type alone.
+    in_type_alias: bool,
     literals: LiteralPresentation,
     types: HashSet<TypeId>,
+    /// The generic aliases around the present one, as an argument of each
+    /// other: apart from `types`, since a type contains its alias's name
+    /// where it refers to itself.
+    aliases: HashSet<TypeId>,
+    /// How many of both there may be.
+    nesting: usize,
     infer_parameters: Vec<TypeId>,
     in_extends: bool,
     reverse_mapped_stack: Vec<super::model::PropertySymbolId>,
     sequence: NativeSequence,
+    /// Whether an `any` of the spelling is TypeScript's error type, for a type
+    /// that is not known.
+    has_error: bool,
 }
 
 impl SummaryContext {
+    /// What stands for the type `id` where it is one of those `around`
+    /// itself, or where there are too many of them.
+    fn left_out(&self, id: TypeId, around: fn(&Self) -> &HashSet<TypeId>) -> Option<Summary> {
+        let cuts = match around(self).contains(&id) {
+            true => TypeCuts::RECURSION,
+            false if self.types.len() + self.aliases.len() >= self.nesting => TypeCuts::NESTING,
+            false => return None,
+        };
+        Some(Summary {
+            infer_constraint: None,
+            emitted_precedence: None,
+            text: "…".into(),
+            cuts,
+        })
+    }
+
     fn new(consumer: Location, literals: LiteralPresentation) -> Self {
         Self {
             consumer,
+            maximum: MAX_SUMMARY_BYTES,
+            in_type_alias: false,
             literals,
             types: HashSet::new(),
+            aliases: HashSet::new(),
+            nesting: MAX_SUMMARY_NESTING,
             infer_parameters: Vec::new(),
             in_extends: false,
             reverse_mapped_stack: Vec::new(),
             sequence: NativeSequence::new(),
+            has_error: false,
         }
     }
 }
@@ -155,7 +209,8 @@ struct Summary {
     infer_constraint: Option<bool>,
     emitted_precedence: Option<SummaryPrecedence>,
     text: String,
-    truncated: bool,
+    /// What left parts out of `text`.
+    cuts: TypeCuts,
 }
 
 /// Encountered semantic issues survive display rollback. A native failed
@@ -188,6 +243,16 @@ struct UnsupportedFailure {
 }
 
 impl Issues {
+    /// Those of another spelling, each once.
+    fn extend(&mut self, other: Self) {
+        self.ids.extend(other.ids);
+        for issue in other.ordered {
+            if !self.ordered.contains(&issue) {
+                self.ordered.push(issue);
+            }
+        }
+    }
+
     fn record_failure(
         &mut self,
         fallback: IssueIdentity,
@@ -293,7 +358,7 @@ fn summary_demand_result(
                 infer_constraint: None,
                 emitted_precedence: None,
                 text: "unsupported".into(),
-                truncated: false,
+                cuts: TypeCuts::NONE,
             })
         }
     }
@@ -304,6 +369,7 @@ fn summary_demand_result(
 fn summary_body(
     evaluator: &mut Evaluator<'_, '_>,
     prepared: &super::evaluation::TypeDisplayView,
+    in_type_alias: bool,
     position: SummaryPosition,
     active: &mut SummaryContext,
     issues: &mut Issues,
@@ -314,25 +380,23 @@ fn summary_body(
         let name = active.sequence.read(Ok(completed))?;
         let text = String::from_utf8(name)
             .map_err(|_| super::internal("enum display has no exact scalar text"))?;
-        return Ok(bounded_token(text));
+        return Ok(bounded_token(text, active.maximum));
     }
     let metadata = prepared.metadata();
-    if let Some(alias) = &metadata.alias {
+    if let Some(alias) = metadata.alias.as_ref().filter(|_| !in_type_alias) {
         let Some(arguments) = alias
             .arguments
             .as_ref()
             .filter(|arguments| !arguments.is_empty())
         else {
-            return Ok(bounded_token(alias.display_name.clone()));
+            return Ok(bounded_token(alias.display_name.clone(), active.maximum));
         };
-        if active.types.len() == MAX_SUMMARY_NESTING || !active.types.insert(id) {
-            return Ok(Summary {
-                infer_constraint: None,
-                emitted_precedence: None,
-                text: "…".into(),
-                truncated: true,
-            });
+        // `typeToTypeNodeHelper` prints an alias by its name wherever it is,
+        // also inside the type that it stands for.
+        if let Some(left_out) = active.left_out(id, |active| &active.aliases) {
+            return Ok(left_out);
         }
+        active.aliases.insert(id);
         let mut parts = vec![SummaryPart::Text(format!("{}<", alias.display_name))];
         for (index, &argument) in arguments.iter().enumerate() {
             if index != 0 {
@@ -341,13 +405,13 @@ fn summary_body(
             parts.push(SummaryPart::Child(TypeDemand::Known(argument)));
         }
         parts.push(SummaryPart::Text(">".into()));
-        let result = summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues);
-        active.types.remove(&id);
+        let result = summary_parts(evaluator, parts, active.maximum, active, issues);
+        active.aliases.remove(&id);
         return Ok(result?.unwrap_or(Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
-            truncated: true,
+            cuts: TypeCuts::SIZE,
         }));
     }
     let id = prepared.body();
@@ -356,7 +420,7 @@ fn summary_body(
     {
         let name = String::from_utf8(name)
             .map_err(|_| super::internal("native nominal type display has no exact scalar text"))?;
-        let mut result = bounded_token(name);
+        let mut result = bounded_token(name, active.maximum);
         result.emitted_precedence = Some(if type_query {
             SummaryPrecedence::TypeOperator
         } else {
@@ -365,33 +429,20 @@ fn summary_body(
         return Ok(result);
     }
     if let Some(name) = &metadata.nominal_name {
-        return Ok(bounded_token(name.to_string()));
+        return Ok(bounded_token(name.to_string(), active.maximum));
     }
-    if active.types.contains(&id) {
-        if metadata.function_symbol.is_some() {
-            // Native node-builder recursion is a finite printed clause,
-            // distinct from a product display-cap elision.
-            return Ok(Summary {
-                infer_constraint: None,
-                emitted_precedence: None,
-                text: "...".into(),
-                truncated: false,
-            });
-        }
+    if active.types.contains(&id) && metadata.function_symbol.is_some() {
+        // Native node-builder recursion is a finite printed clause,
+        // distinct from a product display-cap elision.
         return Ok(Summary {
             infer_constraint: None,
             emitted_precedence: None,
-            text: "…".into(),
-            truncated: true,
+            text: "...".into(),
+            cuts: TypeCuts::NONE,
         });
     }
-    if active.types.len() == MAX_SUMMARY_NESTING {
-        return Ok(Summary {
-            infer_constraint: None,
-            emitted_precedence: None,
-            text: "…".into(),
-            truncated: true,
-        });
+    if let Some(left_out) = active.left_out(id, |active| &active.types) {
+        return Ok(left_out);
     }
     active.types.insert(id);
     let result = (|| {
@@ -413,14 +464,14 @@ fn summary_body(
                 infer_constraint: None,
                 emitted_precedence: None,
                 text: name.text().into(),
-                truncated: false,
+                cuts: TypeCuts::NONE,
             }),
             TypeView::Enum => {
                 Err(super::internal("enum summary must pass its native named-type owner").into())
             }
             TypeView::UniqueSymbol(_) => Ok(Summary {
                 text: "unique symbol".into(),
-                truncated: false,
+                cuts: TypeCuts::NONE,
                 emitted_precedence: None,
                 infer_constraint: None,
             }),
@@ -428,7 +479,7 @@ fn summary_body(
                 infer_constraint: None,
                 emitted_precedence: None,
                 text: primitive_name(name).into(),
-                truncated: false,
+                cuts: TypeCuts::NONE,
             }),
             TypeView::TypeParameter(parameter) => {
                 if active.infer_parameters.contains(&id) {
@@ -438,16 +489,17 @@ fn summary_body(
                         SummaryPart::InferConstraint(id),
                     ];
                     Ok(
-                        summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?
-                            .unwrap_or(Summary {
+                        summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(
+                            Summary {
                                 infer_constraint: None,
                                 emitted_precedence: None,
                                 text: "…".into(),
-                                truncated: true,
-                            }),
+                                cuts: TypeCuts::SIZE,
+                            },
+                        ),
                     )
                 } else {
-                    Ok(bounded_token(parameter.copy_display_name()))
+                    Ok(bounded_token(parameter.copy_display_name(), active.maximum))
                 }
             }
             TypeView::Substitution(view) => {
@@ -468,13 +520,13 @@ fn summary_body(
                     base.emitted_precedence = Some(SummaryPrecedence::NonArray);
                     base.text = format!("NoInfer<{}>", base.text);
                     base.infer_constraint = None;
-                    if base.text.len() > MAX_SUMMARY_BYTES {
+                    if base.text.len() > active.maximum {
                         active.literals.rollback(checkpoint);
                         base = Summary {
                             infer_constraint: None,
                             emitted_precedence: None,
                             text: "…".into(),
-                            truncated: true,
+                            cuts: TypeCuts::SIZE,
                         };
                     }
                 }
@@ -499,12 +551,12 @@ fn summary_body(
                     SummaryPart::Child(false_type),
                 ]);
                 Ok(
-                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                    summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(
                         Summary {
                             infer_constraint: None,
                             emitted_precedence: None,
                             text: "…".into(),
-                            truncated: true,
+                            cuts: TypeCuts::SIZE,
                         },
                     ),
                 )
@@ -516,12 +568,12 @@ fn summary_body(
                     SummaryPart::Text(">".into()),
                 ];
                 Ok(
-                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                    summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(
                         Summary {
                             infer_constraint: None,
                             emitted_precedence: None,
                             text: "…".into(),
-                            truncated: true,
+                            cuts: TypeCuts::SIZE,
                         },
                     ),
                 )
@@ -539,12 +591,12 @@ fn summary_body(
                 }
                 parts.push(SummaryPart::Text("`".into()));
                 Ok(
-                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                    summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(
                         Summary {
                             infer_constraint: None,
                             emitted_precedence: None,
                             text: "…".into(),
-                            truncated: true,
+                            cuts: TypeCuts::SIZE,
                         },
                     ),
                 )
@@ -558,12 +610,12 @@ fn summary_body(
                     },
                 ];
                 Ok(
-                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                    summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(
                         Summary {
                             infer_constraint: None,
                             emitted_precedence: None,
                             text: "…".into(),
-                            truncated: true,
+                            cuts: TypeCuts::SIZE,
                         },
                     ),
                 )
@@ -577,12 +629,12 @@ fn summary_body(
                 parts.push(SummaryPart::Child(TypeDemand::Known(access.index_type)));
                 parts.push(SummaryPart::Text("]".into()));
                 Ok(
-                    summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(
+                    summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(
                         Summary {
                             infer_constraint: None,
                             emitted_precedence: None,
                             text: "…".into(),
-                            truncated: true,
+                            cuts: TypeCuts::SIZE,
                         },
                     ),
                 )
@@ -601,8 +653,8 @@ fn summary_body(
                         .literal_scalar_text(&value, &active.consumer)?
                         .to_owned()
                 };
-                let result = bounded_token(text);
-                if result.truncated {
+                let result = bounded_token(text, active.maximum);
+                if result.cuts.any() {
                     active.literals.rollback(checkpoint);
                 }
                 Ok(result)
@@ -634,7 +686,7 @@ fn summary_body(
                         .and_then(|completed| active.sequence.read(Ok(completed)))?
                 };
                 let mut text = String::new();
-                let mut truncated = false;
+                let mut cuts = TypeCuts::NONE;
                 for (index, part) in parts.iter().enumerate() {
                     let separator = if index == 0 { "" } else { operator };
                     let remaining = parts.len() - index;
@@ -644,10 +696,10 @@ fn summary_body(
                     } else {
                         format!("{operator}… {} more …", remaining - 1)
                     };
-                    if text.len() + separator.len() + 1 + suffix.len() > MAX_SUMMARY_BYTES {
+                    if text.len() + separator.len() + 1 + suffix.len() > active.maximum {
                         text.push_str(separator);
                         text.push_str(&marker);
-                        truncated = true;
+                        cuts |= TypeCuts::SIZE;
                         break;
                     }
                     let checkpoint = active.literals.checkpoint();
@@ -659,23 +711,23 @@ fn summary_body(
                         issues,
                     )?;
                     if text.len() + separator.len() + child.text.len() + suffix.len()
-                        > MAX_SUMMARY_BYTES
+                        > active.maximum
                     {
                         active.literals.rollback(checkpoint);
                         text.push_str(separator);
                         text.push_str(&marker);
-                        truncated = true;
+                        cuts |= TypeCuts::SIZE;
                         break;
                     }
                     text.push_str(separator);
                     text.push_str(&child.text);
-                    truncated |= child.truncated;
+                    cuts |= child.cuts;
                 }
                 Ok(Summary {
                     infer_constraint: None,
                     emitted_precedence: None,
                     text,
-                    truncated,
+                    cuts,
                 })
             }
         }?;
@@ -718,7 +770,7 @@ fn graph_summary(
             } else {
                 "…".into()
             };
-            value.truncated = true;
+            value.cuts |= TypeCuts::SIZE;
         }
         Ok(value)
     })();
@@ -744,12 +796,12 @@ fn summary_mapped(
     );
     let middle = format!("]{}: ", header.optional);
     let minimum = prefix.len() + middle.len() + 3 + 2 + if header.has_name { 5 } else { 0 };
-    if minimum > MAX_SUMMARY_BYTES {
+    if minimum > active.maximum {
         return Ok(Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
-            truncated: true,
+            cuts: TypeCuts::SIZE,
         });
     }
     // Once this complete clause is admitted, native loads its template before
@@ -795,29 +847,29 @@ fn summary_mapped(
         SummaryPart::Text("; }".into()),
     ]);
     Ok(
-        summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(Summary {
+        summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
-            truncated: true,
+            cuts: TypeCuts::SIZE,
         }),
     )
 }
 
-fn bounded_token(text: String) -> Summary {
-    if text.len() <= MAX_SUMMARY_BYTES {
+fn bounded_token(text: String, maximum: usize) -> Summary {
+    if text.len() <= maximum {
         Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text,
-            truncated: false,
+            cuts: TypeCuts::NONE,
         }
     } else {
         Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
-            truncated: true,
+            cuts: TypeCuts::SIZE,
         }
     }
 }
@@ -832,12 +884,21 @@ fn summary_at(
     active: &mut SummaryContext,
     issues: &mut Issues,
 ) -> Result<Summary, DemandError> {
+    active.has_error |= evaluator.is_unnamed_error(id);
     let completed = evaluator.type_display_view_completion(id, true, &active.consumer)?;
     let prepared = active.sequence.read(Ok(completed))?;
     let state = position.state(active.in_extends);
     let saved = active.in_extends;
     active.in_extends = state.in_extends;
-    let result = summary_body(evaluator, &prepared, position, active, issues);
+    let in_type_alias = std::mem::take(&mut active.in_type_alias);
+    let result = summary_body(
+        evaluator,
+        &prepared,
+        in_type_alias,
+        position,
+        active,
+        issues,
+    );
     active.in_extends = saved;
     let mut result = result?;
     let precedence = match result.infer_constraint {
@@ -943,7 +1004,7 @@ fn summary_parts(
             return Ok(None);
         }
         let mut text = String::new();
-        let mut truncated = false;
+        let mut cuts = TypeCuts::NONE;
         let mut infer_constraint = None;
         for (part, minimum) in parts.into_iter().zip(minimums) {
             let value = match part {
@@ -953,7 +1014,7 @@ fn summary_parts(
                         infer_constraint: None,
                         emitted_precedence: None,
                         text,
-                        truncated: false,
+                        cuts: TypeCuts::NONE,
                     }
                 }
                 SummaryPart::Child(demand) => {
@@ -1105,7 +1166,7 @@ fn summary_parts(
                                 infer_constraint: None,
                                 emitted_precedence: None,
                                 text: String::new(),
-                                truncated: false,
+                                cuts: TypeCuts::NONE,
                             }
                         }
                         Err(failure) => {
@@ -1116,7 +1177,7 @@ fn summary_parts(
                                 infer_constraint: None,
                                 emitted_precedence: None,
                                 text: " extends unsupported".into(),
-                                truncated: false,
+                                cuts: TypeCuts::NONE,
                             }
                         }
                     }
@@ -1159,13 +1220,13 @@ fn summary_parts(
                 return Ok(None);
             }
             text.push_str(&value.text);
-            truncated |= value.truncated;
+            cuts |= value.cuts;
         }
         Ok(Some(Summary {
             infer_constraint,
             emitted_precedence: None,
             text,
-            truncated,
+            cuts,
         }))
     })();
     if !matches!(&result, Ok(Some(_))) {
@@ -1262,11 +1323,11 @@ fn summary_reference(
         }
     }
     let mut result =
-        summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues)?.unwrap_or(Summary {
+        summary_parts(evaluator, parts, active.maximum, active, issues)?.unwrap_or(Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
-            truncated: true,
+            cuts: TypeCuts::SIZE,
         });
     result.emitted_precedence = Some(match display {
         ReferenceDisplay::Array { readonly: true, .. } => SummaryPrecedence::TypeOperator,
@@ -1483,13 +1544,13 @@ fn summary_members(
         let parts = signature_parts(signature, construct, true)?;
         let saved = active.in_extends;
         active.in_extends &= position.state(saved).minimum <= SummaryPrecedence::Function;
-        let result = summary_parts(evaluator, parts, MAX_SUMMARY_BYTES, active, issues);
+        let result = summary_parts(evaluator, parts, active.maximum, active, issues);
         active.in_extends = saved;
         let mut result = result?.unwrap_or_else(|| Summary {
             infer_constraint: None,
             emitted_precedence: None,
             text: "…".into(),
-            truncated: true,
+            cuts: TypeCuts::SIZE,
         });
         result.emitted_precedence = Some(SummaryPrecedence::Function);
         return Ok(result);
@@ -1529,12 +1590,12 @@ fn summary_members(
             infer_constraint: None,
             emitted_precedence: None,
             text: "{}".into(),
-            truncated: false,
+            cuts: TypeCuts::NONE,
         });
     }
     let total = clauses.len();
     let mut text = String::from("{ ");
-    let mut truncated = false;
+    let mut cuts = TypeCuts::NONE;
     for (index, clause) in clauses.into_iter().enumerate() {
         let remaining = total - index;
         let marker = format!("… {remaining} more … }}");
@@ -1543,7 +1604,7 @@ fn summary_members(
         } else {
             format!("… {} more … }}", remaining - 1)
         };
-        let maximum = MAX_SUMMARY_BYTES.saturating_sub(text.len() + suffix.len());
+        let maximum = active.maximum.saturating_sub(text.len() + suffix.len());
         let mut reverse_property = None;
         let groups = match clause {
             Clause::Parts(parts) => vec![parts],
@@ -1562,7 +1623,7 @@ fn summary_members(
                 };
                 if minimum > maximum {
                     text.push_str(&marker);
-                    truncated = true;
+                    cuts |= TypeCuts::SIZE;
                     break;
                 }
                 // Established names refine the row lower bound without reading
@@ -1572,7 +1633,7 @@ fn summary_members(
                     let preview = evaluator.preview_property_name(property)?;
                     if preview.is_some_and(|name| name.len() + 4 > maximum) {
                         text.push_str(&marker);
-                        truncated = true;
+                        cuts |= TypeCuts::SIZE;
                         break;
                     }
                 }
@@ -1616,13 +1677,13 @@ fn summary_members(
         }
         let Some(clause) = result? else {
             text.push_str(&marker);
-            truncated = true;
+            cuts |= TypeCuts::SIZE;
             break;
         };
         text.push_str(&clause.text);
-        truncated |= clause.truncated;
+        cuts |= clause.cuts;
     }
-    if !truncated || !text.ends_with('}') {
+    if !cuts.any() || !text.ends_with('}') {
         text.push('}');
     }
     if text == "{ }" {
@@ -1632,7 +1693,7 @@ fn summary_members(
         infer_constraint: None,
         emitted_precedence: None,
         text,
-        truncated,
+        cuts,
     })
 }
 
@@ -1805,6 +1866,10 @@ struct Graph<'e, 'p, 'w> {
     failed: HashMap<DemandId, IssueIdentity>,
     queue: VecDeque<(TypeId, usize)>,
     nodes: Vec<TypeNode>,
+    /// The node that is being described, and what the nodes before it have
+    /// their members from.
+    current: usize,
+    inventories: Vec<(usize, MembersView)>,
     bytes: usize,
     sizes: WireSize,
     truncated: bool,
@@ -1833,6 +1898,8 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
             failed: HashMap::new(),
             queue: VecDeque::new(),
             nodes: Vec::new(),
+            current: 0,
+            inventories: Vec::new(),
             bytes: 0,
             sizes,
             truncated: false,
@@ -1846,15 +1913,16 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         root: TypeId,
         root_summary: &Summary,
     ) -> Result<TypeExpansion, AnalysisError> {
-        self.truncated = root_summary.truncated;
+        self.truncated = root_summary.cuts.any();
         self.bytes = self.sizes.encoded_size(&TypeDescription {
             summary: root_summary.text.clone(),
-            summary_truncated: root_summary.truncated,
+            summary_truncated: root_summary.cuts.any(),
             expansion: Some(TypeExpansion {
                 root: "t0".into(),
                 nodes: Vec::new(),
                 truncated: self.truncated,
             }),
+            table: None,
         })?;
         self.reserve(root, 0)?;
         if self.bytes > MAX_BYTES {
@@ -1864,6 +1932,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         }
         while let Some((id, distance)) = self.queue.pop_front() {
             let index = self.ids[&Identity::Type(id)];
+            self.current = index;
             let mut node = self.nodes[index].clone();
             let mut fields = node
                 .omitted
@@ -2328,7 +2397,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         Ok(TypeNode {
             id: format!("t{index}"),
             summary: summary.text,
-            summary_truncated: summary.truncated,
+            summary_truncated: summary.cuts.any(),
             alias: metadata
                 .alias
                 .as_ref()
@@ -2588,7 +2657,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
             omitted: reason,
             kind,
             summary: summary.text,
-            summary_truncated: summary.truncated,
+            summary_truncated: summary.cuts.any(),
         })
     }
 
@@ -3146,6 +3215,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
         distance: usize,
         fields: &mut Vec<String>,
     ) -> Result<TypeMembers, AnalysisError> {
+        self.inventories.push((self.current, members.clone()));
         let mut result = skeletal_members(members, false, &mut Vec::new());
         let properties = result
             .properties
@@ -3165,6 +3235,7 @@ impl<'e, 'p, 'w> Graph<'e, 'p, 'w> {
                 readonly: property.readonly,
                 accessibility: property.accessibility,
                 origins: property.origins_snapshot(),
+                anchor: None,
             };
             let preview = make(preview[0].clone(), None);
             // Identity metadata alone can reject a field before its child is
@@ -3522,6 +3593,7 @@ fn signature_record<'a>(
         return_type,
         predicate,
         origins,
+        anchor: None,
     })
 }
 
@@ -3533,6 +3605,7 @@ fn index_record(
         key_type: reference(index.key_type)?,
         value_type: reference(index.value_type)?,
         readonly: index.readonly,
+        anchor: None,
     })
 }
 

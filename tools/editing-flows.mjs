@@ -119,7 +119,7 @@ export function runFlows({ tsparse, config, scenario, native = null }) {
       if (!directDocument || unplanned(directDocument) !== unplanned(document))
         fail('--direct preview differs from the service preview', direct.stderr.slice(0, 300));
       const text = exec(['--edit-batch', batch, ...project]);
-      if (text.status !== 0 || !text.stdout.includes('validated: syntax and edit boundaries'))
+      if (text.status !== 0 || !text.stdout.includes('validated: syntax, edit boundaries and names'))
         fail('text preview failed', text.stderr.slice(0, 300));
       const changed = document.files.filter(file => file.changed);
       record.files = changed.map(file => file.file);

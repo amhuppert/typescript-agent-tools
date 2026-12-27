@@ -498,6 +498,14 @@ const FEATURES: &[Feature] = &[
     (b"Date", &[("esnext", &["toTemporalInstant"])]),
 ];
 
+/// `getSuggestedLibForNonExistentName`: whether a later library declares the
+/// global `name`.
+pub(in crate::project) fn is_library_global(name: &str) -> bool {
+    FEATURES
+        .iter()
+        .any(|(global, _)| *global == name.as_bytes())
+}
+
 /// `getSuggestedLibForNonExistentProperty`'s pure feature-map lookup. The
 /// caller owns the preceding apparent-type and actual Symbol.Name acquisition.
 pub(super) fn library_for_property(container: &[u8], property: &str) -> Option<&'static str> {

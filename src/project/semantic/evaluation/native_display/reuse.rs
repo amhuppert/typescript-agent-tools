@@ -361,7 +361,7 @@ impl Evaluator<'_, '_> {
                 if matches!(kind, K::Identifier | K::StringLiteral | K::NumericLiteral) {
                     let text = self.source.pseudo_exact_name(node)?;
                     let classified =
-                        diagnostic_property_name_kind(&text, kind == K::StringLiteral, method);
+                        crate::printer::property_name_kind(&text, kind == K::StringLiteral, method);
                     if !(kind == K::Identifier && classified == K::Identifier
                         || kind == K::StringLiteral && classified == K::StringLiteral)
                     {

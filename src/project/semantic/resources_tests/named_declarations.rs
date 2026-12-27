@@ -4,10 +4,6 @@ use crate::references::{ReferenceBaseline, ReferenceOutcome, ReferenceQuery};
 
 #[test]
 fn request_resource_named_declaration_native_outcomes() {
-    check(None, None);
-}
-
-fn check(owner: Option<&'static str>, filters: Option<crate::references::ReferenceFilters>) {
     let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
         "../../../../fixtures/types/native-named-declaration-resources/expected.json"
     ))
@@ -15,12 +11,6 @@ fn check(owner: Option<&'static str>, filters: Option<crate::references::Referen
     assert_eq!(rows.len(), 16);
     for row in rows {
         let variant = &row["variant"];
-        if filters.is_some() && variant["layout"] != "split" {
-            continue;
-        }
-        if owner.is_some() && variant["layout"] == "split" {
-            continue;
-        }
         let width = variant["width"].as_u64().unwrap() as usize;
         let name = variant["name"].as_str().unwrap();
         let file = variant["file"].as_str().unwrap();
@@ -74,7 +64,7 @@ fn check(owner: Option<&'static str>, filters: Option<crate::references::Referen
                 file: fixture.directory.join(file),
                 position: text.position(source.find(marker).unwrap() + marker.len()),
             },
-            filters: filters.clone().unwrap_or_default(),
+            filters: Default::default(),
         };
         let query = |limits| {
             worker_with_limits(&fixture.project, limits, |parser, control| {
@@ -83,34 +73,51 @@ fn check(owner: Option<&'static str>, filters: Option<crate::references::Referen
                     parser,
                 );
                 evaluator.ensure_initialized()?;
-                let answer = reference_search::search(&fixture.project, &request, &mut evaluator)?;
+                let answer =
+                    reference_search::search(&fixture.project, &request, &[], &mut evaluator)?;
                 Ok((answer, control.usage()))
             })
         };
-        let expected:Vec<_>=row["answer"]["nativeRangeGroups"].as_array().unwrap().iter().map(|g|serde_json::json!({"origins":g["origins"].as_array().unwrap().iter().map(|d|&d["location"]).collect::<Vec<_>>(),"occurrences":g["occurrences"]})).collect();
-        // Product filters retain the selected seed even when the native search
-        // established no group. The frozen normalized seed supplies its origins.
-        let expected = if filters.is_some() {
-            vec![
-                serde_json::json!({"origins":row["answer"]["combinedOrigins"].as_array().unwrap().iter().map(|d|&d["location"]).collect::<Vec<_>>(),"occurrences":[]}),
-            ]
+        let locations = |rows: &serde_json::Value| -> Vec<_> {
+            let rows = rows.as_array().unwrap().iter();
+            rows.map(|row| row["location"].clone()).collect()
+        };
+        // The capture searches from the member its hook reads in the raw
+        // parent's own table (`AgentOracleCombinedMember`), which is not the
+        // merged member two files declare, so its split rows found nothing.
+        // The compiler's language server has no such step: it lists every
+        // declaration of the symbol selected, `rawOrigins`, and the use.
+        let expected: Vec<_> = if variant["layout"] == "split" {
+            let mut origins = locations(&row["answer"]["rawOrigins"]);
+            let start = source.find(marker).unwrap() + marker.len();
+            let mut occurrences = origins.clone();
+            occurrences.push(serde_json::json!({
+                "file": file,
+                "start": text.position(start),
+                "end": text.position(start + name.len()),
+            }));
+            for rows in [&mut origins, &mut occurrences] {
+                rows.sort_by_key(|row| {
+                    let line = row["start"]["line"].as_u64();
+                    (row["file"].as_str().unwrap().to_owned(), line)
+                });
+            }
+            vec![serde_json::json!({"origins": origins, "occurrences": occurrences})]
         } else {
-            expected
+            let groups = row["answer"]["nativeRangeGroups"].as_array().unwrap();
+            groups
+                .iter()
+                .map(|group| {
+                    let origins = locations(&group["origins"]);
+                    serde_json::json!({"origins": origins, "occurrences": group["occurrences"]})
+                })
+                .collect()
         };
         let count: usize = expected
             .iter()
-            .map(|g| g["origins"].as_array().unwrap().len())
+            .map(|group| group["origins"].as_array().unwrap().len())
             .sum();
-        assert_eq!(
-            count,
-            if filters.is_some() {
-                width / 2
-            } else if variant["layout"] == "split" {
-                0
-            } else {
-                width
-            }
-        );
+        assert_eq!(count, width);
         let verify = |answer: ReferenceAnswer| {
             let ReferenceAnswer::Selected(answer) = answer else {
                 panic!("unselected {variant}")

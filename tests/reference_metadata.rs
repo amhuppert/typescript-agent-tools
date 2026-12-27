@@ -15,6 +15,7 @@ fn lexical_results_name_their_coverage_even_when_no_occurrences_survive() {
         ReferenceFilters {
             calls: true,
             exclude_tests: true,
+            exclude_stories: false,
             file: None,
         },
     ] {
@@ -108,6 +109,7 @@ fn member_advisory_uses_exact_catalog_selectors_and_deduplicates_display_entries
                 filters: ReferenceFilters {
                     calls: true,
                     exclude_tests: true,
+                    exclude_stories: false,
                     file: None,
                 },
             })
@@ -193,11 +195,15 @@ fn member_advisory_uses_exact_catalog_selectors_and_deduplicates_display_entries
         );
     }
     let scoped = serde_json::to_value(query(Some(fixture.path("z.test.ts")))).unwrap();
-    assert_eq!(scoped["groups"], json!([]));
-    assert_eq!(scoped["unsearchedMembers"]["count"], 1);
+    // The only symbol of that name there is searched, and the filters keep no
+    // occurrence of it.
+    assert_eq!(scoped["selectedMember"]["selector"], "Zebra.run");
+    assert_eq!(scoped["coverage"]["baseline"], "member");
+    assert_eq!(scoped["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["groups"][0]["occurrences"], json!([]));
     assert_eq!(
-        scoped["unsearchedMembers"]["selectors"][0]["selector"],
-        "Zebra.run"
+        scoped["unsearchedMembers"],
+        json!({"count": 0, "selectors": []})
     );
     let at = serde_json::to_value(
         project
@@ -241,9 +247,9 @@ fn an_unmatched_lexical_name_can_report_members_without_semantic_checking() {
     assert_eq!(result["groups"], json!([]));
     assert_eq!(result["outcome"], "complete");
     assert_eq!(result["unsearchedMembers"]["count"], 2);
-    // `find_references` makes no semantic request, so it names no position
-    // that searches each member; `Project::references` does.
+    // `find_references` makes no semantic request, and names the position that
+    // searches each member all the same.
     for entry in result["unsearchedMembers"]["selectors"].as_array().unwrap() {
-        assert!(entry.get("search").is_none(), "{entry}");
+        assert_eq!(entry["search"], entry["anchor"], "{entry}");
     }
 }

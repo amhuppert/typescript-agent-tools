@@ -3,14 +3,12 @@
 use super::super::model::MapperId;
 use super::{Evaluator, TypeState, resolution};
 use crate::analysis::SemanticFailureReason;
-use crate::project::binding::{
-    BoundDeclaration, BoundMember, BoundMemberKind, BoundSymbol, BoundValueType,
-};
+use crate::project::binding::{BoundMember, BoundMemberKind, BoundSymbol, BoundValueType};
 use crate::project::semantic::model::{
     AccessorDisplay, DemandError, NativeCompletion, NativeResult, PropertyDisplay,
     PropertySerializationId, PropertySymbolId, SpecialName, TypeDemand, TypeId,
 };
-use crate::project::semantic::source::DeclarationReference;
+use crate::project::semantic::source::{DeclarationIdentity, DeclarationReference};
 use crate::references::Location;
 use crate::syntax_kind::SyntaxKind;
 use std::collections::HashMap;
@@ -56,8 +54,7 @@ enum ValueSymbol {
 }
 
 enum ValueDeclaration {
-    Variable(BoundDeclaration),
-    Property(DeclarationReference),
+    Captured(DeclarationReference),
     Json {
         file: crate::project::sources::FileId,
         declaration: crate::project::binding::JsonDeclaration,
@@ -293,7 +290,7 @@ impl Evaluator<'_, '_> {
                     let location = self.reference_declaration_location(declaration)?;
                     let declaration = match declaration {
                         super::ReferenceDeclaration::Captured(declaration) => {
-                            ValueDeclaration::Property(declaration.into())
+                            ValueDeclaration::Captured(declaration.into())
                         }
                         super::ReferenceDeclaration::Json { file, declaration } => {
                             ValueDeclaration::Json { file, declaration }
@@ -348,12 +345,13 @@ impl Evaluator<'_, '_> {
             );
         }
         let (declaration, recipe) = match family {
-            BoundValueType::Variable(declaration) => {
-                (*declaration, ValueDeclaration::Variable(*declaration))
-            }
+            BoundValueType::Variable(declaration) => (
+                *declaration,
+                ValueDeclaration::Captured((*declaration).into()),
+            ),
             BoundValueType::Member(member) => (
                 member.value_declaration,
-                ValueDeclaration::Property(member.value_declaration.into()),
+                ValueDeclaration::Captured(member.value_declaration.into()),
             ),
             _ => {
                 return Err(super::super::internal(
@@ -411,12 +409,9 @@ impl Evaluator<'_, '_> {
         let result = (|| {
             self.set_value_symbol_state(symbol, false, TypeState::Resolving)?;
             match declaration {
-                ValueDeclaration::Variable(declaration) => {
-                    let declaration = self.source.declaration_identity(declaration)?;
-                    self.widened_variable_like_type_completion(declaration)
-                }
-                ValueDeclaration::Property(declaration) => {
-                    self.property_value_type_completion(declaration, consumer)
+                ValueDeclaration::Captured(declaration) => {
+                    let declaration = self.source.resolve_declaration_reference(declaration)?;
+                    self.value_declaration_type_completion(declaration, consumer)
                 }
                 ValueDeclaration::Json { file, declaration } => {
                     self.json_declaration_type_completion(file, declaration)
@@ -447,25 +442,82 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    pub(super) fn property_value_type_completion(
+    /// The switch over `ValueDeclaration.Kind` in
+    /// `getTypeOfVariableOrParameterOrPropertyWorker`, the one owner of how
+    /// each kind of declaration gives its value a type. TypeScript panics on
+    /// a kind it does not list; here that is a failure at the declaration, as
+    /// is one whose reading is not ported.
+    fn value_declaration_type_completion(
         &mut self,
-        declaration: DeclarationReference,
-        _consumer: &Location,
+        declaration: DeclarationIdentity,
+        consumer: &Location,
     ) -> NativeResult<TypeId> {
-        let declaration = self.source.resolve_declaration_reference(declaration)?;
-        match self.source.declaration_kind(declaration)? {
-            SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment => {
+        let kind = self.source.declaration_kind(declaration)?;
+        match kind {
+            SyntaxKind::Parameter
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertySignature
+            | SyntaxKind::VariableDeclaration
+            | SyntaxKind::BindingElement => self.widened_variable_like_type_completion(declaration),
+            // The shorthand worker uses inDestructuringPattern=true,
+            // independent of its enclosing object's ordinary check mode.
+            SyntaxKind::PropertyAssignment
+            | SyntaxKind::ShorthandPropertyAssignment
+            | SyntaxKind::MethodDeclaration => {
                 let member = self.source.object_member_value_recipe(declaration)?;
-                // The raw shorthand symbol worker uses inDestructuringPattern=true,
-                // independent of its enclosing object's ordinary check mode.
                 self.check_object_member_value_completion(
                     &member,
                     true,
                     super::contextual::CheckMode::NORMAL,
-                    _consumer,
+                    consumer,
                 )
             }
-            _ => self.widened_variable_like_type_completion(declaration),
+            SyntaxKind::ExportAssignment => {
+                let (annotation, expression) = self.source.export_assignment_value(declaration)?;
+                if let Some(annotation) = annotation {
+                    return self.check_type_completion(&annotation);
+                }
+                self.check_expression_cached_completion(expression.file, expression.site)?
+                    .and_then(|ty| {
+                        self.widen_type_for_variable_like_declaration_completion(
+                            Some(ty),
+                            declaration,
+                            false,
+                        )
+                    })
+            }
+            SyntaxKind::EnumMember => {
+                let symbol = self.reference_symbol_of_declaration(declaration)?;
+                self.declared_reference_type_completion(symbol, consumer)
+            }
+            // getWidenedTypeForAssignmentDeclaration.
+            SyntaxKind::BinaryExpression | SyntaxKind::CallExpression => {
+                Err(super::super::unsupported_demand_at_location(
+                    self.inputs,
+                    consumer,
+                    SemanticFailureReason::JavascriptSemanticsRequired,
+                    "the type of a property that JavaScript declares by assignment is not supported",
+                ))
+            }
+            // checkJsxAttribute: `<Elem attr />` is `<Elem attr={true} />`.
+            SyntaxKind::JsxAttribute => {
+                match self.source.variable_facts(declaration)?.initializer {
+                    Some(initializer) => self.check_expression_for_mutable_location_completion(
+                        &initializer,
+                        super::contextual::CheckMode::NORMAL,
+                    ),
+                    None => Ok(NativeCompletion::clean(self.model.regular_literal_type(
+                        crate::types::PrimitiveName::Boolean,
+                        "true",
+                    ))),
+                }
+            }
+            _ => Err(super::super::unsupported_demand_at_location(
+                self.inputs,
+                consumer,
+                SemanticFailureReason::UnsupportedSemanticForm,
+                format!("the type of a value declared by {kind:?} is not supported"),
+            )),
         }
     }
 

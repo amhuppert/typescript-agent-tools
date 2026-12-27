@@ -81,6 +81,7 @@ impl Project {
     ) -> Selection {
         Selection {
             check,
+            names: self.names_before(files.iter().map(|(file, _)| *file)),
             project: self.config.clone(),
             files: files
                 .into_iter()

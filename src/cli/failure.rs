@@ -49,6 +49,7 @@ pub(crate) enum Code {
     Environment,
     Read,
     Batch,
+    Revision,
     Directory,
     Socket,
     Lock,
@@ -189,6 +190,12 @@ pub(crate) static CODES: [CodeEntry; Code::COUNT] = [
         "A batch has invalid JSON or invalid selections or edits. Each issue names its JSON path and next prints the batch format.",
     ),
     code(
+        Code::Revision,
+        Category::Input,
+        "input.revision",
+        "The commit of --rev cannot be read: there is no git to run or no repository, the repository has no such commit, or git fails, whose own words the message then ends with. A file that the commit lacks is an outcome of its selection, not this.",
+    ),
+    code(
         Code::Directory,
         Category::Transport,
         "transport.directory",
@@ -252,7 +259,7 @@ pub(crate) static CODES: [CodeEntry; Code::COUNT] = [
 
 /// One field of a failure's input that is wrong, by its JSON path with
 /// zero-based indexes (`edits[1].name`).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Issue {
     pub(crate) path: String,
     pub(crate) message: String,
@@ -260,10 +267,10 @@ pub(crate) struct Issue {
 
 /// A failure that leaves no outcome to deliver. Its parts are boxed, so a
 /// `Result` that carries one stays small.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failure(Box<Parts>);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Parts {
     category: Category,
     code: Code,

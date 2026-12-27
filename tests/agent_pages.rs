@@ -30,9 +30,9 @@ const DESCRIPTION_CHARS: usize = 1_024;
 /// Programs that a command may pipe to or from, and that a machine may lack.
 const OPTIONAL_PROGRAMS: [&str; 2] = ["rg", "jq"];
 /// Those that every machine has.
-const COMMON_PROGRAMS: [&str; 5] = ["cat", "cut", "set", "sort", "tee"];
+const COMMON_PROGRAMS: [&str; 6] = ["cat", "cut", "diff", "set", "sort", "tee"];
 /// Others whose flags the text may show, which are not `tsparse`'s.
-const OTHER_PROGRAMS: [&str; 4] = ["cctl", "git", "grep", "tsc"];
+const OTHER_PROGRAMS: [&str; 5] = ["cctl", "git", "grep", "knip", "tsc"];
 
 /// Whether `program` has flags of its own.
 fn is_other(program: &str) -> bool {
@@ -43,6 +43,10 @@ fn is_other(program: &str) -> bool {
 
 /// The files that the commands of the pages name.
 const FILES: &[(&str, &str)] = &[
+    (
+        "knip.json",
+        r#"{ "issues": [{ "file": "src/store.ts", "exports": [{ "name": "Cache", "line": 18, "col": 14 }], "types": [] }] }"#,
+    ),
     (
         "tsconfig.json",
         r#"{ "compilerOptions": { "strict": true, "lib": ["es2022"], "types": [] }, "include": ["src"] }"#,
@@ -152,6 +156,37 @@ describe("createStore", () => {
 "#,
     ),
 ];
+
+/// What `src/store.ts` of `FILES` has in place of one line in the commit before.
+const EDITED: (&str, &str) = (
+    "    return jobs[options.limit] ?? claim(id);\n",
+    "    return claim(id);\n",
+);
+
+/// Make `directory` the repository of a project that somebody is changing: its
+/// `main` has an older `src/store.ts` than the disk.
+fn commit_before_the_edit(directory: &Path) {
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+            .args(args)
+            .current_dir(directory)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    let store = directory.join("src/store.ts");
+    let now = std::fs::read_to_string(&store).unwrap();
+    let before = now.replace(EDITED.0, EDITED.1);
+    assert_ne!(before, now);
+    std::fs::write(&store, before).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "before"]);
+    std::fs::write(&store, now).unwrap();
+}
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -513,10 +548,7 @@ impl Vocabulary {
     /// The flags that the operation which `flag` selects takes, or `None` where
     /// it selects none.
     fn takes(&self, flag: &str) -> Option<&BTreeSet<String>> {
-        match flag {
-            "--check" => Some(&self.parsing),
-            _ => self.operations.get(flag),
-        }
+        self.operations.get(flag)
     }
 
     /// What is wrong with the flags of one program's `words`: one that no
@@ -852,6 +884,7 @@ fn run(service: &Service, setup: &[String], command: &str) -> Output {
 /// wrong, and how many ran.
 fn run_page(page: &Page) -> (Vec<String>, usize) {
     let service = Service::of(Fixture::new(FILES));
+    commit_before_the_edit(&service.fixture.root);
     let mut wrong = Vec::new();
     let mut ran = 0;
     for block in sh_blocks(page) {

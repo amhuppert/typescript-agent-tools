@@ -291,6 +291,81 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
+    /// The syntax kind of an alias `declaration` that names a module itself,
+    /// its module request, and the module that request resolves to.
+    fn external_alias_module_completion(
+        &mut self,
+        declaration: super::super::source::DeclarationIdentity,
+        consumer: &Location,
+    ) -> NativeResult<(K, ReferenceModuleSite, Option<ReferenceSymbol>)> {
+        let (kind, span) = self.source.diagnostic_lookup_node(declaration)?;
+        let site = self
+            .source
+            .bindings()
+            .reference_alias_module_site_at(declaration.file, kind, span)
+            .map_err(|error| self.generic_binding_failure(error, consumer))?
+            .ok_or_else(|| {
+                super::super::internal("external alias lacks retained module request")
+            })?;
+        let module = self.external_module_symbol_completion(site, consumer)?;
+        Ok(module.map(|module| (kind, site, module)))
+    }
+
+    /// The module that `import * as` declares `symbol` for, or what that
+    /// exports with `export =` (`resolveExternalModuleSymbol`): where the binder
+    /// finds what follows the name. What `resolveESModuleSymbol` adds to it, a
+    /// synthetic default, is in the type of `symbol`, which needs those of all
+    /// that the module exports.
+    pub(super) fn namespace_import_module(
+        &mut self,
+        symbol: ReferenceSymbol,
+        consumer: &Location,
+    ) -> Result<Option<ReferenceSymbol>, DemandError> {
+        if !self.reference_symbol_flags(symbol, consumer)?.alias {
+            return Ok(None);
+        }
+        let Some(ReferenceDeclaration::Captured(declaration)) =
+            self.reference_alias_declaration(symbol, consumer)?
+        else {
+            return Ok(None);
+        };
+        if self.source.declaration_kind(declaration)? != K::NamespaceImport {
+            return Ok(None);
+        }
+        let (_, _, module) = self
+            .external_alias_module_completion(declaration, consumer)?
+            .admit()?;
+        let Some(module) = module else {
+            return Ok(None);
+        };
+        self.reference_external_module_symbol_completion(module, false, consumer)?
+            .admit()
+    }
+
+    /// `GetExportSpecifierLocalTargetSymbol` of an `export {name} from`
+    /// specifier: `getExternalModuleMember` with `dontResolveAlias` false, also
+    /// for the name `default`. `getImmediateAliasedSymbol` and `resolveAlias`
+    /// ask for the next link instead (`checker_alias_target_completion`).
+    pub(super) fn reexported_member_completion(
+        &mut self,
+        declaration: super::super::source::DeclarationIdentity,
+        name: &str,
+        consumer: &Location,
+    ) -> NativeResult<Option<ReferenceSymbol>> {
+        self.external_alias_module_completion(declaration, consumer)?
+            .and_then(|(_, site, module)| match module {
+                Some(module) => self.external_module_member_target_completion(
+                    module,
+                    declaration,
+                    site,
+                    name,
+                    false,
+                    consumer,
+                ),
+                None => Ok(NativeCompletion::clean(None)),
+            })
+    }
+
     /// `getTargetOfAliasDeclaration` uses checker expression/module operations,
     /// not the navigation resolver's projected value target. JSON keeps the
     /// established value handle until a consumer asks for its actual symbol.
@@ -324,16 +399,11 @@ impl Evaluator<'_, '_> {
                     self.alias_like_expression_target_completion(root, class, entity, consumer),
                 ),
                 SymbolAliasTarget::External { name } => {
-                    let (kind, span) = self.source.diagnostic_lookup_node(declaration)?;
-                    let site = self
-                        .source
-                        .bindings()
-                        .reference_alias_module_site_at(declaration.file, kind, span)
-                        .map_err(|error| self.generic_binding_failure(error, consumer))?
-                        .ok_or_else(|| {
-                            super::super::internal("external alias lacks retained module request")
-                        })?;
-                    let module = self.reference_module_symbol(site, consumer)?;
+                    let (kind, site, module) = sequence
+                        .read(self.external_alias_module_completion(declaration, consumer))?;
+                    let Some(module) = module else {
+                        return Ok(None);
+                    };
                     match kind {
                         K::ImportEqualsDeclaration => {
                             sequence.read(self.import_equals_module_target_completion(
@@ -1100,6 +1170,58 @@ impl Evaluator<'_, '_> {
         sequence.finish(result)
     }
 
+    /// `checkImportCallExpression`: the promise of the module's own type, or
+    /// of `any` for a specifier that names no module (`import(name)`), or one
+    /// that is not found, beside that failure. The types of the specifier and
+    /// the options decide only diagnostics.
+    pub(super) fn check_import_call_expression_completion(
+        &mut self,
+        call: &super::super::source::CallRecipe,
+    ) -> NativeResult<super::super::model::TypeId> {
+        let consumer = &call.location;
+        let mut sequence = NativeSequence::new();
+        let result = (|| {
+            let site = self.source.import_call_module_site(call.root)?;
+            let module = match site {
+                Some(site) => {
+                    let module =
+                        sequence.read(self.external_module_symbol_completion(site, consumer))?;
+                    module.map(|module| (site, module))
+                }
+                None => None,
+            };
+            let imported = match module {
+                Some((site, module)) => {
+                    let symbol = sequence
+                        .read(
+                            self.reference_external_module_symbol_completion(
+                                module, true, consumer,
+                            ),
+                        )?
+                        .ok_or_else(|| {
+                            super::super::internal("resolveExternalModuleSymbol lost its module")
+                        })?;
+                    let ty =
+                        sequence.read(self.value_reference_type_completion(symbol, consumer))?;
+                    match sequence.read(self.type_with_synthetic_default_only_completion(
+                        ty, symbol, module, site, consumer,
+                    ))? {
+                        Some(ty) => ty,
+                        None => {
+                            sequence.read(self.type_with_synthetic_default_import_completion(
+                                ty, symbol, module, site, consumer,
+                            ))?
+                        }
+                    }
+                }
+                None => self.model.special(super::super::model::SpecialName::Any),
+            };
+            // createPromiseReturnType.
+            sequence.read(self.create_promise_type_completion(imported, consumer))
+        })();
+        sequence.finish(result)
+    }
+
     /// `getTypeWithSyntheticDefaultOnly` tests import mode before consulting
     /// the cache keyed by the actual input type identity.
     fn type_with_synthetic_default_only_completion(
@@ -1309,6 +1431,11 @@ impl Evaluator<'_, '_> {
                 // The native diagnostic formats only moduleKind, with no checker
                 // child acquisition. The selected symbol remains its return value.
             } else if result.is_none() {
+                sequence.read(self.lacks_export_completion(
+                    container,
+                    name.as_bytes(),
+                    consumer,
+                ))?;
                 let enclosing = self.source.alias_external_container(declaration)?;
                 sequence.read(self.missing_module_member_completion(
                     module,

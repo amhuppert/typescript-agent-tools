@@ -2,11 +2,12 @@
 
 use super::{Expression, ExpressionRoot, Source, TypeExpression, expression, type_expression};
 use crate::analysis::{AnalysisError, SemanticFailureReason};
+use crate::ast::NodeText;
 use crate::project::binding::flow::Site;
 use crate::project::sources::FileId;
 use crate::references::Location;
+use crate::syntax;
 use crate::syntax_kind::SyntaxKind;
-use crate::{Value, syntax};
 
 /// Scalar admission for syntax property-name observations. Native scanner
 /// bytes, rather than the public UTF-16 projection, decide representability.
@@ -17,10 +18,10 @@ pub(super) fn scalar_name_text<'a>(
     if let Some(bytes) = ast.cooked_literal(node) {
         return std::str::from_utf8(bytes).map(Some).map_err(|_| ());
     }
-    match node.field("escapedText").or_else(|| node.field("text")) {
-        Some(Value::Text(text)) => Ok(Some(text)),
-        Some(Value::Utf16(_)) => Err(()),
-        _ => Ok(None),
+    match node.text() {
+        Some(NodeText::Text(text)) => Ok(Some(text)),
+        Some(NodeText::Utf16(_)) => Err(()),
+        None => Ok(None),
     }
 }
 
@@ -54,10 +55,7 @@ enum PropertyNameSyntax {
     Fixed {
         kind: SyntaxKind,
         minus: bool,
-        /// The compiler's spelling.
         text: String,
-        /// The literal's own text: an identifier's unescaped name.
-        key: String,
     },
     Dynamic(ExpressionRoot),
 }
@@ -145,9 +143,7 @@ impl Source<'_, '_> {
 
     /// The key ECMA-262 `PropertyDefinitionEvaluation` defines for the same
     /// fixed names at run time: `ToPropertyKey` of the name's value. It
-    /// differs from the spelling above in three cases. An identifier is its
-    /// name (`Ast::identifier_name`), without the escape of a leading `__`. A
-    /// signed numeric name is `Number::toString` of the signed value, so
+    /// differs from the spelling above in two cases. A signed numeric name is `Number::toString` of the signed value, so
     /// `[-0]` defines "0" (TypeScript 7.0.2's checker also names it "0"). A
     /// BigInt literal name, which TS1539 rejects but emit keeps, defines its
     /// decimal value without the `n`. Dynamic names stay dynamic.
@@ -157,19 +153,19 @@ impl Source<'_, '_> {
     ) -> Result<EffectivePropertyName, AnalysisError> {
         Ok(match self.property_name_syntax(root)? {
             PropertyNameSyntax::Fixed {
-                minus: true, key, ..
+                minus: true, text, ..
             } => EffectivePropertyName::Text(crate::numbers::number_to_string(
-                -crate::numbers::number_from_string(&key),
+                -crate::numbers::number_from_string(&text),
             )),
             PropertyNameSyntax::Fixed {
                 kind: SyntaxKind::BigIntLiteral,
-                key,
+                text,
                 ..
             } => EffectivePropertyName::Text(
-                crate::numbers::bigint_literal_value(&key)
+                crate::numbers::bigint_literal_value(&text)
                     .ok_or_else(|| super::super::internal("BigInt name has no native value"))?,
             ),
-            PropertyNameSyntax::Fixed { key, .. } => EffectivePropertyName::Text(key),
+            PropertyNameSyntax::Fixed { text, .. } => EffectivePropertyName::Text(text),
             PropertyNameSyntax::Dynamic(root) => EffectivePropertyName::Dynamic(root),
         })
     }
@@ -210,19 +206,10 @@ impl Source<'_, '_> {
                 "effective property name has no exact scalar spelling",
             ));
         };
-        // An identifier's runtime key is its name, without the compiler's
-        // leading-underscore escape that its symbol spelling keeps.
-        let key = if node.syntax_kind == SyntaxKind::Identifier {
-            ast.identifier_name(id)
-                .ok_or_else(|| super::super::internal("identifier name has no text"))?
-        } else {
-            text
-        };
         Ok(PropertyNameSyntax::Fixed {
             kind: node.syntax_kind,
             minus,
             text: text.to_string(),
-            key: key.to_string(),
         })
     }
 

@@ -2,6 +2,7 @@
 //! declaration names are separate grammar questions over one final tree.
 
 use super::{flag, id};
+use crate::ast::NodeText;
 use crate::{Ast, NodeId, syntax_kind::SyntaxKind};
 
 /// TypeScript `HasInferredType`: these declaration kinds participate in the
@@ -94,10 +95,10 @@ pub(crate) fn can_have_symbol(kind: SyntaxKind) -> bool {
 /// TypeScript `ModuleExportNameIsDefault`: compare the exact stored name,
 /// including a literal's UTF-16 payload, without converting it to identity.
 pub(crate) fn module_export_name_is_default(node: &crate::Node<'_>) -> bool {
-    match node.field("escapedText").or_else(|| node.field("text")) {
-        Some(crate::Value::Text(text)) => *text == "default",
-        Some(crate::Value::Utf16(units)) => units.iter().copied().eq("default".encode_utf16()),
-        _ => false,
+    match node.text() {
+        Some(NodeText::Text(text)) => text == "default",
+        Some(NodeText::Utf16(units)) => units.iter().copied().eq("default".encode_utf16()),
+        None => false,
     }
 }
 

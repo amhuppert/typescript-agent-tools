@@ -16,6 +16,7 @@
 //! spellings only: `super::request` words what it refuses and decides which
 //! forms an operation takes, and the library finds what each selects.
 
+use super::registry::FlagId;
 use std::path::{MAIN_SEPARATOR, PathBuf};
 use typescript_parser::identifier_character;
 use typescript_parser::navigation::is_input_name;
@@ -100,6 +101,7 @@ fn in_file(file: &str, items: Vec<Item>, list: &str) -> Vec<Selection> {
                     file: file.into(),
                     line,
                     text: None,
+                    column: None,
                 },
                 Item::At(position) => Choice::Site(Site::At {
                     file: file.into(),
@@ -122,6 +124,17 @@ pub(crate) fn selects_in(operand: &str) -> Option<&str> {
     }
 }
 
+/// The arguments that select `name` in `file`, whatever that is: `FILE:NAME`,
+/// or `--name NAME FILE` for a key that no operand can hold, such as one with a
+/// `:` or a space. The one owner of what a command or an answer selects a
+/// declaration by where only its name does.
+pub(crate) fn naming(file: &str, name: &str) -> Vec<String> {
+    match named(file, name) {
+        Some(operand) => vec![operand],
+        None => vec![FlagId::Name.to_string(), name.to_owned(), file.to_owned()],
+    }
+}
+
 /// `FILE:NAME`, when it reads back as that name in that file.
 pub(crate) fn named(file: &str, name: &str) -> Option<String> {
     let operand = format!("{file}:{name}");
@@ -130,6 +143,32 @@ pub(crate) fn named(file: &str, name: &str) -> Option<String> {
         Ok(Operand::File(_) | Operand::Name(_)) | Err(_) => false,
     };
     reads_back.then_some(operand)
+}
+
+/// The operand that selects `site`, unless none can hold its name.
+pub(crate) fn operand(site: &Site) -> Option<String> {
+    match site {
+        Site::At { file, position } => Some(at(&file.to_string_lossy(), *position)),
+        Site::Name {
+            name,
+            file: Some(file),
+        } => named(&file.to_string_lossy(), name),
+        Site::Name { name, file: None } => {
+            matches!(read(name), Ok(Operand::Name(read)) if read == name).then(|| name.clone())
+        }
+    }
+}
+
+/// What a message calls the selection of `site`: the operand that selects it,
+/// but for a name that none can hold.
+pub(crate) fn selecting(site: &Site) -> String {
+    match site {
+        Site::At { file, position } => at(&file.to_string_lossy(), *position),
+        Site::Name { name, file } => match file {
+            Some(file) => format!("{}:{name}", file.display()),
+            None => name.clone(),
+        },
+    }
 }
 
 /// `FILE:LINE:COLUMN`, which reads back whatever a file that navigation
@@ -309,6 +348,7 @@ mod tests {
                 file: file.into(),
                 line,
                 text: None,
+                column: None,
             },
         }
     }

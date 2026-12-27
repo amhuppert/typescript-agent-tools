@@ -21,6 +21,24 @@ const JSX_SOURCES: &str = include_str!("../fixtures/types/presentation-jsx/depen
 const JSX_GLOBALS: &str = include_str!("../fixtures/types/presentation-jsx/globals.d.ts");
 const JSX_CONFIG: &str = r#"{ "compilerOptions": { "noLib": true, "jsx": "preserve" } }"#;
 /// The fixture's first getter and its `dependency`.
+/// What the byte budget of a description counts: all but the positions of the
+/// members, so that they take the place of no other detail.
+fn budgeted(description: &typescript_parser::types::TypeDescription) -> serde_json::Value {
+    fn without_positions(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.remove("anchor");
+                fields.values_mut().for_each(without_positions);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(without_positions),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(description).unwrap();
+    without_positions(&mut value);
+    value
+}
+
 fn jsx_dependency() -> &'static str {
     JSX_SOURCES
         .split_at(JSX_SOURCES.find("class LaterJsxSource").unwrap())
@@ -878,7 +896,7 @@ fn array_failed_child_preserves_partial_at_exact_compact_byte_boundaries() {
             let issue = &result.issues[0];
             assert_eq!(issue.reason, SemanticFailureReason::JsxTypingRequired);
             assert_eq!(issue.location, jsx_location("globals.tsx"));
-            let bytes = serde_json::to_vec(&result.description).unwrap().len();
+            let bytes = budgeted(&result.description).to_string().len();
             let graph = result.description.expansion.as_ref().unwrap();
             let TypeNodeData::Array {
                 members, element, ..
@@ -890,7 +908,7 @@ fn array_failed_child_preserves_partial_at_exact_compact_byte_boundaries() {
             if complete_bytes <= 262_144 {
                 assert_eq!(bytes, complete_bytes);
                 assert_eq!(
-                    serde_json::to_value(&result.description).unwrap(),
+                    budgeted(&result.description),
                     failed_property_wire(key_bytes, true)
                 );
                 assert_eq!(graph.nodes.len(), 3);
@@ -1251,7 +1269,7 @@ fn encountered_lazy_failure_remains_partial_when_its_display_record_exceeds_byte
         let issue = &result.issues[0];
         assert_eq!(issue.reason, SemanticFailureReason::JsxTypingRequired);
         assert_eq!(issue.location, jsx_location("value.tsx"));
-        let encoded = serde_json::to_vec(&result.description).unwrap().len();
+        let encoded = budgeted(&result.description).to_string().len();
         let graph = result.description.expansion.as_ref().unwrap();
         let TypeNodeData::Object { members } = &graph.nodes[0].data else {
             panic!("a lazy root remains established")
@@ -1259,7 +1277,7 @@ fn encountered_lazy_failure_remains_partial_when_its_display_record_exceeds_byte
         if complete_bytes <= 262_144 {
             assert_eq!(encoded, complete_bytes);
             assert_eq!(
-                serde_json::to_value(&result.description).unwrap(),
+                budgeted(&result.description),
                 failed_property_wire(key_bytes, false)
             );
             assert_eq!(graph.nodes.len(), 2);
@@ -1972,7 +1990,7 @@ fn wide_object_uses_a_stable_byte_prefix_and_exact_omitted_count() {
         .join(",\n");
     let source = format!("export const current = {{\n{rows}\n}};\n");
     let description = object_description(&source);
-    assert!(serde_json::to_vec(&description).unwrap().len() <= 262_144);
+    assert!(budgeted(&description).to_string().len() <= 262_144);
     let graph = description.expansion.unwrap();
     assert!(graph.truncated);
     assert_eq!(
@@ -2013,16 +2031,13 @@ fn compact_type_field_byte_boundary_keeps_exact_keys_under_and_at_limit() {
     let source = |length| format!("export const current = {{ {}: 1 }};\n", "x".repeat(length));
     let baseline_length = 1024;
     let baseline = object_description(&source(baseline_length));
-    let base_bytes = serde_json::to_vec(&baseline).unwrap().len();
+    let base_bytes = budgeted(&baseline).to_string().len();
     // The fixed record overhead includes a four-digit exclusive end column;
     // the boundary fixture has six digits. Key and origin are both exact.
     let at_length = 262_144 - (base_bytes - baseline_length) - 2;
     for (length, expected_bytes) in [(at_length - 1, 262_143), (at_length, 262_144)] {
         let description = object_description(&source(length));
-        assert_eq!(
-            serde_json::to_vec(&description).unwrap().len(),
-            expected_bytes
-        );
+        assert_eq!(budgeted(&description).to_string().len(), expected_bytes);
         let graph = description.expansion.unwrap();
         let TypeNodeData::Object { members } = &graph.nodes[0].data else {
             unreachable!()
@@ -2037,7 +2052,7 @@ fn compact_type_field_byte_boundary_keeps_exact_keys_under_and_at_limit() {
         assert_eq!(graph.nodes[0].omitted, None);
     }
     let over = object_description(&source(at_length + 1));
-    assert!(serde_json::to_vec(&over).unwrap().len() <= 262_144);
+    assert!(budgeted(&over).to_string().len() <= 262_144);
     let graph = over.expansion.unwrap();
     let root = &graph.nodes[0];
     let TypeNodeData::Object { members } = &root.data else {

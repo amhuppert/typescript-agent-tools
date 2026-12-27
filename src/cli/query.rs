@@ -9,25 +9,29 @@ use super::Failure;
 use super::delivery::{self, Base, Delivered, Delivery, Display, Route};
 use super::failure::Code;
 use super::navigation;
-use super::request::{FileOperation, Outlines, Query, Search, Target};
-use super::{hits, outlines, selections};
+use super::request::{FileOperation, Names, Outlines, Query, Search, Target};
+use super::{check, hits, outlines, revisions, selections};
 use crate::process_limits::{Context, Environment};
 use std::io;
 use std::path::Path;
 use typescript_parser::analysis::AnalysisError;
-use typescript_parser::navigation::{outline_file, show_file_lines, show_files, test_outline_file};
-use typescript_parser::project::{ProjectRequest, ProjectResponse, ProjectSession};
+use typescript_parser::navigation::{
+    outline_file_at, show_file_lines, show_files, test_outline_file,
+};
+use typescript_parser::project::{Progress, ProjectRequest, ProjectResponse, ProjectSession};
+use typescript_parser::uses::UsesAnswer;
 
 /// An answer, or the failure that left none.
 pub(crate) type Answer = Result<Result<ProjectResponse, AnalysisError>, Failure>;
 
-pub(crate) fn run(query: Query) -> Result<(), Delivered> {
+pub(crate) fn run(mut query: Query) -> Result<(), Delivered> {
     // Every query reads the environment before anything else, whichever
     // entry answers it, so an invalid value fails alike in both.
     let environment = match Environment::read() {
         Ok(environment) => environment,
         Err(failure) => return Err(delivery::fail(query.route(), failure)),
     };
+    revisions::enter(&mut query).map_err(|failure| delivery::fail(query.route(), failure))?;
     outlines::refuse_directory(&query).map_err(|failure| delivery::fail(query.route(), failure))?;
     // The service protects its own process. Direct/file reads protect this one;
     // edit application has a separate entry and must never be killed mid-write.
@@ -35,6 +39,7 @@ pub(crate) fn run(query: Query) -> Result<(), Delivered> {
         Target::Selections(selected) => selections::run(&query, selected, &environment),
         Target::Outlines(asked) => outlines::run(&query, asked, &environment),
         Target::Search(search) => hits::run(&query, search, &environment),
+        Target::Names(names) => check::run(&query, names, &environment),
         Target::Project {
             config,
             request,
@@ -74,10 +79,24 @@ pub(super) fn guarded<T>(
     environment: &Environment,
     work: impl FnOnce(Box<dyn FnOnce() -> io::Result<()> + '_>) -> io::Result<T>,
 ) -> Result<T, Delivered> {
+    guarded_with(query, environment, |_| None, work)
+}
+
+/// `guarded`, where `partly` delivers what the work has done when it exceeds a
+/// limit, if that says more than the failure.
+pub(super) fn guarded_with<T>(
+    query: &Query,
+    environment: &Environment,
+    partly: impl Fn(&AnalysisError) -> Option<Result<(), Delivered>> + Sync,
+    work: impl FnOnce(Box<dyn FnOnce() -> io::Result<()> + '_>) -> io::Result<T>,
+) -> Result<T, Delivered> {
     crate::process_limits::run(
         environment,
         |failure| {
             let error = failure.into_error(&environment.limits(), Context::Direct);
+            if let Some(delivered) = partly(&error) {
+                return delivered.map_or_else(|delivered| delivered.code().into(), |()| 0);
+            }
             // The process exits as its query's failure does.
             let code = delivery::failure_code(&error);
             let answer = Err(error);
@@ -148,7 +167,9 @@ impl Query {
             project: self.target.project(),
             base: match &self.target {
                 Target::File { file, .. } => Base::File(file),
-                Target::Project { config, .. } => Base::Project(config),
+                Target::Project { config, .. } | Target::Names(Names { config, .. }) => {
+                    Base::Project(config)
+                }
                 Target::Selections(selected) => selected.base(),
                 Target::Outlines(Outlines { project, .. })
                 | Target::Search(Search { project, .. }) => match project {
@@ -172,12 +193,23 @@ pub(super) struct Form<'a> {
     pub(super) base: Base<'a>,
 }
 
+impl<'a> Form<'a> {
+    /// The `--project` of a request that only a project answers.
+    fn config(&self) -> &'a str {
+        self.project.expect("only a project answers this request")
+    }
+}
+
 fn answer<T>(target: &Target, deliver: impl FnOnce(Answer) -> T) -> T {
     match target {
         Target::File { file, operation } => deliver(match operation {
-            FileOperation::Outline => Ok(outline_file(file).map(ProjectResponse::Outline)),
-            FileOperation::Show(selector, lines) => Ok(show_file_lines(file, selector, lines)
-                .map(|show| ProjectResponse::Show(Box::new(show)))),
+            FileOperation::Outline => {
+                Ok(outline_file_at(file, revisions::current()).map(ProjectResponse::Outline))
+            }
+            FileOperation::Show(selector, lines) => {
+                let show = show_file_lines(file, selector, lines, revisions::current());
+                Ok(show.map(|show| ProjectResponse::Show(Box::new(show))))
+            }
             FileOperation::TestOutline => {
                 Ok(test_outline_file(file).map(ProjectResponse::TestOutline))
             }
@@ -189,10 +221,31 @@ fn answer<T>(target: &Target, deliver: impl FnOnce(Answer) -> T) -> T {
             request,
             direct,
         } => project_then(config, request.clone(), *direct, deliver),
-        Target::Selections(_) | Target::Outlines(_) | Target::Search(_) => {
-            unreachable!("cli::selections, cli::outlines and cli::hits answer them")
+        Target::Selections(_) | Target::Outlines(_) | Target::Search(_) | Target::Names(_) => {
+            unreachable!("cli::selections, cli::outlines, cli::hits and cli::check answer them")
         }
     }
+}
+
+/// The answer to `request`, a part of `query`, under its limits where this
+/// process answers it.
+pub(super) fn asked(
+    query: &Query,
+    config: &str,
+    direct: bool,
+    request: ProjectRequest,
+    environment: &Environment,
+) -> Result<Answer, Delivered> {
+    if !direct {
+        // The service guards its own process.
+        return Ok(project(config, request, false));
+    }
+    guarded(query, environment, |finish| {
+        project_then(config, request, true, |answer| {
+            finish()?;
+            Ok(answer)
+        })
+    })
 }
 
 /// A project request through the service, unless `direct`. Either way,
@@ -207,8 +260,20 @@ pub(crate) fn project(config: &str, request: ProjectRequest, direct: bool) -> An
 /// it answered from.
 pub(super) fn project_then<T>(
     config: &str,
+    request: ProjectRequest,
+    direct: bool,
+    deliver: impl FnOnce(Answer) -> T,
+) -> T {
+    project_with(config, request, direct, &Progress::default(), deliver)
+}
+
+/// `project_then`, where a project loaded here keeps in `progress` what a list
+/// has answered. The service keeps its own.
+pub(super) fn project_with<T>(
+    config: &str,
     mut request: ProjectRequest,
     direct: bool,
+    progress: &Progress,
     deliver: impl FnOnce(Answer) -> T,
 ) -> T {
     let spelled = match request.make_absolute() {
@@ -232,7 +297,8 @@ pub(super) fn project_then<T>(
     // external resources and the OS reclaims its memory at exit.
     match ProjectSession::for_one_request(Path::new(config)) {
         Ok(session) => {
-            std::mem::ManuallyDrop::new(session).execute_then(request, |result| done(Ok(result)))
+            let mut session = std::mem::ManuallyDrop::new(session);
+            session.execute_with(request, progress, |result| done(Ok(result)))
         }
         Err(error) => done(Ok(Err(error.into()))),
     }
@@ -254,10 +320,19 @@ pub(super) fn delivery<'a>(
     let display = form.display;
     match answer {
         Ok(ProjectResponse::References(result)) => {
-            super::references::result(result, form.pretty, display)
+            super::references::result(result, form.config(), form.pretty, display)
         }
         Ok(ProjectResponse::ReferenceSearch(answer)) => {
-            super::references::answer(answer, form.pretty, display)
+            super::references::answer(answer, form.config(), form.pretty, display)
+        }
+        Ok(ProjectResponse::Uses(answer)) => match &**answer {
+            UsesAnswer::Unselected(selection) => {
+                super::references::unselected(selection, form.config(), form.pretty, display)
+            }
+            UsesAnswer::Counted(_) => unreachable!("counts are delivered by cli::summary"),
+        },
+        Ok(ProjectResponse::Exports(_)) => {
+            unreachable!("the exports of a file are delivered by cli::summary")
         }
         Ok(ProjectResponse::Outline(outline)) => navigation::outline(outline, display),
         Ok(ProjectResponse::Show(show)) => {
@@ -273,17 +348,20 @@ pub(super) fn delivery<'a>(
         Ok(ProjectResponse::TestOutline(outline)) => navigation::test_outline(outline, display),
         Ok(ProjectResponse::CallPaths(answer)) => super::call_paths::answer(answer, display),
         Ok(ProjectResponse::ValueFlow(answer)) => super::value_flow::answer(answer, display),
-        Ok(ProjectResponse::Type(answer)) => super::types::answer(answer, display),
-        Ok(ProjectResponse::Definition(answer)) => super::references::definition(
-            answer,
-            form.project
-                .expect("only a project request asks for a definition"),
-        ),
+        Ok(ProjectResponse::Type(answer)) => super::types::answer(answer, form.config(), display),
+        Ok(ProjectResponse::Definition(answer)) => {
+            super::references::definition(answer, form.config())
+        }
         Ok(ProjectResponse::Constructs(answer)) => super::constructs::answer(answer, display),
         Ok(ProjectResponse::Files(_)) => unreachable!("files are outlined by cli::outlines"),
-        Ok(ProjectResponse::Selections(_)) => {
+        Ok(
+            ProjectResponse::Selections(_)
+            | ProjectResponse::Unanswered { .. }
+            | ProjectResponse::Rest { .. },
+        ) => {
             unreachable!("several selections are delivered by cli::selections")
         }
+        Ok(ProjectResponse::CheckNames(_)) => unreachable!("names are delivered by cli::check"),
         Ok(ProjectResponse::Edit(_)) => unreachable!("edit requests are delivered by cli::editing"),
         Ok(ProjectResponse::CheckLoad(_)) => {
             unreachable!("load checks are delivered by cli::doctor")

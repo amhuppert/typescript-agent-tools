@@ -473,15 +473,12 @@ impl<'s> Parser<'s> {
             Identifier,
             token.start,
             token.end,
-            fields![("escapedText", Value::Text(text))],
+            fields![("escapedText", escape_leading_underscores(text))],
         )
     }
 
     fn jsdoc_name(&self, id: NodeId) -> &str {
-        match self.nodes[id.0].field("escapedText") {
-            Some(Value::Text(text)) => text,
-            _ => "",
-        }
+        self.nodes[id.0].identifier_name().unwrap_or_default()
     }
 
     /// Native `createMissingIdentifier` does not consume the unexpected token.

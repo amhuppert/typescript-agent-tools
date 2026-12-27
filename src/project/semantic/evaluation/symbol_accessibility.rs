@@ -839,21 +839,21 @@ impl Evaluator<'_, '_> {
             .map(|needed| needed.unwrap_or(false)))
     }
 
+    /// `resolveAlias` for a search of the names in scope, which asks only which
+    /// symbol an alias stands for. That is TypeScript's own answer also where a
+    /// failure is beside it: `unknownSymbol`, which is no symbol that a name is
+    /// looked for, or a module with an export that leads nowhere. Such a failure
+    /// is one of what uses the alias, and not one of the name.
     fn accessibility_resolve_alias_completion(
         &mut self,
         symbol: ReferenceSymbol,
         consumer: &Location,
     ) -> NativeResult<ReferenceSymbol> {
-        let mut sequence = NativeSequence::new();
-        let result = (|| {
-            let target = sequence
-                .read(self.resolve_alias_target_completion(symbol, consumer))?
-                .ok_or_else(|| {
-                    super::super::internal("resolveAlias returned nil during accessibility")
-                })?;
-            Ok(target)
-        })();
-        sequence.finish(result)
+        let resolved = self.resolve_alias_target_completion(symbol, consumer)?;
+        let target = resolved.value().ok_or_else(|| {
+            super::super::internal("resolveAlias returned nil during accessibility")
+        })?;
+        Ok(NativeCompletion::clean(target))
     }
 
     pub(super) fn accessibility_external_declaration(
