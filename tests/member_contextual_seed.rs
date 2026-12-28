@@ -65,6 +65,7 @@ fn filtered_contextual_seed_retains_its_declaration_metadata() {
                 },
                 filters: ReferenceFilters {
                     calls: true,
+                    writes: false,
                     exclude_tests,
                     exclude_stories: false,
                     file: None,

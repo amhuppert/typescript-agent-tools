@@ -168,7 +168,7 @@ pub(super) fn is_suite(entry: &TestEntry) -> bool {
 /// The call spelling and name of `statement`, when it is a test call. A
 /// test chain's name is its call's first argument as written; a hook and a
 /// call without arguments have none.
-fn test_call(ast: &Ast<'_>, statement: NodeId) -> Option<(String, Option<NodeId>)> {
+pub(crate) fn test_call(ast: &Ast<'_>, statement: NodeId) -> Option<(String, Option<NodeId>)> {
     let node = ast.node(statement);
     if node.syntax_kind != SyntaxKind::ExpressionStatement {
         return None;

@@ -51,6 +51,9 @@ impl Catalog {
                 continue;
             }
             let selected = match &checked {
+                Ok(()) if hit.row.as_ref().is_some_and(|row| row.changed.is_some()) => {
+                    Ok(Vec::new())
+                }
                 Ok(()) => self.select(selector).map(|selection| selection.0),
                 Err(_) => Ok(Vec::new()),
             };
@@ -137,6 +140,9 @@ impl Catalog {
     fn around_row(&self, hit: &Hit) -> Option<SelectedSite> {
         let source = &self.index.source;
         let offset = match (&hit.selector, &hit.row, &hit.text) {
+            (Selector::At(position), Some(row), _) if row.changed.is_some() => {
+                return self.changed(source.offset(*position).ok()?);
+            }
             (Selector::At(position), Some(row), _) if hit.names_declared() => {
                 let offset = source.offset(*position).ok()?;
                 self.members().is_row_at(offset, row).then_some(offset)?
@@ -169,6 +175,20 @@ impl Catalog {
                 }
             }
             (Some(text), Selector::Line(line)) => Ok(text.check(source, *line, path)?),
+            (_, Selector::At(position))
+                if hit.row.as_ref().is_some_and(|row| row.changed.is_some()) =>
+            {
+                let label = source
+                    .offset(*position)
+                    .ok()
+                    .and_then(|offset| self.changed(offset))
+                    .map(|site| self.label(site));
+                if label == hit.row.as_ref().and_then(|row| row.changed.clone()) {
+                    Ok(())
+                } else {
+                    Err(crate::navigation::hit::gone(position.line, path).into())
+                }
+            }
             (_, Selector::At(position))
                 if hit.row.is_some() && source.offset(*position).is_err() =>
             {

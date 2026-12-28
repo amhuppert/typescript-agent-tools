@@ -17,12 +17,12 @@ const MINIMAL_LIMIT: usize = 2_000;
 
 /// One line of a text: its content and its break, empty for the last line.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Line<'t> {
-    content: &'t str,
-    end: &'t str,
+pub(super) struct Line<'t> {
+    pub(super) content: &'t str,
+    pub(super) end: &'t str,
 }
 
-fn lines(text: &str) -> Vec<Line<'_>> {
+pub(super) fn lines(text: &str) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
     let mut start = 0;
     for line_break in line_breaks(text) {

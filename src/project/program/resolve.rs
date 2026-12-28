@@ -1421,15 +1421,14 @@ impl<'a> Resolver<'a> {
             };
             let mut directories: Vec<String> = Vec::new();
             for entry in entries {
-                match self.host.disk.entry(&entry.path()) {
-                    Ok(Some(disk::Entry::Directory)) => {
-                        match paths::exact_name(entry.file_name()) {
-                            Ok(name) => directories.push(name),
-                            Err(lossy) => self.host.fail(paths::inexact_name(&root, &lossy)),
-                        }
-                    }
+                let path = Path::new(&root).join(&entry);
+                match self.host.disk.entry(&path) {
+                    Ok(Some(disk::Entry::Directory)) => match paths::exact_name(entry) {
+                        Ok(name) => directories.push(name),
+                        Err(lossy) => self.host.fail(paths::inexact_name(&root, &lossy)),
+                    },
                     Ok(_) => {}
-                    Err(error) => self.host.fail(io_error(&entry.path(), &error)),
+                    Err(error) => self.host.fail(io_error(&path, &error)),
                 }
             }
             directories.sort();

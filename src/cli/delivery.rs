@@ -60,7 +60,7 @@ use crate::process_limits;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use typescript_parser::analysis::{
     AnalysisError, InputErrorKind, QueryErrorKind, SemanticErrorKind,
@@ -410,13 +410,14 @@ impl Display {
     /// edit whose fragment is `-` does: no command can repeat it to show
     /// what a cut withholds, so nothing is cut, and a `--limit N` that
     /// would cut is refused before stdin is read.
-    pub(crate) fn reading_stdin(&self) -> Result<Display, Failure> {
+    pub(crate) fn reading_stdin(&self, batch: bool) -> Result<Display, Failure> {
         match self.limit {
             Limit::At(bound) => Err(Failure::new(
                 Code::FlagScope,
                 format!(
-                    "{} {bound} needs every fragment in a file: a command repeating this edit to show what the limit withholds cannot read stdin again",
-                    FlagId::Limit
+                    "{} {bound} needs {} in a file: a command repeating this edit to show what the limit withholds cannot read stdin again",
+                    FlagId::Limit,
+                    if batch { "the batch" } else { "every fragment" }
                 ),
             )),
             Limit::Default | Limit::All => Ok(Display {
@@ -482,6 +483,22 @@ impl Display {
             Some(_) => &LINES_AROUND,
             None => &LINES,
         }
+    }
+
+    /// A write cannot be repeated to see more rows. Offer a read of
+    /// current names in those files, including their importers.
+    pub(crate) fn patch_names(&self, config: &str, files: &[PathBuf]) -> Display {
+        let mut args = vec![
+            "tsparse".into(),
+            FlagId::Check.to_string(),
+            FlagId::Project.to_string(),
+            config.into(),
+        ];
+        if self.gives(Read::Flag(FlagId::Json)) {
+            args.push(FlagId::Json.to_string());
+        }
+        args.extend(files.iter().map(|path| paths::shown(path)));
+        Display::new(self.operation, self.limit, self.spill, args)
     }
 
     /// The cap of `bounded`, one of the registry's bounded lists. A request
@@ -601,8 +618,13 @@ impl Cap<'_> {
         };
         self.display.mark_cut();
         let name = self.display.selection.as_deref().unwrap_or(name);
+        let follow = if self.display.operation.id == OperationId::ApplyPatch {
+            "check current names after applying"
+        } else {
+            "see all"
+        };
         format!(
-            "{name}: {total} {}, the first {first} shown; see all with: {}",
+            "{name}: {total} {}, the first {first} shown; {follow} with: {}",
             self.items(total),
             self.command()
         )
@@ -647,6 +669,7 @@ impl Cap<'_> {
             List::Candidates => ("candidate", "candidates"),
             List::Lines => ("line", "lines"),
             List::DiffLines => ("diff line", "diff lines"),
+            List::EditFiles => ("file", "files"),
             List::Sites => ("site", "sites"),
             List::Lacks => ("lacking property", "lacking properties"),
             List::Gaps => ("gap line", "gap lines"),
@@ -689,6 +712,14 @@ impl Cap<'_> {
             line.push(' ');
             line.push_str(scope);
         }
+        if self
+            .display
+            .args
+            .iter()
+            .any(|(arg, read)| *read == Some(Read::Value(FlagId::EditBatch)) && arg == "-")
+        {
+            line.push_str("; supply the same batch on stdin");
+        }
         if let Some(note) = note {
             line.push_str("; ");
             line.push_str(note);
@@ -715,6 +746,7 @@ impl Cap<'_> {
             | List::LiteralChars
             | List::Lines
             | List::DiffLines
+            | List::EditFiles
             | List::Sites
             | List::Lacks
             | List::Gaps
@@ -1374,6 +1406,14 @@ pub(crate) const SYNTAX_ERROR: u8 = 1;
 /// an unsupported site, an invalid fragment, a boundary or attachment
 /// violation, a stale file, or recorded edits that no longer prepare.
 pub(crate) const REJECTED: u8 = 1;
+
+pub(crate) fn patch_failure_code(refusal: &typescript_parser::editing::patch::Refusal) -> u8 {
+    if refusal.problems.iter().any(|p| p.io) {
+        2
+    } else {
+        REJECTED
+    }
+}
 
 /// The exit code of a plan that cannot be loaded: 2 when it could not be
 /// read or is not a plan, as for other unreadable input; 1 when another

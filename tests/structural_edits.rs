@@ -282,7 +282,7 @@ fn project_preview(service: &support::service::Service, edit: Value, code: i32) 
 }
 
 #[test]
-fn a_move_previews_the_import_bridge_and_binds_both_files() {
+fn a_move_imports_a_name_still_used_in_the_old_file_and_binds_its_callers() {
     let source = "export function run(n: number) { return n + 1; }\nexport const value = run(1);";
     let dest = "export const untouched = true;\n";
     let service = support::service::Service::new(&[
@@ -322,10 +322,6 @@ fn a_move_previews_the_import_bridge_and_binds_both_files() {
 fn moves_reject_collisions_captures_and_stale_destinations() {
     for (source, dest) in [
         ("export function run(){}", "const run=1;"),
-        (
-            "const local=3; export function run(){return local;}",
-            "export {};",
-        ),
         ("function run(){}", "export {};"),
     ] {
         let service = support::service::Service::new(&[("old.ts", source), ("new.ts", dest)]);
@@ -365,11 +361,11 @@ fn a_move_preserves_type_only_exports_and_requires_a_distinct_project_destinatio
     );
     run(&svc.fixture, &["--apply", "plan.json"], 0);
     let source = std::fs::read_to_string(svc.fixture.path("old.ts")).unwrap();
+    assert!(!source.contains("Args"), "{source}");
+    let importer = std::fs::read_to_string(svc.fixture.path("use.ts")).unwrap();
     assert!(
-        source.contains("import type { Args } from")
-            && source.contains("./sub/new")
-            && source.contains("export type { Args };"),
-        "{source}"
+        importer.contains("import type { Args } from './sub/new';"),
+        "{importer}"
     );
     let f = Fixture::new(&[
         ("old.ts", "export function f(){}"),
@@ -410,7 +406,7 @@ fn rename_checks_the_rebound_project_and_keeps_aliases_comments_and_shadows() {
     assert!(doc.to_string().contains("launch"));
     assert_eq!(
         doc["verification"],
-        json!({"renamed":5,"remaining":0,"scope":"lexical_references"})
+        json!({"renamed":5,"remaining":0,"scope":"references"})
     );
     let f = &service.fixture;
     run(f, &["--apply", "plan.json"], 0);
@@ -492,14 +488,9 @@ fn renaming_one_binding_checks_utf16_coordinates_and_refuses_shorthands() {
 }
 
 #[test]
-fn a_move_cannot_capture_an_existing_use_or_retarget_a_relative_import() {
+fn a_move_cannot_capture_an_existing_use_or_change_import_meta() {
     for (source, destination) in [
         ("export function run(){}", "export const val=run();"),
-        (
-            "export function run(){return import('./data');}",
-            "export {};",
-        ),
-        ("export type run=import('./data').Item;", "export {};"),
         (
             "export function run(){return import.meta.url;}",
             "export {};",
@@ -585,7 +576,7 @@ fn imports_check_lexical_scope_and_preserve_separators() {
         "declare module 'x' {}",
         "const f=function x(){};",
     ] {
-        assert!(apply(source, add.clone()).contains("import {x}"));
+        assert!(apply(source, add.clone()).contains("import { x }"));
     }
     for source in [
         "if(cond){var x=1;}",
@@ -608,7 +599,10 @@ fn imports_check_lexical_scope_and_preserve_separators() {
     let remove = import("remove_import", "import {x} from './m';");
     for (source, result) in [
         ("import D,{x}from './m';", "import D from './m';"),
-        ("import {a,\u{feff}x} from './m';", "import {a} from './m';"),
+        (
+            "import {a,\u{feff}x} from './m';",
+            "import { a } from './m';",
+        ),
     ] {
         assert_eq!(apply(source, remove.clone()), result);
     }
@@ -1199,5 +1193,27 @@ fn a_move_uses_the_destination_line_breaks_outside_literals() {
                 "{dest}export function run() {{\r\n  return new.target ? `one\ntwo` : '';\r\n}}\r\n"
             )
         );
+    }
+}
+
+#[test]
+fn editing_a_named_list_wraps_after_eighty_columns() {
+    for width in [79, 80, 81] {
+        let name = "x".repeat(width - "import { , b } from './m';".len());
+        let expected = if width <= 80 {
+            format!("import {{ {name}, b }} from './m';")
+        } else {
+            format!("import {{\n  {name},\n  b,\n}} from './m';")
+        };
+        let added = apply(
+            &format!("import {{ {name} }} from './m';"),
+            import("add_import", "import { b } from './m';"),
+        );
+        let removed = apply(
+            &format!("import {{\n  {name},\n  b,\n  c,\n}} from './m';"),
+            import("remove_import", "import { c } from './m';"),
+        );
+        assert_eq!(added, expected);
+        assert_eq!(removed, expected);
     }
 }

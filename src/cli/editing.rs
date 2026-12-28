@@ -4,16 +4,14 @@
 //! reads the request's inputs, checks that outputs alias no input or
 //! target, and lays out each outcome, which `super::delivery` delivers.
 //!
-//! Text output for a preview is, per edit, its selected site and where it
-//! changes the file, then in a project the names it leaves unresolved, then a
-//! unified diff of every changed file, then the saved plan and the command
-//! that applies it. JSON gives the same outcome,
-//! files, changes, and diffs as one document, with that command as `next`.
-//! Every edit document names its `effect` on the files, independently of
-//! any error. A preview shows at most its cap of each changed file's diff
-//! lines, and an unselected edit its cap of candidates, as show does
-//! (`super::delivery::Cap`); every changed file is listed, and the cut
-//! leaves the outcome and `effect` as they are.
+//! A preview lists the selected sites of ordinary edits or the number of
+//! places in each changed file of a project refactoring. Text and JSON
+//! share the diff order and limits. Project refactorings share one budget
+//! across files. Ordinary edits have a separate budget for each file.
+//! Display limits affect neither the saved plan nor the reported effect.
+
+mod patch;
+pub(super) use patch::changed_row;
 
 use super::Failure;
 use super::batch::{self, Fragment, Pending};
@@ -27,7 +25,7 @@ use super::help;
 use super::navigation;
 use super::paths;
 use super::query;
-use super::registry::{DIFF_LINES, FlagId, NEW_PROBLEMS, OperationId};
+use super::registry::{DIFF_LINES, EDIT_FILES, EDIT_USERS, FlagId, NEW_PROBLEMS, OperationId};
 use super::request::{EditAction, EditCommand, EditSource};
 use serde_json::{Value, json};
 use std::io;
@@ -35,7 +33,7 @@ use std::path::{Path, PathBuf};
 use typescript_parser::analysis::AnalysisError;
 use typescript_parser::editing::{
     self, Applied, Edit, EditRequest, Effect, FileState, LoadError, LoadErrorKind, Operation,
-    Outcome, PreparedBatch, Rejection, Unselected,
+    Outcome, PreparedBatch, PreparedFile, Rejection, RejectionKind, Unselected,
 };
 use typescript_parser::name_check::NewNames;
 use typescript_parser::navigation::{Show, ShowQuery};
@@ -70,6 +68,7 @@ pub(crate) fn documents(operation: OperationId) -> Option<Documents> {
             Some(PREPARED)
         }
         OperationId::Apply => Some(UNAPPLIED),
+        OperationId::ApplyPatch => Some(patch::DOCUMENTS),
         OperationId::Parse
         | OperationId::Outline
         | OperationId::TestOutline
@@ -112,6 +111,11 @@ pub(crate) fn run(command: EditCommand) -> Result<(), Delivered> {
             plan,
         } => prepare(&command, source, project.as_ref(), plan.as_deref()),
         EditAction::Apply { plan } => apply(&command, plan),
+        EditAction::Patch {
+            input,
+            plan,
+            project,
+        } => patch::run(&command, input, plan.as_deref(), project.as_deref()),
     }
 }
 
@@ -178,17 +182,19 @@ fn prepare(
             });
         }
     };
-    // A command repeating these edits could not read their stdin again,
-    // so what reads it is never cut (`Display::reading_stdin`).
-    let stdin = pending.iter().any(|edit| match &edit.fragment {
-        Fragment::From(from) => from == Path::new("-"),
-        Fragment::Inline(_) => false,
-    });
+    // A project refactoring can affect many files even for a one-line
+    // batch. Its expansion asks for that same input on stdin again.
+    let batch_stdin = matches!(source, EditSource::Batch(path) if path == Path::new("-"));
+    let stdin = batch_stdin
+        || pending.iter().any(|edit| match &edit.fragment {
+            Fragment::From(from) => from == Path::new("-"),
+            Fragment::Inline(_) => false,
+        });
     let once;
-    let display = if stdin {
+    let display = if stdin && !pending.iter().any(|edit| edit.operation.project_only()) {
         once = command
             .display
-            .reading_stdin()
+            .reading_stdin(batch_stdin)
             .map_err(|failure| delivery::fail(route, failure))?;
         &once
     } else {
@@ -203,7 +209,7 @@ fn prepare(
         .collect();
     let base_file = named.first().cloned();
     for edit in &pending {
-        if edit.operation == Operation::MoveDeclaration
+        if edit.operation.moves()
             && let Fragment::Inline(to) = &edit.fragment
         {
             named.push(to.into());
@@ -214,7 +220,7 @@ fn prepare(
     // outcome, a failure to read one included, creates one of them.
     let batch = match source {
         EditSource::One { .. } => None,
-        EditSource::Batch(path) => Some(path.as_path()),
+        EditSource::Batch(path) => (!batch_stdin).then_some(path.as_path()),
     };
     let fragments = pending.iter().filter_map(|edit| match &edit.fragment {
         Fragment::From(from) if from != Path::new("-") => Some(from.as_path()),
@@ -241,7 +247,7 @@ fn prepare(
                 Ok(Ok(ProjectResponse::Edit(selected))) => match *selected {
                     Outcome::Ready(selection) => editing::bind(&selection).map(|bound| {
                         bound.map(|bound| {
-                            names = Some(bound.names);
+                            names = Some(bound.names.map_err(NamesError::Analysis));
                             bound.batch
                         })
                     }),
@@ -263,7 +269,7 @@ fn prepare(
         Ok(Outcome::Unselected(unselected)) => {
             unselected_delivery(unselected, project_path, display)
         }
-        Ok(Outcome::Rejected(rejection)) => rejected(rejection, project_path),
+        Ok(Outcome::Rejected(rejection)) => rejected(rejection, project_path, display),
         Ok(Outcome::Ready(batch)) => {
             if let Some(plan) = plan
                 && let Err(error) = batch.save(plan)
@@ -318,6 +324,14 @@ fn outputs<'a>(output: Option<&'a str>, plan: Option<&'a Path>) -> Vec<(FlagId, 
 /// reads or edits.
 const NEW_FILES: &str = "no outcome may replace a file the command read or edits";
 
+fn output_exists(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Refuse a result (`--output`) or plan path that exists, even as a
 /// symbolic link to nothing: an editing command writes both only as new
 /// files, so no outcome replaces a file it read, selected, or edits. The
@@ -325,8 +339,8 @@ const NEW_FILES: &str = "no outcome may replace a file the command read or edits
 /// "Refusal wording").
 fn new_outputs(output: Option<&str>, plan: Option<&Path>) -> Result<(), Failure> {
     for (flag, path) in outputs(output, plan) {
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => {
+        match output_exists(path) {
+            Ok(true) => {
                 return Err(Failure::new(
                     Code::Output,
                     format!(
@@ -336,7 +350,7 @@ fn new_outputs(output: Option<&str>, plan: Option<&Path>) -> Result<(), Failure>
                 )
                 .with_why(NEW_FILES));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(false) => {}
             Err(error) => {
                 return Err(Failure::new(
                     Code::Output,
@@ -417,65 +431,119 @@ fn saved_plan(plan: &Path) -> String {
     }
 }
 
-/// Each file's diff, and how many of its lines its cap shows.
-struct Diffs {
-    diffs: Vec<(String, usize)>,
+/// Text and JSON share one order and budget. Ordinary edits still get
+/// their own budget per file, even when prepared with --project.
+struct Diffs<'a> {
+    shown: Vec<(&'a PreparedFile, String)>,
     total: usize,
     returned: usize,
+    files: usize,
+    places: usize,
+    cut: Vec<String>,
 }
 
-impl Diffs {
-    /// `name` gives each file's name as results name it, or as text does.
-    fn new(batch: &PreparedBatch, cap: delivery::Cap, name: impl Fn(&str) -> String) -> Self {
-        let mut total = 0;
-        let mut returned = 0;
-        let diffs = batch
+impl<'a> Diffs<'a> {
+    fn new(batch: &'a PreparedBatch, display: &Display, name: impl Fn(&str) -> String) -> Self {
+        let project = batch.project_request().is_some();
+        let mut files: Vec<_> = batch
             .files()
             .iter()
-            .map(|file| {
-                let diff = file.diff_of(&name(file.display()));
-                let lines = diff.split_inclusive('\n').count();
-                let shown = cap.shown(lines);
-                total += lines;
-                returned += shown;
-                (diff, shown)
-            })
+            .filter(|f| !project || f.changes())
             .collect();
-        Self {
-            diffs,
-            total,
-            returned,
+        if project {
+            files.sort_by_key(|file| {
+                if file.edits().iter().any(|e| e.operation.moves()) {
+                    0
+                } else if file
+                    .edits()
+                    .iter()
+                    .any(|e| e.operation == Operation::ReceiveDeclaration)
+                {
+                    1
+                } else {
+                    2
+                }
+            });
         }
+        let cap = display.cap(&DIFF_LINES);
+        let limit = if project {
+            display.cap(&EDIT_FILES).shown(files.len())
+        } else {
+            files.len()
+        };
+        let mut out = Self {
+            shown: Vec::new(),
+            total: 0,
+            returned: 0,
+            files: files.len(),
+            places: 0,
+            cut: Vec::new(),
+        };
+        for file in files {
+            out.places += file.edits().len();
+            let path = name(file.display());
+            let mut diff = file.diff_of(&path);
+            let lines = diff.split_inclusive('\n').count();
+            out.total += lines;
+            if out.shown.len() >= limit {
+                continue;
+            }
+            let shown = if project {
+                cap.shown(out.total) - out.returned
+            } else {
+                cap.shown(lines)
+            };
+            if shown < lines {
+                diff.truncate(diff.split_inclusive('\n').take(shown).map(str::len).sum());
+                if !project {
+                    out.cut.push(path);
+                }
+            }
+            out.returned += shown;
+            out.shown.push((file, diff));
+        }
+        out
     }
+}
 
-    /// The lines of the `index`th file's diff its cap shows, each with its
-    /// newline, and whether that is all of them.
-    fn shown(&self, index: usize) -> (&str, bool) {
-        let (diff, shown) = &self.diffs[index];
-        let end = diff.split_inclusive('\n').take(*shown).map(str::len).sum();
-        (&diff[..end], end == diff.len())
+fn record_cut(document: &mut Value, cap: delivery::Cap, total: usize, returned: usize) {
+    if let Some(mut display) = cap.display(total, returned) {
+        if let Some(Value::Object(others)) = document.get_mut("display").map(Value::take) {
+            display.as_object_mut().expect("a display").extend(others);
+        }
+        document["display"] = display;
     }
+}
+
+enum NamesError {
+    Analysis(AnalysisError),
+    Service(Failure),
 }
 
 /// What a batch does to the names of its project.
 #[derive(Clone, Copy)]
 struct Names<'a> {
     /// Or why they could not be checked.
-    names: &'a Result<NewNames, AnalysisError>,
+    names: &'a Result<NewNames, NamesError>,
     base: Base<'a>,
 }
 
-impl Names<'_> {
+impl<'a> Names<'a> {
     /// Add to the document of a preview what `--check --project` has in its
     /// own, and the cut of its rows to `display`.
     fn name_in(self, document: &mut Value, cap: delivery::Cap) {
         let names = match self.names {
             Ok(names) => names,
             Err(error) => {
-                let failure = delivery::failure_json(PREPARED.operation, self.base, error, &[]);
                 document["nameProblems"] = Value::Null;
                 document["notJudged"] = Value::Null;
-                document["namesError"] = failure["error"].clone();
+                document["namesError"] = match error {
+                    NamesError::Analysis(error) => {
+                        delivery::failure_json(PREPARED.operation, self.base, error, &[])["error"]
+                            .clone()
+                    }
+                    NamesError::Service(failure) => failure.error(),
+                };
                 return;
             }
         };
@@ -488,29 +556,26 @@ impl Names<'_> {
             names: names.unjudged,
             modules: &names.missing,
         });
-        if let Some(mut display) = cap.display(total, shown) {
-            if let Some(Value::Object(others)) = document.get_mut("display").map(Value::take) {
-                display.as_object_mut().expect("a display").extend(others);
-            }
-            document["display"] = display;
-        }
+        record_cut(document, cap, total, shown);
     }
 
-    /// The lines of a preview about names, and the notice of a cut.
-    fn text(self, project: &Path, cap: delivery::Cap) -> (String, String) {
-        let names = match self.names {
-            Ok(names) => names,
-            Err(error) => {
-                let why = delivery::failure_text(self.base, error);
-                return (format!("names were not checked: {why}\n"), String::new());
-            }
-        };
+    /// The rows, the notice on stderr and the count before any cut.
+    /// A preview puts the count above the rows, a patch in its verdict.
+    fn text(
+        self,
+        project: &Path,
+        cap: delivery::Cap,
+    ) -> Result<(&'a NewNames, usize, Text), String> {
+        let names = self.names.as_ref().map_err(|error| {
+            let why = match error {
+                NamesError::Analysis(error) => delivery::failure_text(self.base, error),
+                NamesError::Service(failure) => failure.text(),
+            };
+            format!("names were not checked: {why}")
+        })?;
         let mut text = String::new();
         let rows = names.rows();
         let shown = cap.shown(rows.len());
-        if !rows.is_empty() {
-            text.push_str(&format!("{NEW_NAMES}: {}\n", rows.len()));
-        }
         for row in &rows[..shown] {
             text.push_str(&check::text(project, row));
             text.push('\n');
@@ -522,12 +587,31 @@ impl Names<'_> {
                 check::behind(&names.missing)
             ));
         }
-        (text, cap.notice(NEW_NAMES, rows.len(), shown))
+        Ok((
+            names,
+            rows.len(),
+            Text {
+                body: text,
+                notice: cap.notice(NEW_NAMES, rows.len(), shown),
+            },
+        ))
     }
 }
 
 /// The line over the rows of the names that an edit leaves unresolved.
 const NEW_NAMES: &str = "new name problems";
+
+fn notices(batch: &PreparedBatch) -> String {
+    let mut rows = String::new();
+    for notice in batch.notices() {
+        rows.push_str(&paths::place(batch.project(), &notice.file));
+        if let Some(at) = notice.position {
+            rows.push_str(&format!(":{}:{}", at.line, at.column));
+        }
+        rows.push_str(&format!(" {}\n", paths::message(&notice.message)));
+    }
+    rows
+}
 
 /// The forms of a prepared batch: its edits, in a project what they do to its
 /// names, and the diffs its cap shows.
@@ -538,29 +622,35 @@ fn preview<'a>(
     display: &'a Display,
 ) -> Delivery<'a> {
     let cap = display.cap(&DIFF_LINES);
+    let files_cap = display.cap(&EDIT_FILES);
+    let project_edit = batch.project_request().is_some();
     let names_cap = display.cap(&NEW_PROBLEMS);
     let renamed = batch
         .files()
         .iter()
         .flat_map(|f| f.edits())
-        .filter(|e| e.operation == Operation::RenameSymbol)
+        .filter(|e| {
+            matches!(
+                e.operation,
+                Operation::RenameSymbol | Operation::RenameBinding
+            )
+        })
         .count();
     Delivery {
         code: 0,
         text_is_result: true,
         document: Box::new(move |writer, pretty| {
-            let diffs = Diffs::new(batch, cap, str::to_owned);
-            let files: Vec<Value> = batch
-                .files()
+            let diffs = Diffs::new(batch, display, str::to_owned);
+            let files: Vec<Value> = diffs
+                .shown
                 .iter()
-                .enumerate()
-                .map(|(index, file)| {
+                .map(|(file, diff)| {
                     json!({
                         "file": file.display(),
                         "path": file.path().to_str(),
                         "changed": file.changes(),
                         "edits": file.edits(),
-                        "diff": diffs.shown(index).0,
+                        "diff": diff,
                     })
                 })
                 .collect();
@@ -572,9 +662,12 @@ fn preview<'a>(
                 "files": files,
                 "plan": plan.and_then(Path::to_str),
             });
+            if !batch.notices().is_empty() {
+                document["notices"] = json!(batch.notices());
+            }
             if renamed > 0 {
                 document["verification"] =
-                    json!({"renamed":renamed,"remaining":0,"scope":"lexical_references"});
+                    json!({"renamed":renamed,"remaining":0,"scope":"references"});
             }
             if let Some(project) = batch.project() {
                 document["project"] = json!(project.to_str());
@@ -582,8 +675,10 @@ fn preview<'a>(
             if let Some(argv) = plan.and_then(apply_command) {
                 document["next"] = json!({ "argv": argv });
             }
-            if let Some(display) = cap.display(diffs.total, diffs.returned) {
-                document["display"] = display;
+            record_cut(&mut document, cap, diffs.total, diffs.returned);
+            if project_edit {
+                document["counts"] = json!({"files":diffs.files,"places":diffs.places});
+                record_cut(&mut document, files_cap, diffs.files, diffs.shown.len());
             }
             if let Some(names) = names {
                 names.name_in(&mut document, names_cap);
@@ -592,13 +687,32 @@ fn preview<'a>(
         }),
         text: Some(Box::new(move || {
             let mut notice = String::new();
-            let diffs = Diffs::new(batch, cap, |file| paths::place(batch.project(), file));
+            let diffs = Diffs::new(batch, display, |file| paths::place(batch.project(), file));
             let mut text = String::new();
             if renamed > 0 {
-                text.push_str(&format!("Verified {renamed} renamed lexical references, 0 remaining in the selected group\n"));
+                text.push_str(&format!(
+                    "Verified {renamed} renamed references, 0 remaining in the selected group\n"
+                ));
             }
-            for file in batch.files() {
+            if project_edit {
+                text.push_str(&format!(
+                    "{} {} in {} {}\n",
+                    diffs.places,
+                    if diffs.places == 1 { "place" } else { "places" },
+                    diffs.files,
+                    if diffs.files == 1 { "file" } else { "files" }
+                ));
+            }
+            for (file, _) in &diffs.shown {
                 let place = paths::place(batch.project(), file.display());
+                if project_edit {
+                    let count = file.edits().len();
+                    text.push_str(&format!(
+                        "{place}  {count} place{}\n",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                    continue;
+                }
                 for edit in file.edits() {
                     let anchor = edit.site.anchor;
                     text.push_str(&format!(
@@ -628,9 +742,16 @@ fn preview<'a>(
                         Operation::InsertMember
                         | Operation::ReplaceMember
                         | Operation::DeleteMember => {}
-                        Operation::ReplaceDeclaration => {}
-                        Operation::MoveDeclaration | Operation::ReceiveDeclaration => {}
-                        Operation::RenameSymbol => {}
+                        Operation::ReplaceDeclaration
+                        | Operation::ReplaceText
+                        | Operation::DeleteDeclaration => {}
+                        Operation::MoveDeclaration
+                        | Operation::MoveForward
+                        | Operation::InsertImports
+                        | Operation::ReceiveDeclaration
+                        | Operation::RemoveReexport
+                        | Operation::Repoint => {}
+                        Operation::RenameSymbol | Operation::RenameBinding => {}
                         Operation::AddImport | Operation::RemoveImport => {}
                         Operation::InsertAfter => {
                             text.push_str(&format!(
@@ -645,26 +766,28 @@ fn preview<'a>(
                     text.push('\n');
                 }
             }
-            // The files whose diffs the cap cuts, as text names them.
-            let mut cut = Vec::new();
+            text.push_str(&notices(batch));
             if batch.is_empty() {
                 text.push_str("no change: the edits leave every file as it is\n");
             } else {
                 if let (Some(names), Some(project)) = (names, batch.project()) {
-                    let (lines, cut) = names.text(project, names_cap);
-                    text.push_str(&lines);
-                    notice = cut;
+                    match names.text(project, names_cap) {
+                        Ok((_, total, rows)) => {
+                            if total > 0 {
+                                text.push_str(&format!("{NEW_NAMES}: {total}\n"));
+                            }
+                            text.push_str(&rows.body);
+                            notice = rows.notice;
+                        }
+                        Err(reason) => text.push_str(&format!("{reason}\n")),
+                    }
                 }
                 text.push_str(match names.is_some_and(|names| names.names.is_ok()) {
                     true => "validated: syntax, edit boundaries and names; not type-checked\n",
                     false => "validated: syntax and edit boundaries; not type-checked\n",
                 });
-                for (index, file) in batch.files().iter().enumerate() {
-                    let (diff, whole) = diffs.shown(index);
+                for (_, diff) in &diffs.shown {
                     text.push_str(diff);
-                    if !whole {
-                        cut.push(paths::place(batch.project(), file.display()));
-                    }
                 }
             }
             match plan {
@@ -674,20 +797,31 @@ fn preview<'a>(
                     FlagId::Plan
                 )),
             }
-            let scope = format!("in {}", cut.join(", "));
-            let note = plan.map(|plan| {
-                format!(
-                    "the plan {} holds the complete proposed text",
-                    paths::shown(plan)
-                )
-            });
-            cap.end(
-                &mut text,
-                diffs.total,
-                diffs.returned,
-                Some(&scope),
-                note.as_deref(),
-            );
+            if project_edit {
+                files_cap.end(&mut text, diffs.files, diffs.shown.len(), None, None);
+                cap.end(
+                    &mut text,
+                    diffs.total,
+                    diffs.returned,
+                    None,
+                    Some("git diff shows tracked changes after --apply"),
+                );
+            } else {
+                let scope = format!("in {}", diffs.cut.join(", "));
+                let note = plan.map(|plan| {
+                    format!(
+                        "the plan {} holds the complete proposed text",
+                        paths::shown(plan)
+                    )
+                });
+                cap.end(
+                    &mut text,
+                    diffs.total,
+                    diffs.returned,
+                    Some(&scope),
+                    note.as_deref(),
+                );
+            }
             Text { notice, body: text }
         })),
     }
@@ -736,17 +870,42 @@ fn unselected_delivery<'a>(
 }
 
 /// A rejected batch of edits in files, or in the project `config` names.
-fn rejected<'a>(rejection: &'a Rejection, config: Option<&'a str>) -> Delivery<'a> {
+fn rejected<'a>(
+    rejection: &'a Rejection,
+    config: Option<&'a str>,
+    display: &'a Display,
+) -> Delivery<'a> {
+    let users = display.cap(&EDIT_USERS);
+    let count = if rejection.kind == RejectionKind::RemainingUses {
+        rejection.message.lines().skip(1).count()
+    } else {
+        0
+    };
+    let shown = users.shown(count);
+    let message = move || {
+        if shown < count {
+            rejection
+                .message
+                .lines()
+                .take(shown + 1)
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            rejection.message.clone()
+        }
+    };
     Delivery {
         text_is_result: false,
         code: delivery::REJECTED,
         document: Box::new(move |writer, pretty| {
-            let document = json!({
+            let mut document = json!({
                 "operation": "edit",
                 "outcome": "rejected",
                 "effect": "none",
                 "error": rejection,
             });
+            document["error"]["message"] = json!(message());
+            record_cut(&mut document, users, count, shown);
             write_document(writer, &document, pretty)
         }),
         text: delivery::text(move || {
@@ -761,7 +920,16 @@ fn rejected<'a>(rejection: &'a Rejection, config: Option<&'a str>) -> Delivery<'
             if let Some(edit) = rejection.edit {
                 text.push_str(&format!("edit {}: ", edit + 1));
             }
-            text.push_str(&paths::message(&rejection.message));
+            text.push_str(&paths::message(&message()));
+            users.end(&mut text, count, shown, None, None);
+            if let Some(config) = config
+                && !rejection.gaps.is_empty()
+            {
+                let (lines, notice) =
+                    super::gaps::text(&paths::project(config), &rejection.gaps, display);
+                text.push_str(&lines);
+                text.push_str(&notice);
+            }
             if let Some((position, line)) = &rejection.proposed {
                 text.push_str(&format!(
                     "\n  proposed line {}, column {}: {line}",
@@ -815,8 +983,11 @@ fn apply(command: &EditCommand, plan: &Path) -> Result<(), Delivered> {
             };
         }
     };
+    if batch.patch().is_some() {
+        return patch::present(route, &batch, None, Some(&batch.apply()), None);
+    }
     let applied = batch.apply();
-    match delivery::try_deliver(route, Ok(applied_delivery(&applied))) {
+    match delivery::try_deliver(route, Ok(applied_delivery(&applied, &batch, plan))) {
         Ok(()) => Ok(()),
         Err(Undelivered::Outcome(delivered)) => Err(delivered),
         Err(Undelivered::Write(failure)) => {
@@ -885,7 +1056,49 @@ fn load_failure(error: &LoadError) -> Delivery<'_> {
     }
 }
 
-fn applied_delivery(applied: &Applied) -> Delivery<'_> {
+fn retry(batch: &PreparedBatch, plan: &Path) -> io::Result<Option<String>> {
+    let (Some(request), Some(config), Some(plan)) = (
+        batch.project_request().and_then(batch::recorded),
+        batch.project().and_then(Path::to_str),
+        plan.to_str(),
+    ) else {
+        return Ok(None);
+    };
+    let input = command_line::render(&["printf", r"%s\n", &request]);
+    let mut next = format!(
+        "{}{}.new",
+        if plan.starts_with('-') { "./" } else { "" },
+        plan
+    );
+    while output_exists(Path::new(&next))? {
+        next.push_str(".new");
+    }
+    let command = command_line::render(&[
+        "tsparse",
+        "--edit-batch",
+        "-",
+        "--project",
+        config,
+        "--plan",
+        &next,
+    ]);
+    Ok(Some(format!("{input} | {command}")))
+}
+
+fn applied_delivery<'a>(
+    applied: &'a Applied,
+    batch: &'a PreparedBatch,
+    plan: &'a Path,
+) -> Delivery<'a> {
+    let next = || {
+        if applied.effect == Effect::Unchanged {
+            retry(batch, plan)
+        } else {
+            Ok(None)
+        }
+    };
+
+    let report = applied.effect == Effect::Applied && !batch.notices().is_empty();
     Delivery {
         code: delivery::applied_code(applied),
         text_is_result: delivery::applied_code(applied) == 0,
@@ -902,12 +1115,35 @@ fn applied_delivery(applied: &Applied) -> Delivery<'_> {
                 "files": applied.files,
                 "leftovers": applied.leftovers,
             });
+            if report {
+                document["notices"] = json!(batch.notices());
+            }
             if let Some(failure) = &applied.failure {
                 document["error"] = json!(failure);
+                match next() {
+                    Ok(Some(command)) => document["next"] = json!({"command":command}),
+                    Ok(None) => {}
+                    Err(e) => document["nextError"] = json!(e.to_string()),
+                }
             }
             write_document(writer, &document, pretty)
         }),
-        text: delivery::text(move || applied_text(applied)),
+        text: delivery::text(move || {
+            let mut text = if report {
+                notices(batch)
+            } else {
+                String::new()
+            };
+            text.push_str(&applied_text(applied));
+            match next() {
+                Ok(Some(command)) => {
+                    text.push_str(&format!("\nprepare a new plan with\n{command}"))
+                }
+                Ok(None) => {}
+                Err(e) => text.push_str(&format!("\ncannot choose a new plan path: {e}")),
+            }
+            text
+        }),
     }
 }
 
@@ -922,10 +1158,17 @@ fn applied_text(applied: &Applied) -> String {
             let changed: Vec<String> = applied
                 .files
                 .iter()
-                .filter(|file| file.state == FileState::Replaced)
+                .filter(|file| matches!(file.state, FileState::Replaced | FileState::Created))
                 .map(|file| path(&file.path))
                 .collect();
-            lines.push(format!("applied: {} changed", changed.join(", ")));
+            let shown = changed.len().min(EDIT_FILES.default);
+            lines.push(format!("applied: {} changed", changed[..shown].join(", ")));
+            if shown < changed.len() {
+                lines.push(format!(
+                    "… {} more files. See git diff for tracked changes.",
+                    changed.len() - shown
+                ));
+            }
         }
         Effect::Unchanged | Effect::RolledBack | Effect::RecoveryRequired => {
             if let Some(failure) = &applied.failure {
@@ -941,6 +1184,12 @@ fn applied_text(applied: &Applied) -> String {
                 _ => "recovery required: some files could not be restored".into(),
             });
             for file in &applied.files {
+                if let FileState::RemovalRequired { observed } = &file.state {
+                    lines.push(format!(
+                        "{} holds {observed}; no file existed before",
+                        path(&file.path)
+                    ));
+                }
                 if let FileState::RecoveryRequired { observed, original } = &file.state {
                     lines.push(format!(
                         "{} holds {observed}; its original is kept at {}",
@@ -951,14 +1200,18 @@ fn applied_text(applied: &Applied) -> String {
             }
         }
     }
+    leftover_warnings(applied, &mut lines);
+    lines.join("\n")
+}
+
+fn leftover_warnings(applied: &Applied, lines: &mut Vec<String>) {
     for leftover in &applied.leftovers {
         lines.push(format!(
             "warning: could not remove {}: {}",
-            path(&leftover.path),
+            paths::shown(&leftover.path),
             paths::message(&leftover.message)
         ));
     }
-    lines.join("\n")
 }
 
 #[cfg(test)]

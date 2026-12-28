@@ -44,6 +44,16 @@ fn is_other(program: &str) -> bool {
 /// The files that the commands of the pages name.
 const FILES: &[(&str, &str)] = &[
     (
+        "change.patch",
+        r#"*** Begin Patch
+*** Update File: src/host.ts
+@@ RunHost.launch
+-    return job;
++    return { ...job, state: "done" };
+*** End Patch
+"#,
+    ),
+    (
         "knip.json",
         r#"{ "issues": [{ "file": "src/store.ts", "exports": [{ "name": "Cache", "line": 18, "col": 14 }], "types": [] }] }"#,
     ),
@@ -771,10 +781,9 @@ fn words_with<'a>(text: &'a str, prefix: &'a str, inside: fn(char) -> bool) -> V
         .collect()
 }
 
-/// The page says when to use each operation, but one: `--show` with several
-/// selectors does what `--show-batch` does, and is what agents are to learn.
+/// Agents learn multi-selection `--show` instead of `--show-batch`.
 #[test]
-fn the_page_names_every_operation_but_the_batch_read() {
+fn the_page_names_every_released_operation_but_the_batch_read() {
     let page = skill_page().text;
     let unnamed: Vec<String> = Vocabulary::read()
         .operations

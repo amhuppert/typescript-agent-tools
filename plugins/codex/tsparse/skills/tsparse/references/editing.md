@@ -1,58 +1,148 @@
-# Edit declarations
+# Edit TypeScript
 
-How to replace a body, insert statements, change several files at once, rename a symbol or
-move an export. TSParse finds the place by name, keeps every other byte, and refuses an edit
-that would break the syntax. Use your ordinary edit tool for a change inside a statement, for
-the parameters or the return type alone, for the members of a class, for comments, and for
-JavaScript, which TSParse does not edit. The paths and names in the commands are examples.
-`tsparse --edit-batch --help` and the help of the other three list every flag.
+How to change code with a patch, and how to rename, move or delete declarations together with
+everything that uses them. The paths and names in the commands are examples. The help of
+`--apply-patch` and `--edit-batch` lists every field and flag.
 
-## Prepare, then apply
+| To | Use |
+| --- | --- |
+| change code in one place or in several files; add, delete or move a file; change Markdown, JSON or JavaScript | `--apply-patch` |
+| rename a function, class, variable or type | `rename_symbol` |
+| move declarations to another file | `move_declaration` |
+| delete declarations, and learn what still uses them | `delete_declaration` |
+| stop exporting a name from an `index.ts` | `remove_reexport` |
+| make edits by name, from JSON | the other operations of `--edit-batch` |
 
-An edit command prints a diff and changes nothing. With `--plan` it also saves the exact
-bytes, and `--apply` writes them.
+Do not rename, move or delete with a patch and a search for the uses. The operations also find uses
+that a search misses, such as `(await import("./host")).launchRun`, and change all of them or
+nothing.
+
+## Change code with a patch
+
+Put everything that belongs together into one patch. All changes are checked first, and then
+all are written or none.
 
 ```sh
-tsparse --replace-body --name createStore.read src/store.ts --from - --plan read.plan.json <<'TS'
-{
-  return jobs.find((job) => job.id === id) ?? claim(id);
-}
-TS
-tsparse --apply read.plan.json
+tsparse --apply-patch - --project tsconfig.json <<'PATCH'
+*** Begin Patch
+*** Update File: src/host.ts
+@@ RunHost.launch
+-    return job;
++    return finish(job);
+*** Add File: src/finish.ts
++import type { Job } from "./types";
++
++export function finish(job: Job): Job {
++  return { ...job, state: "done" };
++}
+*** End Patch
+PATCH
 ```
 
-- Read the diff before you apply it.
-- `--from FILE` reads the new text from a file, `--from -` from stdin.
-- `--plan` and `-o` write new files only. Take a new name, or delete the old plan.
-- Do not change the files between the two steps. If one changed, `--apply` writes nothing and
-  exits 1. Prepare the plan again. The same holds for a plan from another version of
-  `tsparse`.
-- Name the FILE and leave `--project` out for an answer in milliseconds. With `--project` the
-  project is loaded with the new text, about 7 s for 5,000 files, and the answer also lists the
-  names and imports that the edit leaves unresolved, under `new name problems`. It does not refuse
-  for them. For several edits, one `--check` afterwards, as below, costs less.
-- Nothing is type-checked. Run the project's type checker or its tests afterwards.
-- An ambiguous name changes nothing and lists the positions. Pass one to `--at`. After any
-  edit, positions below it are old.
-- Selection is by `--name` with a FILE, or `--at FILE:LINE:COLUMN`. `FILE:NAME` does not work
-  here. With `--project tsconfig.json`, `--name` finds the FILE itself. A position always needs
-  its FILE.
+```text
+src/host.ts:13:5 RunHost.launch +1 -1
+src/finish.ts added +5
+src/host.ts:13:12 unresolved_name finish; exported by src/finish.ts:3:17
+applied: 2 changes in 2 files; syntax ok; 1 new name problem
+```
 
-`--apply` reports what happened to the files:
+- The last line is the outcome. A `new name problem` does not undo the patch: it is written, and a
+  name or an import does not resolve now. Here the import of `finish` is missing, and the row says
+  where it is exported. The patch below adds it.
+- With `--project` the project is loaded again, about 8 s for 5,000 files. Without it a patch
+  takes milliseconds, and only the syntax is checked. Then run `--check` once, as below, after the last
+  patch.
+- The format is that of `apply_patch`: `*** Update File:`, `*** Add File:` and `*** Delete File:`, with
+  `*** Move to:` in the line after `*** Update File:`. The lines of a change begin with a space, `-` or `+`.
+- The lines with a space or `-` have to stand in the file as you write them, indentation included.
+- `@@ RunHost.launch` is a name as in `--show FILE:NAME`. It says where the change goes, so that you
+  need no lines of context for that. The change has to stay in the declaration or in the comment
+  above it. The number of a line, the title of a test and a line of the source work too.
+- The rows are input for `--show -`, which prints the changed declarations.
 
-| Effect | Files |
-| --- | --- |
-| `applied`, `no_change` | written, or already as planned |
-| `unchanged` | not touched; the message says why |
-| `rolled_back` | a write failed and all files are as before |
-| `recovery_required` | a file could not be restored; the message names it, so repair it first |
+Without a name, the lines of context say where. They have to be unique in the file:
 
-A replaced file keeps its permission bits, not its extended attributes, ACLs or owner. A file
-with another hard link is refused.
+```sh
+tsparse --apply-patch - --project tsconfig.json <<'PATCH'
+*** Begin Patch
+*** Update File: src/host.ts
+@@
+ import type { Job } from "./types";
++import { finish } from "./finish";
+*** End Patch
+PATCH
+```
 
-## Check the names after any edit
+To add a function or a test beside another one, do not name the other one: the new one is not in it.
+Write a bare `@@` and the lines around the place, or name what holds both, such as the class or the
+title of the `describe`:
 
-Also after an edit with your ordinary tool, or a patch:
+```sh
+tsparse --apply-patch - <<'PATCH'
+*** Begin Patch
+*** Update File: src/store.test.ts
+@@
+     store.claim("a");
+   });
++
++  it("reads a claimed job", () => {
++    createStore({ limit: 0 }).read("a");
++  });
+ });
+*** End Patch
+PATCH
+```
+
+A refused patch exits 1 and has written nothing. It lists all that is wrong, so correct the patch
+and send all of it again:
+
+- `ambiguous`: the lines stand in several places. Each is a row with the `@@` line that selects it.
+- `not found`: the closest source follows, with line numbers, and `!` marks the lines that differ. Copy
+  from there. With `already there` an earlier patch has made the change.
+- `syntax error`: the place is in the new text.
+- `path already exists`: `*** Add File:` never overwrites a file. Update it.
+
+## Rename, move and delete
+
+These print what will change, and write nothing until you apply the plan.
+
+```sh
+tsparse --edit-batch - --project tsconfig.json --plan rename.plan.json <<'JSON'
+{"edits": [{"operation": "rename_symbol", "file": "src/host.ts", "name": "launchRun", "to": "startRun"}]}
+JSON
+tsparse --apply rename.plan.json
+```
+
+| Operation | Fields | What it does |
+| --- | --- | --- |
+| `rename_symbol` | `file`, `name`, `to` | changes every use in the project, `{@link}` and tests included; alone in its batch |
+| `move_declaration` | `file`, `name`, `to` | moves it to the file `to`, which may be new, and changes every importer; give several entries to move several from one file to one other |
+| `delete_declaration` | `file`, `name` | deletes it if nothing uses it, with the imports that led to it; other edits may stand in the same batch |
+| `remove_reexport` | `file`, `name` | deletes the name from an `export { … } from`, and lets its importers import from the file that declares it |
+
+`"at": "LINE:COLUMN"` in place of `name` selects by position, also a test or another statement
+without a name.
+
+- **A move** takes along the imports, comments and private helpers that the source needs. A helper
+  that the old file also uses stays there and gets `export`. The old file keeps no re-export: ask for
+  one with `"reexport": true`.
+- **A deletion** that something still uses exits 1, changes nothing and lists the users. Decide about
+  each. If it should stay, change it, with a `replace_text` in the same batch or with a patch before.
+  If it should go too, add the entry in its row. Afterwards look at the rows `is now unused`, which
+  served only what you deleted, and `is now used only in its own file`, which need no `export` now.
+- **Act on the other rows** that follow the counts. A file that `has no declaration left` stays until you
+  delete it, with the patch line in its row. `still names the old module` is a `vi.mock` or
+  `jest.mock`, whose path is a string that no compiler checks. Change it with a patch.
+- **`incomplete references`** exits 1: a use cannot be decided, so nothing is done. The gap names the
+  place. Read it, and if it is no obstacle make the change with a patch.
+- At most 50 files and 400 lines of diff are printed. Read the rest with `git diff` after `--apply`.
+- `--apply` prepares the edit again. If a new use has come since, it writes nothing, and says how to
+  prepare a new plan.
+- A property, a method and a parameter cannot be renamed so. `--references` lists their uses.
+
+## Check before you finish
+
+After your ordinary edit tool, or patches without `--project`:
 
 ```sh
 tsparse --check --project tsconfig.json
@@ -64,25 +154,44 @@ src/index.ts:1:20 not_exported launchRun from "./host"
 checked 1 changed file and 2 importers: 2 problems
 ```
 
-- It checks the files that git reports as changed, and those that import from them. Name files
-  to check others: `tsparse --check --project tsconfig.json src/host.ts`.
-- `exported by` names files that export the name, for the import that you forgot.
+- It checks the files that git reports as changed, and those that import from them. Name files to
+  check others.
 - `not judged` in the last line, with exit 1: a missing module may declare the name.
-- It is no type check: a wrong argument or a missing member passes. It takes a fraction of the
-  time, so use it between edits, and run the type checker of the project before you finish.
 
-## Replace a body
+Neither this nor an edit checks types: a wrong argument or a missing member passes. Run the type
+checker of the project, or its tests, before you finish.
 
-The text is the whole new body: `{ … }`, or for an arrow function also an expression. An arrow
-that returns an object needs parentheses, `({ ok: true })`. Without them `{ ok: true }` is
-accepted as a block that returns nothing.
+## Edits by name, from JSON
 
-It works on functions, methods, constructors, getters, setters, and on a variable or property
-that holds a function directly. For a class, select the method. To change the signature of a
-top-level function together with its body, use `replace_declaration` below. It does not take a
-method: replace the body here, and change the signature with your ordinary edit tool.
+A patch does the same with less to write. These are for a program that makes edits, or for a new body
+that would repeat a long old one. Name the `file` in each edit and leave `--project` out: the answer
+then takes milliseconds.
 
-## Insert statements
+```sh
+tsparse --edit-batch - --plan edits.plan.json <<'JSON'
+{"edits": [
+  {"operation": "replace_text", "file": "src/store.ts", "name": "Cache.read", "old": "id + this.size", "new": "`${id}:${this.size}`"},
+  {"operation": "replace_body", "file": "src/host.ts", "name": "checkRun", "fragment": "{\n  return launchRun(id);\n}"}
+]}
+JSON
+tsparse --apply edits.plan.json
+```
+
+All edits are selected in the files as they are now, so an earlier one does not move a later one.
+One that fails stops all, and two that overlap conflict. `fragment` holds the new text, or `from` names a
+file that does.
+
+| Operation | Text |
+| --- | --- |
+| `replace_text` | `old`, which stands exactly once in the declaration, and `new` |
+| `replace_body` | the whole new body, `{ … }`, or for an arrow function also an expression; `({ ok: true })` for an object |
+| `replace_declaration` | the whole statement, of the same kind and name; write `export` again, or it is gone. A method is no statement: replace its body |
+| `insert_after` | whole statements, which go after the selected one. `at` selects an `import`, an `it(...)` or an `expect(...)`; `--test-outline FILE` lists the tests |
+| `insert_member`, `replace_member` | one property of an interface, a type or an object, such as `lane?: string` or `lane: z.string()` |
+| `delete_member` | the key alone, such as `lane` |
+| `add_import`, `remove_import` | one named import, without `name` or `at`; module, alias and `type` must match exactly |
+
+`--replace-body` and `--insert-after` do one such edit without JSON:
 
 ```sh
 tsparse --insert-after --at src/store.test.ts:8:3 --from - --plan test.plan.json <<'TS'
@@ -92,85 +201,20 @@ it("reads a job", () => {
 TS
 ```
 
-The text is one or more whole statements. They go after the statement that you select, with its
-indentation:
+## Plans and failures
 
-- `--name` selects the statement that holds the declaration, so a variable means its whole
-  `const` statement.
-- `--at` on the first character of a statement selects that one: an `import`, an `it(...)`, an
-  `expect(...)`. For tests, `tsparse --test-outline FILE` lists those positions.
-- Do not select an import with `--name`. An imported name has none unless the import renames it,
-  and `--name` may then find another declaration, such as a function of that name inside a test.
-- A callback cannot be selected. When the message names the statement around it, use that
-  position.
+- `--plan` and `-o` write new files only. Take a new name, or delete the old plan.
+- `--plan` with `--apply-patch` saves the patch and writes nothing else.
+- If a file changed since the plan was made, `--apply` writes nothing and exits 1. Prepare the plan
+  again. The same holds for a plan from another version of `tsparse`.
+- `--limit all` prints all of a cut preview.
 
-## Several edits at once
-
-Put them in a file. All are selected in the files as they are now, so an earlier edit does not
-move a later one, and one that fails stops all. Two edits of the same text conflict.
-
-```sh
-cat > edits.json <<'JSON'
-{"edits": [
-  {"operation": "insert_member", "file": "src/types.ts", "name": "StoreOptions", "fragment": "timeoutMs?: number;"},
-  {"operation": "add_import", "file": "src/app.ts", "fragment": "import type { Job } from \"./types\";"},
-  {"operation": "replace_declaration", "file": "src/host.ts", "name": "checkRun", "from": "check-run.ts"}
-]}
-JSON
-cat > check-run.ts <<'TS'
-export function checkRun(id: string, times = 1): Job {
-  return new RunHost().start(id.repeat(times));
-}
-TS
-tsparse --edit-batch edits.json --plan edits.plan.json
-```
-
-Each edit has an `operation`, a `file`, a `name` or an `at`, and the new text as `fragment`, or as
-`from` with the name of a file. `at` may be `FILE:LINE:COLUMN` without `file`. A mistake in the
-file exits 2 and lists every wrong field.
-
-| Operation | Text |
+| Effect of a write | Files |
 | --- | --- |
-| `replace_body`, `insert_after` | as above |
-| `replace_declaration` | the whole declaration, of the same kind and name; write `export` again, or it is gone. It has to be a statement: a function, class, interface, type, enum or namespace, or a variable alone in its `const`, `let` or `var`. A member of a class is not |
-| `insert_member`, `replace_member` | one property, such as `lane?: string` or `lane: z.string()` |
-| `delete_member` | the key alone, such as `lane` |
-| `add_import`, `remove_import` | one named import, such as `import { run as start } from "./lib";`, without `name` or `at` |
+| `applied`, `no change` | written, or already so |
+| `unchanged` | not touched; the message says why |
+| `rolled_back` | a write failed, and all files are as before |
+| `recovery_required` | a file could not be restored; the message names it, so repair it first |
 
-- The member operations work on an interface, an object type alias, a variable that holds an
-  object literal, and a call with one object literal, such as `z.object({...})`. They refuse
-  a class, a spread, a computed key and a duplicate key.
-- An import must match the module text, the alias and `type` exactly. Adding extends an import
-  with the same module text and the same `type`, and otherwise writes a new statement:
-  `import type { Job }` does not go into `import { run }` from the same module. Removing the last
-  name removes the statement, unless a default import is left. Check that nothing relied on the
-  module's side effects.
-
-## Rename or move
-
-Each needs `--project`, a batch of its own, and `to` in place of a text.
-
-```sh
-cat > rename.json <<'JSON'
-{"edits": [{"operation": "rename_symbol", "file": "src/host.ts", "name": "launchRun", "to": "startRun"}]}
-JSON
-tsparse --edit-batch rename.json --project tsconfig.json --plan rename.plan.json
-```
-
-`rename_symbol` changes a function, class, variable or type and every reference to it in the
-project, imports included. An alias keeps its own name. Select the original declaration. It
-refuses a member, a parameter property, a shorthand property, a name that would be captured, and a
-project where some reference cannot be decided.
-
-After `import * as lib from "./lib"`, it renames `lib.run()`. It does not rename `lib["run"]()`, a
-use through a copy of the namespace, `const m = lib; m.run()`, or through `await import("./lib")`,
-names in strings, or other projects. `--references --summary` before the rename counts the uses
-through a copy too. Search for the others with `rg`, and run the type checker.
-
-`move_declaration` moves one exported top-level declaration to another file of the project. It
-takes the same fields, with `to` naming the other file, which must exist and may be empty. The
-old file keeps an import and a re-export, so callers go on working. It refuses a declaration
-that uses other names or imports of its file, a namespace and a `let`. Check in both diffs that
-the order in which the modules run still fits.
-
-Prepare the plan again after any other change to the project, not only to the files in the diff.
+A replaced file keeps its permission bits, not its extended attributes, ACLs or owner. A file with
+another hard link is refused.

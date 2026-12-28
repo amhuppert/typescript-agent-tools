@@ -44,8 +44,6 @@ delete, check two things that no compiler reports as a use:
 - Text may name it: a route, a configuration, `object[key]`, and for a member also a type such
   as `Pick<Job, "state">`. Search for the name in quotes with `rg`.
 
-Then run the project's type checker after the deletion.
-
 Read or check many at once. The rows are input for the next command:
 
 ```sh
@@ -69,6 +67,18 @@ jq -r '.issues[] | .file as $f | ((.exports // []) + (.types // []))[]
   | "\($f):\(if .name == "default" then "default" else "\(.line):\(.col)" end)"' knip.json |
   tsparse --references --summary --project tsconfig.json -
 ```
+
+Let `--edit-batch` delete what can go. It finds the imports, refuses while something uses the
+declaration, and names what is unused afterwards:
+
+```sh
+tsparse --edit-batch - --project tsconfig.json --plan delete.plan.json <<'JSON'
+{"edits": [{"operation": "delete_declaration", "file": "src/store.ts", "name": "Cache"}]}
+JSON
+tsparse --apply delete.plan.json
+```
+
+Run the project's type checker after the deletion.
 
 ## List the uses
 
@@ -115,9 +125,7 @@ The form of the name decides what is searched.
 - A bare name that matches nothing exits 1 with `not found`. That is not `no uses`.
 - A member search takes several seconds in a large project, and for a common name, such as
   `open` or `status`, up to a minute. A lexical one takes a moment.
-- The answer does not tell reads from writes. For the writers of a member, pass its rows to
-  `--show -`, and search for a value that is built without the type, as in a database decoder,
-  with `rg`.
+- For the places that set a member, add `--writes`, as under "Filters".
 - A member search finds uses of that member, not of a copy. Where the value is stored under a
   property that another type declares, `{ count: record.count }`, the readers of the copy
   belong to that other property. Ask for it too, and compare with `rg -w` when the name is
@@ -133,12 +141,20 @@ The form of the name decides what is searched.
   before the extension. A helper such as `store.test.helper.ts` stays in.
 - `--calls` keeps calls, `new` and tagged templates. A JSX tag is not a call. To find
   where a component is rendered, leave `--calls` out.
+- `--writes` keeps the places that give it a value: assignments and `delete`, keys of object
+  literals, and its declaration if that has a value. With `--summary`, `no writes` says that
+  nothing sets it after its declaration.
 - `--file FILE` keeps the occurrences in one file. The file in a selector does something
   else: it chooses which declarations are meant.
 
 ```sh
 tsparse --references --project tsconfig.json src/store.ts:createStore --file src/app.ts
+tsparse --references --project tsconfig.json src/types.ts:Job.state --writes   # who sets it?
 ```
+
+Some writes name no member, so `--writes` cannot list them. Search for them with `rg`: a spread or
+`Object.assign`, a change inside the value, as in `job.tags.push(tag)`, and a value that is built
+without the type, as in a database decoder. A JSX attribute that sets a prop is a `gap`, not a row.
 
 The filters choose what is printed and where the search starts. They do not hide a
 problem in a file that the remaining files depend on, even when it is a test.

@@ -17,9 +17,9 @@ only move complexity away from its callers.
 ## Scope and operating conditions
 
 Keep the native Rust implementation, TypeScript 7.0.2 baseline, unpublished
-checkout-built distribution, and local CLI/library callers. Inputs are existing
+checkout-built distribution, and local CLI/library callers. Structural inputs are existing
 UTF-8 TypeScript files, including TSX, under navigation's file-kind rules;
-JavaScript files, which navigation and project queries read, are never edited.
+JavaScript files may be patched as unchecked text.
 Projects use one explicit configuration and its existing searched-file policy.
 Fragments and saved plans are local inputs from the same user; no application
 code, formatter, or shell command runs as part of editing.
@@ -47,20 +47,51 @@ constraint. The replacement must keep the original declaration kind and
 name. Rename opens individual identifier tokens, keeping their syntactic
 positions and protecting all other fields.
 
-A move or rename is one project request. The service selects a declaration
-and expands it into edits in the captured files. A move appends the export
-and forwards it from its old module to preserve consumers. A rename carries
-the expected reference locations after shifting UTF-16 columns for each
-replacement. The client prepares every file, then binds the proposed text
-in an isolated load. The loader keys replacement text by the same path
-identity as ordinary reads. Verification checks that each proposed file
-was present with exactly that text.
+A project refactoring is one request over the captured generation. The
+service expands a rename into identifier and binding-pattern edits. The
+client maps expected positions through the composed changes. A move
+selects all the requested statements in one source file together. The binder supplies the names each statement uses
+and the imports responsible for them. Splitting the uses at the move
+boundary decides which imports travel, which stay and which are needed
+on both sides. Follow private dependencies from the selected statements,
+then from the remaining roots. A dependency reached from both sides stays
+and gains an export. A private dependency reached only from the selection
+moves along, even a private `let`. A shared mutable binding would cross
+a read-only import and is refused. Exporting a shared helper inserts only
+the modifier. The move rebases literal import calls and import types
+from the binder's module requests and checks their targets after loading
+the proposal. Side-effect imports stay in place and get a row. Forwarding keeps the public route intact and needs only
+lexical uses in the original module. A new destination uses the plan's absent-file check.
 
-The binder supplies file-level names for imports and moves. Outline entries
-also include nested properties and cannot answer whether a name is bound
-at file scope. A move checks the target declaration at its new anchor and
-compares reference counts by file, name and role, allowing for the two
-forwarding references. The syntax tree distinguishes `import.meta`, which
+A move and a re-export removal share one importer rewrite. Each public
+name has an old module and a destination export. The reference group
+includes aliases on other routes to the same declaration. The binder's
+resolved requests distinguish those routes, so removing one alias leaves
+the others alone. Each affected file is edited as a unit to split and
+combine lists once. The replaced specifier supplies the relative or alias
+preference. One renderer lays out every import or export group that
+changes. Only groups of two or more named bindings wrap after 80 columns.
+A default type import cannot share a clause with named bindings. Test mocks are string arguments
+outside the reference group and get warning rows.
+
+The client prepares all files and binds the proposed text in an isolated
+load, checking that every file loaded with exactly that text. Each rewritten
+import or export must belong to the destination's reference group. The
+check compares uses per file, other bindings of the same name and the
+declarations behind lexical uses in the destination and moved source.
+The same comparison as a project patch finds new name problems. A new problem stops a project refactoring.
+
+A deletion starts with the same reference groups. Compose the requested
+cuts and replacements in original coordinates before testing which uses
+survive. A statement can introduce several bindings, each checked separately.
+Nested deletions share the outer cut. Report the smallest enclosing declaration,
+test statement or re-export with an optional deletion entry. Remove imports of the deleted symbols and those
+that lost their last use. Check the dependencies of deleted statements
+in the proposed project, ignoring self-recursion. Report an incomplete
+check with the reason instead of losing the row. Leave dependencies and
+the files without declarations for a separate decision.
+
+The syntax tree distinguishes `import.meta`, which
 depends on the source module, from `new.target`, which stays with its
 function. In an empty destination the first insertion uses the same
 layout rules as insertion after a statement, including protection for
@@ -69,18 +100,28 @@ line breaks inside template literals.
 A rename follows only spellings coupled to the declaration. Default
 imports and explicit aliases keep their local names. A qualified access
 such as `ns.run` follows the export of `ns` even when the file has a local
-alias called `run`. Verification compares every expected lexical occurrence,
-including the unchanged aliases.
+alias called `run`. The full reference group also contains semantic reads through stored
+and awaited module objects. A shorthand binding gains an explicit remote
+key. Verification compares every expected occurrence, including aliases,
+against the proposed project. JSDoc links use the same scanner as the
+unused-import check. Only links to a binding that follows the rename
+change. These comment edits open no syntax in the comparison.
+
+Preview text and JSON use the same ordered files and diff budget.
+Project refactorings put both ends of a move first and share the line
+budget across files, including when the batch came from stdin.
+The expansion command drops plan and output paths and asks for the same input.
 
 A barrel can acquire an ambiguous star export before anyone imports
 that name. For both operations, compare the other symbols’ reference
 counts and the modules that resolve or fail to resolve that export
 using the linker's namespace tables. Match modules by path across loads.
-The live service never observes proposed files. The saved plan replays
-recorded edits without selecting new targets. See [editing](editing.md) for the supported cases.
+The live service never observes proposed files. Apply checks that the
+original project request still produces the reviewed changes. See [editing](editing.md) for the supported cases.
 
-File creation and deletion, type checking, simultaneous multi-file visibility
-and automatic crash recovery remain outside the edit contract.
+[Patches](editing.md#patches) add file creation, deletion and moves. Type
+checking, simultaneous multi-file visibility and automatic crash recovery
+remain outside the edit contract.
 
 Application initially targets local filesystems on macOS and Linux, matching
 the service's established platform envelope. Direct preparation can remain
@@ -352,12 +393,13 @@ nothing the binding could trust. All modes now share two contracts:
   selects it (several or none is the `show`-style outcome), and checks a
   position against that file's captured text. It returns each file's
   canonical path, display name, captured analyzed text, and edits as
-  selectors within that file. Selecting parses nothing and reads no file.
-  Transport carries owned data; AST identities never cross processes or
-  outlive their generation.
+  selectors within that file. Moves and re-export removals parse captured
+  text to expand the request. They can mark a destination as new. Selection
+  reads no source from disk. Only owned data crosses the process boundary.
 - **Local preparation and binding:** the invoking process captures each
-  physical file, requires its decoded text to equal the selected text, and
-  prepares every edit to the file from that capture: selection in the file
+  physical file and requires its decoded text to equal the selected text.
+  For a new destination it requires absence. It prepares each edit from
+  that capture using selection in the file
   as `show` selects, policies, composition, and validation. The source owner
   maps the result to exact raw bytes. Together with the identity and batch
   checks, this constructs the applicable batch. A mismatch rejects
@@ -371,12 +413,11 @@ reads, which strip a leading BOM. Neither the service adapter nor an edit
 policy handles that offset itself.
 
 Only the invoking process applies changes. A lost service reply cannot leave an
-unknown write outcome, and transport retries remain read-only. Apply does not
-reload the project: it commits reviewed edits to recorded files, not a new query
-for declarations currently matching the old selector. Changes to other project
-files or configuration do not invalidate this fixed-file batch; project-wide
-validity was never promised. The next ordinary project query refreshes through
-the existing mechanism, including its full-rebuild cost and failed-refresh
+unknown write outcome, and transport retries remain read-only. Apply repeats
+a refactoring request on a fresh local project before staging. A changed
+result is a stale plan. Patch and ordinary structural plans need only their
+recorded files. The next ordinary project query refreshes through the
+existing mechanism, including its full-rebuild cost and failed-refresh
 behavior. No explicit cache patching or second freshness protocol is added.
 
 ### Inside preparation
@@ -491,6 +532,58 @@ scanner. Before adding a compiler-derived rule, search for its TypeScript
 function and existing decision owner, then extend that owner with the port named
 in its documentation, as [AGENTS.md](../AGENTS.md) requires.
 
+### Patches
+
+`editing::patch` reads the Codex format and combines updates to the same
+file. The declaration catalog resolves each header inside the preceding one.
+The range used for matching and for checking a declaration includes its
+leading comment lines. Moves and deletions use the same boundary.
+Blank lines, file pragmas and trailing comments stop the scan.
+Cuts preserve a single separator between surviving statements. A header
+above a dropped first import passes to the next statement. Hints retry the change against the same rules,
+moving out to an enclosing declaration when needed.
+`placement` works on lines alone. It keeps all exact matches, or all matches
+after trimming trailing space when there are no exact ones. Unique matches
+stand in any order. Only when an ordered solution exists do the earliest and
+latest feasible neighbours narrow ambiguous matches. Overlap is checked in
+source order. A miss uses an in-order alignment that ignores indentation
+for display only and still marks differences in it. The update translates the
+placed differences into byte changes for `compose`. For a declaration header,
+`compare` checks the rest of the tree with that declaration open.
+
+A batch can also come from stdin, which leaves only inline or named
+file fragments available. For `replace_text` the declaration catalog sets
+the same range that `--show` prints. Both strings travel in the edit fragment
+for selection and replay. Preparation finds exactly one occurrence, maps
+the line breaks to the file, then hands the byte change to `compose`.
+The declaration is the boundary and the matched text is the extent of the
+change for conflict detection. Comparison stops at an open declaration.
+When it contains another edit, preparation checks the inner changes again
+without the enclosing edit, so a class edit cannot hide an edit that escapes
+a method.
+
+With `--project` the client takes a snapshot of unresolved subjects and
+importers from the service before writing. It maps places through the changes.
+A second service query after applying compares against refreshed bindings.
+The comparison covers the union of importers from both projects, since an
+import can start or stop resolving. A change to a file in the configuration
+chain reaches the whole project. A changed TypeScript path counts as outside
+only if neither generation searched it. After a deletion, the check also covers
+files with missing modules, including imports for side effects. The original
+snapshot retains problems even outside its own importers. Structural previews use the same comparison.
+A failed check reports why without changing the writer's outcome.
+
+A patch preview instead loads the proposed project locally. The loader's
+disk overlay supplies text, bytes, canonical paths, entry kinds and directory
+listings, including new parents and removed children. Include patterns and
+module resolution see the same files. Plans store no name-check results.
+
+Version 2 plans retain the patch with its chosen positions. Replay checks
+the recorded slices and reconstructs the proposals from the original images.
+An absent file has no identity. The action distinguishes creation and
+deletion from an edit of an empty file. A move contributes a deletion and
+a creation carrying the source mode, even when the text stays identical.
+
 ### Inside application
 
 The batch application owner knows which files have been staged, installed, or
@@ -504,6 +597,15 @@ filesystem effect from those per-file outcomes.
 Preparation uses this same owner's capture and identity checks when it binds a
 selection or a plan to a physical file; it does not have a second file-identity
 rule.
+
+A deletion stages the original's backup link only. A creation stages new
+bytes only and installs them with a hard link that fails if the destination
+exists. Restoration checks the installed identity and bytes before unlinking
+a creation, or checks absence before restoring a deletion. Temporary names
+and newly made parent directories belong to the file that created them.
+Release runs in reverse order on failure so siblings are gone before a
+shared directory is removed. A failed removal of a created file reports its
+path for recovery. An original that could not be restored keeps its backup.
 
 The transaction owner does not know TypeScript. The per-file owner does not know
 batch order or whether another file failed. Cleanup and rollback use the same
@@ -539,9 +641,9 @@ public representation is inspectable, but callers cannot turn arbitrary ranges
 into a trusted prepared value. Save the inputs needed for deterministic replay:
 original file images, analysis filenames, resolved per-file site anchors,
 requested operations, and embedded fragments, alongside the exact proposed
-images and target identities. Original name selectors may remain as explanation;
-they are not replay instructions. Do not serialize private validation obligations
-or accept a stored claim that validation passed.
+images and target identities. For project refactorings also save the original
+selectors, absolute operands and embedded fragments for the current-project
+check at apply. Reconstruct private validation obligations on load.
 
 Loading validates the plan's shape and build, decodes its recorded originals,
 and runs the same preparation, selection-at-anchor, composition, and binding
@@ -561,7 +663,7 @@ reject the batch and ask the caller to use one file identity; never install two
 independently proposed images of that file. Names and paths keep their exact
 values throughout selection, capture, and plan encoding.
 
-Overlapping replacements, nested body replacements,
+For structural edits, overlapping replacements, nested body replacements,
 duplicate requests, and two insertions at the same seam are conflicts. Adjacent
 nonempty replacements are allowed. An insertion at the start of a replacement
 is rejected in this delivery, avoiding an implicit ordering rule. *Revised
@@ -572,24 +674,30 @@ ends, so containment, not a rule, fixes the order; rejecting it made "change
 combine same-seam insertions into one fragment. No-op changes can be dropped
 only after request conflicts and validation have been checked.
 
-Application is one complete operation:
+Patch order fixes the order of insertions at a shared gap, including just
+before a replacement. Context may overlap. The replaced text may not.
+
+Application is one complete operation.
 
 1. Load/validate the prepared batch, then check **all** targets against their
    original bytes and relevant identity/metadata. Timestamps alone are
-   insufficient. Retargeted links, replaced targets, absent targets, and byte
+   insufficient. Retargeted links, replaced targets, unexpected absence or presence, and byte
    changes reject the batch. An unreadable file remains an I/O failure.
+   For a project refactoring, repeat preparation and require the same file
+   actions, bytes and findings. If those differ, describe the change and
+   offer a command that prepares a fresh plan from the original request.
 2. Stage complete proposed files and restorable originals before replacing any
    target. Use replacement resources on the target filesystem, preserve supported
    metadata, and check staging failures. Recheck the originals immediately before
    the first replacement; preparation or staging does not extend a stale check's
    validity indefinitely.
-3. Replace files in deterministic order, tracking successful replacements. Each
-   individual file replacement avoids exposing a partially written file.
-4. On an ordinary failure after replacements begin, restore installed files from
-   their originals. If restoration succeeds, report the original failure and
+3. Install each replacement, creation or deletion in deterministic order, tracking
+   each success. An individual file never exposes partly written contents.
+4. On an ordinary failure after installation begins, undo changes in reverse
+   order, including removal of files and directories the batch created. If restoration succeeds, report the original failure and
    that the batch was rolled back. If restoration fails, retain recovery copies
    and report the affected paths, observed states, and recovery locations.
-5. After every replacement succeeds, clean up temporary resources and report
+5. After every installation succeeds, clean up temporary resources and report
    application. A cleanup failure still reports the edits as applied, with the
    cleanup error and remaining paths; it must not masquerade as no effect.
 

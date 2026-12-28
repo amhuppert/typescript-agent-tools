@@ -6,6 +6,7 @@
 //! selects each site in its file exactly as `show` does.
 
 mod refactor;
+mod repoint;
 use super::Project;
 use super::navigation::Named;
 use super::sources::FileId;
@@ -15,6 +16,7 @@ use crate::editing::{
 };
 use crate::navigation::{Selector, ShowQuery};
 pub(crate) use refactor::verify_refactoring;
+pub(crate) use repoint::RepointCheck;
 
 impl Project {
     /// Select `request`'s edits in the searched files. A name without a file
@@ -27,7 +29,12 @@ impl Project {
             .iter()
             .any(|edit| edit.operation.project_only())
         {
-            return self.refactor(request);
+            return self.refactor(request.clone()).map(|outcome| {
+                outcome.map(|mut s| {
+                    s.request = Some(request);
+                    s
+                })
+            });
         }
         let mut files: Vec<(FileId, Vec<SelectedEdit>)> = Vec::new();
         for (index, edit) in request.edits.into_iter().enumerate() {
@@ -77,10 +84,12 @@ impl Project {
     fn selected(
         &self,
         files: Vec<(FileId, Vec<SelectedEdit>)>,
-        check: Option<crate::editing::ReferenceCheck>,
+        check: Option<RepointCheck>,
     ) -> Selection {
         Selection {
             check,
+            request: None,
+            notices: Vec::new(),
             names: self.names_before(files.iter().map(|(file, _)| *file)),
             project: self.config.clone(),
             files: files
@@ -88,6 +97,7 @@ impl Project {
                 .map(|(id, edits)| {
                     let file = self.sources.get(id);
                     SelectedFile {
+                        create: false,
                         path: file.path.clone(),
                         display: file.display.clone(),
                         text: file.text.as_str().to_owned(),

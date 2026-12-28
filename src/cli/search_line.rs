@@ -54,6 +54,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::str;
+use typescript_parser::editing::EditNotice;
 use typescript_parser::navigation::{HitRow, Kind, LineText, is_absent_at_commit, is_input_name};
 use typescript_parser::references::Role;
 use typescript_parser::selections::{Choice, Site};
@@ -509,6 +510,7 @@ fn printed(line: &Written, searched: &HashSet<&[u8]>) -> Option<Named> {
             column,
             member,
             counted,
+            changed,
         }) => {
             let at = |file: &str, place: &str, name: Option<String>| {
                 let selections = selector::listed(file, place)?;
@@ -536,7 +538,15 @@ fn printed(line: &Written, searched: &HashSet<&[u8]>) -> Option<Named> {
                 let (file, line) = rest.rsplit_once(':')?;
                 at(file, &format!("{line}:{column}"), name.clone()).map(Box::new)
             });
-            return Some(Named::Row(row, HitRow { member, name }, declared));
+            return Some(Named::Row(
+                row,
+                HitRow {
+                    member,
+                    name,
+                    changed: changed.map(str::to_owned),
+                },
+                declared,
+            ));
         }
         Some(Row::Nameless) => return Some(Named::Nothing),
         Some(Row::Occurrence(_)) | None => {}
@@ -671,6 +681,7 @@ enum Row<'a> {
         /// What a row of `--references --summary` calls it, and where it is
         /// declared if that is elsewhere.
         counted: Option<(&'a str, Option<&'a str>)>,
+        changed: Option<&'a str>,
     },
     /// Of `--type --expand`, of what is no declaration: an expression.
     Nameless,
@@ -689,6 +700,17 @@ fn row(rest: &[u8]) -> Option<Row<'_>> {
     let (column, words) = digits(rest)?;
     let column = str::from_utf8(column).expect("digits are text");
     let words = str::from_utf8(words).ok()?.strip_prefix(' ')?;
+    if let Some(changed) = super::editing::changed_row(words) {
+        return Some(match changed {
+            Some(label) => Row::Declaration {
+                column,
+                member: None,
+                counted: None,
+                changed: Some(label),
+            },
+            None => Row::Nameless,
+        });
+    }
     if let Some(name) = summary::name_in_row(words) {
         return Some(match name {
             // A default export without a name is no declaration that has one, so
@@ -701,6 +723,7 @@ fn row(rest: &[u8]) -> Option<Row<'_>> {
                 column,
                 member: None,
                 counted: Some((name, summary::declared_in_row(words))),
+                changed: None,
             },
         });
     }
@@ -732,6 +755,7 @@ fn row(rest: &[u8]) -> Option<Row<'_>> {
     let is_declared = match (&member, Kind::deserialize(&word(words))) {
         (Some(member), _) => member.is_declared(),
         (None, Ok(_)) => true,
+        (None, Err(_)) if words.starts_with(EditNotice::NO_DECLARATION) => true,
         (None, Err(_)) => return None,
     };
     Some(match is_declared {
@@ -739,6 +763,7 @@ fn row(rest: &[u8]) -> Option<Row<'_>> {
             column,
             member,
             counted: None,
+            changed: None,
         },
         false => Row::Nameless,
     })

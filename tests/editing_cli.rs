@@ -2434,3 +2434,145 @@ fn other_insertion_refusals_name_no_remedy() {
     }
     assert_eq!(std::fs::read_to_string(file).unwrap(), UNREMEDIED);
 }
+
+#[test]
+fn replace_text_uses_the_shown_source_and_replays_with_other_edits() {
+    let original = "@tag('before')\r\nexport class Job {\r\n  run() {\r\n    // copy\r\n    return 1;\r\n  }\r\n}\r\nexport function other() { return 1; }\r\n";
+    let f = Fixture::new(&[("host.ts", original)]);
+    let edits = json!({"edits":[
+        {"operation":"replace_text", "file":"host.ts", "name":"Job", "old":"@tag('before')","new":"@tag('after')"},
+        {"operation":"replace_text", "at":"host.ts:3:3", "old":"// copy\n    return 1;", "new":"// updated\n    return 2;"},
+        {"operation":"insert_after","name":"other","file":"host.ts","fragment":"export const added = 3;"}
+    ]});
+    std::fs::write(f.path("edits.json"), edits.to_string()).unwrap();
+    let preview = tsparse(&f, &["--edit-batch", "edits.json", "--plan", "p.json"]);
+    assert_eq!(preview.status.code(), Some(0), "{preview:?}");
+    assert!(text(&preview.stdout).contains("replace_text"));
+    assert_eq!(host(&f), original);
+    let apply = tsparse(&f, &["--apply", "p.json"]);
+    assert_eq!(apply.status.code(), Some(0), "{apply:?}");
+    assert_eq!(
+        host(&f),
+        original
+            .replace("before", "after")
+            .replace("// copy\r\n    return 1;", "// updated\r\n    return 2;")
+            + "export const added = 3;\r\n"
+    );
+}
+
+#[test]
+fn replace_text_names_each_ambiguous_place_and_respects_conflicts_and_boundaries() {
+    let f = fixture();
+    let replace = |old, new| json!({"operation":"replace_text","file":"host.ts","name":"start","old":old,"new":new});
+    for (edits, kind, details) in [
+        (
+            json!([replace("start2", "unknown")]),
+            "TextNotFound",
+            vec!["start"],
+        ),
+        (
+            json!([replace("t", "T")]),
+            "AmbiguousText",
+            vec!["1:6", "1:12", "1:18", "1:21", "2:5"],
+        ),
+        (
+            json!([replace("return 1;", "}\nfunction escaped() {")]),
+            "Boundary",
+            vec![],
+        ),
+        (
+            json!([replace("1","2"),{"operation":"replace_body","name":"start","file":"host.ts","fragment":"{}"}]),
+            "Conflict",
+            vec![],
+        ),
+    ] {
+        std::fs::write(f.path("edits.json"), json!({"edits":edits}).to_string()).unwrap();
+        let result = json(
+            &tsparse(
+                &f,
+                &["--edit-batch", "edits.json", "--plan", "p.json", "--json"],
+            ),
+            1,
+        );
+        assert_eq!(result["error"]["kind"], kind, "{result}");
+        let message = result["error"]["message"].as_str().unwrap();
+        for detail in details {
+            assert!(message.contains(detail), "{message}");
+        }
+        assert!(!f.path("p.json").exists());
+        assert_eq!(host(&f), HOST);
+    }
+}
+
+#[test]
+fn a_batch_on_stdin_cannot_also_read_a_fragment_from_it() {
+    let f = fixture();
+    for (source, code) in [("body.ts", 0), ("-", 2)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tsparse"))
+            .args(["--edit-batch", "-"])
+            .current_dir(&f.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({"edits":[{"operation":"replace_body","name":"start","file":"host.ts","from":source}]});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        if code == 0 {
+            assert!(text(&output.stdout).contains("+  return 2;"), "{output:?}");
+        } else {
+            let error = text(&output.stderr);
+            assert!(
+                error.starts_with("usage.") && error.contains("stdin") && error.contains("from"),
+                "{error}"
+            );
+        }
+        assert_eq!(host(&f), HOST);
+    }
+}
+
+#[test]
+fn opening_an_outer_declaration_does_not_hide_an_inner_edits_boundary() {
+    let original = "export class Job { run() { return 1; } }\n";
+    let f = Fixture::new(&[("host.ts", original)]);
+    let outer = json!({"operation":"replace_text","file":"host.ts","name":"Job","old":"class Job","new":"class Task"});
+    for (inner, code) in [
+        (
+            json!({"operation":"replace_text","file":"host.ts","name":"Job.run","old":"return 1;","new":"} escaped() {"}),
+            1,
+        ),
+        (
+            json!({"operation":"replace_body","file":"host.ts","name":"Job.run","fragment":"{ return 2; }"}),
+            0,
+        ),
+    ] {
+        std::fs::write(
+            f.path("edits.json"),
+            json!({"edits":[outer,inner]}).to_string(),
+        )
+        .unwrap();
+        let doc = json(
+            &tsparse(&f, &["--edit-batch", "edits.json", "--json"]),
+            code,
+        );
+        if code == 1 {
+            assert_eq!(doc["error"]["kind"], "Boundary", "{doc}");
+        } else {
+            assert!(
+                doc["files"][0]["diff"]
+                    .as_str()
+                    .unwrap()
+                    .contains("class Task { run() { return 2; } }"),
+                "{doc}"
+            );
+        }
+        assert_eq!(host(&f), original);
+    }
+}

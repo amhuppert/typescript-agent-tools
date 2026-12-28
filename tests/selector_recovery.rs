@@ -268,14 +268,6 @@ b`, fn);
     assert_eq!(*path, json!(["describe 'a.b / >'", r#"it "it's \"x\"""#]));
     assert_eq!(children[0]["test_path"][1], "beforeEach");
     assert_ne!(children[4]["test_path"], children[5]["test_path"]);
-    let text = String::from_utf8(local(&service, &["--test-outline", file]).stdout).unwrap();
-    let suffix = text
-        .lines()
-        .find(|line| line.contains("3:3 it "))
-        .unwrap()
-        .split_once("  --test-path ")
-        .unwrap()
-        .1;
     std::fs::write(
         service.fixture.path(file),
         format!("const named = 1;\n\n{source}"),
@@ -288,18 +280,6 @@ b`, fn);
         ),
         0,
     );
-    let copied = Command::new("sh")
-        .current_dir(&service.fixture.root)
-        .args([
-            "-c",
-            &format!(r#"exec "$1" --show "$2" --test-path {suffix} --json"#),
-            "sh",
-            env!("CARGO_BIN_EXE_tsparse"),
-            file,
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(document(copied, 0), shown);
     assert_eq!(shown["declaration"]["kind"], "statement");
     assert_eq!(shown["declaration"]["anchor"]["line"], 5);
     let excerpt = document(

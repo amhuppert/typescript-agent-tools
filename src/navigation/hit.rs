@@ -222,6 +222,8 @@ pub(crate) fn gone(line: usize, file: &Path) -> QueryError {
 /// mistake of whoever asks for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HitRow {
+    /// The enclosing declaration printed for a changed position.
+    pub changed: Option<String>,
     /// What the row of a type's member says is there. Where no declaration
     /// is there for navigation, as in a type alias, but such a member is, the
     /// declaration around it is selected.

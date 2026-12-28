@@ -148,6 +148,9 @@ fn rules(operation: &Operation) -> String {
             first => format!("{} and {last}", first.join(", ")),
         };
         let cut = match operation.id {
+            OperationId::ApplyPatch => {
+                "a cut is announced on stderr, before the rows, with the command to check current names after applying"
+            }
             OperationId::Outline
             | OperationId::References
             | OperationId::Type

@@ -108,8 +108,8 @@ tsparse --show --test-path '["describe \"createStore\"","beforeEach"]' src/store
 ```
 
 - Every row of `--test-outline` begins with `LINE:COLUMN`, for
-  `--show FILE:LINE:COLUMN`, and ends with a `--test-path`. The path still finds the
-  test after its lines have moved. Copy all of it, with its shell quotes.
+  `--show FILE:LINE:COLUMN`. If the lines may move before you read the test, take its
+  `test_path` from `--test-outline --json`, for `--test-path` as above.
 - It has no `--match`. Filter it with `rg`, and with `--limit all`, because it prints 200
   rows and says so only in its last line.
 - `--outline` shows a test only as its callback. Read a test file with

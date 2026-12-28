@@ -1,13 +1,14 @@
 # Agent reading: technical design
 
-Status, for ticket `typescript-agent-tools#2`: step 1 was released on 2026-12-25,
-and step 2 is built and waits for its release. Step 3 has not started. Parts the user has
+Status, for ticket `typescript-agent-tools#2`: step 1 was released on 2026-12-25
+and step 2 on 2026-12-27. Step 3 is built and waits for its release. Parts the user has
 approved are marked *approved* below. This document reviews the ticket's nine
 proposals against the raw transcripts and decides an interface for each.
-[Step 1 in detail](#step-1-in-detail) and [Step 2 in detail](#step-2-in-detail) are
-the contracts of those steps and prevail where an earlier section is less exact.
-The document extends [the CLI design](agent-cli-design.md) and keeps that document's contracts
-except where a section below says otherwise.
+[Step 1](#step-1-in-detail), [Step 2](#step-2-in-detail) and
+[Step 3 in detail](#step-3-in-detail) are the contracts of those steps and prevail
+where an earlier section is less exact. The document extends
+[the CLI design](agent-cli-design.md) and keeps that document's contracts except
+where a section below says otherwise.
 
 ## Summary
 
@@ -535,8 +536,8 @@ applied: 1 change in 1 file; syntax ok; 1 new name problem
   first match.
 - **A miss shows the current source** of the closest place, up to 100 lines. All
   failing changes are reported together.
-- **Matching** is exact, then ignores trailing whitespace. Whether to also ignore
-  indentation, as Codex does, should follow from replaying recorded patches.
+- **Matching** is exact, then ignores trailing whitespace. It does not ignore
+  indentation, as Codex does: 5 of 991 replayed changes would need it.
 - **A new syntax error is refused.** A file that already failed to parse can still
   be patched, since that may be the repair, but not under a name, because its
   declarations cannot be located.
@@ -611,8 +612,10 @@ uses. Edits with `--project` report the same for the proposed text.
 
 ## Delivery
 
-*Approved.* The first step is released before the second starts. Each step is a
-series of small reviewed runs, each planned after the one before it is accepted.
+*Approved.* Each step is released before the next one starts. A step is built in
+parts, each planned after the one before it is accepted. Reviews and full test runs come
+at its milestones, which are named when the step is planned
+([scope and effort](../AGENTS.md#scope-and-effort)).
 
 1. **Reading:** selectors, failed reads, rows, `--match` and stdin for `rg`,
    `--jsonl`, relative paths. Ship with the smaller skill and block, and release both.
@@ -1229,6 +1232,240 @@ uses](navigation.md#what-a-declaration-uses) and [old revisions](navigation.md#o
 before a deletion, the check after an edit, `--rev` in place of `git show`, and members of
 inferred types. The plugin version is raised, and two agents try the build on a large
 project before release.
+
+### Step 3 in detail
+
+Step 3 has two milestones, each reviewed once when it is complete, and a last part that
+reaches the agents:
+
+- **Patches**, parts 1 and 2: ordinary edits of any text file, in one command.
+- **Edits of a project**, parts 3 and 4: move and remove declarations and re-exports, with
+  every file that imports them.
+- **Reach**, part 5: the pages, a trial and the release. It has no review.
+
+Each part keeps the registry, the generated `docs/cli-reference.md`, `COMMANDS.md` and
+`docs/editing.md` true, and corrects `docs/editing-design.md` where it says that files are
+not created or deleted. Only part 5 touches the skill and the shared block. The counts below
+are of the reference project ([scope and effort](../AGENTS.md#scope-and-effort)).
+
+**1. `--apply-patch`**
+
+`tsparse --apply-patch PATCH`, where PATCH is a file or `-`, applies a patch in the format
+of Codex's `apply_patch`. It checks every change, then writes all of them or none.
+
+- **The format** is read as `codex-rs/apply-patch` reads it: Begin, End, Add File, Delete
+  File, Update File, Move to, `@@`, `@@ TEXT`, End of File, several files, and white space
+  around the file markers. A space before `@@` makes the line context. Lines outside of a
+  patch, such as a heredoc's own, are not part of it. A patch that does not parse is refused with the line of the patch and what was expected
+  there. Paths are relative to the working directory, or absolute.
+- **Where a change goes.** Its context and removed lines are looked for in the original
+  file: exact lines, else lines that differ in trailing white space only. Of 991 recorded
+  changes whose file version could be found, 986 match exactly, none needs the second rule and
+  5 match only without their indentation, so indentation is not ignored.
+  - A unique match fixes the place, even for changes listed bottom to top. Order breaks a
+    tie only when the changes with unique matches are in source order and the rest fit
+    between their neighbours in just one way for that change. Otherwise the match is
+    ambiguous. Overlaps are refused with the number of the conflicting change.
+  - `@@ TEXT` narrows the search. TEXT is a selector as after `FILE:` in `--show`, a name, a
+    line or the title of a test, or a line of the source, without its indentation.
+    A line number that selects nothing else selects the one `--test-outline` entry
+    starting there, including a suite. A selector or the opening line of a declaration
+    confines the change to that declaration, including the comments directly above it.
+    The change may not affect anything outside. Each further header looks inside the
+    preceding selection. Any other source line
+    means the lines after it. Where TEXT is a selector and a source line of
+    different places, it is refused.
+  - Lines to add without any line to find go to the end of the file with a bare `@@`, as in
+    Codex. After `@@ TEXT` they are refused: one line of context says where.
+- **Files.** Add refuses a path that exists. Codex overwrites it, which loses a file that the
+  agent did not read. Update, Delete and Move need a regular file, and Move a new path. Missing
+  directories are created, and removed again if the write fails. Two sections for one file
+  are one section. The byte order mark, the line breaks and the state of the final line break stay.
+- **What is checked.** A changed or added TypeScript file must parse. One that did not parse
+  before may be patched, but not by a name. Every other text file is matched as text and
+  counted as not checked, and a name in it is refused. A file that is not UTF-8 is refused.
+  Nothing else is: a patch may break the relations that structural edits protect, because it
+  is text that the agent wrote.
+- **What it prints.** One row for each change, with the first changed place in the new text
+  and the innermost declaration around it, which `--show -` reads back, and at the end the
+  outcome:
+
+  ```text
+  src/lib/peer-messages/service.ts:533:21 createPeerMessageService.withdrawPeerMessage +1 -1
+  src/lib/peer-messages/read-message.ts added +12
+  docs/messages.md:40:1 +2 -2 not checked
+  applied: 3 changes in 3 files; syntax ok; 1 file not checked
+  ```
+
+  A deleted file is `FILE deleted -30`, a moved one `FILE moved to NEW +1 -1`. No diff is
+  printed, since the agent has just written it. JSON has the changes and the diffs.
+- **Refusals** are complete: every change that does not apply is reported in one answer, and
+  the last line is `unchanged: 2 of 5 changes do not apply; nothing was written`. Exit 1.
+  - *Ambiguous*: give each place a row. Offer a name or line as `@@ TEXT` only if it places
+    that change uniquely and accepts it inside the declaration. Try the enclosing declaration
+    if needed, then ask for more context.
+  - For a change *outside the declaration*, suggest a bare `@@` only if it places the change
+    uniquely. On a miss with one match elsewhere, give its line instead of the closest source.
+  - For *other misses*, show the source around the closest place, at most 100 numbered lines
+    for the whole answer. The closest place matches the most lines in order, ignoring
+    indentation for this search alone. Mark differences, including indentation. Say that
+    the new text is already there and give its line only when it occurs exactly once in
+    the searched range.
+  - *Syntax*: the place in the proposed text, with the change that caused it.
+- **Outcomes and exit codes** are those of `--apply`: `applied`, `unchanged`, `rolled_back`,
+  `recovery_required`, and `no change` where the text is the same.
+- **`--plan PLAN`** saves the patch for `--apply` and writes nothing else. Plans record files that
+  are created, deleted and moved. `--apply` checks them as it checks the others: a file to
+  create must still be absent, one to delete unchanged. The version of the plan format is raised.
+- **One owner writes files.** `editing::apply` stages, installs and restores created, deleted and
+  moved files as it does replaced ones, with the same injected failures in its tests.
+
+**2. Patches in a project, and text in a batch**
+
+- **`--apply-patch … --project CONFIG`** adds the new name problems before the last line, in the
+  rows and with the comparison of [Checking names](#checking-names-after-an-edit), and
+  their count in it: `applied: …; syntax ok; 1 new name problem`. The exit code stays 0. A
+  created, deleted or moved file counts: an import that led to it is a `missing_module`.
+  - Changing the selected configuration or one it extends compares the whole project.
+    Count changed TypeScript paths outside both versions of the project on the last line,
+    as in `1 changed file not in the project`. Omit `0 new name problems` when no changed
+    TypeScript file was in the project.
+  - The names before the patch come from the project's service. After the write the
+    service is asked again, so the agent's next question finds the project loaded. Where the
+    names cannot be checked the last line says so and why, and the patch stays applied.
+  - With `--plan` nothing is written, so the proposed text is loaded in memory, as for the other
+    edits. `program::disk` learns there which files a proposal creates and deletes: its
+    five reads answer as if the proposal were on disk.
+  - A project with an import that leads nowhere can be patched, since the patch may be the
+    repair. New problems are still those that were not there before.
+- **`replace_text`** in `--edit-batch`: `{"operation": "replace_text", "file": "src/a.ts",
+  "name": "run", "old": "…", "new": "…"}`, by `name` or `at`. `old` must occur exactly once in the
+  text of the declaration that `--show` prints. None and several are different refusals, and
+  several list their positions. It obeys the boundary of its declaration as other structural
+  edits do, and conflicts with an edit that overlaps it.
+- **`--edit-batch -`** reads the batch from stdin. An edit in it with `"from": "-"` is a usage error.
+
+**3. Moving declarations and removing re-exports**
+
+- **Repointing** is one step with one owner. Given an export that will come from another
+  module, it changes every importer that the binder finds, tests included:
+  - `import { … }`, `import type`, `export { … } from` (360) and `import("…").Name`. A
+    statement that also imports other names is split, and one that already imports from the new
+    module takes the name in. Local names and `type` stay.
+  - `const { name } = await import("…")` (131), where all names of the pattern move, and
+    `(await import("…")).name` (224).
+  - The new specifier comes from `module_specifiers`, in the style of the one that it replaces:
+    relative (9,991) stays relative, and the alias (14,971) stays the alias.
+  - An import list that is written anew is on one line up to 80 columns, else it has one name
+    on each line, as Prettier has it. A formatter then has nothing to change in ordinary files.
+  - Any other importer is a refusal that lists the place: a namespace import or a module
+    object whose member is used (29 `import * as`), and a pattern with other names.
+  - The proposed project is loaded, and each repointed import must lead to the declaration.
+- **`move_declaration`** moves to `to`, which may be a file that does not exist yet.
+  - Several moves in one batch from one file to one other are one move. A name selects among
+    the declarations at the top level, since no other can move.
+  - A new file starts with the directives of the old one, as in TypeScript: 514 files
+    start with `"use client"`. An existing file keeps its own.
+  - It carries the imports that the moved source needs, imports from the old file what
+    is exported there, and drops the imports that the old file no longer needs.
+  - A local that is not exported and that only the moved source uses moves along. One that the
+    old file also uses stays, gets `export` and is imported, as in TypeScript. Of 30 random
+    exports of the reference project 8 need such a local, and for 7 of them it is shared,
+    such as `IconProps` in a file of icons. Each is a row: `src/a.ts:12:10 rowKey moves along`,
+    `src/a.ts:4:6 IconProps is now exported`.
+  - The comments directly above a declaration belong to it (670 `//` comments), here as in a
+    patch and in a deletion. The header of a file stays when the first import goes.
+  - A path in the moved source, as in `import("./handlers")`, is written anew for the new file.
+  - What the compiler does not see is a row: two modules that now import values from each
+    other, and an import for side effects (34) that stays in the old file.
+  - **Importers are repointed and no re-export stays**, as TypeScript's own "Move to file"
+    does it. `"reexport": true` leaves the old module exporting the name and changes
+    no importer, so it needs no complete list of them. A refusal to repoint offers it. That
+    matters where a module is used as a whole, as `scripts/ocaml-shapes.ts` uses the schemas.
+  - A mock names its module in a string (269 calls such as `vi.mock("./a")`), which no compiler
+    checks. After the edit, each call of `vi` or `jest` with a path of the old module, whose
+    factory has the moved name or that has no factory, is a row: `src/a.test.ts:4:1
+    vi.mock("./a") still names the old module`. It is reported and not changed.
+- **`remove_reexport`**: `{"operation": "remove_reexport", "file": "src/index.ts", "name":
+  "toRow"}`, by the exported name. It repoints the importers of that name at the module that
+  declares it, then deletes the specifier, or the statement with its last one. An import that served
+  only the re-export goes too. Mocks of the module are rows, as after a move. The row says how
+  many importers it changed, also `0 importers`:
+  a framework may load the name, as Next.js loads `GET` of a `route.ts`. The name of an
+  `export *` (0) is refused.
+
+**4. Deleting declarations, and writes that stay true**
+
+- **`delete_declaration`**: `{"operation": "delete_declaration", "file": "src/a.ts", "name":
+  "toRow"}`, by `name` or `at`, with `--project`. A name stands for all declarations of its
+  symbol, such as overloads. `at` on a statement, such as a test, deletes that statement.
+  - The whole batch is one set, which may hold any other edit. A use is gone when the batch
+    deletes or replaces the text it stands in, or removes its re-export.
+  - It refuses while a use remains, and lists each declaration or statement that has one. An
+    agent then changes those, in the same batch or before, or deletes them too, for which each
+    row has the entry. The words must not make the deletion of a caller look like the advice.
+  - A printed entry is accepted when it is added. It selects the smallest declaration or
+    statement around the use, and an entry inside another one is part of it.
+  - Coverage that is not complete is a refusal that prints the gaps that could hide a use.
+  - The imports of what is deleted go, in every file, and so do imports that only the
+    deleted source used.
+  - Afterwards it lists, as rows that `--show -` reads, declarations that the deleted ones used
+    and that nothing uses now, exports that lost their last use outside their own file,
+    and files that have no declaration left. A `not judged` row locates the gap.
+    After a move or deletion the file's row gives `*** Delete File: PATH` for `--apply-patch`.
+- **`rename_symbol`** accounts for every use that `--references` finds. A destructured
+  `await import()` becomes `{ launch: run }`, and a member of a module object, as in
+  `(await import("./a")).run` and `module.run`, takes the new name. A use that it cannot
+  rewrite is a refusal that lists the places. Today such a consumer is left behind in silence,
+  with the answer `validated`. A `{@link run}` (298) that means the symbol is renamed too.
+- **A refusal has a next step.** Where a module is used as a whole (`import * as`, 29), a rename
+  and a deletion cannot account for each use. The refusal names the places once and says that
+  `--apply-patch --project` makes the change after they have been read.
+- **The answers of parts 3 and 4 are bounded.** `cn` is used in 205 files, and its rename printed
+  392 KB. The answer has the counts, a row for each changed file with its number of places, at
+  most 50, and at most 400 lines of diff in all, first of the files from which and to
+  which source moves. `--limit all` prints everything, and `git diff` after `--apply`.
+- **`--apply` of a plan that depends on who uses what**, which are the operations of parts 3 and
+  4, prepares the recorded request again in the project as it is now. If that gives another
+  result, such as a new caller elsewhere, it writes nothing and prints the command that prepares
+  a new plan. Other plans apply as before.
+
+**5. Reach.** `SKILL.md` gains one habit at most: a change of several places or files goes
+into one patch, checked with `--project`. `references/editing.md` teaches the patch first, then
+what only the structural edits can do. Two agents try the build on ordinary edits of the reference
+project. The plugin version is raised.
+
+**6. Who writes it, and shorter test rows**
+
+Both were found in the trials and approved after part 5.
+
+- **`--references … --writes`** keeps the places that give the symbol a value, as `--calls` keeps
+  its calls. The base is what TypeScript marks as a write for editors
+  (`isWriteAccessForReference`), with these rules:
+  - *An assignment*: `x.state = v`, `+=`, `??=`, `++`, a target in a destructuring assignment,
+    and also `x["state"] = v` (291 in the reference project) and `delete x.state` (112), which
+    TypeScript calls reads.
+  - *A key that gives a member its value*: in an object literal, also as shorthand or as a method,
+    which are the `literals` of `--summary`. A JSX attribute sets a prop, but no search types
+    the props of a tag, so it stays the located gap that it is without the filter.
+  - *Its own declaration*, where that gives a value: a variable or property with an initializer,
+    a parameter, a name that a pattern declares, a function, a class, an enum and its members. A
+    type, a member of a type and an ambient declaration give none.
+  - Names in imports and exports are left out.
+  - One token can write one symbol and read another. In `{ state }` the shorthand writes the
+    member and reads the variable, and in `const { state } = x` it is the other way round. The
+    symbol that is searched decides.
+- What names no member is not found, and the reference page says so: a spread, `Object.assign`,
+  and a change inside the value, such as `x.items.push(v)`, which reads `items`.
+- Coverage, gaps, exit codes and the other filters stay as they are, and printed commands repeat
+  the filter. With `--calls` it is a usage error, since no call is a write.
+- With `--summary` a row counts writes in the words of `--calls`: `3 writes: 1 own, 2 production`,
+  `no writes`, `no_writes`. Keys count in the class of their file, so `literals`
+  is `null`. As with uses, the declaration is not counted.
+- **`--test-outline`** prints `LINE:COLUMN call name` and no longer the test path, which more than
+  doubled the output: 122 recorded calls list tests, 6 read one by its path, and an agent cut the
+  path off with `cut`. JSON keeps `test_path`, and `--show --test-path` stays for a test
+  whose lines have moved. Texts that said to copy the path from the rows name the JSON field.
 
 ## Limits of this evidence
 

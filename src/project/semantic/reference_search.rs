@@ -595,7 +595,9 @@ impl SearchState<'_> {
                     {
                         return None;
                     }
-                    let eligible = self.occurrence_allowed(file, facts.call);
+                    let eligible =
+                        self.filters
+                            .allows(self.project, file, facts.call, facts.write.member());
                     if !eligible && !facts.traversal_header {
                         return None;
                     }
@@ -611,7 +613,7 @@ impl SearchState<'_> {
                     })
                 }));
                 if texts.iter().any(|(key, _)| *key == "default") {
-                    let add = add && self.occurrence_allowed(file, false);
+                    let add = add && self.filters.allows(self.project, file, false, false);
                     let sites = evaluator.source().reference_default_exports(file, span)?;
                     self.extend_work(
                         &mut work,
@@ -1005,10 +1007,6 @@ impl SearchState<'_> {
             })?)
     }
 
-    fn occurrence_allowed(&self, file: FileId, call: bool) -> bool {
-        self.filters.allows(self.project, file, call)
-    }
-
     fn site_allowed(&self, site: &ReferenceSite) -> bool {
         let file = match site.target {
             super::source::ReferenceSiteTarget::Captured { root, .. } => root.file,
@@ -1017,7 +1015,9 @@ impl SearchState<'_> {
             super::source::ReferenceSiteTarget::Named => return false,
         };
         self.project.bindings.reference_file_is_searched(file)
-            && self.occurrence_allowed(file, site.call)
+            && self
+                .filters
+                .allows(self.project, file, site.call, site.write)
     }
 }
 

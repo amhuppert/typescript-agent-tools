@@ -42,6 +42,9 @@ pub enum ReferenceQuery {
 #[serde(rename_all = "camelCase")]
 pub struct ReferenceFilters {
     pub calls: bool,
+    /// Keep only occurrences that give the selected symbol a value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes: bool,
     /// Leave out the occurrences in `FileClass::Tests`.
     pub exclude_tests: bool,
     /// Leave out those in `FileClass::Stories`. `--no-tests` asks for both

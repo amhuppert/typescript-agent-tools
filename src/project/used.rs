@@ -49,6 +49,18 @@ impl BoundFile {
         Ok(Self { project, unread })
     }
 
+    /// Local spellings still read after replacing part of a file.
+    pub(super) fn used_imports(&self) -> std::collections::HashSet<String> {
+        let file = self.project.sources.ids().next().expect("one file");
+        let bindings = &self.project.bindings;
+        bindings
+            .used_names(file)
+            .iter()
+            .filter(|n| bindings.used_import(n).is_some())
+            .map(|n| bindings.used_text(n).to_owned())
+            .collect()
+    }
+
     /// What the declaration of the file with this `catalog` uses that is
     /// `source`, the text of `range`, on the lines that `filter` asks for.
     pub(crate) fn used(

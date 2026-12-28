@@ -210,3 +210,48 @@ impl From<Site> for ShowQuery<NameSelector> {
         }
     }
 }
+
+/// One item after `FILE:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item<'a> {
+    Name(&'a str),
+    Line(usize),
+    At(SourcePosition),
+}
+
+/// `LINE`, `LINE:COLUMN`, or a name.
+pub fn item(text: &str) -> Option<Item<'_>> {
+    if let Some((line, column)) = text.split_once(':') {
+        return Some(Item::At(SourcePosition {
+            line: number(line)?,
+            column: number(column)?,
+        }));
+    }
+    if text.starts_with(|c: char| c.is_ascii_digit()) {
+        return number(text).map(Item::Line);
+    }
+    text.split('.')
+        .enumerate()
+        .all(|(index, segment)| is_segment(segment, index == 0))
+        .then_some(Item::Name(text))
+}
+
+/// Whether `segment` may stand between the `.` of a name after `FILE:`: an
+/// identifier or private name, in which `-` may also stand, as in a quoted
+/// key, or, after the first, an index. A name of other characters is
+/// selected with `--name`, or by its line or position.
+pub fn is_segment(segment: &str, first: bool) -> bool {
+    if !first && !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()) {
+        return true;
+    }
+    let mut name = segment.strip_prefix('#').unwrap_or(segment).chars();
+    name.next()
+        .is_some_and(|c| crate::identifier_character(c, true))
+        && name.all(|c| c == '-' || crate::identifier_character(c, false))
+}
+
+/// A one-based line or column. Text that is no positive number is none,
+/// which each caller answers for its own spelling.
+pub fn number(text: &str) -> Option<usize> {
+    text.parse().ok().filter(|&number| number > 0)
+}

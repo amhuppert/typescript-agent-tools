@@ -608,6 +608,7 @@ fn computed(
         occurrence: place,
         roles: roles::DECLARATION,
         call: false,
+        write: false,
         target: ReferenceSiteTarget::Named,
     };
     let symbol = checker

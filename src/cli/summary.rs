@@ -311,10 +311,25 @@ impl<'a> Shared<'a> {
     }
 }
 
+/// The same words mark a count when the row is read back (`name_in_row`).
+const USES: (&str, &str) = ("use", "uses");
+const CALLS: (&str, &str) = ("call", "calls");
+const WRITES: (&str, &str) = ("write", "writes");
+
+fn unit(filters: &ReferenceFilters) -> (&'static str, &'static str) {
+    if filters.calls {
+        CALLS
+    } else if filters.writes {
+        WRITES
+    } else {
+        USES
+    }
+}
+
 /// `CONFIG: N symbols: A without uses, B not found; coverage …`. N counts the
 /// rows, also those of selections that failed.
 fn first_line(config: &str, filters: &ReferenceFilters, rows: &[Row], shared: &Shared) -> String {
-    let uses = if filters.calls { "calls" } else { "uses" };
+    let (_, uses) = unit(filters);
     let none = |status: ReferenceOutcome| {
         let is_none = |row: &&Row| {
             matches!(row, Row::Counted(uses, symbol)
@@ -375,10 +390,7 @@ fn text(answer: &CountedUses, symbol: &SymbolUses, shared: &Shared) -> String {
     } = answer;
     let uses = &symbol.uses;
     let is_partial = coverage.status == ReferenceOutcome::Partial;
-    let (one, many) = match filters.calls {
-        true => ("call", "calls"),
-        false => ("use", "uses"),
-    };
+    let (one, many) = unit(filters);
     let mut parts = vec![match uses.count() {
         _ if !uses.is_searched() => format!("{NO_FILE}{}", left_out(project, filters)),
         0 if is_partial => format!("no {many} found, partial"),
@@ -546,11 +558,10 @@ pub(super) fn name_in_row(words: &str) -> Option<&str> {
             return true;
         }
         let first = counts.split("; ").next().unwrap_or_default();
-        ["use", "call"].iter().any(|one| {
+        [USES, CALLS, WRITES].into_iter().any(|(one, many)| {
             let none = first
                 .strip_prefix("no ")
-                .and_then(|rest| rest.strip_prefix(one));
-            let none = none.and_then(|rest| rest.strip_prefix('s'));
+                .and_then(|rest| rest.strip_prefix(many));
             let some = first
                 .split_once(' ')
                 .filter(|(number, _)| number.parse::<usize>().is_ok())
@@ -590,7 +601,7 @@ struct Document<'a> {
     name: &'a str,
     /// What selects the symbol, its name where that does.
     selector: Option<String>,
-    outcome: &'static str,
+    outcome: &'a str,
     coverage: ReferenceOutcome,
     own: Option<usize>,
     production: Option<usize>,
@@ -634,22 +645,21 @@ fn json(answer: &CountedUses, symbol: &SymbolUses) -> String {
         declared.map(|declared| location_text(project, declared))
     };
     let is_everywhere = uses.by_file().iter().all(|(_, count)| count.is_some());
+    let (_, many) = unit(filters);
+    let outcome = match uses.count() {
+        _ if !uses.is_searched() => "not_searched".to_owned(),
+        0 if coverage.status == ReferenceOutcome::Partial => format!("no_{many}_found"),
+        0 if is_everywhere => format!("no_{many}"),
+        0 => format!("no_{many}_in_scope"),
+        _ => "used".to_owned(),
+    };
     let document = Document {
         file: file.as_deref(),
         line: start.map(|start| start.line),
         column: start.map(|start| start.column),
         name,
         selector: operand(project, selectors),
-        outcome: match (uses.count(), coverage.status, is_everywhere, filters.calls) {
-            _ if !uses.is_searched() => "not_searched",
-            (1.., ..) => "used",
-            (0, ReferenceOutcome::Partial, _, false) => "no_uses_found",
-            (0, ReferenceOutcome::Partial, _, true) => "no_calls_found",
-            (0, ReferenceOutcome::Complete, true, false) => "no_uses",
-            (0, ReferenceOutcome::Complete, true, true) => "no_calls",
-            (0, ReferenceOutcome::Complete, false, false) => "no_uses_in_scope",
-            (0, ReferenceOutcome::Complete, false, true) => "no_calls_in_scope",
-        },
+        outcome: &outcome,
         coverage: coverage.status,
         own: uses.own,
         production: uses.production,

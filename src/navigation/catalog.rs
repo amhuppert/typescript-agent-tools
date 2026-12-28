@@ -68,7 +68,10 @@ impl Reads {
     pub(crate) fn of_hits(hits: &[Hit]) -> Self {
         let mut reads = Self::of(hits.iter().map(|hit| &hit.selector));
         reads.members = hits.iter().any(Hit::names_declared);
-        reads.lines |= reads.members;
+        reads.lines |= reads.members
+            || hits
+                .iter()
+                .any(|hit| hit.row.as_ref().is_some_and(|r| r.changed.is_some()));
         reads
     }
 }
@@ -139,6 +142,57 @@ impl Catalog {
             ));
         }
         catalog
+    }
+
+    /// A change row names the innermost declaration at the changed
+    /// character, including one-line declarations that line reads expand.
+    pub(crate) fn changed(&self, offset: usize) -> Option<SelectedSite> {
+        self.lines().changed(self.sites(), offset)
+    }
+
+    pub(crate) fn covering(&self, offset: usize) -> impl Iterator<Item = SelectedSite> {
+        self.lines().around(offset)
+    }
+
+    pub(crate) fn label(&self, site: SelectedSite) -> String {
+        let declaration = match site {
+            SelectedSite::Statement(i) => self.found_statement(i, "").declaration,
+            SelectedSite::Record(i) => self.declaration(i),
+        };
+        super::on_one_line(&declaration.selector.unwrap_or(declaration.label))
+    }
+
+    pub(crate) fn titled(&self, text: &str) -> Vec<SelectedSite> {
+        self.tests
+            .iter()
+            .flatten()
+            .filter(|entry| {
+                entry.segment == text
+                    || entry.name.as_deref().is_some_and(|name| {
+                        name == text
+                            || ['\'', '"', '`'].iter().any(|&q| {
+                                name.strip_prefix(q).and_then(|s| s.strip_suffix(q)) == Some(text)
+                            })
+                    })
+            })
+            .map(|entry| {
+                SelectedSite::Statement(self.test_statement(entry).expect("test in its source"))
+            })
+            .collect()
+    }
+
+    /// A patch can name a suite by its outline line even though a line
+    /// read inside the suite deliberately skips the enclosing call.
+    pub(crate) fn test_starting_on(&self, line: usize) -> Option<SelectedSite> {
+        let mut entries = self
+            .tests
+            .as_ref()?
+            .iter()
+            .filter(|e| e.anchor.line == line);
+        let entry = entries.next()?;
+        entries.next().is_none().then(|| {
+            SelectedSite::Statement(self.test_statement(entry).expect("test in its source"))
+        })
     }
 
     /// The statement site that is a test call.
@@ -703,6 +757,10 @@ pub(crate) struct Syntax<'t, 'src> {
 pub(crate) struct Selection(Vec<SelectedSite>);
 
 impl Selection {
+    pub(crate) fn sites(&self) -> &[SelectedSite] {
+        &self.0
+    }
+
     /// The one site selected, if exactly one is.
     pub(crate) fn single(&self) -> Option<SelectedSite> {
         match self.0.as_slice() {
@@ -742,12 +800,34 @@ impl<'t, 'src> Syntax<'t, 'src> {
         }
     }
 
+    pub(crate) fn for_patch(ast: &'t Ast<'src>, source: Arc<SourceText>) -> Self {
+        Self {
+            ast,
+            catalog: Catalog::for_reads(
+                ast,
+                source,
+                Reads {
+                    lines: true,
+                    ..Reads::default()
+                },
+            ),
+        }
+    }
+
     pub(crate) fn ast(&self) -> &'t Ast<'src> {
         self.ast
     }
 
     pub(crate) fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// The same extent for finding a patch and checking its boundary.
+    pub(crate) fn patch_span(&self, site: SelectedSite) -> Span {
+        let node = self.site(site).designation;
+        let mut span = self.ast.token_span(node);
+        span.start = super::leading_start(self.ast, node);
+        span
     }
 
     /// The syntax of a selected site.

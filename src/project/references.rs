@@ -120,6 +120,7 @@ pub(super) fn echoed_file(
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Filters {
     calls: bool,
+    writes: bool,
     exclude_tests: bool,
     exclude_stories: bool,
     file: Option<FileId>,
@@ -134,6 +135,7 @@ impl Filters {
     ) -> Result<Self, AnalysisError> {
         Ok(Self {
             calls: filters.calls,
+            writes: filters.writes,
             exclude_tests: filters.exclude_tests,
             exclude_stories: filters.exclude_stories,
             file: filters
@@ -144,10 +146,9 @@ impl Filters {
         })
     }
 
-    /// Whether an occurrence in `file`, a call target when `call`, is
-    /// reported.
-    pub(super) fn allows(&self, project: &Project, file: FileId, call: bool) -> bool {
-        (!self.calls || call) && self.allows_file(project, file)
+    /// Whether to report this occurrence of the selected symbol.
+    pub(super) fn allows(&self, project: &Project, file: FileId, call: bool, write: bool) -> bool {
+        (!self.calls || call) && (!self.writes || write) && self.allows_file(project, file)
     }
 
     pub(super) fn allows_file(&self, project: &Project, file: FileId) -> bool {
@@ -164,9 +165,9 @@ impl Filters {
         }
     }
 
-    /// Whether only calls are reported.
-    pub(super) fn is_calls(&self) -> bool {
-        self.calls
+    /// Only the ordinary use counts separate imports, exports and literal keys.
+    pub(super) fn counts_uses(&self) -> bool {
+        !self.calls && !self.writes
     }
 
     /// Whether one file alone is searched.
@@ -176,7 +177,7 @@ impl Filters {
 
     /// Whether any filter may remove an occurrence.
     pub(super) fn any(&self) -> bool {
-        self.calls || self.exclude_tests || self.exclude_stories || self.file.is_some()
+        !self.counts_uses() || self.exclude_tests || self.exclude_stories || self.file.is_some()
     }
 
     /// The filters as a result echoes them, `file` named as
@@ -184,6 +185,7 @@ impl Filters {
     pub(super) fn echo(&self, project: &Project) -> ReferenceFilters {
         ReferenceFilters {
             calls: self.calls,
+            writes: self.writes,
             exclude_tests: self.exclude_tests,
             exclude_stories: self.exclude_stories,
             file: self
@@ -584,7 +586,14 @@ fn group(project: &Project, index: &Index, symbol: SymbolId, filters: Filters) -
     let occurrences = index
         .occurrences_of(symbol)
         .iter()
-        .filter(|indexed| filters.allows(project, indexed.occurrence.file, indexed.call))
+        .filter(|indexed| {
+            filters.allows(
+                project,
+                indexed.occurrence.file,
+                indexed.call,
+                indexed.write,
+            )
+        })
         .map(|indexed| {
             let occurrence = index.occurrence(indexed.occurrence);
             Occurrence {

@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 pub(in crate::project) struct Disk {
     /// Proposed text for a throwaway load verifying a cross-file preview.
     /// Service loads never install replacements or observe this disk.
-    proposed: HashMap<String, Arc<str>>,
+    proposed: HashMap<String, Proposed>,
+    added: HashMap<String, Vec<OsString>>,
     observations: RefCell<Option<Observations>>,
     /// Reads of one primitive resolver operation, only while a session is
     /// capturing reusable inputs. Ordinary project loads never open a trace.
@@ -26,6 +27,29 @@ pub(in crate::project) struct Disk {
     /// one file system however often it asks, as the module resolution of
     /// every importer does.
     real_paths: RefCell<HashMap<PathBuf, PathBuf>>,
+}
+
+/// An overlay entry has the same answer for every loader probe. An
+/// absent entry hides a real file. A directory exists only in the proposal.
+#[derive(Clone)]
+enum Proposed {
+    File {
+        real: PathBuf,
+        text: Arc<str>,
+        bytes: Arc<[u8]>,
+    },
+    Directory(PathBuf),
+    Deleted,
+}
+
+impl Proposed {
+    fn text(&self) -> io::Result<Arc<str>> {
+        match self {
+            Self::File { text, .. } => Ok(text.clone()),
+            Self::Directory(_) => Err(io::ErrorKind::IsADirectory.into()),
+            Self::Deleted => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,7 +157,7 @@ fn still(
             .and_then(crate::source::decode_text)
             .map(|s| Observation::Text(s.into())),
         Operation::Bytes => read(path).map(|b| Observation::Bytes(b.into())),
-        Operation::Entries => directory(path).map(|(_, names)| Observation::Entries(names)),
+        Operation::Entries => directory(path).map(Observation::Entries),
         Operation::Canonical => std::fs::canonicalize(path).map(Observation::Canonical),
         Operation::Entry => entry(path).map(Observation::Entry),
     };
@@ -223,14 +247,66 @@ impl Disk {
         let mut disk = Self::default();
         let case = crate::input::Case::detect();
         for file in files {
-            let key = case.key(crate::input::exact_path(file.path())?);
-            disk.proposed.insert(key, Arc::from(file.proposed_text()));
+            use crate::editing::FileAction;
+            let entry = match file.action() {
+                FileAction::Delete => Proposed::Deleted,
+                FileAction::Create { .. } | FileAction::Replace => Proposed::File {
+                    real: file.referent().to_owned(),
+                    text: Arc::from(file.proposed_text()),
+                    bytes: Arc::from(file.proposed_bytes()),
+                },
+            };
+            for path in [file.path(), file.referent()] {
+                let key = case.key(crate::input::exact_path(path)?);
+                if disk.proposed.insert(key, entry.clone()).is_none()
+                    && matches!(file.action(), FileAction::Create { .. })
+                {
+                    disk.add_parents(path, file.referent())?;
+                }
+            }
         }
         Ok(disk)
     }
 
-    pub(super) fn proposed(&self, key: &str) -> Option<Arc<str>> {
-        self.proposed.get(key).cloned()
+    /// Record the new child of each directory up to the first existing
+    /// ancestor, including directories created by earlier proposals.
+    fn add_parents(&mut self, path: &Path, real: &Path) -> Result<(), super::InputError> {
+        for (child, real) in path.ancestors().zip(real.ancestors()) {
+            let (Some(parent), Some(name), Some(real_parent)) =
+                (child.parent(), child.file_name(), real.parent())
+            else {
+                break;
+            };
+            let key = crate::input::Case::detect().key(crate::input::exact_path(parent)?);
+            self.added
+                .entry(key.clone())
+                .or_default()
+                .push(name.to_owned());
+            if self
+                .entry(parent)
+                .map_err(|error| super::io_error(parent, &error))?
+                .is_some()
+            {
+                break;
+            }
+            self.proposed
+                .insert(key, Proposed::Directory(real_parent.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn overlay(&self, path: &Path) -> Option<&Proposed> {
+        if self.proposed.is_empty() {
+            return None;
+        }
+        self.proposed
+            .get(&crate::input::Case::detect().key(path.to_str()?))
+    }
+
+    /// Text for a parallel capture. Only files outside the overlay may
+    /// fall through to a worker's physical read.
+    pub(super) fn proposed(&self, key: &str) -> io::Result<Option<Arc<str>>> {
+        self.proposed.get(key).map(Proposed::text).transpose()
     }
 
     pub(in crate::project) fn recording() -> Self {
@@ -239,6 +315,7 @@ impl Disk {
             receipt: RefCell::default(),
             real_paths: RefCell::default(),
             proposed: HashMap::new(),
+            added: HashMap::new(),
         }
     }
 
@@ -335,7 +412,10 @@ impl Disk {
     /// A file's text as TypeScript reads it (`source::read_text`), of a
     /// regular file only (`read`).
     pub(super) fn read_to_string(&self, path: impl AsRef<Path>) -> io::Result<Arc<str>> {
-        self.receive(TextRead::new(path.as_ref()))
+        match self.overlay(path.as_ref()) {
+            Some(entry) => entry.text(),
+            None => self.receive(TextRead::new(path.as_ref())),
+        }
     }
 
     /// The text of a read made on another thread, observed now, where the
@@ -353,7 +433,12 @@ impl Disk {
     /// A file's bytes, of a regular file only (`read`).
     pub(super) fn read(&self, path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
         let path = path.as_ref();
-        let result = read(path).map(Arc::<[u8]>::from);
+        let result = match self.overlay(path) {
+            Some(Proposed::File { bytes, .. }) => Ok(bytes.clone()),
+            Some(Proposed::Deleted) => Err(io::ErrorKind::NotFound.into()),
+            Some(Proposed::Directory(_)) => Err(io::ErrorKind::IsADirectory.into()),
+            None => read(path).map(Arc::<[u8]>::from),
+        };
         self.record(
             path,
             Operation::Bytes,
@@ -378,7 +463,11 @@ impl Disk {
             }
             return Ok(real.clone());
         }
-        let result = std::fs::canonicalize(path);
+        let result = match self.overlay(path) {
+            Some(Proposed::File { real, .. } | Proposed::Directory(real)) => Ok(real.clone()),
+            Some(Proposed::Deleted) => Err(io::ErrorKind::NotFound.into()),
+            None => std::fs::canonicalize(path),
+        };
         self.record(
             path,
             Operation::Canonical,
@@ -392,21 +481,42 @@ impl Disk {
         result
     }
 
-    pub(super) fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<Vec<std::fs::DirEntry>> {
+    pub(super) fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<Vec<OsString>> {
         let path = path.as_ref();
-        let result = directory(path);
+        let result = match self.overlay(path) {
+            Some(Proposed::Directory(_)) => Ok(Vec::new()),
+            Some(Proposed::Deleted) => Err(io::ErrorKind::NotFound.into()),
+            Some(Proposed::File { .. }) => Err(io::ErrorKind::NotADirectory.into()),
+            None => directory(path),
+        };
         self.record(
             path,
             Operation::Entries,
             result
                 .as_ref()
-                .map(|(_, names)| Observation::Entries(names.clone())),
+                .map(|names| Observation::Entries(names.clone())),
         );
-        result.map(|(entries, _)| entries)
+        let mut names = result?;
+        if !self.proposed.is_empty() {
+            names.retain(|name| !matches!(self.overlay(&path.join(name)), Some(Proposed::Deleted)));
+            if let Some(key) = path.to_str()
+                && let Some(added) = self.added.get(&crate::input::Case::detect().key(key))
+            {
+                names.extend(added.iter().cloned());
+                names.sort();
+                names.dedup();
+            }
+        }
+        Ok(names)
     }
 
     pub(super) fn entry(&self, path: &Path) -> io::Result<Option<Entry>> {
-        let result = entry(path);
+        let result = match self.overlay(path) {
+            Some(Proposed::File { .. }) => Ok(Some(Entry::File)),
+            Some(Proposed::Directory(_)) => Ok(Some(Entry::Directory)),
+            Some(Proposed::Deleted) => Ok(None),
+            None => entry(path),
+        };
         self.record(
             path,
             Operation::Entry,
@@ -478,11 +588,12 @@ fn failure(error: &io::Error) -> Observation {
     Observation::Failed(error.kind(), error.raw_os_error(), error.to_string())
 }
 
-fn directory(path: &Path) -> io::Result<(Vec<std::fs::DirEntry>, Vec<OsString>)> {
-    let entries = std::fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
-    let mut names: Vec<_> = entries.iter().map(std::fs::DirEntry::file_name).collect();
+fn directory(path: &Path) -> io::Result<Vec<OsString>> {
+    let mut names = std::fs::read_dir(path)?
+        .map(|entry| entry.map(|item| item.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
     names.sort();
-    Ok((entries, names))
+    Ok(names)
 }
 
 /// The one rule for absence, which loading shares with editing.

@@ -447,6 +447,7 @@ impl Source<'_, '_> {
                     occurrence: location,
                     roles: binding::roles::DECLARATION | binding::roles::EXPORT,
                     call: false,
+                    write: false,
                     target: ReferenceSiteTarget::DefaultExport(DeclarationIdentity::new(
                         file, node,
                     )),

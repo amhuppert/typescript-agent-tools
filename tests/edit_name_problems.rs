@@ -386,3 +386,242 @@ fn a_plan_has_nothing_of_names_and_applies() {
     let output = service.run(&["--check", "src/host.ts"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
+
+fn patch(service: &Service, body: &str, options: &[&str]) -> Output {
+    fs::write(
+        service.fixture.path("change.patch"),
+        format!("*** Begin Patch\n{body}\n*** End Patch\n"),
+    )
+    .unwrap();
+    let output = service.run(&[&["--apply-patch", "change.patch"][..], options].concat());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    output
+}
+
+#[test]
+fn a_patch_compares_warm_generations_and_only_reports_new_places() {
+    let service = Service::of(project(&[(
+        "src/broken.ts",
+        "export const first = nowhere;\nexport const last = nowhere;\n",
+    )]));
+    let output = patch(
+        &service,
+        "*** Update File: src/broken.ts
+@@
+ export const first = nowhere;
++export const middle = nowhere;
+*** Update File: src/host.ts
+@@
+-  return job.id;
++  return read(job.id);",
+        &[],
+    );
+    let result = text(&output.stdout);
+    assert!(
+        result.contains("src/broken.ts:2:23 unresolved_name nowhere\n"),
+        "{result}"
+    );
+    assert!(
+        result.contains("src/host.ts:4:10 unresolved_name read; exported by src/types.ts:3:17"),
+        "{result}"
+    );
+    assert!(
+        result.ends_with("applied: 2 changes in 2 files; syntax ok; 2 new name problems\n"),
+        "{result}"
+    );
+    let generation = service.generation();
+    assert!(generation >= 2);
+    let output = patch(
+        &service,
+        "*** Update File: src/host.ts\n-  return read(job.id);\n+  return job.id;",
+        &[],
+    );
+    assert!(
+        text(&output.stdout)
+            .ends_with("applied: 1 change in 1 file; syntax ok; 0 new name problems\n"),
+        "{output:?}"
+    );
+    assert_eq!(service.generation(), generation + 1);
+    assert_eq!(
+        fs::read_to_string(service.fixture.path("src/host.ts")).unwrap(),
+        HOST
+    );
+}
+
+#[test]
+fn a_planned_project_has_the_same_files_and_importers_as_a_written_one() {
+    let service = Service::of(project(&[
+        (
+            "src/remains.ts",
+            "import { f } from './gone';\nexport const value = f() + oldMistake;\n",
+        ),
+        ("src/gone.ts", "export function f() { return 1; }\n"),
+        ("src/setup.ts", "import './gone';\n"),
+        (
+            "src/waiting.ts",
+            "import { later } from './new/tree';\nexport const val = later + existing;\n",
+        ),
+        (
+            "src/unrelated.ts",
+            "import { x } from './missing';\nexport const a = x + unresolved;\n",
+        ),
+    ]));
+    let body = "*** Delete File: src/gone.ts
+*** Update File: src/host.ts
+*** Move to: src/other.ts
+*** Add File: src/new/tree.ts
++export const another = 1;
+*** Add File: src/more/sub/fresh.ts
++export const thing = missingInNew;";
+    let planned = patch(&service, body, &["--plan", "saved", "--json"]);
+    let preview: Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert!(
+        !service.fixture.path("src/new").exists() && !service.fixture.path("src/more").exists()
+    );
+    assert!(
+        service.fixture.path("src/gone.ts").exists()
+            && service.fixture.path("src/host.ts").exists()
+    );
+    let applied = patch(&service, body, &["--json"]);
+    let actual: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(
+        preview["nameProblems"], actual["nameProblems"],
+        "{preview} vs {actual}"
+    );
+    assert_eq!(preview["notJudged"], actual["notJudged"]);
+    let rows: Vec<_> = actual["nameProblems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["file"].as_str().unwrap(), r["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("src/more/sub/fresh.ts", "unresolved_name"),
+            ("src/index.ts", "missing_module"),
+            ("src/remains.ts", "missing_module"),
+            ("src/setup.ts", "missing_module"),
+            ("src/waiting.ts", "not_exported"),
+        ],
+        "{actual}"
+    );
+    assert!(
+        service.fixture.path("src/other.ts").exists()
+            && !service.fixture.path("src/gone.ts").exists()
+    );
+}
+
+#[test]
+fn a_failure_before_or_after_checking_names_does_not_undo_the_patch() {
+    for (before, after) in [("{", "{}"), ("{}", "{")] {
+        let service = Service::of(project(&[]));
+        fs::write(service.fixture.path("tsconfig.json"), before).unwrap();
+        let output = patch(
+            &service,
+            &format!("*** Update File: tsconfig.json\n-{before}\n+{after}"),
+            &[],
+        );
+        let message = text(&output.stdout);
+        let last = message.lines().last().unwrap();
+        assert!(
+            last.starts_with("applied:")
+                && last.contains("names were not checked")
+                && last.contains("tsconfig.json"),
+            "{message}"
+        );
+        assert_eq!(
+            fs::read_to_string(service.fixture.path("tsconfig.json")).unwrap(),
+            after
+        );
+        if after == "{}" {
+            let generation = service.generation();
+            let checked = service.run(&["--check", "src/host.ts"]);
+            assert_eq!(checked.status.code(), Some(0), "{checked:?}");
+            assert_eq!(
+                generation,
+                service.generation(),
+                "the repaired project should already be loaded"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cut_after_a_write_never_suggests_reapplying_the_patch() {
+    let service = Service::of(project(&[]));
+    let calls = (0..51)
+        .map(|i| format!("+absent{i}();"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let output = patch(
+        &service,
+        &format!("*** Update File: src/host.ts\n@@\n{calls}"),
+        &[],
+    );
+    let result = text(&output.stdout);
+    let notice = text(&output.stderr);
+    assert_eq!(result.matches(" unresolved_name ").count(), 50, "{result}");
+    assert!(result.ends_with("51 new name problems\n"), "{result}");
+    assert!(
+        notice.contains("51") && notice.contains("--check") && !notice.contains("--apply-patch"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn changing_project_paths_checks_imports_in_untouched_files() {
+    for file in ["tsconfig.json", "base.json"] {
+        let service = Service::of(project(&[(
+            "src/alias.ts",
+            "import { read } from '@/types';\nexport const value = read();\n",
+        )]));
+        let paths = r#""paths":{"@/*":["./src/*"]},"#;
+        let config = CONFIG.replace("\"strict\":true,", &format!("\"strict\":true,\n{paths}\n"));
+        if file != "tsconfig.json" {
+            fs::write(
+                service.fixture.path("tsconfig.json"),
+                r#"{"extends":"./base.json"}"#,
+            )
+            .unwrap();
+        }
+        fs::write(service.fixture.path(file), config).unwrap();
+        let body = format!(
+            "*** Update File: {file}\n-{paths}\n+{}",
+            paths.replace("src", "gone")
+        );
+        for options in [&["--plan", "saved"][..], &[]] {
+            let output = patch(&service, &body, options);
+            let result = text(&output.stdout);
+            assert!(
+                result.contains("missing_module \"@/types\"")
+                    && result.contains("1 new name problem"),
+                "{result}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_patch_counts_changed_files_outside_the_project_separately() {
+    let service = Service::of(project(&[]));
+    let body = "*** Add File: other.ts\n+export const value = unknownName;";
+    let alone = text(&patch(&service, body, &["--plan", "saved"]).stdout);
+    assert!(
+        alone.contains("1 changed file not in the project")
+            && !alone.contains("0 new name problems"),
+        "{alone}"
+    );
+    let mixed =
+        format!("{body}\n*** Update File: src/host.ts\n-  return job.id;\n+  return missing;");
+    let result = text(&patch(&service, &mixed, &[]).stdout);
+    let last = result.lines().last().unwrap();
+    assert!(
+        last.contains("1 new name problem") && last.contains("1 changed file not in the project"),
+        "{result}"
+    );
+    assert!(
+        result.contains("unresolved_name missing") && !result.contains("unknownName"),
+        "{result}"
+    );
+}

@@ -16,6 +16,8 @@ const EXPORT_EQUALS: &str = "export=";
 
 /// One declaration or alias of an export.
 pub(in crate::project) struct FileExport {
+    pub(in crate::project) name: String,
+    pub(in crate::project) specifier: bool,
     /// Where the name starts that selects what is exported: of the
     /// declaration, of `y` in `export { x as y }`, of `x` in `export default x`
     /// and `module.exports = x`,
@@ -43,6 +45,8 @@ impl super::Bindings {
                 let start = declaration.anchor.start;
                 let is_default = export.1 == DEFAULT;
                 names.push(FileExport {
+                    name: export.1.to_string(),
+                    specifier: false,
                     start,
                     is_default,
                     is_anonymous: is_default && self.index.occurrence_at(file, start).is_none(),
@@ -78,6 +82,8 @@ impl super::Bindings {
                 _ => alias.span.start,
             };
             names.push(FileExport {
+                name: name.clone(),
+                specifier: alias.native_kind == SyntaxKind::ExportSpecifier,
                 start,
                 is_default: name == DEFAULT,
                 is_anonymous: false,

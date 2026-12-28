@@ -80,6 +80,11 @@ pub(crate) enum EditAction {
         project: Option<(String, bool)>,
         plan: Option<PathBuf>,
     },
+    Patch {
+        project: Option<String>,
+        input: PathBuf,
+        plan: Option<PathBuf>,
+    },
     /// Apply a saved plan.
     Apply { plan: PathBuf },
 }
@@ -332,7 +337,10 @@ impl Target {
                 ..
             } => "references",
             Self::Project {
-                request: ProjectRequest::Edit(_),
+                request:
+                    ProjectRequest::Edit(_)
+                    | ProjectRequest::NamesBefore(_)
+                    | ProjectRequest::NewNames(_),
                 ..
             } => "edit",
             Self::Project {
@@ -908,6 +916,15 @@ fn validate(flags: Flags) -> Result<Request, Refusal> {
         OperationId::ReplaceBody => edit(operation, EditOperation::ReplaceBody, flags),
         OperationId::InsertAfter => edit(operation, EditOperation::InsertAfter, flags),
         OperationId::EditBatch => batch(operation, flags),
+        OperationId::ApplyPatch => edit_command(
+            operation,
+            &flags,
+            EditAction::Patch {
+                project: flags.value(FlagId::Project),
+                input: flags.value(FlagId::ApplyPatch).expect("patch input").into(),
+                plan: flags.value(FlagId::Plan).map(PathBuf::from),
+            },
+        ),
         OperationId::Apply => apply(operation, flags),
         OperationId::ReferencesStatus => service(operation, ServiceAction::Status, flags),
         OperationId::ReferencesStop => service(operation, ServiceAction::Stop, flags),
@@ -950,6 +967,12 @@ fn refuse_selection(operation: &Operation, flags: &Flags) -> Result<(), Failure>
             format!(
                 "{operation} takes only the plan: it applies the recorded files and edits without selecting them again"
             ),
+        ));
+    }
+    if operation.id == OperationId::ApplyPatch && selection {
+        return Err(Failure::new(
+            Code::Selection,
+            format!("{operation} takes its targets from the patch"),
         ));
     }
     if operation.id == OperationId::EditBatch && (selection || flags.has(FlagId::From)) {
@@ -1447,10 +1470,17 @@ fn references(operation: &'static Operation, flags: Flags) -> Result<Request, Fa
     }
     let filters = ReferenceFilters {
         calls: flags.has(FlagId::Calls),
+        writes: flags.has(FlagId::Writes),
         exclude_tests: flags.leaves_out(FileClass::Tests),
         exclude_stories: flags.leaves_out(FileClass::Stories),
         file: file.map(PathBuf::from),
     };
+    if filters.calls && filters.writes {
+        return Err(Failure::new(
+            Code::FlagScope,
+            "give only one of --calls and --writes",
+        ));
+    }
     let question = match summary(&flags)? {
         true => Question::Uses(filters),
         false => Question::References(filters),
@@ -2107,6 +2137,7 @@ mod tests {
                 other => panic!("a query for {other}"),
             },
             Request::Edit(command) => match &command.action {
+                EditAction::Patch { .. } => OperationId::ApplyPatch,
                 EditAction::Apply { .. } => OperationId::Apply,
                 EditAction::Prepare {
                     source: EditSource::Batch(_),

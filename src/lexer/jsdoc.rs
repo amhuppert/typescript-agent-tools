@@ -195,3 +195,25 @@ impl<'s> Lexer<'s> {
             .is_none_or(|ch| id_start(ch) || whitespace(ch))
     }
 }
+
+/// The names that the links of the documentation comments of `source` begin
+/// with, each of which uses the import it names (`checkJSDocComment`).
+pub(crate) fn linked_names(source: &str) -> impl Iterator<Item = (usize, &str)> {
+    source.match_indices("{@link").filter_map(|(at, tag)| {
+        let before = &source[..at];
+        let comment = before.rfind("/**")?;
+        if before[comment..].contains("*/") {
+            return None;
+        }
+        let rest = source[at + tag.len()..].trim_start_matches(|c: char| c.is_ascii_lowercase());
+        let name = rest.trim_start_matches([' ', '\t', '\r', '\n', '*']);
+        if name.len() == rest.len() {
+            return None;
+        }
+        let end = name.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')));
+        Some((
+            source.len() - name.len(),
+            &name[..end.unwrap_or(name.len())],
+        ))
+    })
+}

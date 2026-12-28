@@ -29,7 +29,11 @@ impl Generator<'_> {
             ))
         });
         let relative = self.ending(&unprocessed, &endings)?;
-        if options.paths.is_none() && options.base_url.is_none() && !options.package_imports {
+        // An edit explicitly requests a relative or paths spelling. This
+        // needs no package scope probes for a directory being created.
+        if self.preference == Preference::Relative
+            || (options.paths.is_none() && options.base_url.is_none() && !options.package_imports)
+        {
             return Ok((!paths_only).then_some(relative));
         }
         let base = local_base(options, &self.env.cwd);
@@ -37,7 +41,7 @@ impl Generator<'_> {
         if relative_to_base.is_empty() {
             return Ok((!paths_only).then_some(relative));
         }
-        let imports = if paths_only {
+        let imports = if paths_only || self.preference == Preference::Alias {
             None
         } else {
             self.package_imports(target, directory, endings::prefers_ts(&endings))?
@@ -71,6 +75,9 @@ impl Generator<'_> {
         };
         if non_relative.is_empty() {
             return Ok(Some(relative));
+        }
+        if self.preference == Preference::Alias {
+            return Ok(Some(non_relative));
         }
         if !paths::is_relative(&non_relative) {
             let project = if self.env.config_file.is_empty() {

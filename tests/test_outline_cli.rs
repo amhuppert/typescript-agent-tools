@@ -45,17 +45,17 @@ fn edge_cases() -> Fixture {
 fn sample_listing(file: &str) -> String {
     format!(
         "{file}\n\
-         3:1 describe Widget.name  --test-path '[\"describe Widget.name\"]'\n\
-         \x20 4:3 beforeEach  --test-path '[\"describe Widget.name\",\"beforeEach\"]'\n\
-         \x20 5:3 it.each() \"adds %i\"  --test-path '[\"describe Widget.name\",\"it.each() \\\"adds %i\\\"\"]'\n\
-         \x20 6:3 describe.each() \"case %s\"  --test-path '[\"describe Widget.name\",\"describe.each() \\\"case %s\\\"\"]'\n\
-         \x20   7:5 it `handles ${{\"x\"}}`  --test-path '[\"describe Widget.name\",\"describe.each() \\\"case %s\\\"\",\"it `handles ${{\\\"x\\\"}}`\"]'\n\
-         \x20 9:3 it.todo \"writes later\"  --test-path '[\"describe Widget.name\",\"it.todo \\\"writes later\\\"\"]'\n\
-         \x20 10:3 it.skip \"skipped one\"  --test-path '[\"describe Widget.name\",\"it.skip \\\"skipped one\\\"\"]'\n\
-         \x20 11:3 test \"with options\"  --test-path '[\"describe Widget.name\",\"test \\\"with options\\\"\"]'\n\
-         \x20 12:3 it.skipIf() \"conditional\"  --test-path '[\"describe Widget.name\",\"it.skipIf() \\\"conditional\\\"\"]'\n\
-         \x20 13:3 test.concurrent \"parallel\"  --test-path '[\"describe Widget.name\",\"test.concurrent \\\"parallel\\\"\"]'\n\
-         16:3 test \"pw case\"  --test-path '[\"test \\\"pw case\\\"\"]'\n"
+         3:1 describe Widget.name\n\
+         \x20 4:3 beforeEach\n\
+         \x20 5:3 it.each() \"adds %i\"\n\
+         \x20 6:3 describe.each() \"case %s\"\n\
+         \x20   7:5 it `handles ${{\"x\"}}`\n\
+         \x20 9:3 it.todo \"writes later\"\n\
+         \x20 10:3 it.skip \"skipped one\"\n\
+         \x20 11:3 test \"with options\"\n\
+         \x20 12:3 it.skipIf() \"conditional\"\n\
+         \x20 13:3 test.concurrent \"parallel\"\n\
+         16:3 test \"pw case\"\n"
     )
 }
 
@@ -168,9 +168,9 @@ fn a_limit_keeps_a_prefix_and_names_the_command_that_shows_every_entry() {
         listing,
         format!(
             "edge-cases.test.ts\n\
-             3:1 describe Widget.name  --test-path '[\"describe Widget.name\"]'\n\
-             \x20 4:3 beforeEach  --test-path '[\"describe Widget.name\",\"beforeEach\"]'\n\
-             \x20 5:3 it.each() \"adds %i\"  --test-path '[\"describe Widget.name\",\"it.each() \\\"adds %i\\\"\"]'\n\
+             3:1 describe Widget.name\n\
+             \x20 4:3 beforeEach\n\
+             \x20 5:3 it.each() \"adds %i\"\n\
              … 8 more entries; see all with: tsparse --test-outline {name} --limit all, or write them to a file with -o FILE\n"
         )
     );
@@ -244,11 +244,7 @@ fn tests_listing(file: &str, shown: usize) -> String {
     let mut listing = file.to_owned();
     for index in 0..shown {
         let step = format!("it \"t{index}\"");
-        listing.push_str(&format!(
-            "\n{}:1 {step}  --test-path '{}'",
-            index + 1,
-            json!([step])
-        ));
+        listing.push_str(&format!("\n{}:1 {step}", index + 1));
     }
     listing
 }
@@ -533,13 +529,7 @@ fn recognition() -> (String, String) {
         .iter()
         .enumerate()
         .filter_map(|(index, (_, listed))| {
-            listed.map(|listed| {
-                format!(
-                    "{}:1 {listed}  --test-path '{}'\n",
-                    index + 1,
-                    json!([listed])
-                )
-            })
+            listed.map(|listed| format!("{}:1 {listed}\n", index + 1))
         })
         .collect();
     (source, listing)
@@ -588,16 +578,16 @@ fn containment_is_syntax_tree_ancestry_and_order_is_position() {
     assert_eq!(
         printed(&output),
         "containment.test.ts\n\
-             2:3 it \"inside a transparent call\"  --test-path '[\"it \\\"inside a transparent call\\\"\"]'\n\
-             5:3 it \"in a top-level helper\"  --test-path '[\"it \\\"in a top-level helper\\\"\"]'\n\
-             7:1 describe \"suite\"  --test-path '[\"describe \\\"suite\\\"\"]'\n\
-             \x20 9:5 it \"in a helper inside a suite\"  --test-path '[\"describe \\\"suite\\\"\",\"it \\\"in a helper inside a suite\\\"\"]'\n\
-             \x20 11:13 it \"in an unbraced body\"  --test-path '[\"describe \\\"suite\\\"\",\"it \\\"in an unbraced body\\\"\"]'\n\
-             \x20 13:5 test \"in a loop\"  --test-path '[\"describe \\\"suite\\\"\",\"test \\\"in a loop\\\"\"]'\n\
-             \x20 15:3 describe \"inner\"  --test-path '[\"describe \\\"suite\\\"\",\"describe \\\"inner\\\"\"]'\n\
-             \x20   16:20 beforeEach  --test-path '[\"describe \\\"suite\\\"\",\"describe \\\"inner\\\"\",\"beforeEach\"]'\n\
-             19:19 it \"in a decorator\"  --test-path '[\"it \\\"in a decorator\\\"\"]'\n\
-             21:14 it \"in a method\"  --test-path '[\"it \\\"in a method\\\"\"]'\n"
+             2:3 it \"inside a transparent call\"\n\
+             5:3 it \"in a top-level helper\"\n\
+             7:1 describe \"suite\"\n\
+             \x20 9:5 it \"in a helper inside a suite\"\n\
+             \x20 11:13 it \"in an unbraced body\"\n\
+             \x20 13:5 test \"in a loop\"\n\
+             \x20 15:3 describe \"inner\"\n\
+             \x20   16:20 beforeEach\n\
+             19:19 it \"in a decorator\"\n\
+             21:14 it \"in a method\"\n"
     );
     let document = json_output(
         &tsparse(
@@ -637,15 +627,15 @@ fn names_are_written_without_line_breaks_and_columns_count_utf16() {
     assert_eq!(
         printed(&output),
         "names.test.ts\n\
-             1:1 it `lfname`  --test-path '[\"it `lf\\nname`\"]'\n\
-             3:1 it \"continued\\string\"  --test-path '[\"it \\\"continued\\\\\\nstring\\\"\"]'\n\
-             5:1 it `crlfname`  --test-path '[\"it `crlf\\r\\nname`\"]'\n\
-             7:1 it `crname`  --test-path '[\"it `cr\\rname`\"]'\n\
-             9:1 it \"lsname\"  --test-path '[\"it \\\"ls\\u2028name\\\"\"]'\n\
-             11:1 it `psname`  --test-path '[\"it `ps\\u2029name`\"]'\n\
-             13:1 describe Widget.name  --test-path '[\"describe Widget.\\nname\"]'\n\
-             15:1 it `handles ${\"x\"}`  --test-path '[\"it `handles ${\\\"x\\\"}`\"]'\n\
-             16:17 it \"after an astral character\"  --test-path '[\"it \\\"after an astral character\\\"\"]'\n"
+             1:1 it `lfname`\n\
+             3:1 it \"continued\\string\"\n\
+             5:1 it `crlfname`\n\
+             7:1 it `crname`\n\
+             9:1 it \"lsname\"\n\
+             11:1 it `psname`\n\
+             13:1 describe Widget.name\n\
+             15:1 it `handles ${\"x\"}`\n\
+             16:17 it \"after an astral character\"\n"
     );
 }
 
@@ -665,7 +655,7 @@ fn a_test_call_in_a_computed_property_name_is_not_listed() {
     let output = tsparse(&fixture, &["--test-outline", "computed.test.ts"]);
     assert_eq!(
         printed(&output),
-        "computed.test.ts\n1:1 describe \"outer\"  --test-path '[\"describe \\\"outer\\\"\"]'\n  6:3 it \"visible\"  --test-path '[\"describe \\\"outer\\\"\",\"it \\\"visible\\\"\"]'\n"
+        "computed.test.ts\n1:1 describe \"outer\"\n  6:3 it \"visible\"\n"
     );
     // `--at` there selects the member the computed name names.
     let shown = json_output(
@@ -780,15 +770,7 @@ fn deep_suites_nest_to_the_parser_s_budget() {
     }
     let listing = printed(&tsparse(&fixture, &["--test-outline", "at.test.ts"]));
     let last = listing.lines().last().unwrap();
-    let paths = vec!["describe \"d\""; 85];
-    assert_eq!(
-        last,
-        format!(
-            "{}1:1765 describe \"d\"  --test-path '{}'",
-            "  ".repeat(84),
-            json!(paths)
-        )
-    );
+    assert_eq!(last, format!("{}1:1765 describe \"d\"", "  ".repeat(84)));
     // The document nests every level; it is deeper than a test's JSON parser
     // reads, so its text is checked.
     let document = printed(&tsparse(

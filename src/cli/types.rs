@@ -148,6 +148,7 @@ fn missed<'a>(
 ) -> Option<(&'a MissedMember, Following<'a>)> {
     static UNFILTERED: ReferenceFilters = ReferenceFilters {
         calls: false,
+        writes: false,
         exclude_tests: false,
         exclude_stories: false,
         file: None,

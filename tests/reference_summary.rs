@@ -705,6 +705,26 @@ fn a_parameter_and_its_property_have_a_row_each() {
     );
 }
 
+/// The parameter and the member have the same position. The name before
+/// the count, including a count of writes, distinguishes their rows.
+#[test]
+fn rows_counting_writes_still_select_the_property_and_the_parameter() {
+    let service = Service::new(&[(
+        "box.ts",
+        "class Box { constructor(public id: number) {} reset() { this.id = 0; } }",
+    )]);
+    let printed = rows(&service, &["--writes", "box.ts:id", "box.ts:Box.id"]);
+    assert_eq!(
+        printed,
+        [
+            "box.ts:1:32 id  no writes; 1 member named id not searched: box.ts:Box.id",
+            "box.ts:1:32 Box.id  1 write: 1 own",
+        ]
+    );
+    let input = printed.join("\n");
+    assert_eq!(answer(&service, &["--writes", "-"], &input, 0).1, printed);
+}
+
 /// What a row says of the members with its name that were not searched: how many
 /// there are, and what selects one of them.
 #[test]

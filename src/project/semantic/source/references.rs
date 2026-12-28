@@ -16,6 +16,7 @@ pub(in crate::project::semantic) struct ReferenceSite {
     pub(in crate::project::semantic) occurrence: Location,
     pub(in crate::project::semantic) roles: u8,
     pub(in crate::project::semantic) call: bool,
+    pub(in crate::project::semantic) write: bool,
     pub(in crate::project::semantic) target: ReferenceSiteTarget,
 }
 
@@ -488,6 +489,7 @@ impl Source<'_, '_> {
             occurrence,
             roles,
             call,
+            write: facts.write.member(),
             target,
         })
     }

@@ -68,6 +68,7 @@ pub(super) fn search(
         project,
         &ReferenceFilters {
             calls: false,
+            writes: false,
             exclude_tests: request.filters.exclude_tests,
             exclude_stories: request.filters.exclude_stories,
             file: request.filters.file.clone(),
@@ -80,7 +81,7 @@ pub(super) fn search(
         .filter(|&file| {
             project.bindings.reference_file_is_searched(file)
                 && !evaluator.checker_inputs().bindings.file_is_json(file)
-                && filters.allows(project, file, false)
+                && filters.allows_file(project, file)
         })
         .collect();
     files.sort_by(|&a, &b| {

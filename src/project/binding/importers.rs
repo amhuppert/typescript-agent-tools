@@ -84,8 +84,19 @@ impl Bindings {
             .collect()
     }
 
+    /// A direct cycle of ordinary imports or re-exports. Use the
+    /// binder's type-only facts for both clauses and individual names.
+    pub(in crate::project) fn value_cycle(&self, a: FileId, b: FileId) -> bool {
+        let edge = |file: FileId, to| {
+            self.files[file.index()].aliases.iter().any(|alias|{
+                !alias.type_only && matches!(alias.kind,AliasKind::Import{request,..}|AliasKind::Namespace{request} if self.target(file,request)==Some(to))
+            })
+        };
+        edge(a, b) && edge(b, a)
+    }
+
     /// The file that a request leads to.
-    fn target(&self, file: FileId, request: RequestId) -> Option<FileId> {
+    pub(super) fn target(&self, file: FileId, request: RequestId) -> Option<FileId> {
         match self.files[file.index()].modules[request.index()] {
             ModuleResolution::File(target) => Some(target),
             _ => None,

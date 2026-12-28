@@ -17,18 +17,27 @@ pub(super) use relative::{RelativePaths, relative_with_case};
 pub(crate) struct FileLookup {
     case: Case,
     files: HashMap<String, (FileId, bool)>,
+    configurations: std::collections::HashSet<String>,
     /// Spellings of the files that redirect to an input as duplicates of its
     /// package (`super::Redirect`), each with why a request may not name it.
     duplicates: HashMap<String, String>,
 }
 
 impl FileLookup {
-    pub(super) fn new(case: Case) -> Self {
+    pub(super) fn new(case: Case, configurations: &[String]) -> Self {
         Self {
             case,
             files: HashMap::new(),
+            configurations: configurations.iter().map(|path| case.key(path)).collect(),
             duplicates: HashMap::new(),
         }
+    }
+
+    /// A change to any file in the configuration chain can affect every
+    /// resolution in the project, even in a file with no changed imports.
+    pub(crate) fn is_configuration(&self, path: &Path) -> Result<bool, InputError> {
+        let key = self.case.key(&from_path(&Self::absolute(path)?)?);
+        Ok(self.configurations.contains(&key))
     }
 
     /// Record `path`, an absolute spelling of `file`.
@@ -342,7 +351,7 @@ pub(super) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
 
 /// A `/`-separated relative path from directory `from` to `to`, using `../`
 /// where needed; `to` itself when the roots differ.
-pub(super) fn relative(from: &str, to: &str) -> String {
+pub(in crate::project) fn relative(from: &str, to: &str) -> String {
     relative_with_case(from, to, "", Case::Sensitive)
 }
 

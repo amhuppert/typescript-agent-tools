@@ -2,7 +2,7 @@
 
 `tsparse` parses TypeScript 7 and TSX into a compiler-style JSON AST, and navigates, queries, and edits declarations across files and `tsconfig.json` projects. It builds and runs on macOS and Linux only.
 
-> `tsparse --edit-batch --help` and `tsparse --apply --help` need no file. Use `./--help` or `./-h` to pass a file with one of those names. For full flag rules, failure codes, and exit tables per operation, run `tsparse --OP --help` or see [docs/cli-reference.md](docs/cli-reference.md).
+> `tsparse --apply-patch --help`, `tsparse --edit-batch --help` and `tsparse --apply --help` need no file. Use `./--help` or `./-h` to pass a file with one of those names. For full flag rules, failure codes, and exit tables per operation, run `tsparse --OP --help` or see [docs/cli-reference.md](docs/cli-reference.md).
 
 ---
 
@@ -13,7 +13,7 @@
 | **Parse & Validate** | *(no operation flag)* | Parse a TypeScript/TSX file or stdin into a TypeScript 7 JSON AST. |
 | | `--check` | Validate the syntax of a file and print a one-line verdict instead of the AST; with `--project`, check that names still resolve after an edit. |
 | **Navigate** | `--outline` | List the declarations of files in source order, one complete row each. |
-| | `--test-outline` | List a test file's `describe`/`it`/`test` calls and hooks in source order, indented by containment, with each test's name and reusable path. |
+| | `--test-outline` | List a test file's `describe`/`it`/`test` calls and hooks in source order, indented by containment, as `LINE:COLUMN call name`. JSON includes the reusable path. |
 | | `--show` | Read one or more declarations, named as `FILE:NAME`, `FILE:LINE` or `FILE:LINE:COLUMN`, or with `-` those around the hits of a search, with original coordinates. |
 | | `--show-batch FILE` | Read several declarations in order, including diagnostics for every unsuccessful selection. Use `-` for stdin. |
 | **Project Queries** | `--type` | Inspect the type (and optional structural graph) of a declaration or token. |
@@ -22,10 +22,11 @@
 | | `--constructs` | List the object literals that construct a type, and the properties each lacks. |
 | | `--call-paths` | Compare entry points against one target and find other callers. |
 | | `--value-flow` | Trace runtime sources or sinks through bindings, array-length conversion effects, compound/update write-back, primitive property reads, ordinary calls and construction, instance prototype lookup, object methods and own accessors, public and authored private class auto-accessor backing storage, lexical private fields/methods/accessors and brand tests, receivers and lexical arrow `this`, plain-object fields and array elements; deferred effects are located unknowns. |
-| **Edit Code** | `--replace-body` | Preview replacing the body of a function, method, constructor, accessor, or arrow. |
+| **Edit Code** | `--apply-patch PATCH` | Check a Codex patch from a file or stdin (`-`) and apply it in one batch, or save it with `--plan`. Add `--project CONFIG` for new name problems. |
+| | `--replace-body` | Preview replacing the body of a function, method, constructor, accessor, or arrow. |
 | | `--insert-after` | Preview inserting statements after a selected statement or declaration's statement. |
-| | `--edit-batch EDITS` | Preview multiple edits from a JSON batch file against the original files. |
-| | `--apply PLAN` | Write a saved edit plan's exact bytes after verifying file contents and identity. |
+| | `--edit-batch EDITS` | Preview edits against the original files from a JSON file or stdin (`-`). |
+| | `--apply PLAN` | Write a saved edit plan's exact bytes after checking original files and absent destinations. |
 | **Service & Health** | `--references-status` | Report the state of the project's background service without loading or refreshing. |
 | | `--references-stop` | Stop the project's background service and release its cached snapshot. |
 | | `--references-serve` | Run the project's service in the foreground until idle. |
@@ -78,7 +79,7 @@ Places of one file with the same kind, name and module are one row, which ends i
 
 ## 2. Navigate Declarations
 
-`--outline` and `--show` work on files, and `--outline` also on directories (no project loaded), or with `--project TSCONFIG` (queries the project's searched files via the background project service, or in-process with `--direct`). `--test-outline` reads a single file only; JavaScript tests can be shown but never edited. A file is TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) or JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`).
+`--outline` and `--show` work on files, and `--outline` also on directories (no project loaded), or with `--project TSCONFIG` (queries the project's searched files via the background project service, or in-process with `--direct`). `--test-outline` reads a single file only; JavaScript tests can be shown and patched as unchecked text. A file is TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) or JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`).
 
 ### Selectors
 
@@ -203,7 +204,7 @@ tsparse --test-outline src/app.test.ts
 tsparse --test-outline src/app.test.ts --json -o tests.json
 ```
 
-Copy the printed `--test-path` argument or JSON `test_path` array for a file-local read after lines move. Each segment keeps the call plus its exact first argument as source. Hooks and calls with no arguments use the call alone. Dynamic names are never evaluated. See [test paths](docs/navigation.md#test-view).
+After lines move, copy the `test_path` array from `--test-outline --json` into `--show --test-path` or a read batch. Each segment keeps the call plus its exact first argument as source. Hooks and calls with no arguments use the call alone. Dynamic names are never evaluated. See [test paths](docs/navigation.md#test-view).
 
 ### `--show`
 Prints the exact source of each selected declaration with original 1-based line numbers. Overloads, merged declarations, and shadowed locals remain distinct.
@@ -363,13 +364,13 @@ A dotted name that no declaration contains is looked up through the type of the 
 - A miss names the declaration and the segment that its type lacks, the `--type --expand` command that lists the members, and up to three declarations with the last name.
 - A type that cannot be established is a located failure, exit `1`, not a missing member. So is a property that an assignment gives a function, as `f.label = "x"` does, also one with the name of a library's member, and every member of a type made from that function, as `Readonly<typeof f>`. Add `FILE:` to leave out other declarations of the name.
 
-Zero occurrences with exit `0` are always about a symbol that was found, for example under `--calls` or `--file`.
+Zero occurrences with exit `0` are always about a symbol that was found, for example under `--calls`, `--writes` or `--file`.
 
 If a dependency declaration uses `export *` or `export type *` from a missing optional package, that re-export supplies no names. The remaining exports stay searchable.
 
 ```sh
-tsparse --references --project TSCONFIG (SELECTOR [SELECTOR ...] | - | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [-o OUTPUT]
-tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--jsonl] [-o OUTPUT]
+tsparse --references --project TSCONFIG (SELECTOR [SELECTOR ...] | - | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls | --writes] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [-o OUTPUT]
+tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | --name NAME [FILE] | --at [FILE:]LINE:COLUMN [FILE]) [--direct] [--calls | --writes] [--no-tests] [--file FILE] [--limit N|all] [--jsonl] [-o OUTPUT]
 ```
 
 - **`SELECTOR`**: One or more [selectors](#selectors). The project is loaded once and the filters apply to each search.
@@ -377,6 +378,7 @@ tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | -
 - **`--name NAME`**: A bare name (e.g., `run`) searches lexical declarations, imports, and export aliases and counts the members of that name in the first line, or searches the one member that has it; a dotted name (e.g., `RunHost.observe`) searches a member by resolved receiver type, one that the name contains or one of the type of its first part. Optional `FILE` operand narrows candidate declarations to `FILE`.
 - **`--at [FILE:]LINE:COLUMN`**: Select the identifier at the given position.
 - **`--calls`**: Keep only direct call, `new`, and tagged-template occurrences.
+- **`--writes`** keeps the places that give the symbol a value, including assignments, updates, deletion, literal keys and declarations with a value. Choose either `--calls` or `--writes`. See [what counts as a write](docs/references.md#writes).
 - **`--summary`**: Print [one row for each symbol](#counts-of-uses) in place of its occurrences. A bare `FILE` then stands for each name that it exports.
 - **`--jsonl`**: With `--summary`, print each row as one JSON object.
 - **`--no-tests`** filters out the occurrences in tests and stories after the configured project loads: files in a directory `test`, `tests`, `__tests__` or `.storybook`, and files whose name ends in `.test`, `.spec`, `.stories` or `.story` before the extension. These files and their dependencies still load, and selected declarations stay in the result. Coverage follows imports from included files even through a test.
@@ -389,6 +391,7 @@ tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | -
 tsparse --references --project tsconfig.json src/api.ts:run,stop --no-tests
 tsparse --references --project tsconfig.json --name run
 tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests
+tsparse --references --project tsconfig.json Job.state --writes
 tsparse --references --project tsconfig.json --at src/app.ts:12:8 --pretty
 tsparse --references --summary --project tsconfig.json src/api.ts src/app.ts:start
 ```
@@ -407,6 +410,7 @@ src/a.ts:gone  not found: no declaration, import, or export matches `gone`; cand
 
 - `own` is the file that declares the symbol; the others are the [classes of files](docs/references.md#command). Imports and re-exports are not uses. `literals` are the object literals that give a member its value.
 - `no uses` is proven: every file was searched. `no uses found, partial` is not, since a gap may hide a use, and `no uses; tests, stories not searched` says what `--no-tests` left out. With `--calls` a row counts only calls.
+- With `--writes`, a row counts writes by file class, including literal keys. The symbol's own declaration is excluded.
 - A member's name in a string is not found, as in `Pick<Api, "live">`. Before you delete a member, [look for it](docs/references.md#unused-exports-from-knip).
 - The counts of a re-export are those of the symbol in the whole project. `export *` has no row, and stderr counts them.
 - A row selects by its position and name together, since a shorthand property and a parameter property share their position with another symbol: `src/a.ts:5:41 Box.id`. Members of the same name are not counted, and the row gives the selector of one.
@@ -463,9 +467,38 @@ tsparse --constructs --project tsconfig.json --name Options --all-literals --jso
 
 ## 4. Edit Declarations
 
-Editing is two-phase: preview commands (`--replace-body`, `--insert-after`, `--edit-batch`) validate syntax, comment directives (`@ts-ignore`/`@ts-expect-error`), and JSDoc attachment, print a unified diff, and never modify source files. With `--project`, a preview also lists `new name problems`: the rows of `--check --project` that the proposed text has and the original has not, in the changed files and in those that import from them. They refuse nothing and leave the exit code `0`. This check loads the project once more, so with `--project` a preview takes as long as a first request to the service; name the `FILE` without `--project` to go without it. Passing `--plan PLAN` saves the prepared edit batch to a new file, which `--apply PLAN` then writes atomically.
+Structural editing has two steps. Preview commands (`--replace-body`, `--insert-after`, `--edit-batch`) validate syntax, comment directives (`@ts-ignore`/`@ts-expect-error`), and JSDoc attachment, print a unified diff, and never modify source files. With `--project`, a preview also lists `new name problems`: the rows of `--check --project` that the proposed text has and the original has not, in the changed files and in those that import from them. Moves and re-export removals refuse new name problems. For other edits this report leaves the exit code unchanged. This check loads the project once more, so with `--project` a preview takes as long as a first request to the service; name the `FILE` without `--project` to go without it. Passing `--plan PLAN` saves the prepared edit batch to a new file, which `--apply PLAN` then installs with rollback on failure.
 
-Only TypeScript files (`.ts`, `.tsx`, `.mts`, `.cts`) are edited: every edit operation, `--apply` included, refuses a JavaScript file with `FILE: JavaScript files cannot be edited; editing needs a .ts, .tsx, .mts, or .cts file` (`Unsupported`, exit `1`).
+Structural edits require TypeScript files (`.ts`, `.tsx`, `.mts`, `.cts`). Applying a structural plan also refuses a JavaScript file with `FILE: JavaScript files cannot be edited; editing needs a .ts, .tsx, .mts, or .cts file` (`Unsupported`, exit `1`).
+
+### `--apply-patch`
+
+```sh
+tsparse --apply-patch PATCH [--project CONFIG] [--plan PLAN] [--limit N|all] [--json [--pretty]] [-o OUTPUT]
+
+tsparse --apply-patch - <<'EOF'
+*** Begin Patch
+*** Update File: src/host.ts
+@@ start
+-  return false;
++  return true;
+*** End Patch
+EOF
+```
+
+This writes immediately unless you give `--plan`. Use `*** Add File:`, `*** Delete File:` or
+`*** Update File:` with optional `*** Move to:`. A new path must be absent. Matches use original
+lines with indentation significant. Unique matches can be in any order. Use `@@` alone,
+a source line, or a declaration selector, including a test title. A name includes comments
+directly above the declaration. A second header searches within the first. A miss shows current source. An ambiguous change offers
+headers or asks for more context. New TypeScript syntax errors refuse the whole patch.
+Other UTF-8 files, including JavaScript, are marked `not checked`.
+Add `--project tsconfig.json` to see new name problems in changed files and their
+importers before the outcome line. Configuration changes compare the whole project.
+The last line counts changed TypeScript files outside the project separately.
+With `--plan` the comparison uses the proposed files in memory. A successful write or
+plan stays at exit 0 even if names fail to resolve or the check fails. The last line
+gives the count or the reason names could not be checked. `--json` includes the diffs. See [patches](docs/editing.md#patches).
 
 ### `--replace-body`
 Previews replacing the complete body (`{ ... }` block, or expression for an arrow function) of a selected function, method, constructor, accessor, or function-initialized variable/property.
@@ -502,7 +535,8 @@ tsparse --insert-after --project tsconfig.json --name projectRunHalts --from hel
 ```
 
 ### `--edit-batch`
-Previews multiple edits from a JSON file, selecting and preparing all edits together against the original files.
+Preview edits against the original files. Read JSON from a file or use `--edit-batch -`
+for stdin. A batch on stdin cannot also use `"from":"-"`.
 
 ```sh
 tsparse --edit-batch EDITS [--project TSCONFIG [--direct]] [--plan PLAN] [--limit N|all] [--json [--pretty]] [-o OUTPUT]
@@ -512,6 +546,13 @@ Wrap the edit objects in `{"edits": [...]}`. For example, a body or
 statement edit uses `{"operation":"replace_body","name":"run","file":"app.ts","fragment":"{ return 42; }"}`.
 Use `insert_after` for statements. Supply `from` instead of `fragment` to read
 source from a file.
+
+For a small change, copy the exact text from `--show`. For example,
+`{"operation":"replace_text","file":"app.ts","name":"run","old":"call(x)","new":"call(x, 2)"}`.
+Select by `name` or `at`. Nonempty `old` must occur once inside the declaration.
+A miss and several matches give different refusals, with positions for several.
+Line breaks adapt to the file. Supply an empty `new` to remove the match.
+The result must stay inside the declaration and the change cannot overlap another edit.
 
 Use `add_import` or `remove_import` with `file` and one named import in
 `fragment` or `from`. Omit `name` and `at`. For example,
@@ -536,36 +577,119 @@ statement, including its signature, modifiers and body. Supply exactly
 one declaration with the same kind and name. Write any `export` again.
 A variable statement must have one simple binding.
 
-With `--project`, put one `move_declaration` in its own batch, for example
-`{"operation":"move_declaration","file":"old.ts","name":"run","to":"new.ts"}`.
-Choose an existing TypeScript module or an empty project file. Use a
-self-contained, named, non-default export. Declaration files, namespaces
-and mutable variables cannot move. The preview appends the top-level
-export there and leaves an import and re-export in the original file so
-its callers keep working. Review both diffs and module initialization
-order. Preparation refuses possible captures of local names and module-relative
-expressions such as dynamic imports. It binds the proposal again and checks
-the moved symbol's reference counts by file, spelling and role, including
-the new import and re-export. Check the placement of leading comments and
-run the project typecheck for compatibility.
+With `--project`, use one `move_declaration` per declaration in a batch.
+Give the same source and destination for all of them. For example,
 
-With `--project`, use one `rename_symbol` in its own batch, for example
+```json
+{"edits":[
+  {"operation":"move_declaration","file":"old.ts","name":"helper","to":"lib/retry.ts"},
+  {"operation":"move_declaration","file":"old.ts","name":"retry","to":"lib/retry.ts"}
+]}
+```
+
+A move selects by name among the module's top-level declarations.
+An existing destination keeps its directives. A new file gets the source
+file's directives, including `"use client"`. The declarations arrive in
+source order with their imports and the comments directly above them.
+A blank line or a directive ends the comment group. The file header stays
+when the first import goes. Literal paths inside the moved source, including
+`import("./handlers")`, `import("./types").T` and `typeof import("./types")`,
+are resolved from the new file.
+
+Private helpers used only by the moved code travel with it, including
+private `let` bindings. A shared helper stays, gains `export` and is imported
+at the destination. Review these rows, imports for side effects that remain
+in the old file and modules that now import values from each other.
+Shared mutable bindings, default declarations, namespaces, declaration
+files and code tied to the original module such as `import.meta` cannot move.
+
+The old file drops imports that served only the moved declarations and
+imports any moved exports it still uses. It stays on disk even when a row
+says it `has no declaration left`. Callers now import directly from the
+destination. To keep callers unchanged, put `"reexport":true` on a move
+to forward that export from the old file. Forwarding works even when
+a whole-module use prevents a complete search. Check module initialization
+order, especially across cycles. Review the rows for `vi` and `jest` calls
+that still name the old module. The edit leaves their strings alone.
+
+Use a batch of `remove_reexport` edits with `--project` to bypass a barrel.
+Give its file and the public name, for example
+`{"operation":"remove_reexport","file":"src/index.ts","name":"toRow"}`.
+The edit redirects callers to the declaring project module and drops the
+specifier and any import that served it alone. Each row counts the importer
+files changed for that name. Check framework entry points even for
+`0 importers`. Review reported mocks of the old module as for a move.
+Names supplied by `export *` cannot be removed this way.
+
+Repointing follows `--references`, including tests. It splits or merges
+named imports and exports, keeping local names, type markers and the
+relative or alias style of the replaced path. A default type import stays
+separate from named types. A single name stays on one line. Longer lists
+wrap after 80 columns with one name per line. This also applies to
+`add_import` and `remove_import`. A comment inside a list prevents rewriting it.
+
+Repointing also updates `import("./a").T`, `(await import("./a")).run` and a
+destructured awaited import when all its keys go to one module. A mixed
+pattern, a use through a namespace or a stored module object, or an
+incomplete search stops the batch. Check the reported places. Preparation
+reloads the proposed project and refuses new name problems, lost references
+and binding changes. Run the project typecheck for type compatibility.
+
+With `--project`, delete a declaration by name or a statement at its first token.
+
+```json
+{"edits":[
+  {"operation":"delete_declaration","file":"src/lib.ts","name":"run"},
+  {"operation":"delete_declaration","file":"src/lib.test.ts","at":"17:3"}
+]}
+```
+
+A name selects all declarations of one symbol, including overloads.
+The batch can also replace a call, delete a member, remove a re-export or
+make other edits. The batch must account for every use in `--references`.
+Change remaining uses first or in the same batch. Feed their rows to
+`--show -` to read the enclosing declarations or tests. If one should
+also go, copy the JSON at the end of its row into `edits`. A deletion
+includes nested deletions. Use `at` on `export default meta;` or a whole
+destructuring statement. The check covers every binding in the statement.
+Deleting a declaration takes the comments directly above it.
+
+Imports of the deleted symbol and imports that lose their last use go
+with it. Previously unused imports of other names stay. Review rows for
+newly unused dependencies, dependencies whose uses could not be judged,
+mocks and files with no declaration left. A helper that only calls itself
+is unused. You decide what to delete next.
+
+To rename a binding, use `--project` with one rename in its own batch
+or include it in a deletion batch. For example,
 `{"operation":"rename_symbol","file":"lib.ts","name":"run","to":"launch"}`.
-Select the original lexical declaration. Give a non-keyword identifier
-valid in strict mode. TSParse renames exact lexical references across
-searched files, keeps distinct aliases and compares the proposed
-reference group against every expected site, including those aliases.
-Partial groups, merged declarations,
-parameter properties, shared imports of separate type and value symbols,
-captures and shorthand properties are refused. Check dynamic access,
-namespace property access and external consumers separately.
+Select the original lexical declaration and a non-keyword identifier valid
+in strict mode. The edit follows `--references` through module objects,
+including `(await import("./a")).run` and `module.run`. A destructured
+awaited import becomes `{ launch: run }` so the local spelling stays.
+Documentation links such as `{@link run}` follow the binding in the declaring
+file and in importers. Explicit aliases keep their local spelling.
+Review rows for mock factories that still mention the old name.
+A partial group, merged declaration, parameter property, shared alias,
+capture or unsupported shorthand stops the batch. Check external consumers
+and run the project typecheck.
 
-Moves and renames also check for conflicting re-exports, including
-ambiguous `export *` names with no current importer. Plans check the
-identity of edited files at apply time. Prepare again after any other
-project changes.
+Incomplete references stop a deletion or rename. If a whole-module use
+prevents the search, read the reported places and use `--apply-patch`
+with `--project` to check a manual change.
 
-- **`at`**: Selects as `--show --at` does, so where no declaration is named or anchored, a statement's first token selects that statement for `insert_after`.
+For moves, re-export removals, declaration deletions and renames, the preview
+counts changed files and places. It shows the move source and destination
+first. Repeat with `--limit all` and the same batch, including on stdin,
+to see every file, diff line and remaining use. After applying, use
+`git diff` for tracked files and check new files separately.
+
+`--apply` prepares the recorded request in the current project. If a new
+caller or another change alters the result, it writes nothing and prints
+a command for a fresh plan. Patches and other structural edits still
+apply without loading a project.
+
+- **`at`**: Selects as `--show --at` does, so where no declaration is named or anchored, a statement's first token selects that statement for `insert_after` or `delete_declaration`.
 
 **Example:**
 ```sh
@@ -573,7 +697,7 @@ tsparse --edit-batch edits.json --project tsconfig.json --plan batch.plan.json
 ```
 
 ### `--apply`
-Writes a saved plan's exact bytes to disk after verifying that every target file still matches its original bytes and identity. Rolls back all modified files if a later replacement fails.
+Writes a saved plan's exact bytes to disk after verifying that every target file still matches its original bytes and identity. New destinations must still be absent. Project refactorings must also produce the same edits in the current project. If a later installation fails, earlier creations, deletions, moves and replacements are rolled back or reported for recovery.
 
 ```sh
 tsparse --apply PLAN [--json [--pretty]] [-o OUTPUT]
@@ -687,7 +811,10 @@ Use `--limit N|all` for list length, `--literal-limit N|all` for outline literal
 | `--insert-after` | `diff_lines` | `400` | diff lines per changed file |
 | `--edit-batch` | `candidates` | `50` | candidates of an ambiguous selection |
 | `--edit-batch` | `problems` | `50` | rows of new name problems with --project, whose cut is announced on stderr |
-| `--edit-batch` | `diff_lines` | `400` | diff lines per changed file |
+| `--edit-batch` | `files` | `50` | changed files for project refactorings, with move sources and destinations first |
+| `--edit-batch` | `uses` | `50` | remaining declarations or statements on a refused deletion |
+| `--edit-batch` | `diff_lines` | `400` | diff lines in total for project refactorings, per file for other edits |
+| `--apply-patch` | `problems` | `50` | rows of new name problems with --project, whose cut is announced on stderr |
 <!-- END generated display caps -->
 
 ### Environment Variables

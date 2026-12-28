@@ -30,6 +30,14 @@ use crate::{Ast, NodeId, Span, Value};
 /// must lie within `region` of the composed text.
 #[derive(Debug, Clone)]
 pub(super) enum Slot {
+    /// A documentation link gives no permission to change syntax.
+    Comment,
+    /// A scoped text change may rewrite the entire selected declaration, including
+    /// its kind and name. It still occupies exactly one place in its parent.
+    Declaration {
+        node: NodeId,
+        region: Span,
+    },
     Identifier {
         node: NodeId,
         region: Span,
@@ -49,6 +57,20 @@ pub(super) enum Slot {
         remove: bool,
         region: Span,
     },
+}
+
+/// The declaration in the candidate, excluding insertions beside it.
+/// A change across its edge leaves no corresponding region.
+pub(super) fn declaration_region(
+    ast: &Ast<'_>,
+    node: NodeId,
+    composition: &Composition,
+) -> Option<Span> {
+    let span = ast.token_span(node);
+    Some(Span {
+        start: composition.map(span.start, Side::After)?,
+        end: composition.map(span.end, Side::Before)?,
+    })
 }
 
 /// A protected node whose end an explicit seam edit moves, such as a
@@ -128,6 +150,15 @@ impl Comparison<'_, '_, '_> {
         c: NodeId,
         work: &mut Vec<(NodeId, NodeId)>,
     ) -> Result<(), Mismatch> {
+        if let Some(region) = self.slots.iter().find_map(|slot| match slot {
+            Slot::Declaration { node, region } if *node == o => Some(*region),
+            _ => None,
+        }) {
+            if !self.within(c, region) {
+                return Err(self.mismatch(o, c, "the change would leave its declaration".into()));
+            }
+            return Ok(());
+        }
         let (on, cn) = (self.original.node(o), self.composed.node(c));
         if on.syntax_kind != cn.syntax_kind {
             return Err(self.mismatch(o, c, format!("{} would become {}", on.kind, cn.kind)));
@@ -263,7 +294,10 @@ impl Comparison<'_, '_, '_> {
             Slot::Field {
                 node: n, field: f, ..
             } => *n == node && *f == field,
-            Slot::Gap { .. } | Slot::Identifier { .. } => false,
+            Slot::Comment
+            | Slot::Gap { .. }
+            | Slot::Identifier { .. }
+            | Slot::Declaration { .. } => false,
         })
     }
 

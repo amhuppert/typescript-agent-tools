@@ -101,6 +101,7 @@ pub(crate) struct IndexedOccurrence {
     pub(crate) occurrence: OccurrenceRef,
     pub(crate) roles: u8,
     pub(crate) call: bool,
+    pub(crate) write: bool,
 }
 
 /// What a token denotes, as linking hands it to the builder.
@@ -176,6 +177,7 @@ struct Record {
     kind: SyntaxKind,
     role: ReferenceTokenRole,
     reference_roles: u8,
+    write: crate::syntax::ReferenceWrite,
     traversal_header: bool,
 }
 
@@ -390,6 +392,7 @@ impl Index {
                 occurrence_span: file.span(reference.id, OCCURRENCE),
                 role: record.role,
                 roles: record.reference_roles,
+                write: record.write,
                 traversal_header: record.traversal_header,
             },
         })
@@ -630,6 +633,7 @@ impl Builder {
                 kind: syntax.map_or(SyntaxKind::Unknown, |syntax| syntax.kind),
                 role: syntax.map_or(ReferenceTokenRole::Name, |syntax| syntax.role),
                 reference_roles: syntax.map_or(0, |syntax| syntax.roles),
+                write: syntax.map_or(crate::syntax::ReferenceWrite::None, |syntax| syntax.write),
                 traversal_header: syntax.is_some_and(|syntax| syntax.traversal_header),
             });
         }
@@ -726,6 +730,7 @@ impl Builder {
                         occurrence: reference,
                         roles: record.roles,
                         call: record.call,
+                        write: record.write.lexical(),
                     }
                 })
                 .collect();
@@ -738,6 +743,7 @@ impl Builder {
                 }
                 first.roles |= later.roles;
                 first.call |= later.call;
+                first.write |= later.write;
                 true
             });
             by_symbol.insert(symbol, occurrences.into_boxed_slice());

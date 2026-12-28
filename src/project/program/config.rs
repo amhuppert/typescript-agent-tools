@@ -59,6 +59,8 @@ pub(super) struct Config {
     pub(super) dir: String,
     /// The selected configuration in its canonical directory.
     pub(super) file: String,
+    /// The files whose settings contribute to this project, including bases.
+    pub(super) configurations: Vec<String>,
     pub(super) files: Option<Specs>,
     pub(super) include: Option<Specs>,
     pub(super) exclude: Option<Specs>,
@@ -1156,6 +1158,7 @@ pub(super) fn load(path: &Path, disk: &disk::Disk, parser: &Parser) -> Result<Co
         path: path.to_path_buf(),
         dir: leaf_dir.clone(),
         file: leaf.path.clone(),
+        configurations: chain.order.iter().map(|file| file.path.clone()).collect(),
         // `canJsonReportNoInputFiles`: the raw configuration, after
         // inheritance, has neither key, though either may be `null`.
         report_no_inputs: get(&leaf.root, "files").is_none()

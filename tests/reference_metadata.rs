@@ -14,6 +14,7 @@ fn lexical_results_name_their_coverage_even_when_no_occurrences_survive() {
         ReferenceFilters::default(),
         ReferenceFilters {
             calls: true,
+            writes: false,
             exclude_tests: true,
             exclude_stories: false,
             file: None,
@@ -108,6 +109,7 @@ fn member_advisory_uses_exact_catalog_selectors_and_deduplicates_display_entries
                 },
                 filters: ReferenceFilters {
                     calls: true,
+                    writes: false,
                     exclude_tests: true,
                     exclude_stories: false,
                     file: None,

@@ -361,15 +361,21 @@ impl<'a> Answer<'a> {
             );
         }
         also(elsewhere, "problem elsewhere", "problems elsewhere");
-        if let Outside::Changed(outside) = self.outside {
-            also(
-                outside,
-                "changed file not in the project",
-                "changed files not in the project",
-            );
+        if let Outside::Changed(outside) = self.outside
+            && outside > 0
+        {
+            let _ = write!(line, ", {}", files_outside(outside));
         }
         line
     }
+}
+
+pub(super) fn files_outside(number: usize) -> String {
+    count(
+        number,
+        "changed file not in the project",
+        "changed files not in the project",
+    )
 }
 
 /// `(missing modules "./a", "./b")`

@@ -103,6 +103,7 @@ pub(super) struct Program {
     /// The selected configuration file in its canonical directory, which
     /// result paths are relative to.
     pub(super) config: PathBuf,
+    configurations: Vec<String>,
     pub(super) case: Case,
     pub(super) sources: Sources,
     /// Indexed by `FileId`, parallel to `sources`.
@@ -145,7 +146,7 @@ pub(super) struct Redirect {
 impl Program {
     /// Freeze all captured spellings and their query membership together.
     pub(super) fn file_lookup(&self) -> FileLookup {
-        let mut lookup = FileLookup::new(self.case);
+        let mut lookup = FileLookup::new(self.case, &self.configurations);
         for id in self.sources.ids() {
             let file = &self.files[id.index()];
             let identity = self.sources.get(id).path.to_str();
@@ -637,6 +638,18 @@ fn load_program(
             semantic: config.options.semantic.clone(),
             preserve_const_enums: config.options.preserve_const_enums,
             config: PathBuf::from(&config.file),
+            configurations: {
+                let mut names = config.configurations.clone();
+                for name in &config.configurations {
+                    let display = paths::relative(&config.dir, name);
+                    if let Some(spelled) = spelled_under(spelled_dir, &display)
+                        && spelled != *name
+                    {
+                        names.push(spelled);
+                    }
+                }
+                names
+            },
             case,
             sources: loader.sources,
             files,
@@ -1168,7 +1181,10 @@ impl Loader<'_> {
             Some(&id) => (id, true),
             None => {
                 let id = self.sources.reserve();
-                let proposed = self.disk.proposed(&key);
+                let proposed = self
+                    .disk
+                    .proposed(&key)
+                    .map_err(|e| io_error(Path::new(&identity), &e))?;
                 self.ids.insert(key, id);
                 // A guess, corrected once the program is known: a searched
                 // route reaches a searched input, and other routes into a

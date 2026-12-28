@@ -18,9 +18,10 @@
 
 use super::registry::FlagId;
 use std::path::{MAIN_SEPARATOR, PathBuf};
-use typescript_parser::identifier_character;
 use typescript_parser::navigation::is_input_name;
 use typescript_parser::selections::{Choice, Site};
+use typescript_parser::selections::{Item, item};
+pub(crate) use typescript_parser::selections::{is_segment, number};
 use typescript_parser::source::SourcePosition;
 
 /// One selection an operand asks for, and its own spelling, which labels
@@ -51,14 +52,6 @@ enum Operand<'a> {
     File(&'a str),
     Items { file: &'a str, items: Vec<Item<'a>> },
     Name(&'a str),
-}
-
-/// One item after `FILE:`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Item<'a> {
-    Name(&'a str),
-    Line(usize),
-    At(SourcePosition),
 }
 
 /// The selections `operand` asks for, in the order it lists them.
@@ -243,42 +236,6 @@ pub(super) fn is_list(text: &str) -> bool {
 /// list of them.
 fn items(list: &str) -> Option<Vec<Item<'_>>> {
     list.split(',').map(item).collect()
-}
-
-/// `LINE`, `LINE:COLUMN`, or a name.
-fn item(text: &str) -> Option<Item<'_>> {
-    if let Some((line, column)) = text.split_once(':') {
-        return Some(Item::At(SourcePosition {
-            line: number(line)?,
-            column: number(column)?,
-        }));
-    }
-    if text.starts_with(|c: char| c.is_ascii_digit()) {
-        return number(text).map(Item::Line);
-    }
-    text.split('.')
-        .enumerate()
-        .all(|(index, segment)| is_segment(segment, index == 0))
-        .then_some(Item::Name(text))
-}
-
-/// Whether `segment` may stand between the `.` of a name after `FILE:`: an
-/// identifier or private name, in which `-` may also stand, as in a quoted
-/// key, or, after the first, an index. A name of other characters is
-/// selected with `--name`, or by its line or position.
-pub(crate) fn is_segment(segment: &str, first: bool) -> bool {
-    if !first && !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()) {
-        return true;
-    }
-    let mut name = segment.strip_prefix('#').unwrap_or(segment).chars();
-    name.next().is_some_and(|c| identifier_character(c, true))
-        && name.all(|c| c == '-' || identifier_character(c, false))
-}
-
-/// A one-based line or column. Text that is no positive number is none,
-/// which each caller answers for its own spelling.
-pub(super) fn number(text: &str) -> Option<usize> {
-    text.parse().ok().filter(|&number| number > 0)
 }
 
 /// Why an `at` and a file name no location (`locate`).

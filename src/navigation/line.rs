@@ -189,17 +189,42 @@ impl Lines {
         Ok(all(&selected.groups, &selected.on, sites))
     }
 
-    /// The innermost declaration, test or hook around the character at
-    /// `offset`: of several that designate one statement, the one whose own
-    /// part it is in.
-    pub(super) fn innermost_at(&self, offset: usize) -> Option<SelectedSite> {
-        let group = self
-            .groups
+    /// Patch rows use the exact position on a line of code. On a
+    /// comment-only line, rule 1 identifies the declaration below,
+    /// even when the comment itself lies inside a larger declaration.
+    pub(super) fn changed(&self, sites: Sites, offset: usize) -> Option<SelectedSite> {
+        let source = sites.source;
+        let number = source.line_index(offset) + 1;
+        let line = source.line(number).expect("line of the change");
+        if self.comments_on(&line) && self.tokens(source.as_str(), &line).is_none() {
+            return match self
+                .innermost(sites, number)
+                .expect("line of the change")
+                .as_slice()
+            {
+                [site] => Some(*site),
+                _ => None,
+            };
+        }
+        self.innermost_at(offset)
+    }
+
+    /// Declarations, tests or hooks around the character at `offset`,
+    /// innermost first. Of several that designate one statement, take
+    /// the one whose own part it is in.
+    pub(super) fn around(&self, offset: usize) -> impl Iterator<Item = SelectedSite> {
+        self.groups
             .iter()
-            .filter(|group| group.cover.contains(&offset))
-            .min_by_key(|group| group.cover.len())?;
-        let own = group.sites.iter().find(|(_, own)| own.contains(&offset));
-        own.or_else(|| group.sites.first()).map(|&(site, _)| site)
+            .rev()
+            .filter(move |group| group.cover.contains(&offset))
+            .map(move |group| {
+                let own = group.sites.iter().find(|(_, own)| own.contains(&offset));
+                own.unwrap_or(&group.sites[0]).0
+            })
+    }
+
+    pub(super) fn innermost_at(&self, offset: usize) -> Option<SelectedSite> {
+        self.around(offset).next()
     }
 
     /// What shows the reader more than `line`: the smallest declaration,
@@ -394,4 +419,40 @@ fn named(group: &Group, on: &Range<usize>, sites: Sites, together: bool) -> Vec<
     } else {
         there
     }
+}
+
+/// The whitespace and contiguous, standalone comments directly above a
+/// declaration belong to it for both a patch scope and a statement cut.
+/// Start at the parser's full start so a trailing comment never travels.
+pub(crate) fn leading_start(ast: &Ast<'_>, node: crate::NodeId) -> usize {
+    let text = ast.source();
+    let token = ast.token_span(node).start;
+    let line_start = |at| {
+        let line = text[..at].rsplit(lexer::line_break).next().expect("line");
+        if line.chars().all(lexer::whitespace) {
+            at - line.len()
+        } else {
+            at
+        }
+    };
+    let mut start = line_start(token);
+    let trivia = ast.node(node).span.start.max(lexer::shebang_end(text));
+    let comments: Vec<_> = lexer::comments(text, trivia).collect();
+    for comment in comments.into_iter().rev() {
+        let end = comment.start + comment.text.len();
+        if end > start
+            || crate::source::line_breaks(&text[end..start])
+                .nth(1)
+                .is_some()
+            || crate::pragmas::is_edit_directive(comment.text)
+        {
+            break;
+        }
+        let line = line_start(comment.start);
+        if line != 0 && !text[..line].ends_with(lexer::line_break) {
+            break;
+        }
+        start = line;
+    }
+    start
 }

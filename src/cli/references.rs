@@ -870,6 +870,9 @@ fn filter_flags(
     if filters.calls {
         flags.push((FlagId::Calls, None));
     }
+    if filters.writes {
+        flags.push((FlagId::Writes, None));
+    }
     if filters.exclude_tests {
         flags.push((FlagId::NoTests, None));
     }

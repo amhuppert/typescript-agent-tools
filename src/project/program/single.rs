@@ -57,6 +57,7 @@ impl Program {
         );
         Ok(Self {
             config: path.to_path_buf(),
+            configurations: Vec::new(),
             case: Case::detect(),
             sources,
             files: vec![ProgramFile {

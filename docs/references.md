@@ -30,6 +30,7 @@ tsparse --references --project ./tsconfig.json --at src/app.ts:12:8
 tsparse --references --project ./tsconfig.json --name run
 tsparse --references --project ./tsconfig.json --name run src/app.ts --pretty
 tsparse --references --project ./tsconfig.json --name run --calls --no-tests
+tsparse --references --project ./tsconfig.json Job.state --writes
 tsparse --references --project ./tsconfig.json --name run src/app.ts --file src/api.ts
 tsparse --references --project ./tsconfig.json --name run --json
 tsparse --references --project ./tsconfig.json --name run --limit all
@@ -76,6 +77,10 @@ or calling its `.call`, `.apply` or `.bind` member does not count as a call to
 that function. Implicit decorator calls and JSX tags are excluded; explicit
 `@factory()` calls are included. Declaration metadata survives an empty filter.
 
+[`--writes`](#writes) keeps the places that give the selected symbol a value.
+Choose either `--calls` or `--writes`. Both accept `--no-tests`, `--file` and
+`--summary`. A partial answer still exits 1, even with zero writes.
+
 `-` reads one selection a line from stdin, such as the hits of `rg`, the messages of
 `tsc`, a stack trace, selectors, or rows of `tsparse`, and answers a symbol that several
 lines name once: [input from a search](navigation.md#who-uses-what-a-search-names).
@@ -113,8 +118,9 @@ narrows the candidate declarations; `--file` instead filters the occurrences
 of whatever was selected, and the two combine. Like the other filters it
 keeps declaration metadata and the selected group, and a member search does
 not establish candidates outside FILE. The filters are echoed in the result
-(`filters.file` names FILE as locations name files, and is present only when
-given) and rejected on service-administration commands.
+and rejected on service-administration commands. `filters.file` names FILE
+as locations name files. Only a request with `--file` has that field, and
+only one with `--writes` has `"writes": true`.
 Results identify their coverage as `lexical` or `member`. A bare name that some
 declaration, import or export has is a lexical search, whose result lists the
 members of that name in `unsearchedMembers`; one that only members have is a
@@ -209,6 +215,33 @@ selects there, which TypeScript would read, is refused before it is opened, as
 an `Io` failure `PATH: not a regular file` (exit 2), so no query waits on a
 pipe's writer.
 
+## Writes
+
+`tsparse --references --project tsconfig.json Job.state --writes` answers
+“Who sets `Job.state`?” The declaration stays at the head of the group even
+when the search finds no write. The following places count as writes.
+
+- Assignments such as `x.state = v`, `+=` and `??=`, updates such as `x.state++`,
+  `delete x.state`, literal element access such as `x["state"] = v`, and
+  targets of destructuring assignments such as `({ value: x.state } = y)`.
+- An object literal's key, shorthand or method.
+- The symbol's own declaration when it supplies a value. This includes a
+  variable or field with an initializer, a parameter, a name bound by a
+  pattern or a catch, a function or method with a body, a class, an enum and
+  its members. A type or a member of a type supplies no value.
+
+In `const job: Job = { state }`, the key writes the member and reads the
+variable. In `const { state } = job`, the pattern reads the member and
+writes the variable. Search by the symbol you want.
+
+A JSX attribute sets a prop, but no search types the props of a tag. As
+without the filter, attributes of that name are located `jsx_typing_required`
+gaps, and the answer is partial.
+
+A spread or `Object.assign` can change a member without naming it. A search
+for that member cannot find such a write. In `x.items.push(v)`, `items` is
+read. The change is inside its value.
+
 ## Missing imports
 
 A project can contain a broken import during a refactor. For example,
@@ -257,8 +290,8 @@ search lost coverage. It cannot tell whether a caller exists beyond it.
   an unchecked side-effect import, leaves a member search partial:
   TypeScript skips it, but this tool does not establish what the file
   would supply. A blocked candidate of a bare name
-  counts even when its occurrences would be filtered. Neither `--calls`
-  nor a display limit establishes completeness.
+  counts even when its occurrences would be filtered. Neither a filter such as
+  `--calls` or `--writes` nor a display limit establishes completeness.
 
 ### Why keep the missing request
 
@@ -638,7 +671,7 @@ The header is `CONFIG: SELECTION N groups, M occurrences in K files; coverage
 BASELINE, STATUS`, the selection being `` `NAME` `` or `at FILE:LINE:COLUMN:`.
 When a FILE operand narrowed a name's candidates it adds `; candidates
 narrowed to FILE`, and the
-filters given add `; filtered by --calls, --no-tests (tests and stories), --file FILE`, so a count
+filters given add, for example, `; filtered by --writes, --no-tests (tests and stories), --file FILE`, so a count
 they bounded does not read as every occurrence. A header with zero occurrences
 is always about a symbol that was found: a name or a position that selects
 nothing is a [miss](#misses).
@@ -988,7 +1021,7 @@ those in a type alias and the properties of JSON modules among them. `count` is
 the number of symbols that TypeScript makes of their declarations: overloads, an
 accessor pair and merged interfaces are one, a static and an instance member two.
 The binder's facts give it, with no type and no parse. FILE narrows
-the declarations; `--calls` and `--no-tests` do not hide them. A position query
+the declarations. `--calls`, `--writes` and `--no-tests` keep them visible. A position query
 and a name that only members have
 have an empty advisory. The match is exact decoded text, including
 empty and normalized numeric keys; it is distinct from selector containment.
@@ -1113,6 +1146,13 @@ file, a name in a string, a file that the configuration leaves out.
 With `--calls` only calls are counted: `3 calls: …`, `no calls`, and `no_calls…` in JSON.
 A function that is passed on has uses and no calls.
 
+With `--writes` the row counts [writes](#writes) by file class, including
+literal keys. As with uses, the symbol's own declarations
+are excluded. A row can say `3 writes: 1 own, 2 production`, `no writes` or
+`no writes found, partial`. JSON uses `used` for a positive count and
+`no_writes`, `no_writes_found` and `no_writes_in_scope` for the three kinds
+of zero above.
+
 **The selections** are those of every search: [selectors](navigation.md#selectors), `--at`,
 `--name`, and `-` for the [lines of a search](navigation.md#who-uses-what-a-search-names). A
 bare FILE stands for the names that the file exports: declarations with `export`,
@@ -1166,7 +1206,7 @@ with another coverage says so: `no uses found, partial; 2 gaps, the first at src
 
 `null` stands for what was not searched, never 0: `tests` and `stories` with `--no-tests`,
 the classes that `--file` leaves out, `own` for a declaration in a package, `imports`,
-`reExports` and `literals` with `--calls`, and every count with `not_searched`. `selector`
+`reExports` and `literals` with `--calls` or `--writes`, and every count with `not_searched`. `selector`
 is an operand that selects the symbol alone: `FILE:NAME` where that does, and otherwise its
 position. It is `null` where nothing does, and `file`, `line` and `column` are where the text
 has `-`. `reExportOf` and `declaredAt` are what the text calls
@@ -1183,6 +1223,11 @@ file. This prints the source of everything that nothing uses:
 ```sh
 tsparse --references --summary --project tsconfig.json src/a.ts | rg '  no uses($|;)' | tsparse --show -
 ```
+
+A [move or re-export removal](editing.md) uses the full group, including
+test files. A removal counts only the importer files redirected from that
+export. Its count may be smaller than the group's import count, since
+other modules can export the same symbol.
 
 ### Unused exports from `knip`
 
@@ -1484,6 +1529,21 @@ export of `globalThis`, makes the query fail with `UnsupportedTarget`, and an
 unresolved candidate with `UnresolvedTarget`, as a position query on that
 token would. A [missing import](#missing-imports) has a distinct outcome
 when a reference search can still establish other candidates.
+
+## References in project edits
+
+[Project edits](editing.md) use the same groups and coverage as
+`--references`. Deletion reports surviving uses by enclosing declaration
+or test. Renaming checks the proposed occurrences, including reads through
+module objects and binding patterns. A gap can hide a use and stops either
+operation. A whole-module refusal points to a project patch after reading
+the reported uses. A dependency whose remaining uses cannot be judged
+gets a row with the reason. Renaming also checks documentation links in
+the declaring module and importers against the local binding.
+A move with `"reexport":true` preserves the old public spelling
+and only needs the local uses. Mock paths are strings outside these
+reference groups and get separate warning rows, including when removing
+a re-export.
 
 ## Binding model
 
@@ -2461,8 +2521,10 @@ A default import of a JavaScript script without ES module syntax or
 `module.exports` (which has TypeScript's synthetic default), a JavaScript
 class that extends a generic class (whose type arguments TypeScript fills
 with `any`), and JSX element types are located query refusals
-(`javascript_semantics_required`, `jsx_typing_required`). JavaScript files
-are never edited ([editing.md](editing.md)).
+(`javascript_semantics_required`, `jsx_typing_required`). Structural edits
+refuse JavaScript. [Patches](editing.md#patches) accept JavaScript as
+text without a syntax check. With `--project`, the separate comparison of
+[names](navigation.md#checking-names) follows the project's JavaScript settings.
 
 A JSDoc `@type` in the last comment of a variable statement or declaration
 is its declared type, as TypeScript 7's parser reparses it
@@ -3060,7 +3122,13 @@ records the current validation status; this section is not a delivery-complete c
   process allocations can otherwise change a final type. The
   implementation and final-query proof remain separate completion obligations.
 
-The design also defines product call/test filters, bounded presentation,
+[`--writes`](#writes) starts from TypeScript 7.0.2's `IsWriteAccessForReference`.
+It also counts deletion and assignment through a literal element name, which
+the editor classifies as reads. It distinguishes the two symbols of a shorthand
+and excludes import and export names, types and ambient declarations, even
+where the editor marks their declarations as writes.
+
+The design also defines product call, write and file filters, bounded presentation,
 JSX/dependency gaps and typed failures. Member receivers use the same implemented
 control-flow narrowing as `--type --at` at a use site; declaration selection
 asks the declaration's type. Unsupported and invalid/recovery dependencies

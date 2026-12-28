@@ -7,6 +7,7 @@
 use super::ids::OccurrenceId;
 use super::json::JsonPropertyId;
 use crate::project::sources::FileId;
+use crate::syntax::{ReferenceWrite, reference_write};
 use crate::syntax_kind::SyntaxKind;
 use crate::{Ast, NodeId, Span};
 
@@ -65,6 +66,7 @@ pub(in crate::project) struct ReferenceTokenFacts<'a> {
     pub(in crate::project) occurrence_span: Span,
     pub(in crate::project) roles: u8,
     pub(in crate::project) call: bool,
+    pub(in crate::project) write: ReferenceWrite,
     pub(in crate::project) traversal_header: bool,
     pub(in crate::project) source: ReferenceTokenSource,
 }
@@ -127,6 +129,7 @@ impl super::Bindings {
                     occurrence_span: reference.syntax.occurrence_span,
                     roles: reference.syntax.roles,
                     call: occurrence.call,
+                    write: reference.syntax.write,
                     traversal_header: reference.syntax.traversal_header,
                     source: ReferenceTokenSource::Syntax(reference.syntax),
                 }
@@ -152,6 +155,7 @@ impl super::Bindings {
                     ),
                     roles: super::collect::DECLARATION,
                     call: false,
+                    write: ReferenceWrite::Literal,
                     traversal_header: false,
                     source: ReferenceTokenSource::Json {
                         property,
@@ -189,6 +193,7 @@ pub(in crate::project) struct ReferenceSyntax {
     pub(in crate::project) occurrence_span: Span,
     pub(in crate::project) role: ReferenceTokenRole,
     pub(in crate::project) roles: u8,
+    pub(in crate::project) write: ReferenceWrite,
     pub(in crate::project) traversal_header: bool,
 }
 
@@ -234,6 +239,7 @@ pub(super) fn capture<'a>(
                     occurrence_span: ast.token_span(name_id),
                     role: R::ParameterPropertyModifier,
                     roles: super::collect::DECLARATION,
+                    write: reference_write(ast, parents, name_id, false),
                     traversal_header: false,
                 },
             });
@@ -259,6 +265,7 @@ pub(super) fn capture<'a>(
                 ),
                 role: R::JsxNamespacedAttribute,
                 roles: super::collect::USE,
+                write: reference_write(ast, parents, id, false),
                 traversal_header: false,
             },
         });
@@ -359,7 +366,8 @@ pub(super) fn capture<'a>(
         let is_literal = ast.node(object).syntax_kind == K::ObjectLiteralExpression;
         crate::syntax::assignment_target(ast, above, object).filter(|_| is_literal)
     };
-    let roles = if (shorthand || declared || computed_member) && in_pattern().is_some() {
+    let pattern_key = (shorthand || declared || computed_member) && in_pattern().is_some();
+    let roles = if pattern_key {
         super::collect::USE
     } else if shorthand {
         super::collect::DECLARATION | super::collect::USE
@@ -380,6 +388,7 @@ pub(super) fn capture<'a>(
             ),
             role,
             roles,
+            write: reference_write(ast, parents, id, pattern_key),
             traversal_header: crate::syntax::is_reference_traversal_header(ast, parents, id),
         },
     })

@@ -1,9 +1,7 @@
 //! The places that a reference search finds, counted (`crate::uses`), and what
 //! a file exports.
 
-use super::binding::{
-    Occurrence as Indexed, OccurrenceTarget, ReferenceTokenRole, ReferenceTokenSource, SymbolId,
-};
+use super::binding::{Occurrence as Indexed, OccurrenceTarget, SymbolId};
 use super::references::Filters;
 use super::sources::FileId;
 use super::{Project, binding};
@@ -137,7 +135,7 @@ fn nothing(project: &Project, filters: Filters, declarations: &[NamedLocation]) 
             }
         }
     }
-    if uses.is_searched() && !filters.is_calls() {
+    if uses.is_searched() && filters.counts_uses() {
         uses.imports = Some(0);
         uses.re_exports = Some(0);
         uses.literals = Some(0);
@@ -170,7 +168,7 @@ fn add(
         &mut uses.imports
     } else if roles[..] == [Role::Export] {
         &mut uses.re_exports
-    } else if is(Role::Declaration) && gives_a_value(project, location) {
+    } else if uses.literals.is_some() && is(Role::Declaration) && literal_key(project, location) {
         &mut uses.literals
     } else {
         let mut declarations = declarations.iter();
@@ -190,35 +188,27 @@ fn is_name_in(location: &Location, declared: &Location) -> bool {
         && location.end <= declared.end
 }
 
-/// Whether the name at `location`, which declares something, is that of a
-/// property of an object literal, and not of a variable that a pattern reads
-/// from an object.
-fn gives_a_value(project: &Project, location: &Location) -> bool {
-    use ReferenceTokenRole as R;
+/// Look up the same write that reference filtering saw, at the occurrence
+/// (inside any quotes or computed-name brackets).
+fn literal_key(project: &Project, location: &Location) -> bool {
     let file = project
         .sources
         .ids()
-        .find(|&file| project.sources.get(file).display == location.file);
-    let token = file.and_then(|file| {
-        let offset = project.sources.get(file).text.offset(location.start).ok()?;
-        project.bindings.reference_token_at(file, offset)
-    });
-    token.is_some_and(
-        |token| match project.bindings.reference_token_facts(token).source {
-            ReferenceTokenSource::Json { .. } => true,
-            ReferenceTokenSource::Syntax(syntax) => match syntax.role {
-                R::MemberName | R::LiteralKey | R::Shorthand | R::ComputedValue => true,
-                R::Name
-                | R::NamespaceName
-                | R::BindingProperty
-                | R::ParameterName
-                | R::ParameterPropertyModifier
-                | R::JsxAttribute
-                | R::JsxNamespacedAttribute
-                | R::PrivateName => false,
-            },
-        },
-    )
+        .find(|&file| project.sources.get(file).display == location.file)
+        .expect("a reported occurrence belongs to the project");
+    let offset = project
+        .sources
+        .get(file)
+        .text
+        .offset(location.start)
+        .expect("a reported occurrence has a source position");
+    project
+        .bindings
+        .reference_token_at(file, offset)
+        .is_some_and(|token| {
+            project.bindings.reference_token_facts(token).write
+                == crate::syntax::ReferenceWrite::Literal
+        })
 }
 
 /// The default export of `file` that has no name, whose `default` starts at

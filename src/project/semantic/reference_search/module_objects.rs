@@ -56,7 +56,7 @@ pub(super) fn add(
         for token in project.bindings.reference_tokens(name, None).iter() {
             let facts = project.bindings.reference_token_facts(token);
             if !project.bindings.reference_file_is_searched(facts.file)
-                || !filters.allows(project, facts.file, facts.call)
+                || !filters.allows(project, facts.file, facts.call, facts.write.member())
                 || !may_read(project, &facts, symbol)
             {
                 continue;

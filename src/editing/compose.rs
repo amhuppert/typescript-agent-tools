@@ -80,6 +80,13 @@ impl Composition {
                 ));
             }
         }
+        Ok(Self::ordered(original, changes))
+    }
+
+    /// Compose disjoint changes already in source order. Patch placement
+    /// establishes this order, including an insertion immediately before
+    /// a replacement, which unordered structural requests cannot express.
+    pub(super) fn ordered(original: &str, changes: Vec<Change>) -> Self {
         let mut text = String::with_capacity(original.len());
         let mut regions = Vec::with_capacity(changes.len());
         let mut at = 0;
@@ -101,7 +108,7 @@ impl Composition {
             });
         }
         text.push_str(&original[at..]);
-        Ok(Self { text, regions })
+        Self { text, regions }
     }
 
     pub(super) fn text(&self) -> &str {
@@ -148,13 +155,25 @@ impl Composition {
     /// The original offset of a composed offset outside every change's
     /// text, or the change whose text holds it.
     pub(super) fn origin(&self, offset: usize) -> Origin<'_> {
+        self.origin_at(offset, Side::Before)
+    }
+
+    /// A diagnostic can point at the gap left by a removal. An actual
+    /// byte there belongs to the text after the gap.
+    pub(super) fn byte_origin(&self, offset: usize) -> Origin<'_> {
+        self.origin_at(offset, Side::After)
+    }
+
+    fn origin_at(&self, offset: usize, side: Side) -> Origin<'_> {
         let mut shift: isize = 0;
         for region in &self.regions {
             if offset < region.composed.start {
                 break;
             }
             if offset < region.composed.end
-                || offset == region.composed.end && region.change.text.is_empty()
+                || side == Side::Before
+                    && offset == region.composed.end
+                    && region.change.text.is_empty()
             {
                 return Origin::Changed { region };
             }

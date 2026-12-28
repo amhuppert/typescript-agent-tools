@@ -49,6 +49,7 @@ pub(crate) enum Code {
     Environment,
     Read,
     Batch,
+    Patch,
     Revision,
     Directory,
     Socket,
@@ -188,6 +189,12 @@ pub(crate) static CODES: [CodeEntry; Code::COUNT] = [
         Category::Input,
         "input.batch",
         "A batch has invalid JSON or invalid selections or edits. Each issue names its JSON path and next prints the batch format.",
+    ),
+    code(
+        Code::Patch,
+        Category::Input,
+        "input.patch",
+        "A patch is malformed. The message identifies the patch line and expected form.",
     ),
     code(
         Code::Revision,

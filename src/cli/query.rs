@@ -362,7 +362,11 @@ pub(super) fn delivery<'a>(
             unreachable!("several selections are delivered by cli::selections")
         }
         Ok(ProjectResponse::CheckNames(_)) => unreachable!("names are delivered by cli::check"),
-        Ok(ProjectResponse::Edit(_)) => unreachable!("edit requests are delivered by cli::editing"),
+        Ok(
+            ProjectResponse::Edit(_)
+            | ProjectResponse::NamesBefore(_)
+            | ProjectResponse::NewNames(_),
+        ) => unreachable!("edit requests are delivered by cli::editing"),
         Ok(ProjectResponse::CheckLoad(_)) => {
             unreachable!("load checks are delivered by cli::doctor")
         }

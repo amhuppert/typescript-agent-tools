@@ -65,8 +65,8 @@ Add `--load` to check the project through its service, starting it if needed.
 A missing import can leave known definitions usable while hiding callers.
 The [load report](docs/references.md#checking-a-project-load) shows where the dependency path breaks.
 Definitions and construction queries use that same program. File-only test
-outlines and statement selection also accept JavaScript; edits remain
-TypeScript-only.
+outlines and statement selection also accept JavaScript. `--apply-patch` changes
+any text file; every other edit remains TypeScript-only.
 
 Project queries (references, definitions, types, construction sites, value flow,
 and outline and show with `--project`)
@@ -121,6 +121,7 @@ compatibility limits, and the [CLI reference](docs/cli-reference.md#references) 
 ./target/release/tsparse --type --project tsconfig.json --name RunHost --expand
 ./target/release/tsparse --type --project tsconfig.json --at src/runs/host.ts:42:10 --expand --depth 3
 ./target/release/tsparse --references --project tsconfig.json --name RunHost.observe --calls --no-tests
+./target/release/tsparse --references --project tsconfig.json Job.state --writes
 ```
 
 Type queries report a summary and, with `--expand`, a row for each member with its
@@ -231,8 +232,9 @@ JSON
 ```
 
 Narrow a name read with `--kind function`, `--top-level` or both.
-For a test that has moved, copy the full `--test-path` from `--test-outline`
-into a file-only `--show`, or use its `test_path` array in a read batch.
+`--test-outline FILE` lists tests as `LINE:COLUMN call name`. To find a test
+after its lines move, copy its `test_path` array from `--test-outline --json FILE`
+into `--show --test-path JSON FILE` or a read batch.
 Valid position misses and ambiguities offer exact retries when available.
 
 Entries are syntax sites: overloads, merged interfaces, and same-named locals stay
@@ -260,6 +262,14 @@ TypeScript's document symbols apart from those documented differences.
 
 ## Edit declarations
 
+`tsparse --apply-patch` applies a patch in the format of Codex's `apply_patch`. It checks
+every change, then writes all files or none. `@@` also takes the name of a declaration,
+and `--project` reports names and imports that no longer resolve:
+
+```sh
+./target/release/tsparse --apply-patch change.patch --project ./tsconfig.json
+```
+
 `tsparse --replace-body` replaces the complete body of a selected function, method,
 constructor, accessor, or arrow function, and `tsparse --insert-after` inserts statements
 after the statement a selected declaration designates. Edits use unfiltered names or positions, in one file
@@ -274,10 +284,10 @@ or, with `--project`, over the project's searched files:
 ```
 
 Use `--edit-batch` to change named imports, edit properties on an object or
-type, or replace a declaration including its signature. With `--project`, a
-single batch can also move an export or rename a lexical symbol. TSParse
-binds the proposed project to verify the forwarding import or the renamed
-references before offering a plan.
+type, or replace a declaration including its signature. With `--project` it also
+renames a symbol, moves declarations to another file, deletes them, and removes
+re-exports. It changes every use, or refuses and names what prevents it. TSParse
+binds the proposed project to verify the result before offering a plan.
 
 A preview prints the selected sites and a unified diff. `--plan` saves the
 prepared batch. `--apply` checks the original bytes and identity of every

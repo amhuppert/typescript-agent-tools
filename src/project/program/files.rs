@@ -646,8 +646,8 @@ pub(super) fn entries(
         Err(error) => return Err(io_error(Path::new(directory), &error)),
     };
     for entry in reader {
-        let name = paths::exact_name(entry.file_name());
-        let path = entry.path();
+        let path = Path::new(directory).join(&entry);
+        let name = paths::exact_name(entry);
         match disk.entry(&path).map_err(|error| io_error(&path, &error))? {
             Some(disk::Entry::Directory) => directories.push(name),
             Some(disk::Entry::File) => files.push(name),

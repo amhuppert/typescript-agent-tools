@@ -318,6 +318,7 @@ fn initialized_json_member_references_preserve_origins_across_fresh_queries() {
                                 },
                                 filters: ReferenceFilters {
                                     calls: true,
+                                    writes: false,
                                     exclude_tests: false,
                                     exclude_stories: false,
                                     file: None,

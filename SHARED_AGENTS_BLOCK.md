@@ -14,6 +14,7 @@ tsparse --test-outline src/store.test.ts                            # the tests 
 tsparse --references --project tsconfig.json src/store.ts:createStore --no-tests  # who uses it
 tsparse --references --summary --project tsconfig.json src/store.ts # is each of its exports used?
 tsparse --check --project tsconfig.json                             # after an edit: do all names resolve?
+tsparse --apply-patch change.patch --project tsconfig.json          # edit: a patch for all files, checked whole
 ```
 
 - Ask for everything you already know you need in one call.
@@ -23,8 +24,10 @@ tsparse --check --project tsconfig.json                             # after an e
   Center with `cctl skill read tsparse/tsparse`. It is short, and names a reference for uses,
   types, value flow, editing and failures.
 - `tsparse --help` lists every operation, and `tsparse --OP --help` explains one.
-- `--check --project` finds a forgotten import or a missing export in seconds, and checks no
-  types. Run the type checker of the project before you finish.
+- To rename, move or delete a declaration, use `--edit-batch` as the skill says: it changes every
+  importer, and refuses rather than leave a use behind.
+- `--check` and `--apply-patch` with `--project` find a forgotten import or a missing export in
+  seconds, and check no types. Run the type checker of the project before you finish.
 
 Do not work around a problem with `tsparse` silently. In your final response, report any bug,
 misleading message, stale or wrong result, or missing capability that made you fall back to text

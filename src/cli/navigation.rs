@@ -249,7 +249,7 @@ fn inline_json(value: impl serde::Serialize) -> String {
 }
 
 /// A test view, shown to its cap of entries: the file, then per entry
-/// `LINE:COLUMN call[ name]  --test-path JSON`, indented two spaces per level, and nested by
+/// `LINE:COLUMN call[ name]`, indented two spaces per level, and nested by
 /// containment in JSON. The cap keeps a prefix in source order, so every
 /// shown entry's parent is shown.
 pub(crate) fn test_outline<'a>(outline: &'a TestOutline, display: &'a Display) -> Delivery<'a> {
@@ -274,7 +274,7 @@ pub(crate) fn test_outline<'a>(outline: &'a TestOutline, display: &'a Display) -
         }),
         text: delivery::text(move || {
             let mut text = place(None, &outline.file);
-            for (entry, path) in shown.iter().zip(outline.paths()) {
+            for entry in shown {
                 let indent = "  ".repeat(entry.depth - 1);
                 let anchor = entry.anchor;
                 let _ = write!(
@@ -285,11 +285,6 @@ pub(crate) fn test_outline<'a>(outline: &'a TestOutline, display: &'a Display) -
                 if let Some(name) = &entry.name {
                     let _ = write!(text, " {name}");
                 }
-                let _ = write!(
-                    text,
-                    "  {}",
-                    command_line::render(&[FlagId::TestPath.to_string(), inline_json(path)])
-                );
             }
             cap.end(&mut text, total, returned, None, None);
             text

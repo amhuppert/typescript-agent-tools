@@ -1076,7 +1076,7 @@ impl<'p> Linker<'p, '_> {
         }
         let source = self.program.sources.get(file).text.as_str();
         if !unused.is_empty() && source.contains("{@link") {
-            for name in linked_names(source) {
+            for (_, name) in crate::lexer::jsdoc::linked_names(source) {
                 unused.remove(name);
             }
         }
@@ -1237,23 +1237,4 @@ impl Use {
             mask => Self::Of(mask),
         }
     }
-}
-
-/// The names that the links of the documentation comments of `source` begin
-/// with, each of which uses the import it names (`checkJSDocComment`).
-fn linked_names(source: &str) -> impl Iterator<Item = &str> {
-    source.match_indices("{@link").filter_map(|(at, tag)| {
-        let before = &source[..at];
-        let comment = before.rfind("/**")?;
-        if before[comment..].contains("*/") {
-            return None;
-        }
-        let rest = source[at + tag.len()..].trim_start_matches(|c: char| c.is_ascii_lowercase());
-        let name = rest.trim_start_matches([' ', '\t', '\r', '\n', '*']);
-        if name.len() == rest.len() {
-            return None;
-        }
-        let end = name.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')));
-        Some(&name[..end.unwrap_or(name.len())])
-    })
 }

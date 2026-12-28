@@ -211,6 +211,7 @@ fn lexical_target_failures_and_trivia_positions_do_not_become_member_metadata_su
         },
         filters: ReferenceFilters {
             calls: true,
+            writes: false,
             exclude_tests: true,
             exclude_stories: false,
             file: None,
@@ -243,6 +244,7 @@ fn lexical_target_failures_and_trivia_positions_do_not_become_member_metadata_su
             },
             filters: ReferenceFilters {
                 calls: true,
+                writes: false,
                 exclude_tests: true,
                 exclude_stories: false,
                 file: None,

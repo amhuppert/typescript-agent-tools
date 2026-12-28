@@ -22,13 +22,26 @@ pub(crate) fn valid_name(name: &str) -> bool {
 
 /// Index the selected file once even when it has many references.
 #[derive(Default)]
-pub(super) struct Tokens {
+pub(crate) struct Tokens {
+    links: std::collections::BTreeMap<usize, usize>,
     names: std::collections::HashMap<usize, NodeId>,
     shorthand: std::collections::HashSet<NodeId>,
 }
 impl Tokens {
-    pub(super) fn collect(ast: &Ast<'_>) -> Self {
+    pub(crate) fn collect(ast: &Ast<'_>) -> Self {
         let mut tokens = Self::default();
+        let source = ast.source();
+        if source.contains("{@link") {
+            for span in crate::lexer::comment_spans(source, ast.literal_token_spans()) {
+                let comment = &source[span.start..span.end];
+                if comment.starts_with("/**") {
+                    for (offset, name) in crate::lexer::jsdoc::linked_names(comment) {
+                        let start = span.start + offset;
+                        tokens.links.insert(start, start + name.len());
+                    }
+                }
+            }
+        }
         for id in ast.source_walk() {
             let node = ast.node(id);
             if node.syntax_kind == K::Identifier {
@@ -53,6 +66,23 @@ impl Tokens {
         }
         tokens
     }
+    pub(crate) fn links(&self) -> impl Iterator<Item = crate::Span> + '_ {
+        self.links
+            .iter()
+            .map(|(&start, &end)| crate::Span { start, end })
+    }
+
+    pub(crate) fn identifier(&self, at: usize) -> Result<NodeId, String> {
+        let node = self
+            .names
+            .get(&at)
+            .copied()
+            .ok_or("expected an identifier at the reference")?;
+        if self.shorthand.contains(&node) {
+            return Err("expand the shorthand property or binding before renaming it".into());
+        }
+        Ok(node)
+    }
     pub(super) fn plan(
         &self,
         ast: &Ast<'_>,
@@ -68,15 +98,28 @@ impl Tokens {
         let at = source
             .offset(anchor)
             .map_err(|_| "reference outside the captured file")?;
-        let identifier = self.names.get(&at).copied();
-        if identifier.is_some_and(|id| self.shorthand.contains(&id)) {
-            return Err("expand the shorthand property or binding before renaming it".into());
-        }
-        let node = identifier.ok_or("expected an identifier at the reference")?;
-        let span = ast.token_span(node);
-        let name = ast
-            .identifier_name(node)
-            .ok_or("expected a named identifier")?;
+        let (span, name, opening) = if let Some(&end) = self.links.get(&at) {
+            (
+                crate::Span { start: at, end },
+                &ast.source()[at..end],
+                Opening::Comment {
+                    node: ast.root_id(),
+                },
+            )
+        } else {
+            let node = self.identifier(at)?;
+            let name = ast
+                .identifier_name(node)
+                .ok_or("expected a named identifier")?;
+            (
+                ast.token_span(node),
+                name,
+                Opening::Identifier {
+                    node,
+                    name: request.fragment.into(),
+                },
+            )
+        };
         let site = Declaration {
             label: name.into(),
             kind: Kind::Statement,
@@ -89,10 +132,6 @@ impl Tokens {
             },
             signature: None,
             depth: 1,
-        };
-        let opening = Opening::Identifier {
-            node,
-            name: request.fragment.into(),
         };
         Ok((
             site,

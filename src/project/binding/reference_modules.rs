@@ -221,6 +221,13 @@ impl super::Bindings {
         })
     }
 
+    pub(in crate::project) fn reference_module_file(
+        &self,
+        site: ReferenceModuleSite,
+    ) -> Option<FileId> {
+        self.target(site.file, site.request)
+    }
+
     /// File edges as captured by the loader, with package redirects applied.
     /// An ambient match can supply a symbol without a corresponding file edge.
     pub(in crate::project) fn imported_files(

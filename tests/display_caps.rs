@@ -343,6 +343,8 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
             json!([
                 list("candidates", 50),
                 list("problems", 50),
+                list("files", 50),
+                list("uses", 50),
                 list("diff_lines", 400)
             ]),
         ),
@@ -365,6 +367,7 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
                 list("candidates", 50)
             ]),
         ),
+        (&["--apply-patch", "PATCH"], json!([list("problems", 50)])),
         (&["--apply", "PLAN"], json!([])),
         (&["--references-status"], json!([])),
     ] {
@@ -406,7 +409,7 @@ fn each_operation_publishes_the_lists_it_bounds_and_their_defaults() {
     let output = run(&service, &["--apply", "plan.json", "--limit", "all"]);
     assert_eq!(
         stderr(&output, 2),
-        "usage.flag_scope: --limit applies to: --show, --outline, --test-outline, --show-batch, --references, --type, --constructs, --call-paths, --value-flow, --check, --replace-body, --insert-after, --edit-batch\n"
+        "usage.flag_scope: --limit applies to: --show, --outline, --test-outline, --show-batch, --references, --type, --constructs, --call-paths, --value-flow, --check, --replace-body, --insert-after, --edit-batch, --apply-patch\n"
     );
     for value in ["0", "-1", "two", "", "ALL", "1.5"] {
         let output = run(&service, &["--outline", "app.ts", "--limit", value]);

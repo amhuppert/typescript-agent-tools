@@ -150,6 +150,7 @@ fn filtered_search_retains_seed_origins_when_only_a_related_group_has_calls() {
                 },
                 filters: ReferenceFilters {
                     calls: true,
+                    writes: false,
                     exclude_tests: false,
                     exclude_stories: false,
                     file: None,

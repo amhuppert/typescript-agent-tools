@@ -105,7 +105,7 @@ pub(super) fn source_text<'s>(ast: &Ast<'s>, id: NodeId) -> &'s str {
 /// break (`lexer::line_break`) removed, as TypeScript's `cleanCallbackText`
 /// removes them from a callback's arguments. Nothing else changes, and
 /// nothing is truncated, a product rule shared by every label.
-pub(super) fn written(ast: &Ast<'_>, id: NodeId) -> String {
+pub(crate) fn written(ast: &Ast<'_>, id: NodeId) -> String {
     source_text(ast, id).replace(crate::lexer::line_break, "")
 }
 

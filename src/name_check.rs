@@ -116,18 +116,39 @@ pub(crate) fn by_subject<T>(
 /// What the check finds in a project before an edit, which only the check of
 /// the proposed text reads (`Project::new_names`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct NamesBefore {
+pub struct NamesBefore {
+    /// Indices of patched paths that were outside before the write.
+    pub(crate) outside: Vec<usize>,
+    /// A missing import after a deletion has no edge back to its old target.
+    pub(crate) importers: std::collections::BTreeSet<String>,
+    /// Analysis names of changed files, keyed by their display names.
+    pub(crate) edited: HashMap<String, PathBuf>,
     /// Whether every file may use what the edited ones declare.
     pub(crate) reaches_all: bool,
     /// Every problem of the project, each with its offset in its file.
-    pub(crate) problems: Vec<(Subject, usize)>,
+    pub(crate) problems: Vec<(Subject, Option<usize>)>,
     /// The file of each name that is not judged, and the module that is missing.
     pub(crate) unjudged: Vec<(String, String)>,
 }
 
+/// A comparison prepared from a captured baseline. Its offsets are in
+/// the proposed text and the changed paths include both ends of a move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameComparison {
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) deletion: bool,
+    pub(crate) before: NamesBefore,
+}
+
 /// What the check finds with the proposed text of an edit and not without it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewNames {
+    /// Changed TypeScript paths in the project before or after the edit.
+    pub checked_files: usize,
+    /// Changed TypeScript paths in neither generation.
+    pub files_outside: usize,
+    /// Whether the comparison covered the whole project.
+    pub whole_project: bool,
     /// Each place, in the proposed text, in the order of `CheckedNames::rows`.
     pub problems: Vec<NameProblem>,
     /// How many names more a missing module keeps from being judged.

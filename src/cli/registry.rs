@@ -35,6 +35,7 @@ pub(crate) enum FlagId {
     ReplaceBody,
     InsertAfter,
     EditBatch,
+    ApplyPatch,
     Apply,
     ReferencesStatus,
     ReferencesStop,
@@ -61,6 +62,7 @@ pub(crate) enum FlagId {
     All,
     Expand,
     Calls,
+    Writes,
     Summary,
     NoTests,
     File,
@@ -262,7 +264,13 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         FlagId::EditBatch,
         "--edit-batch",
         "EDITS",
-        "Preview the edits a JSON batch file names, selected together.",
+        "Preview the edits in a JSON batch from a file or stdin (-).",
+    ),
+    value(
+        FlagId::ApplyPatch,
+        "--apply-patch",
+        "PATCH",
+        "Check a Codex patch from PATCH or stdin (-) and write it as one batch.",
     ),
     value(
         FlagId::Apply,
@@ -339,7 +347,7 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         FlagId::TestPath,
         "--test-path",
         "JSON",
-        "Select a test statement in FILE by the full JSON string array from --test-outline. File only.",
+        "Select a test statement in FILE by the test_path array from --test-outline --json. File only.",
     ),
     Flag {
         aliases: &["-H"],
@@ -409,6 +417,11 @@ pub(crate) static FLAGS: [Flag; FlagId::COUNT] = [
         FlagId::Calls,
         "--calls",
         "Keep only direct call, new, and tagged-template targets.",
+    ),
+    switch(
+        FlagId::Writes,
+        "--writes",
+        "Keep assignments, updates, delete, literal keys that give a member its value, and declarations that supply a value. A JSX attribute is a gap, as without the filter. With --summary, count writes by file class, excluding the symbol's own declarations. Give only one of --calls and --writes.",
     ),
     switch(
         FlagId::Summary,
@@ -559,6 +572,7 @@ pub(crate) enum OperationId {
     ReplaceBody,
     InsertAfter,
     EditBatch,
+    ApplyPatch,
     Apply,
     Parse,
     ReferencesStatus,
@@ -610,6 +624,7 @@ pub(crate) enum List {
     Candidates,
     Lines,
     DiffLines,
+    EditFiles,
     Sites,
     Lacks,
     Gaps,
@@ -635,6 +650,7 @@ impl List {
             Self::Candidates => "candidates",
             Self::Lines => "lines",
             Self::DiffLines => "diff_lines",
+            Self::EditFiles => "files",
             Self::Sites => "sites",
             Self::Lacks => "lacks",
             Self::Gaps => "gap_lines",
@@ -792,6 +808,15 @@ pub(crate) const TYPE_CHARS: Bounded = Bounded {
     list: List::TypeChars,
     default: 200,
     summary: "characters of the type in each of them (whole only with --limit all)",
+};
+pub(crate) const EDIT_FILES: Bounded = Bounded {
+    list: List::EditFiles,
+    default: 50,
+    summary: "changed files for project refactorings, with move sources and destinations first",
+};
+pub(crate) const EDIT_USERS: Bounded = Bounded {
+    summary: "remaining declarations or statements on a refused deletion",
+    ..USES
 };
 pub(crate) const DIFF_LINES: Bounded = Bounded {
     list: List::DiffLines,
@@ -1100,7 +1125,7 @@ macro_rules! of_commits {
 /// What every editing preview shares, as a literal `concat!` takes.
 macro_rules! preview_details {
     () => {
-        "The preview prints each selected site and a unified diff of the exact result, validated for syntax and edit boundaries (preserved syntax, comment directives, and JSDoc keep their meaning), not type-checked. With --project it also lists new name problems: the rows that --check --project has for the proposed text and not for the original, in the changed files and in those that import from them, at their places in the proposed text. new names not judged counts those that a missing module would declare. Neither refuses the edit or changes the exit code, and a plan holds nothing of them. --json has them as nameProblems and notJudged, or namesError where the proposed project does not load. The check loads the project again with the proposed text, which takes as long as a first request; without --project nothing is said of names. Nothing is written unless --plan saves the edits to PLAN for --apply; --plan and --output are written only as new files, never as a file the command names. A fragment read from stdin cannot be read again by a command that shows what a cut withholds, so such a preview is never cut and refuses --limit N."
+        "The preview prints each selected site and a unified diff of the exact result, validated for syntax and edit boundaries (preserved syntax, comment directives, and JSDoc keep their meaning), not type-checked. With --project it also lists new name problems: the rows that --check --project has for the proposed text and not for the original, in the changed files and in those that import from them, at their places in the proposed text. new names not judged counts those that a missing module would declare. Moves, re-export removals, declaration deletions and renames refuse new name problems. For other edits the report leaves the exit code unchanged. Plans omit it. --json has them as nameProblems and notJudged, or namesError where the proposed project does not load. The check loads the project again with the proposed text, which takes as long as a first request; without --project nothing is said of names. Nothing is written unless --plan saves the edits to PLAN for --apply; --plan and --output are written only as new files, never as a file the command names. A fragment read from stdin cannot be read again by a command that shows what a cut withholds, so such a preview is never cut and refuses --limit N."
     };
 }
 
@@ -1138,7 +1163,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         details: concat!(
             "A selector is FILE:NAME, where NAME may be dotted; FILE:LINE, the smallest declaration, test or hook of several lines around that line, or without one what the line itself declares or imports; FILE:LINE:COLUMN; a comma-separated list of these after one FILE:; FILE alone for its top-level rows, as --outline --depth 1 prints them, beginning with FILE: among several selections; or, with --project, NAME. ",
             several_selections!(),
-            " The operand - reads the lines of a search from stdin, and one such line is an operand too: FILE:LINE:TEXT, as rg -n and grep -Hn print it, also with a column; FILE(LINE,COLUMN): error TS, as tsc prints it; a frame of a stack trace, as at NAME (FILE:LINE:COLUMN), unless its FILE is in node_modules; a line that is a selector with a FILE; or a row of --outline, --references, --definition or --constructs that begins with FILE:. A row of --outline selects its declaration, and one of the others the code around its line. A line that prints text selects as FILE:LINE does, once that text is on the line; where it is not, because the file changed, it fails. Hits in one declaration select it once. Up to 100 lines of source are printed as several selections are. When there are more, each declaration has one row, as --outline prints it, which ends with the lines of its hits, and stderr says how to print all source. Lines that name nothing in a TypeScript or JavaScript file are counted on stderr, and input that selects nothing exits 1. Combine --lines and --match to take their union. Touching windows merge and stop at declaration boundaries. An empty selection of lines still succeeds when the declaration was found. With any excerpt flag, JSON limits declaration metadata to kind, anchor and range and returns spans (start, end, source) and omitted ranges instead of source. --uses prints below the source, under uses:, one row of --outline for each declaration outside it whose name it uses, as a value or a type, in the order of first use: one of the top level of the file, or of what surrounds a nested declaration. Its own parameters, locals and members are not listed, and neither is a member of a value, such as this.x, which needs types; with nothing to list it says uses: nothing outside itself. Without --project an imported name is the row of its import, and names that the file does not declare are on a last line, as in not declared in this file: fetch. With --project the import is followed to its declaration, through re-exports; that of a package, or one that names a whole module, stays the row of its import, and names of the language's library, such as Array, are left out. There a name that resolves to nothing is on a last line, unresolved: NAME, and the import of a missing module or export ends with unresolved. The exit code is that of the source, but a file fails that names cannot be resolved in, as one with a with statement, and a declaration of JavaScript whose JSDoc names what is not read. With --lines or --match the rows are those of the lines selected. JSON has uses, rows with the fields of --outline --jsonl, and undeclared, the names of the last line. --uses is refused for FILE alone, and for - with --project. --name selects an exact declared name, and a.b.c selects c inside declarations named b and then a; an import or export specifier has a name only where it renames, and a default import never does. So --name NAME FILE misses a name FILE imports or re-exports without renaming: the miss names each such specifier, its module when present and the --definition --at command that finds its declaration; --json lists them in specifiers, with the command as next only when it is complete. --at selects the declaration whose name or anchor is at the position; where there is none, --at on a statement's first token selects that statement, such as an it(...) test or an expect(...) line. Use --kind and --top-level together or separately with --name. An ambiguous selection and a missed position or line exit 1. They still print the source that a retry would, when that is 1 to 100 lines for all declarations of the selection together, after --lines and --match: every candidate in file and source order, or the declaration that contains the missed position. Of several names in one statement, each contains its own part. That answer is a result on stdout or in the -o file, and its first line says why the selection failed and whether --limit cut the source. Otherwise, as for more than 100 candidates or a filter that matches no line, stderr lists the candidates, or the containing statement and the enclosing or nearest declaration, with exact --show retries. --limit does not change which of the two is given: it cuts the lines of each declaration printed, or bounds the list. JSON gives next.argv for each of the candidates or suggestions, and range and source where they are printed. A missed name lists on stderr up to three names of FILE that are close to it, with commands that read them, then its import hint, then the command that searches a project: the one given, or the nearest tsconfig.json above FILE, which is found by name and not loaded, or else the placeholder TSCONFIG. For tests copy --test-path from --test-outline, including all enclosing calls. It reads one file and repeated paths stay ambiguous. With --project, FILE must be one of the files --references searches, --name without FILE searches all of them, and a printed FILE:LINE:COLUMN selects its declaration. It reads syntax, so an import that leads nowhere changes nothing. ",
+            " The operand - reads the lines of a search from stdin, and one such line is an operand too: FILE:LINE:TEXT, as rg -n and grep -Hn print it, also with a column; FILE(LINE,COLUMN): error TS, as tsc prints it; a frame of a stack trace, as at NAME (FILE:LINE:COLUMN), unless its FILE is in node_modules; a line that is a selector with a FILE; or a row of --outline, --references, --definition or --constructs that begins with FILE:. A row of --outline selects its declaration, and one of the others the code around its line. A line that prints text selects as FILE:LINE does, once that text is on the line; where it is not, because the file changed, it fails. Hits in one declaration select it once. Up to 100 lines of source are printed as several selections are. When there are more, each declaration has one row, as --outline prints it, which ends with the lines of its hits, and stderr says how to print all source. Lines that name nothing in a TypeScript or JavaScript file are counted on stderr, and input that selects nothing exits 1. Combine --lines and --match to take their union. Touching windows merge and stop at declaration boundaries. An empty selection of lines still succeeds when the declaration was found. With any excerpt flag, JSON limits declaration metadata to kind, anchor and range and returns spans (start, end, source) and omitted ranges instead of source. --uses prints below the source, under uses:, one row of --outline for each declaration outside it whose name it uses, as a value or a type, in the order of first use: one of the top level of the file, or of what surrounds a nested declaration. Its own parameters, locals and members are not listed, and neither is a member of a value, such as this.x, which needs types; with nothing to list it says uses: nothing outside itself. Without --project an imported name is the row of its import, and names that the file does not declare are on a last line, as in not declared in this file: fetch. With --project the import is followed to its declaration, through re-exports; that of a package, or one that names a whole module, stays the row of its import, and names of the language's library, such as Array, are left out. There a name that resolves to nothing is on a last line, unresolved: NAME, and the import of a missing module or export ends with unresolved. The exit code is that of the source, but a file fails that names cannot be resolved in, as one with a with statement, and a declaration of JavaScript whose JSDoc names what is not read. With --lines or --match the rows are those of the lines selected. JSON has uses, rows with the fields of --outline --jsonl, and undeclared, the names of the last line. --uses is refused for FILE alone, and for - with --project. --name selects an exact declared name, and a.b.c selects c inside declarations named b and then a; an import or export specifier has a name only where it renames, and a default import never does. So --name NAME FILE misses a name FILE imports or re-exports without renaming: the miss names each such specifier, its module when present and the --definition --at command that finds its declaration; --json lists them in specifiers, with the command as next only when it is complete. --at selects the declaration whose name or anchor is at the position; where there is none, --at on a statement's first token selects that statement, such as an it(...) test or an expect(...) line. Use --kind and --top-level together or separately with --name. An ambiguous selection and a missed position or line exit 1. They still print the source that a retry would, when that is 1 to 100 lines for all declarations of the selection together, after --lines and --match: every candidate in file and source order, or the declaration that contains the missed position. Of several names in one statement, each contains its own part. That answer is a result on stdout or in the -o file, and its first line says why the selection failed and whether --limit cut the source. Otherwise, as for more than 100 candidates or a filter that matches no line, stderr lists the candidates, or the containing statement and the enclosing or nearest declaration, with exact --show retries. --limit does not change which of the two is given: it cuts the lines of each declaration printed, or bounds the list. JSON gives next.argv for each of the candidates or suggestions, and range and source where they are printed. A missed name lists on stderr up to three names of FILE that are close to it, with commands that read them, then its import hint, then the command that searches a project: the one given, or the nearest tsconfig.json above FILE, which is found by name and not loaded, or else the placeholder TSCONFIG. For --test-path copy the test_path array from --test-outline --json, including all enclosing calls. It reads one file and repeated paths stay ambiguous. With --project, FILE must be one of the files --references searches, --name without FILE searches all of them, and a printed FILE:LINE:COLUMN selects its declaration. It reads syntax, so an import that leads nowhere changes nothing. ",
             of_commits!(),
             relative_text!(),
             " Project JSON names them relative to the configuration's directory."
@@ -1216,7 +1241,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                     r#"["describe Widget.name","beforeEach"]"#,
                     "src/app.test.ts",
                 ],
-                summary: "Read a hook after a line shift. In a shell, single-quote the JSON as --test-outline prints it.",
+                summary: "Read a hook after a line shift. Pass the test_path array from --test-outline --json as one argument.",
             },
             Example {
                 args: &[
@@ -1416,9 +1441,9 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         flag: Some(F::TestOutline),
         summary: "List the test calls of one test file in source order, one per line, indented by containment, with each test's name.",
         details: concat!(
-            "A test call is an expression statement that calls a hook (beforeAll, beforeEach, afterAll, or afterEach) or describe, it, or test with Vitest's modifiers: only, skip, todo, concurrent, sequential, shuffle, and fails, and each(...), for(...), skipIf(...), and runIf(...) called before the test. Syntax alone decides it, with no import check and no project, so Vitest globals count; a call wrapped in await, parentheses, or another operator is not one, and nothing inside a computed property name is listed. Each line is LINE:COLUMN, the call, such as it.each(), and the test's name, its first argument as written without line breaks; every level is shown. Each row gives a shell-quoted --test-path (test_path in JSON). Its array runs from the outermost test to this statement. Each segment contains the call and, if named, a space and the exact first argument including quotes and line breaks. Dynamic names use source without evaluation. Hooks and argumentless calls use the call alone. Copy the path into --show or --show-batch after lines move. Repeated paths remain ambiguous. Each position is the test statement's first token, so --show --at prints the whole test and --insert-after --at inserts after it. Only FILE is read; JSON names it absolutely. ",
+            "A test call is an expression statement that calls a hook (beforeAll, beforeEach, afterAll, or afterEach) or describe, it, or test with Vitest's modifiers: only, skip, todo, concurrent, sequential, shuffle, and fails, and each(...), for(...), skipIf(...), and runIf(...) called before the test. Syntax alone decides it, with no import check and no project, so Vitest globals count; a call wrapped in await, parentheses, or another operator is not one, and nothing inside a computed property name is listed. Each line is LINE:COLUMN, the call, such as it.each(), and the test's name, its first argument as written without line breaks; every level is shown. With --test-outline --json, each entry has a test_path array. It runs from the outermost test to this statement. Each segment contains the call and, if named, a space and the exact first argument including quotes and line breaks. Dynamic names use source without evaluation. Hooks and argumentless calls use the call alone. After lines move, pass test_path to --show --test-path or --show-batch. Repeated paths remain ambiguous. Each position is the test statement's first token, so --show --at prints the whole test and --insert-after --at inserts after it. Only FILE is read; JSON names it absolutely. ",
             relative_text!(),
-            " TypeScript and JavaScript files are accepted as by --outline; JavaScript statements can be shown, but editing them is refused. File-only navigation reads no configuration and does not apply project diagnostics such as TS1540."
+            " TypeScript and JavaScript files are accepted as by --outline; JavaScript statements can be shown and patched as unchecked text. Structural edits refuse JavaScript. File-only navigation reads no configuration and does not apply project diagnostics such as TS1540."
         ),
         usage: &[
             "tsparse --test-outline FILE [--limit N|all] [--json [--pretty]] [--output OUTPUT]",
@@ -1471,7 +1496,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         summary: "Read several declarations across files and report every selection in order.",
         details: concat!(
             r#"Give a JSON file or - for stdin. For example, {"selections":[{"file":"host.ts","name":"Host.run"},{"at":"app.ts:4:8"}]}. "#,
-            "Each selection uses --show rules. Give a file with an exact or dotted name (optional kind string and top_level boolean), a test_path array copied from --test-outline, or at LINE:COLUMN. Use at FILE:LINE:COLUMN by itself. Lines and UTF-16 columns start at one. Paths start at the working directory. ",
+            "Each selection uses --show rules. Give a file with an exact or dotted name (optional kind string and top_level boolean), a test_path array copied from --test-outline --json, or at LINE:COLUMN. Use at FILE:LINE:COLUMN by itself. Lines and UTF-16 columns start at one. Paths start at the working directory. ",
             "The nonempty list is validated before reading any source. Each file is parsed once without a project. The result includes numbered excerpts, candidates, misses and errors in request order, even on a nonzero exit. With --json, the results array holds one --show document per selection with its query. The outcome is ok when every selection succeeds and partial otherwise. Limits apply to each selection independently, and so does the bound of 100 lines under which an ambiguous selection or a missed position prints source."
         ),
         usage: &[
@@ -1525,9 +1550,9 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
             " --json writes the result document instead, which also delivers analysis failures as documents and names files relative to the configuration's directory; --pretty without --json writes that document indented. Supported: one configuration and its inherited settings; .ts, .tsx, .mts, and .cts sources and declarations; under allowJs, .js, .jsx, .mjs, and .cjs sources as plain ES modules or with one top-level module.exports = name, where other CommonJS, require, and JSDoc beyond a variable's @type fail loading at the construct; node16, nodenext, and bundler resolution; installed packages with declarations; and JSON modules where resolveJsonModule allows them, in which only the name of a property is selectable. Standard libraries follow target, lib, noLib, and lib references, from the TypeScript 7.0.2 declarations vendored with this build, or for a project whose installed compiler is TypeScript 5 from that compiler's own lib directory by TypeScript 5.6.3's rules: their declarations join groups, but their files are never searched. Project references are not followed, so a configuration that needs them is rejected rather than searched partially."
         ),
         usage: &[
-            "tsparse --references --project TSCONFIG (SELECTOR [SELECTOR ...] | -) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [--output OUTPUT]",
-            "tsparse --references --project TSCONFIG (--at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --name NAME [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [--output OUTPUT]",
-            "tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --name NAME [FILE]) [--direct] [--calls] [--no-tests] [--file FILE] [--limit N|all] [--jsonl] [--output OUTPUT]",
+            "tsparse --references --project TSCONFIG (SELECTOR [SELECTOR ...] | -) [--direct] [--calls | --writes] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [--output OUTPUT]",
+            "tsparse --references --project TSCONFIG (--at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --name NAME [FILE]) [--direct] [--calls | --writes] [--no-tests] [--file FILE] [--limit N|all] [--json] [--pretty] [--output OUTPUT]",
+            "tsparse --references --summary --project TSCONFIG ((SELECTOR | FILE) ... | - | --at LINE:COLUMN FILE | --at FILE:LINE:COLUMN | --name NAME [FILE]) [--direct] [--calls | --writes] [--no-tests] [--file FILE] [--limit N|all] [--jsonl] [--output OUTPUT]",
         ],
         flags: &[
             F::Project,
@@ -1535,6 +1560,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
             F::At,
             F::Name,
             F::Calls,
+            F::Writes,
             F::Summary,
             F::NoTests,
             F::File,
@@ -1611,6 +1637,16 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
                     "--no-tests",
                 ],
                 summary: "A member, by containment or through a type: its calls outside tests and stories.",
+            },
+            Example {
+                args: &[
+                    "--references",
+                    "--project",
+                    "tsconfig.json",
+                    "Job.state",
+                    "--writes",
+                ],
+                summary: "Who sets Job.state, including keys in object literals and targets of destructuring assignments.",
             },
             Example {
                 args: &[
@@ -2262,15 +2298,24 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         id: OperationId::EditBatch,
         name: "edit-batch",
         flag: Some(F::EditBatch),
-        summary: "Preview several edits from a JSON file, all selected in the original files.",
+        summary: "Preview a JSON batch from a file or stdin (-), selecting in the original files.",
         details: concat!(
-            "EDITS is {\"edits\": [...]}. Each edit has an operation and the fields below. Paths are relative to the working directory. A null field is absent. Unknown fields are errors. Invalid batches report every issue by JSON path (such as edits[1].extra) before reading fragments or preparing edits. ",
-            "For replace_body, insert_after, replace_declaration, insert_member, replace_member or delete_member, give name or at and fragment or from. Include file unless --project selects by name or at includes the file. Use LINE:COLUMN with file or FILE:LINE:COLUMN. As in --show, at can select a statement at its first token when no declaration matches. Use insert_after there to add statements after a test or assertion. ",
-            "For replace_declaration give the complete declaration with the same kind and name. For insert_member or replace_member give one property of the selected object or type. For delete_member give its exact key. ",
-            "For add_import or remove_import give file and a fragment or from containing one named import, e.g. import { run as start } from './lib'. Omit name and at. Match the module, alias and type markers exactly. Ambiguous groups and duplicate local bindings are refused. ",
-            "With --project, put move_declaration or rename_symbol alone in a batch. Select the original declaration by name or at and give to instead of fragment or from. Move a self-contained named export to an existing project module or empty file. Review the forwarding import and re-export. Rename a lexical binding to a non-keyword identifier valid in strict mode. Both operations rebind the proposal, verify references and check for conflicting re-exports. ",
-            "Every edit is selected in the original files and the edits are prepared together. ",
-            preview_details!()
+            "EDITS is {\"edits\": [...]} in a file or on stdin (-). Each entry has an operation and the fields on its line. For target give file and either name or at (LINE:COLUMN). A project name or FILE:LINE:COLUMN can omit file. A source is fragment (text) or from (path, or - if the batch is in a file).\n",
+            "replace_body          target, source    Replace a callable's body, including its braces. An arrow can take an expression.\n",
+            "insert_after          target, source    Insert statements after a declaration or statement.\n",
+            "replace_text          target, old, new  Replace one exact match inside the declaration. Copy old from --show. Use an empty new to delete.\n",
+            "replace_declaration   target, source    Replace the declaration, keeping its kind and name.\n",
+            "insert_member         target, source    Add one property to an object or type.\n",
+            "replace_member        target, source    Replace one property by key.\n",
+            "delete_member         target, source    Remove the property whose exact key is the source.\n",
+            "add_import            file, source      Add one named import. Supply the import statement.\n",
+            "remove_import         file, source      Remove one named import matching module, alias and type markers.\n",
+            "Project refactorings need --project. Use one kind per batch unless deleting declarations. Moves and renames take to instead of fragment or from.\n",
+            "move_declaration      target, to        Move top-level declarations from one file to one new or existing file. Private helpers move, shared helpers gain export. Set \"reexport\":true to keep callers importing from the old file.\n",
+            "remove_reexport       file, name        Remove a public name and redirect its importers to the declaring module.\n",
+            "rename_symbol         target, to        Rename one lexical binding and its references to a strict-mode identifier.\n",
+            "delete_declaration    target            Delete a symbol or use at on a statement's first token. Change remaining uses before or in this batch. Rows include optional deletion entries and work with --show -.\n",
+            "All entries select in the original files. Paths are relative to the working directory. A refusal writes nothing. Review the diff and warnings. Save with --plan PLAN and write with tsparse --apply PLAN. Repeat with --limit all and the same input for the full preview."
         ),
         usage: &[
             "tsparse --edit-batch EDITS [--project TSCONFIG [--direct]] [--plan PLAN] [--limit N|all] [--json [--pretty]] [--output OUTPUT]",
@@ -2311,20 +2356,79 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         doc: "docs/editing.md",
         repeat: RepeatedValue::Reject,
         pretty: Some(Pretty::WithJson),
-        limits: EDIT_LIMITS,
+        limits: &[
+            CANDIDATES,
+            NEW_PROBLEMS,
+            EDIT_FILES,
+            EDIT_USERS,
+            Bounded {
+                summary: "diff lines in total for project refactorings, per file for other edits",
+                ..DIFF_LINES
+            },
+        ],
+    },
+    Operation {
+        id: OperationId::ApplyPatch,
+        name: "apply-patch",
+        flag: Some(F::ApplyPatch),
+        summary: "Apply a whole Codex patch from a file or stdin (-), or save it with --plan.",
+        details: "Use *** Begin Patch and *** End Patch around *** Add File:, *** Delete File: or *** Update File: sections. An update may start with *** Move to:. After @@, prefix context with a space, removals with - and additions with +. *** End of File anchors the match at the end. Changes match original lines exactly or with trailing whitespace differences. Indentation matters. A space before @@ marks context. Unique matches may come in any order. Source order can resolve repeated matches. Changes may not overlap. Bare additions append. Narrow a change with @@ NAME, LINE, LINE:COLUMN, an exact test title or a source line. A declaration bounds the change, including adding, editing or removing comments directly above it. A second header searches inside the first. Give context for insertions under a header. Missing or ambiguous changes, syntax errors and occupied destinations refuse the batch. A miss finds the closest source ignoring indentation, marks differences including indentation with ! and shows up to 100 source lines in total. It gives the line of the new text if already present exactly once. TypeScript must parse after editing. Other UTF-8 files including JavaScript are marked not checked. With --project CONFIG, compare names before and after the write, including importers before or after the patch. Changing the selected configuration or one it extends checks the whole project. The last line counts changed TypeScript files outside the project separately. New name problems or a failed name check leave a successful write at exit 0. The last line gives their count or why names were not checked. No type check. --plan saves a new plan instead of applying and checks the proposal in memory. --output must also be new. Rows of changed declarations feed --show -. Name problems follow them before the outcome line. --json includes changes, diffs and with --project, nameProblems and notJudged or namesError. Keep other writers away during application.",
+        usage: &[
+            "tsparse --apply-patch PATCH [--project CONFIG] [--plan PLAN] [--limit N|all] [--json [--pretty]] [--output OUTPUT]",
+        ],
+        flags: &[F::Project, F::Plan, F::Limit, F::Json, F::Pretty, F::Output],
+        examples: &[
+            Example {
+                args: &["--apply-patch", "-", "--project", "tsconfig.json"],
+                summary: "Apply a patch from stdin and report any new name problems.",
+            },
+            Example {
+                args: &[
+                    "--apply-patch",
+                    "changes.patch",
+                    "--plan",
+                    "edit.plan.json",
+                    "--json",
+                ],
+                summary: "Save a plan and inspect the proposed diffs without editing files.",
+            },
+        ],
+        exits: &[
+            ExitMeaning {
+                code: 0,
+                meaning: "Applied, no change, or plan saved.",
+            },
+            ExitMeaning {
+                code: 1,
+                meaning: "A change does not apply or a target changed (unchanged).",
+            },
+            ExitMeaning {
+                code: 2,
+                meaning: "Usage, malformed patch, input or write failure. A failed write reports unchanged, rolled_back or recovery_required.",
+            },
+        ],
+        related: &[
+            OperationId::Apply,
+            OperationId::EditBatch,
+            OperationId::Show,
+        ],
+        doc: "docs/editing.md",
+        repeat: RepeatedValue::Reject,
+        pretty: Some(Pretty::WithJson),
+        limits: &[NEW_PROBLEMS],
     },
     Operation {
         id: OperationId::Apply,
         name: "apply",
         flag: Some(F::Apply),
-        summary: "Write a saved plan's exact bytes, after checking that every file still has its original bytes and identity.",
-        details: "Writes exactly the bytes --plan saved, restoring every file if a later one cannot be replaced, and reports the effect on the files. Keep other writers away from the files while applying. A plan records absolute paths, so it applies from any directory; it reads no TSPARSE_* variable and selects nothing again. --output is written only as a new file, never as a file the plan names.",
+        summary: "Write a saved plan's exact bytes, after checking original files and absent destinations.",
+        details: "Writes exactly the bytes --plan saved. Installs replacements, creations, deletions and moves, restoring earlier changes if a later one fails, and reports the effect on the files. Keep other writers away from the files while applying. A plan records absolute paths so it applies from any directory. For moves, re-export removals, declaration deletions and renames it prepares the original request again in the current project. A different result stops the write and prints a command for a fresh plan. Patches and other edits need no project at apply time. --output is written only as a new file, never as a file the plan names.",
         usage: &["tsparse --apply PLAN [--json [--pretty]] [--output OUTPUT]"],
         flags: &[F::Json, F::Pretty, F::Output],
         examples: &[
             Example {
                 args: &["--apply", "start.plan.json"],
-                summary: "Apply a plan without selecting anything again.",
+                summary: "Apply a reviewed plan.",
             },
             Example {
                 args: &["--apply", "start.plan.json", "--json", "-o", "applied.json"],
@@ -2334,11 +2438,11 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
         exits: &[
             ExitMeaning {
                 code: 0,
-                meaning: "Every file replaced (effect applied), or a plan that changes nothing (no_change).",
+                meaning: "Every change installed (effect applied), or a plan that changes nothing (no_change).",
             },
             ExitMeaning {
                 code: 1,
-                meaning: "A plan another build wrote or whose edits no longer give its text, or a file changed since preparing (effect unchanged), which preparing again resolves; or a plan that records a file editing refuses, such as a JavaScript file (Unsupported, naming the file).",
+                meaning: "A plan another build wrote or whose edits no longer give its text, or the files or the project edit changed since preparing (effect unchanged), which preparing again resolves; or a structural plan that records a file it refuses, such as a JavaScript file (Unsupported, naming the file).",
             },
             ExitMeaning {
                 code: 2,
@@ -2349,6 +2453,7 @@ pub(crate) static OPERATIONS: [Operation; OperationId::COUNT] = [
             OperationId::ReplaceBody,
             OperationId::InsertAfter,
             OperationId::EditBatch,
+            OperationId::ApplyPatch,
         ],
         doc: "docs/editing.md",
         repeat: RepeatedValue::Reject,

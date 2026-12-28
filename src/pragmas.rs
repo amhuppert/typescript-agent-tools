@@ -411,6 +411,18 @@ fn comment_directive(text: &str, start: usize, end: usize, multiline: bool) -> b
     rest.starts_with("ts-expect-error") || rest.starts_with("ts-ignore")
 }
 
+/// Keep file pragmas, triple-slash references and tool directives at
+/// their original site when taking documentation with a statement.
+pub(crate) fn is_edit_directive(comment: &str) -> bool {
+    comment.starts_with("///")
+        || checks(comment).is_some()
+        || jsx_pragmas(comment) != JsxPragmas::default()
+        || comment
+            .trim_start_matches(['/', '*', ' ', '\t'])
+            .starts_with("@vitest-")
+        || !comment_directives(comment, Vec::new()).is_empty()
+}
+
 /// Port of TypeScript 7's `isCommentOrBlankLine` (internal/compiler/
 /// program.go), which decides how far up a diagnostic's preceding lines
 /// `getDiagnosticsWithPrecedingDirectives` looks for a comment directive:

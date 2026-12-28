@@ -5,6 +5,7 @@
 //! it replaces anything. No other code decides what makes a file the same
 //! file.
 
+use super::{FileAction, FileState, PreparedFile};
 use crate::analysis::{InputError, InputErrorKind};
 use crate::input::{Case, InputKind};
 use std::io;
@@ -21,7 +22,7 @@ pub(super) struct Captured {
     pub(super) aliases: Vec<PathBuf>,
     /// The regular file the paths resolve to, canonical.
     pub(super) referent: PathBuf,
-    pub(super) identity: Identity,
+    pub(super) identity: Option<Identity>,
     image: Vec<u8>,
 }
 
@@ -64,18 +65,7 @@ impl From<Refused> for InputError {
 /// absolute and name a TypeScript file under the case policy. Capturing a
 /// file and replaying a recorded one both admit their names here.
 pub(super) fn admit(path: &Path) -> Result<&str, Refused> {
-    let named = |error| Refused {
-        error,
-        file_kind: false,
-    };
-    if !path.is_absolute() {
-        return Err(named(failure(
-            InputErrorKind::Unsupported,
-            "an edited file is named by an absolute path",
-            path,
-        )));
-    }
-    let name = crate::input::exact_path(path).map_err(named)?;
+    let name = absolute_name(path)?;
     match InputKind::of(name, Case::detect()) {
         InputKind::TypeScript => Ok(name),
         kind => Err(Refused {
@@ -92,6 +82,103 @@ pub(super) fn admit(path: &Path) -> Result<&str, Refused> {
     }
 }
 
+fn absolute_name(path: &Path) -> Result<&str, Refused> {
+    let named = |error| Refused {
+        error,
+        file_kind: false,
+    };
+    if !path.is_absolute() {
+        return Err(named(failure(
+            InputErrorKind::Unsupported,
+            "an edited file is named by an absolute path",
+            path,
+        )));
+    }
+    crate::input::exact_path(path).map_err(named)
+}
+
+/// Resolve the nearest existing parent, keeping every component still to
+/// create. Even a dangling symlink occupies the requested name.
+fn vacant(path: &Path) -> io::Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "path already exists",
+            ));
+        }
+        Err(error) if crate::input::is_absence(&error) => {}
+        Err(error) => return Err(error),
+    }
+    for parent in path.ancestors().skip(1) {
+        match std::fs::canonicalize(parent) {
+            Ok(base) => {
+                if !std::fs::metadata(&base)?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "parent is not a directory",
+                    ));
+                }
+                let tail = path.strip_prefix(parent).expect("ancestor");
+                if tail
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                {
+                    break;
+                }
+                return Ok(base.join(tail));
+            }
+            Err(error) if crate::input::is_absence(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "expected a file below an existing directory",
+    ))
+}
+
+pub(super) fn patch_target(path: &Path, create: bool) -> Result<Captured, InputError> {
+    let absolute = std::path::absolute(path)
+        .map_err(|error| failure(InputErrorKind::Io, error.to_string(), path))?;
+    absolute_name(&absolute)?;
+    if create {
+        let referent = vacant(&absolute).map_err(|error| {
+            let kind = match error.kind() {
+                io::ErrorKind::AlreadyExists
+                | io::ErrorKind::NotADirectory
+                | io::ErrorKind::InvalidInput => InputErrorKind::Unsupported,
+                _ => InputErrorKind::Io,
+            };
+            failure(kind, error.to_string(), path)
+        })?;
+        crate::input::exact_path(&referent)?;
+        return Ok(Captured {
+            path: absolute,
+            aliases: vec![],
+            referent,
+            identity: None,
+            image: vec![],
+        });
+    }
+    let metadata = std::fs::symlink_metadata(&absolute).map_err(|e| {
+        let kind = if crate::input::is_absence(&e) {
+            InputErrorKind::Unsupported
+        } else {
+            InputErrorKind::Io
+        };
+        failure(kind, e.to_string(), path)
+    })?;
+    if !metadata.is_file() {
+        return Err(failure(
+            InputErrorKind::Unsupported,
+            "expected a regular file",
+            path,
+        ));
+    }
+    read_regular(absolute)
+}
+
 /// Capture the file `path` names for editing: a TypeScript file by its
 /// name (`admit`), resolving to a regular file with one link and no flags,
 /// whose contents are UTF-8 after an optional byte order mark
@@ -100,6 +187,10 @@ pub(super) fn capture(path: &Path) -> Result<Captured, InputError> {
     let absolute = std::path::absolute(path)
         .map_err(|error| failure(InputErrorKind::Io, error.to_string(), path))?;
     admit(&absolute)?;
+    read_regular(absolute)
+}
+
+fn read_regular(absolute: PathBuf) -> Result<Captured, InputError> {
     let io = |error: io::Error| failure(InputErrorKind::Io, error.to_string(), &absolute);
     let referent = std::fs::canonicalize(&absolute).map_err(io)?;
     let metadata = std::fs::metadata(&referent).map_err(io)?;
@@ -123,7 +214,7 @@ pub(super) fn capture(path: &Path) -> Result<Captured, InputError> {
         path: absolute,
         aliases: Vec::new(),
         referent,
-        identity,
+        identity: Some(identity),
         image,
     })
 }
@@ -179,13 +270,18 @@ impl Captured {
         path: PathBuf,
         aliases: Vec<PathBuf>,
         referent: PathBuf,
-        identity: Identity,
+        identity: Option<Identity>,
         image: Vec<u8>,
+        patch: bool,
     ) -> Result<Self, Refused> {
         for name in std::iter::once(&path).chain(&aliases) {
-            admit(name)?;
+            if patch {
+                absolute_name(name)?;
+            } else {
+                admit(name)?;
+            }
         }
-        if !referent.is_absolute() {
+        if !referent.is_absolute() || (!patch && identity.is_none() && !image.is_empty()) {
             return Err(Refused {
                 error: failure(
                     InputErrorKind::Unsupported,
@@ -359,6 +455,19 @@ impl Captured {
     /// identity; bytes are compared in full.
     fn check(&self, links: u64) -> Result<(), Mismatch> {
         let stale = |reason: &str| Err(Mismatch::Stale(reason.into()));
+        let Some(original) = self.identity else {
+            return match vacant(&self.path) {
+                Ok(path) if path == self.referent => Ok(()),
+                Ok(_) => stale("its parent now resolves elsewhere"),
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists
+                        || crate::input::is_absence(&error) =>
+                {
+                    stale("the destination is no longer available")
+                }
+                Err(error) => Err(Mismatch::Io(error)),
+            };
+        };
         for name in std::iter::once(&self.path).chain(&self.aliases) {
             let resolved = match std::fs::canonicalize(name) {
                 Ok(resolved) => resolved,
@@ -383,7 +492,7 @@ impl Captured {
             return stale("it is no longer a regular file");
         }
         match current_identity(&metadata, links) {
-            Ok(identity) if identity == self.identity => {}
+            Ok(identity) if identity == original => {}
             Ok(_) => return stale(CHANGED),
             Err(mismatch) => return Err(mismatch),
         }
@@ -423,46 +532,15 @@ fn current_identity(metadata: &std::fs::Metadata, links: u64) -> Result<Identity
     })
 }
 
-/// The replacement of one captured file by its proposed bytes, from
-/// staging through installation and restoration. Staging creates a
-/// temporary file beside the original, writes the proposed bytes with the
-/// original's permission mode, and links the original under a backup name;
-/// installing renames the temporary file over the original; restoring
-/// renames the backup back; releasing removes what remains. The state says
-/// which of
-/// those resources exist from the moment each is made, so every path
-/// through it, including a staging failure, releases or reports exactly
-/// them, and nothing it did not make.
-#[derive(Debug)]
+/// Resources owned for one target. A deletion needs only a backup,
+/// a creation only a staged file. A move is one of each. Take a path out
+/// only when consumed by rename or handed to the recovery report.
 pub(super) struct Replacement<'c> {
-    captured: &'c Captured,
-    proposed: &'c [u8],
-    state: State,
-}
-
-#[derive(Debug)]
-enum State {
-    /// The temporary file exists, its bytes or mode perhaps incomplete.
-    Writing { temporary: PathBuf },
-    /// The proposed bytes wait in `temporary`; the original is linked at
-    /// `backup` too.
-    Staged {
-        temporary: PathBuf,
-        backup: PathBuf,
-        staged: (u64, u64),
-    },
-    /// The proposed file replaced the original, still linked at `backup`.
-    Installed { backup: PathBuf, staged: (u64, u64) },
-    /// Nothing remains to release.
-    Released,
-}
-
-/// Why a file could not be restored: what is at its path, and where its
-/// original remains.
-#[derive(Debug)]
-pub(super) struct Unrestored {
-    pub(super) observed: String,
-    pub(super) original: PathBuf,
+    file: &'c PreparedFile,
+    temporary: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    staged: Option<(u64, u64)>,
+    directories: Vec<PathBuf>,
 }
 
 /// A temporary or backup file that could not be removed.
@@ -470,14 +548,6 @@ pub(super) struct Unrestored {
 pub(super) struct Leftover {
     pub(super) path: PathBuf,
     pub(super) error: io::Error,
-}
-
-/// A staging failure, with what staging had made by then, for the caller
-/// to release.
-#[derive(Debug)]
-pub(super) struct Unstaged<'c> {
-    pub(super) mismatch: Mismatch,
-    pub(super) partial: Option<Replacement<'c>>,
 }
 
 /// Names beside `referent` for this process's resources, never reused.
@@ -519,141 +589,158 @@ fn make_beside<T>(
 }
 
 impl<'c> Replacement<'c> {
-    /// Stage the replacement of `captured` by `proposed`, after checking
-    /// that it is still the captured file; `link` stands for the backup
-    /// link's own failure. A failure returns what was made, to release.
-    pub(super) fn stage(
-        captured: &'c Captured,
-        proposed: &'c [u8],
-        link: &mut dyn FnMut() -> io::Result<()>,
-    ) -> Result<Self, Unstaged<'c>> {
-        let unstaged = |mismatch, partial| Unstaged { mismatch, partial };
-        captured
-            .current()
-            .map_err(|mismatch| unstaged(mismatch, None))?;
-        let (file, temporary) = make_beside(&captured.referent, "new", |path| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-        })
-        .map_err(|error| unstaged(Mismatch::Io(error), None))?;
-        let mut replacement = Self {
-            captured,
-            proposed,
-            state: State::Writing {
-                temporary: temporary.clone(),
-            },
-        };
-        let staged = match write_staged(captured, proposed, file) {
-            Ok(staged) => staged,
-            Err(error) => return Err(unstaged(Mismatch::Io(error), Some(replacement))),
-        };
-        let backup = link().and_then(|()| {
-            make_beside(&captured.referent, "orig", |path| {
-                std::fs::hard_link(&captured.referent, path)
-            })
-        });
-        match backup {
-            Ok(((), backup)) => {
-                replacement.state = State::Staged {
-                    temporary,
-                    backup,
-                    staged,
-                };
-                Ok(replacement)
-            }
-            Err(error) => Err(unstaged(
-                Mismatch::Io(io::Error::new(
-                    error.kind(),
-                    format!("cannot link the original for restoration: {error}"),
-                )),
-                Some(replacement),
-            )),
+    pub(super) fn new(file: &'c PreparedFile) -> Self {
+        Self {
+            file,
+            temporary: None,
+            backup: None,
+            staged: None,
+            directories: vec![],
         }
     }
 
-    /// Check, while staged, that the original is still the captured file.
-    pub(super) fn recheck(&self) -> Result<(), Mismatch> {
-        self.captured.check(2)
-    }
-
-    /// Replace the original with the staged file, in one rename, so no
-    /// reader sees a partly written file.
-    pub(super) fn install(&mut self) -> io::Result<()> {
-        let State::Staged {
-            temporary,
-            backup,
-            staged,
-        } = &self.state
-        else {
-            unreachable!("only a staged replacement installs");
-        };
-        std::fs::rename(temporary, &self.captured.referent)?;
-        self.state = State::Installed {
-            backup: backup.clone(),
-            staged: *staged,
-        };
+    /// Make only the missing parents, recording each one immediately so
+    /// even a failure partway up the path is reversible.
+    fn parents(&mut self, path: &Path) -> io::Result<()> {
+        let mut missing = Vec::new();
+        for parent in path.ancestors().skip(1) {
+            match std::fs::metadata(parent) {
+                Ok(_) => break,
+                Err(error) if crate::input::is_absence(&error) => missing.push(parent),
+                Err(error) => return Err(error),
+            }
+        }
+        for directory in missing.into_iter().rev() {
+            std::fs::create_dir(directory)?;
+            self.directories.push(directory.to_owned());
+        }
         Ok(())
     }
 
-    /// Put the original back, unless the file at its path is no longer the
-    /// one installed, which another writer's bytes would be: those are never
-    /// overwritten.
-    pub(super) fn restore(&mut self, fault: io::Result<()>) -> Result<(), Unrestored> {
-        let State::Installed { backup, staged } = &self.state else {
-            unreachable!("only an installed replacement restores");
+    pub(super) fn stage(&mut self, link: impl FnOnce() -> io::Result<()>) -> Result<(), Mismatch> {
+        let captured = &self.file.captured;
+        captured.current()?;
+        let path = &captured.referent;
+        let mode = match self.file.action {
+            FileAction::Create { mode } => {
+                self.parents(path).map_err(Mismatch::Io)?;
+                mode
+            }
+            FileAction::Replace | FileAction::Delete => captured.identity.map(|id| id.mode),
         };
-        let unrestored = |observed: String| Unrestored {
-            observed,
-            original: backup.clone(),
-        };
-        let referent = &self.captured.referent;
-        let installed = std::fs::metadata(referent)
-            .map(|metadata| file_id(&metadata) == *staged)
-            .and_then(|same| Ok(same && std::fs::read(referent)? == self.proposed));
-        let result = match installed {
-            Ok(true) => fault
-                .and_then(|()| std::fs::rename(backup, referent))
+        if self.file.action != FileAction::Delete {
+            let (file, temporary) = make_beside(path, "new", |p| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(p)
+            })
+            .map_err(Mismatch::Io)?;
+            self.temporary = Some(temporary);
+            self.staged =
+                Some(write_staged(mode, &self.file.proposed, file).map_err(Mismatch::Io)?);
+        }
+        if captured.identity.is_some() {
+            let (_, backup) = link()
+                .and_then(|()| make_beside(path, "orig", |p| std::fs::hard_link(path, p)))
                 .map_err(|error| {
-                    unrestored(format!(
-                        "the edited file, which could not be replaced by the original: {error}"
+                    Mismatch::Io(io::Error::new(
+                        error.kind(),
+                        format!("cannot link the original for restoration: {error}"),
                     ))
-                }),
-            Ok(false) => Err(unrestored(
-                "neither the edited file nor the original as installed: another writer replaced or changed it"
-                    .into(),
-            )),
-            Err(error) => Err(unrestored(format!("a file that cannot be inspected: {error}"))),
-        };
-        // Restored, or the backup now belongs to the recovery report.
-        self.state = State::Released;
-        result
+                })?;
+            self.backup = Some(backup);
+        }
+        Ok(())
     }
 
-    /// Release what remains: the temporary file of a staging one, both
-    /// resources of a staged one, or the backup of an installed one. `fault`
-    /// stands for the first removal's own failure.
-    pub(super) fn release(mut self, fault: io::Result<()>) -> Vec<Leftover> {
-        let paths = match std::mem::replace(&mut self.state, State::Released) {
-            State::Writing { temporary } => vec![temporary],
-            State::Staged {
-                temporary, backup, ..
-            } => vec![temporary, backup],
-            State::Installed { backup, .. } => vec![backup],
-            State::Released => vec![],
+    pub(super) fn recheck(&self) -> Result<(), Mismatch> {
+        self.file.captured.check(2)
+    }
+
+    /// Install a creation with link, whose no-clobber guarantee also
+    /// covers a destination that appeared after recheck.
+    pub(super) fn install(&mut self) -> Result<FileState, Mismatch> {
+        let path = &self.file.captured.referent;
+        let temporary = || self.temporary.as_ref().expect("staged contents");
+        match self.file.action {
+            FileAction::Create { .. } => {
+                std::fs::hard_link(temporary(), path).map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        Mismatch::Stale("the destination already exists".into())
+                    } else {
+                        Mismatch::Io(error)
+                    }
+                })?;
+                Ok(FileState::Created)
+            }
+            FileAction::Delete => {
+                std::fs::remove_file(path).map_err(Mismatch::Io)?;
+                Ok(FileState::Deleted)
+            }
+            FileAction::Replace => {
+                std::fs::rename(temporary(), path).map_err(Mismatch::Io)?;
+                self.temporary = None;
+                Ok(FileState::Replaced)
+            }
+        }
+    }
+
+    fn installed(&self, path: &Path) -> io::Result<bool> {
+        match (self.staged, std::fs::symlink_metadata(path)) {
+            (None, Err(e)) if crate::input::is_absence(&e) => Ok(true),
+            (None, Ok(_)) => Ok(false),
+            (Some(id), Ok(meta)) => {
+                Ok(file_id(&meta) == id && std::fs::read(path)? == self.file.proposed)
+            }
+            (_, Err(error)) => Err(error),
+        }
+    }
+
+    pub(super) fn restore(&mut self, fault: io::Result<()>) -> FileState {
+        let path = &self.file.captured.referent;
+        let observed = match self.installed(path) {
+            Ok(true) => match fault.and_then(|()| match self.backup.as_ref() {
+                Some(backup) => std::fs::rename(backup, path),
+                None => std::fs::remove_file(path),
+            }) {
+                Ok(()) => {
+                    self.backup = None;
+                    return FileState::Restored;
+                }
+                Err(e) => format!("the installed change, which could not be undone: {e}"),
+            },
+            Ok(false) => {
+                "neither the installed change nor the original: another writer changed it".into()
+            }
+            Err(e) => format!("a path that cannot be inspected: {e}"),
         };
+        match self.backup.take() {
+            Some(original) => FileState::RecoveryRequired { observed, original },
+            None => FileState::RemovalRequired { observed },
+        }
+    }
+
+    pub(super) fn release(self, rollback: bool, fault: io::Result<()>) -> Vec<Leftover> {
         let mut fault = Some(fault);
-        paths
-            .into_iter()
-            .filter_map(|path| {
-                let result = fault
-                    .take()
-                    .unwrap_or(Ok(()))
-                    .and_then(|()| std::fs::remove_file(&path));
-                result.err().map(|error| Leftover { path, error })
-            })
-            .collect()
+        let mut leftovers = Vec::new();
+        for path in self.temporary.into_iter().chain(self.backup) {
+            let result = fault
+                .take()
+                .unwrap_or(Ok(()))
+                .and_then(|()| std::fs::remove_file(&path));
+            if let Err(error) = result {
+                leftovers.push(Leftover { path, error });
+            }
+        }
+        if rollback {
+            for path in self.directories.into_iter().rev() {
+                if let Err(error) = std::fs::remove_dir(&path) {
+                    leftovers.push(Leftover { path, error });
+                }
+            }
+        }
+        leftovers
     }
 }
 
@@ -669,17 +756,18 @@ fn file_id(metadata: &std::fs::Metadata) -> (u64, u64) {
 /// and inode once its bytes are on disk.
 #[cfg(unix)]
 fn write_staged(
-    captured: &Captured,
+    mode: Option<u32>,
     proposed: &[u8],
     mut file: std::fs::File,
 ) -> io::Result<(u64, u64)> {
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     file.write_all(proposed)?;
-    let mode = captured.identity.mode;
-    file.set_permissions(std::fs::Permissions::from_mode(mode & 0o7777))?;
+    if let Some(mode) = mode {
+        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o7777))?;
+    }
     let metadata = file.metadata()?;
-    if metadata.mode() != mode {
+    if mode.is_some_and(|mode| metadata.mode() != mode) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "cannot give the new file the original's permissions",

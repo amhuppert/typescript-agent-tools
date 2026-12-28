@@ -139,7 +139,18 @@ pub(crate) enum AccessKind {
 pub(crate) fn access_kind(
     ast: &Ast<'_>,
     parent_of: impl Fn(NodeId) -> Option<NodeId>,
+    node: NodeId,
+) -> AccessKind {
+    access_kind_worker(ast, parent_of, node, false)
+}
+
+/// The checker needs native accessKind. Reference searches also follow a
+/// literal element name and count deletion and rest targets as writes.
+fn access_kind_worker(
+    ast: &Ast<'_>,
+    parent_of: impl Fn(NodeId) -> Option<NodeId>,
     mut node: NodeId,
+    reference: bool,
 ) -> AccessKind {
     let mut reverse = false;
     let result = loop {
@@ -173,6 +184,17 @@ pub(crate) fn access_kind(
                     }
                 }
                 break AccessKind::Read;
+            }
+            SyntaxKind::DeleteExpression if reference => break AccessKind::Write,
+            SyntaxKind::ElementAccessExpression
+                if reference
+                    && id(syntax, "argumentExpression") == Some(node)
+                    && super::is_string_or_numeric_literal_like(ast, node) =>
+            {
+                node = parent;
+            }
+            SyntaxKind::SpreadAssignment | SyntaxKind::SpreadElement if reference => {
+                node = parent;
             }
             SyntaxKind::PropertyAccessExpression => {
                 if id(syntax, "name") != Some(node) {
@@ -214,6 +236,95 @@ pub(crate) fn access_kind(
         }
     } else {
         result
+    }
+}
+
+/// One token can be a reference to two symbols. In `{ x }` the member
+/// receives a value and the local supplies it. A pattern reverses the roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReferenceWrite {
+    None,
+    Binding,
+    Literal,
+    Value,
+}
+
+impl ReferenceWrite {
+    pub(crate) fn lexical(self) -> bool {
+        matches!(self, Self::Binding | Self::Value)
+    }
+
+    pub(crate) fn member(self) -> bool {
+        matches!(self, Self::Literal | Self::Value)
+    }
+}
+
+/// TypeScript `IsWriteAccessForReference`, `GetDeclarationFromName` and
+/// `declarationIsWriteAccess`, restricted to declarations that give a value.
+/// The inventory already distinguishes a pattern key from a literal key.
+/// A computed identifier names the key variable, unlike a computed literal.
+pub(crate) fn reference_write(
+    ast: &Ast<'_>,
+    parents: &[Option<NodeId>],
+    name: NodeId,
+    pattern_key: bool,
+) -> ReferenceWrite {
+    use ReferenceWrite as W;
+    use SyntaxKind as K;
+    let above = |node: NodeId| parents[node.index()];
+    let Some(parent) = above(name) else {
+        return W::None;
+    };
+    let owner = if ast.node(parent).syntax_kind == K::ComputedPropertyName
+        && super::is_string_or_numeric_literal_like(ast, name)
+    {
+        above(parent)
+    } else if super::is_declaration_name(ast, above, name) {
+        Some(parent)
+    } else {
+        None
+    };
+    let Some(owner) = owner else {
+        return match access_kind_worker(ast, above, name, true) {
+            AccessKind::Read => W::None,
+            AccessKind::Write | AccessKind::ReadWrite => W::Value,
+        };
+    };
+    let declaration = ast.node(owner);
+    if super::is_ambient(ast, owner) {
+        return W::None;
+    }
+    let container = above(owner).map(|node| ast.node(node).syntax_kind);
+    match declaration.syntax_kind {
+        K::ShorthandPropertyAssignment if pattern_key => W::Binding,
+        K::PropertyAssignment if pattern_key => W::None,
+        K::ShorthandPropertyAssignment | K::PropertyAssignment => W::Literal,
+        K::BindingElement if id(declaration, "name") == Some(name) => W::Binding,
+        K::VariableDeclaration | K::PropertyDeclaration
+            if id(declaration, "initializer").is_some() || container == Some(K::CatchClause) =>
+        {
+            W::Value
+        }
+        K::Parameter if !super::is_in_type_declaration(ast, above, owner) => W::Value,
+        // No search types the props of a tag yet, so an attribute is a gap.
+        // As a write it stays one when only writes are searched.
+        K::JsxAttribute => W::Value,
+        K::ClassDeclaration | K::ClassExpression | K::EnumDeclaration | K::EnumMember => W::Value,
+        K::FunctionDeclaration
+        | K::FunctionExpression
+        | K::Constructor
+        | K::MethodDeclaration
+        | K::GetAccessor
+        | K::SetAccessor
+            if id(declaration, "body").is_some() =>
+        {
+            if container == Some(K::ObjectLiteralExpression) {
+                W::Literal
+            } else {
+                W::Value
+            }
+        }
+        _ => W::None,
     }
 }
 

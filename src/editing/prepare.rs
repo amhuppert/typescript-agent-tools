@@ -103,6 +103,7 @@ pub(super) fn prepare(
     let syntax = Syntax::new(&ast, Arc::clone(source));
     let reject = |kind, message: String, edit: Option<usize>, at: Option<usize>| {
         Failure::Rejected(Box::new(Rejection {
+            gaps: Vec::new(),
             kind,
             message,
             edit,
@@ -195,17 +196,43 @@ pub(super) fn prepare(
             Operation::InsertAfter => {
                 declaration("have statements inserted after it", policy::insert_after)?
             }
+            Operation::ReplaceText => {
+                let (site, selected) = select()?;
+                let node = selected.designation;
+                let range = ast.token_span(node);
+                let (opening, seam) = super::text::plan(
+                    source,
+                    node,
+                    range,
+                    &site.label,
+                    request.fragment,
+                    request.edit,
+                )
+                .map_err(|(kind, message)| {
+                    reject(kind, message, Some(request.edit), Some(range.start))
+                })?;
+                (site, opening, seam)
+            }
+            Operation::DeleteDeclaration => declaration("be deleted", policy::delete_declaration)?,
             Operation::ReplaceDeclaration => {
                 declaration("be replaced as a declaration", policy::replace_declaration)?
             }
-            Operation::MoveDeclaration => declaration("be moved", policy::move_declaration)?,
+            Operation::InsertImports => {
+                super::imports::insert(&ast, source, request).map_err(unsupported)?
+            }
+            Operation::MoveDeclaration | Operation::MoveForward => {
+                declaration("be moved", policy::move_declaration)?
+            }
+            Operation::RenameBinding | Operation::Repoint | Operation::RemoveReexport => {
+                super::imports::repoint(&ast, source, request).map_err(unsupported)?
+            }
             Operation::AddImport | Operation::RemoveImport => {
                 let fragment = parse_fragment("import fragment")?;
                 super::imports::plan(&syntax, source, request, &fragment).map_err(unsupported)?
             }
             Operation::ReceiveDeclaration => {
                 let fragment = parse_fragment("moved declaration")?;
-                super::transfer::receive(&ast, source, &fragment, request.edit)
+                super::transfer::receive(&ast, source, &fragment, request.edit, requests)
                     .map_err(unsupported)?
             }
             Operation::RenameSymbol => rename_tokens
@@ -233,6 +260,15 @@ pub(super) fn prepare(
             seam,
         });
     }
+    seam::finish_cuts(
+        source,
+        planned
+            .iter_mut()
+            .filter(|p| {
+                matches!(p.opening, Opening::Imports { .. }) && p.request.fragment.is_empty()
+            })
+            .map(|p| &mut p.seam),
+    );
     let attachments = Attachments::record(&ast, source);
     let seams: Vec<Seam> = planned.iter().map(|planned| planned.seam.clone()).collect();
     let changes: Vec<compose::Change> = seams
@@ -253,8 +289,28 @@ pub(super) fn prepare(
         )
     })?;
     let check = |composition: &Composition, tree: &Ast<'_>| -> Result<PreparedText, Failure> {
-        validate(&ast, source, &attachments, &planned, composition, tree)
-            .map_err(|(kind, message, edit, at)| reject(kind, message, edit, Some(at)))?;
+        let layers = validation_layers(&ast, &planned);
+        let verify = |layer: &[&Planned], composition: &Composition, tree: &Ast<'_>| {
+            validate(&ast, source, &attachments, layer, composition, tree)
+                .map_err(|(kind, message, edit, at)| reject(kind, message, edit, Some(at)))
+        };
+        verify(&layers[0], composition, tree)?;
+        for (depth, layer) in layers.iter().enumerate().skip(1) {
+            let changes = composition
+                .regions()
+                .iter()
+                .filter(|region| {
+                    layers[depth..]
+                        .iter()
+                        .flatten()
+                        .any(|p| p.request.edit == region.change.edit)
+                })
+                .map(|region| region.change.clone())
+                .collect();
+            let local = Composition::ordered(source.as_str(), changes);
+            let inner = parse(parser, name, &local, source, display)?;
+            verify(layer, &local, &inner)?;
+        }
         Ok(proposal(name, display, source, &planned, composition))
     };
     fn parse<'c>(
@@ -307,6 +363,39 @@ fn remedy(syntax: &Syntax<'_, '_>, source: &SourceText, enclosing: Option<NodeId
     }
 }
 
+/// Comparison stops at a declaration opened by replace_text. Check
+/// edits inside it again without that permission, so an edit of a class
+/// cannot hide a change that escapes one of its methods. Edits of the same
+/// declaration share one permission. Ordinary batches need only one pass.
+fn validation_layers<'p>(ast: &Ast<'_>, planned: &'p [Planned<'p>]) -> Vec<Vec<&'p Planned<'p>>> {
+    let opened: std::collections::HashSet<_> = planned
+        .iter()
+        .filter_map(|p| match p.opening {
+            Opening::Text { node } => Some(node),
+            _ => None,
+        })
+        .collect();
+    let mut layers = vec![Vec::new()];
+    for edit in planned {
+        let depth = opened
+            .iter()
+            .filter(|&&outer| {
+                let node = edit.opening.node();
+                if node == outer {
+                    return !matches!(edit.opening, Opening::Text { .. });
+                }
+                let (a, b) = (ast.token_span(outer), ast.token_span(node));
+                a != b && a.start <= b.start && b.end <= a.end
+            })
+            .count();
+        if layers.len() <= depth {
+            layers.resize_with(depth + 1, Vec::new);
+        }
+        layers[depth].push(edit);
+    }
+    layers
+}
+
 /// Run every check of the final text: protected syntax corresponds, each
 /// slot's fill is what its operation allows, and comments keep governing
 /// what they governed. A failure names its kind, message, edit, and
@@ -315,14 +404,47 @@ fn validate(
     ast: &Ast<'_>,
     source: &SourceText,
     attachments: &Attachments,
-    planned: &[Planned<'_>],
+    planned: &[&Planned<'_>],
     composition: &Composition,
     tree: &Ast<'_>,
 ) -> Result<(), (RejectionKind, String, Option<usize>, usize)> {
     let slots: Vec<Slot> = planned
         .iter()
-        .map(|planned| planned.opening.slot(planned.seam.fill_region(composition)))
-        .collect();
+        .map(|planned| {
+            let region = match planned.opening {
+                Opening::Text { node } => compare::declaration_region(ast, node, composition)
+                    .ok_or_else(|| {
+                        (
+                            RejectionKind::Conflict,
+                            "another edit crosses the selected declaration".into(),
+                            Some(planned.request.edit),
+                            ast.token_span(node).start,
+                        )
+                    })?,
+                Opening::Declaration { owner, index, .. } => {
+                    let mut region = planned.seam.fill_region(composition);
+                    // A modifier insertion fills the slot together with the
+                    // original statement, whose syntax and name must still match.
+                    if planned.seam.changes().any(|c| c.span.start == c.span.end) {
+                        let statement = crate::syntax::ids(ast.node(owner), "statements")[index];
+                        region.end = composition
+                            .map(ast.token_span(statement).end, compose::Side::Before)
+                            .ok_or_else(|| {
+                                (
+                                    RejectionKind::Conflict,
+                                    "another edit crosses the declaration".to_string(),
+                                    Some(planned.request.edit),
+                                    region.start,
+                                )
+                            })?;
+                    }
+                    region
+                }
+                _ => planned.seam.fill_region(composition),
+            };
+            Ok(planned.opening.slot(region))
+        })
+        .collect::<Result<_, _>>()?;
     let extensions: Vec<Extension> = planned
         .iter()
         .filter_map(|planned| planned.seam.extension(composition))
@@ -445,6 +567,7 @@ fn candidate_failure(
         )
     };
     Failure::Rejected(Box::new(Rejection {
+        gaps: Vec::new(),
         kind,
         message,
         edit,

@@ -19,9 +19,10 @@ mod optional;
 mod reference_search;
 mod returns;
 pub(crate) use assignment::{
-    AccessKind, AssignmentDeclarationKind, access_kind, assignment_declaration_kind,
-    assignment_reference, assignment_target, delete_reference, is_assignment_expression,
-    is_assignment_operator, is_destructuring_assignment, is_literal_destructuring_pattern,
+    AccessKind, AssignmentDeclarationKind, ReferenceWrite, access_kind,
+    assignment_declaration_kind, assignment_reference, assignment_target, delete_reference,
+    is_assignment_expression, is_assignment_operator, is_destructuring_assignment,
+    is_literal_destructuring_pattern, reference_write,
 };
 pub(crate) use declarations::{
     can_have_symbol, class_of_heritage_element, has_inferred_type, is_declaration,

@@ -374,7 +374,10 @@ fn help_says_where_a_cut_is_announced() {
         let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
         let on_stderr = help.contains("a cut is announced on stderr, before the rows, with the");
         let at_the_end = help.contains("a cut's last line names the command");
-        let rows = matches!(name, "outline" | "references" | "type" | "check");
+        let rows = matches!(
+            name,
+            "outline" | "references" | "type" | "check" | "apply-patch"
+        );
         assert_eq!((on_stderr, at_the_end), (rows, !rows), "{name}: {help}");
     }
 }
@@ -699,7 +702,13 @@ fn the_index_lists_the_reads_first() {
             "value-flow",
             "check",
         ],
-        &["replace-body", "insert-after", "edit-batch", "apply"],
+        &[
+            "replace-body",
+            "insert-after",
+            "edit-batch",
+            "apply-patch",
+            "apply",
+        ],
         &["parse"],
         &[
             "references-status",
@@ -802,7 +811,7 @@ fn help_reads_nothing_and_starts_nothing() {
 #[test]
 fn operation_help_needs_no_plan_or_batch_and_never_executes_one() {
     let fixture = Fixture::new(&[("--help", "invalid"), ("-h", "invalid")]);
-    for flag in ["--apply", "--edit-batch", "--show-batch"] {
+    for flag in ["--apply", "--apply-patch", "--edit-batch", "--show-batch"] {
         for alias in ["--help", "-h"] {
             for format in [
                 &[][..],

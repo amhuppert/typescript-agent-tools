@@ -22,6 +22,48 @@ enum Name {
 }
 
 impl Bindings {
+    /// resolveName for the head of a JSDoc link. Of the enclosing lexical
+    /// bindings, only the nearest can supply its spelling. An explicit
+    /// alias owns its own spelling even when it names the same symbol.
+    pub(in crate::project) fn link_follows_rename(
+        &self,
+        file: FileId,
+        at: usize,
+        name: &str,
+        sites: &HashSet<(FileId, usize)>,
+    ) -> bool {
+        let facts = BindingFiles::Retained(self).file(file);
+        let declarations = facts
+            .decls()
+            .iter()
+            .filter(|d| d.name.as_ref() == name)
+            .filter_map(|d| Some((d.lexical?, d.anchor.start)));
+        let imports = facts
+            .aliases()
+            .iter()
+            .filter_map(|alias| match &alias.bind {
+                AliasBind::Lexical { scope, name: local }
+                | AliasBind::Both {
+                    scope, name: local, ..
+                } if local == name => Some((*scope, alias.span.start)),
+                _ => None,
+            });
+        declarations
+            .chain(imports)
+            .filter_map(|(scope, start)| {
+                let owner = &facts.scopes()[scope.index()];
+                if matches!(owner.kind, super::collect::ScopeKind::Root) {
+                    return Some((usize::MAX, start));
+                }
+                let (_, span) = owner.native_owner?;
+                (span.start..span.end)
+                    .contains(&at)
+                    .then_some((span.end - span.start, start))
+            })
+            .min()
+            .is_some_and(|(_, start)| sites.contains(&(file, start)))
+    }
+
     /// The binder's declareModuleMember records the exporting host.
     /// Navigation's top-level outline also includes properties and locals
     /// inside blocks, neither of which introduces a file export.

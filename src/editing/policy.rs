@@ -12,14 +12,21 @@ use crate::{Ast, NodeId, Span, syntax};
 /// The slot one edit opens in the original tree.
 #[derive(Debug, Clone)]
 pub(super) enum Opening {
+    Comment {
+        node: NodeId,
+    },
+    Text {
+        node: NodeId,
+    },
     Identifier {
         node: NodeId,
         name: String,
     },
-    Bridge {
+    Imports {
         owner: NodeId,
         index: usize,
     },
+
     Declaration {
         owner: NodeId,
         index: usize,
@@ -100,7 +107,22 @@ pub(super) fn replace_declaration(
             kind: DeclarationKind::of(ast, statement),
             name,
         },
-        seam::body(ast, statement, fragment, edit),
+        {
+            let span = ast.token_span(statement);
+            if fragment.strip_prefix("export ") == Some(&ast.source()[span.start..span.end]) {
+                // Exporting an existing local changes only the modifier.
+                seam::splice(
+                    Span {
+                        start: span.start,
+                        end: span.start,
+                    },
+                    "export ".into(),
+                    edit,
+                )
+            } else {
+                seam::body(ast, statement, fragment, edit)
+            }
+        },
     ))
 }
 
@@ -171,6 +193,33 @@ pub(super) fn insert_after(
     ))
 }
 
+pub(super) fn delete_declaration(
+    ast: &Ast<'_>,
+    site: Site,
+    fragment: &str,
+    edit: usize,
+) -> Result<(Opening, Seam), Unsupported> {
+    let statement = site.designation;
+    let (owner, index) = statement_list(ast, statement)
+        .ok_or_else(|| Unsupported::new("select a declaration or statement in a statement list"))?;
+    if matches!(
+        ast.node(statement).syntax_kind,
+        SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration
+    ) || syntax::flag(ast.node(statement), "isExportEquals")
+    {
+        return Err(Unsupported::new(
+            "use remove_import or remove_reexport for a module specifier",
+        ));
+    }
+    let span = seam::moved_span(ast, statement);
+    let seam = if fragment.is_empty() {
+        seam::cut_statement(ast, span, edit)
+    } else {
+        seam::splice(span, fragment.into(), edit)
+    };
+    Ok((Opening::Imports { owner, index }, seam))
+}
+
 pub(super) fn move_declaration(
     ast: &Ast<'_>,
     site: Site,
@@ -229,12 +278,26 @@ pub(super) fn declaration_name(ast: &Ast<'_>, statement: NodeId) -> Option<Strin
 }
 
 impl Opening {
+    /// Where the comparison has to visit to check this edit.
+    pub(super) fn node(&self) -> NodeId {
+        match *self {
+            Self::Comment { node } | Self::Text { node } | Self::Identifier { node, .. } => node,
+            Self::Body { callable, .. } => callable,
+            Self::Imports { owner, .. }
+            | Self::Declaration { owner, .. }
+            | Self::Statements { owner, .. }
+            | Self::Item { owner, .. } => owner,
+        }
+    }
+
     /// The slot this opening gives the comparison, whose fill lies within
     /// `region` of the composed text.
     pub(super) fn slot(&self, region: Span) -> Slot {
         match *self {
+            Self::Comment { .. } => Slot::Comment,
+            Self::Text { node } => Slot::Declaration { node, region },
             Self::Identifier { node, .. } => Slot::Identifier { node, region },
-            Self::Bridge { owner, index } | Self::Declaration { owner, index, .. } => Slot::Gap {
+            Self::Imports { owner, index } | Self::Declaration { owner, index, .. } => Slot::Gap {
                 node: owner,
                 field: "statements",
                 index,
@@ -275,19 +338,23 @@ impl Opening {
     /// statements are at least one statement.
     pub(super) fn accepts(&self, composed: &Ast<'_>, fill: &[NodeId]) -> Result<(), String> {
         match self {
+            Self::Comment { .. } | Self::Text { .. } => Ok(()),
             Self::Identifier { name, .. } => match fill {
                 [one] if composed.identifier_name(*one) == Some(name.as_str()) => Ok(()),
                 _ => Err("the replacement must remain a single identifier".into()),
             },
-            Self::Bridge { .. } => match fill {
-                [import, export]
-                    if composed.node(*import).syntax_kind == SyntaxKind::ImportDeclaration
-                        && composed.node(*export).syntax_kind == SyntaxKind::ExportDeclaration =>
-                {
+            Self::Imports { .. } => {
+                if fill.iter().all(|&node| {
+                    matches!(
+                        composed.node(node).syntax_kind,
+                        SyntaxKind::ImportDeclaration | SyntaxKind::ExportDeclaration
+                    )
+                }) {
                     Ok(())
+                } else {
+                    Err("expected only import and export declarations".into())
                 }
-                _ => Err("expected one import and one forwarding export".into()),
-            },
+            }
             Self::Declaration { kind, name, .. } => match fill {
                 [one]
                     if DeclarationKind::of(composed, *one) == *kind

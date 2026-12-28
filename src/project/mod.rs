@@ -21,7 +21,7 @@
 mod binding;
 mod captured;
 pub(crate) use binding::{declaration_anchor, declared_name, default_keyword, top_level_names};
-pub(crate) use editing::verify_refactoring;
+pub(crate) use editing::{RepointCheck, verify_refactoring};
 pub(crate) use used::BoundFile;
 mod editing;
 mod name_check;
@@ -58,7 +58,7 @@ pub fn before_flow_drop(wait: impl FnOnce() + 'static) {
 use crate::analysis::{AnalysisError, InputError, InputErrorKind, QueryError, QueryErrorKind};
 use crate::call_paths::{CallPathsAnswer, CallPathsRequest};
 use crate::constructs::{ConstructsAnswer, ConstructsRequest};
-use crate::name_check::{CheckedNames, NamesRequest};
+use crate::name_check::{CheckedNames, NameComparison, NamesBefore, NamesRequest, NewNames};
 use crate::navigation::{Outline, Show, ShowQuery, ShowRequest};
 use crate::references::{
     DefinitionAnswer, ReferenceAnswer, ReferenceQuery, ReferenceRequest, ReferenceResult,
@@ -392,6 +392,12 @@ impl Project {
             ProjectRequest::CheckNames(request) => {
                 ProjectResponse::CheckNames(Box::new(self.check_names(request)?))
             }
+            ProjectRequest::NamesBefore(files) => {
+                ProjectResponse::NamesBefore(Box::new(self.patch_names_before(&files)?))
+            }
+            ProjectRequest::NewNames(comparison) => {
+                ProjectResponse::NewNames(Box::new(self.new_names(&comparison)?))
+            }
             ProjectRequest::Outline { file } => ProjectResponse::Outline(self.outline(&file)?),
             ProjectRequest::Files(operands) => self.captured(operands),
             ProjectRequest::Show(request) => {
@@ -448,7 +454,7 @@ impl Project {
         Ok(result)
     }
 
-    /// Find reference groups with explicit call and test-path filters.
+    /// Find reference groups with explicit occurrence and file filters.
     /// Filters affect occurrences only; selection and origins remain complete.
     pub fn references(&self, request: ReferenceRequest) -> Result<ReferenceAnswer, AnalysisError> {
         self.references_unless(request, None)
@@ -600,6 +606,10 @@ pub enum ProjectRequest {
     /// Whether the names of changed files, and of those that import from them,
     /// still resolve (`Project::check_names`).
     CheckNames(NamesRequest),
+    /// Before and after an edit, with the same coverage as CheckNames even
+    /// if some imports lead nowhere. No write crosses the service boundary.
+    NamesBefore(Vec<PathBuf>),
+    NewNames(Box<NameComparison>),
     Type(TypeRequest),
     /// The type with a row for each of its members (`Project::type_table`).
     TypeTable(TypeTableRequest),
@@ -642,6 +652,8 @@ impl ProjectRequest {
             | Self::ReferenceSearch(_)
             | Self::Uses(_)
             | Self::CheckNames(_)
+            | Self::NamesBefore(_)
+            | Self::NewNames(_)
             | Self::CallPaths(_)
             | Self::Definition(_)
             | Self::Outline { .. }
@@ -650,6 +662,19 @@ impl ProjectRequest {
             | Self::Type(_)
             | Self::TypeTable(_)
             | Self::Constructs(_) => ImportPolicy::Navigation,
+            // A missing module can be a gap in the requested references.
+            // Let reference search locate it before the proposal check.
+            Self::Edit(r)
+                if r.edits.iter().any(|e| {
+                    matches!(
+                        e.operation,
+                        crate::editing::Operation::DeleteDeclaration
+                            | crate::editing::Operation::RenameSymbol
+                    )
+                }) =>
+            {
+                ImportPolicy::Navigation
+            }
             Self::ValueFlow(_) | Self::Edit(_) => ImportPolicy::Strict,
         }
     }
@@ -664,7 +689,7 @@ impl ProjectRequest {
         let mut spelled = Vec::new();
         if let Self::Edit(request) = self {
             for edit in &mut request.edits {
-                if edit.operation == crate::editing::Operation::MoveDeclaration {
+                if edit.operation.moves() {
                     let to = PathBuf::from(&edit.fragment);
                     let absolute = program::FileLookup::absolute(&to)?;
                     edit.fragment = crate::input::exact_path(&absolute)?.to_owned();
@@ -775,6 +800,8 @@ impl ProjectRequest {
             .chain(request.filters.file.as_mut())
             .collect(),
             Self::Show(request) => show(&mut request.query).into_iter().collect(),
+            Self::NamesBefore(files) => files.iter_mut().collect(),
+            Self::NewNames(comparison) => comparison.files.iter_mut().collect(),
             Self::CheckNames(request) => {
                 request.files.iter_mut().chain(&mut request.gone).collect()
             }
@@ -872,6 +899,8 @@ pub enum ProjectResponse {
     ReferenceSearch(Box<ReferenceAnswer>),
     Uses(Box<UsesAnswer>),
     CheckNames(Box<CheckedNames>),
+    NamesBefore(Box<NamesBefore>),
+    NewNames(Box<NewNames>),
     Type(Box<TypeAnswer>),
     CallPaths(Box<CallPathsAnswer>),
     ValueFlow(Box<ValueFlowAnswer>),

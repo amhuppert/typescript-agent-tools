@@ -55,6 +55,14 @@ struct Generator<'a> {
     /// its effective cache mode. This is distinct from OverrideImportMode.
     prefer_js: bool,
     override_mode: Option<ResolutionMode>,
+    preference: Preference,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Preference {
+    ProjectRelative,
+    Relative,
+    Alias,
 }
 
 /// `GetModuleSpecifiersForFileWithInfo` / `computeModuleSpecifiers`, for the
@@ -67,6 +75,57 @@ pub(in crate::project) fn module_specifiers(
     preference_mode: Option<ResolutionMode>,
     override_mode: Option<ResolutionMode>,
 ) -> Result<Vec<String>, SpecifierInputError> {
+    generate(
+        env,
+        importer,
+        target,
+        preference_mode,
+        override_mode,
+        Preference::ProjectRelative,
+    )
+}
+
+/// For edits, reuse an existing import first. Otherwise follow the file's
+/// prevailing paths/relative style. Package imports do not vote.
+pub(in crate::project) fn edit_specifiers(
+    env: &Result<SpecifierEnvironment, crate::analysis::InputError>,
+    importer: ImportingFile<'_>,
+    target: &str,
+) -> Result<Vec<String>, SpecifierInputError> {
+    let options = &env
+        .as_ref()
+        .map_err(|e| SpecifierInputError::Input(e.clone()))?
+        .options;
+    let mut aliases = 0;
+    let mut relative = 0;
+    for import in importer.imports {
+        if paths::is_relative(&import.text) {
+            relative += 1;
+        } else if options
+            .paths
+            .as_ref()
+            .is_some_and(|p| super::resolve::best_pattern(&p.patterns, &import.text).is_some())
+        {
+            aliases += 1;
+        }
+    }
+    let preference = if aliases > relative {
+        Preference::Alias
+    } else {
+        Preference::Relative
+    };
+    let mode = importer.default_mode;
+    generate(env, importer, target, mode, None, preference)
+}
+
+fn generate(
+    env: &Result<SpecifierEnvironment, crate::analysis::InputError>,
+    importer: ImportingFile<'_>,
+    target: &str,
+    preference_mode: Option<ResolutionMode>,
+    override_mode: Option<ResolutionMode>,
+    preference: Preference,
+) -> Result<Vec<String>, SpecifierInputError> {
     // This is the generation operation that consumes the host's retained
     // `Program.GetCurrentDirectory` observation. Failure stays Input/Io;
     // unrelated lexical operations never consume it.
@@ -78,6 +137,7 @@ pub(in crate::project) fn module_specifiers(
         importer,
         prefer_js: preference_mode == Some(ResolutionMode::Import),
         override_mode,
+        preference,
     };
     let module_paths = module_paths::ordered(env, generator.importer.file_name, target)?;
     for path in &module_paths {

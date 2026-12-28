@@ -400,6 +400,7 @@ impl Found {
             occurrence: place,
             roles: roles::USE,
             call: false,
+            write: false,
             target: ReferenceSiteTarget::Named,
         };
         references::of_member(project, evaluator, self.member, site)

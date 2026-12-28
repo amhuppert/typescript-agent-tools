@@ -46,6 +46,7 @@ mod file;
 mod git;
 mod hit;
 mod line;
+pub(crate) use line::leading_start;
 mod names;
 mod needle;
 mod one_line;
@@ -60,7 +61,9 @@ pub(crate) fn name_key(ast: &crate::Ast<'_>, name: crate::NodeId) -> Option<Stri
     names::declared(ast, name).key
 }
 
-pub(crate) use catalog::{Catalog, Index, Reads, SiteSyntax, Syntax, outcome, shared_words};
+pub(crate) use catalog::{
+    Catalog, Index, Reads, SelectedSite, SiteSyntax, Syntax, outcome, shared_words,
+};
 pub(crate) use directory::path_order;
 pub use directory::{Changes, DirectoryFiles, changed_files, directory_files};
 pub use file::{
@@ -69,12 +72,14 @@ pub use file::{
 };
 pub(crate) use hit::gone;
 pub use hit::{FileHits, Hit, HitRow, HitSelection, LineText};
+pub(crate) use names::written;
 pub use needle::Needle;
 pub use one_line::{on_one_line, push_on_one_line};
 pub use recovery::{DeclarationSource, LineFilter, UNSELECTED_LINES};
 pub(crate) use recovery::{Listed, sources};
 pub use revision::{Revision, is_absent_at_commit};
 pub use test_outline::TestPath;
+pub(crate) use test_outline::test_call;
 
 use crate::analysis::{InputError, InputErrorKind, QueryError};
 use crate::input::{Case, InputKind};

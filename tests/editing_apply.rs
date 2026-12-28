@@ -450,3 +450,117 @@ fn a_file_with_flags_is_not_edited() {
     assert_eq!(applied.effect, Effect::Unchanged, "{applied:?}");
     assert_eq!(read(&fixture, "a.ts"), A);
 }
+
+/// A move with edits, a deletion, a new file in a new tree and an update.
+/// Exercise the public saved-plan path before injecting the filesystem fault.
+fn patch_batch(f: &Fixture) -> PreparedBatch {
+    std::fs::write(f.path("z.ts"), A).unwrap();
+    std::fs::write(
+        f.path("patch"),
+        "*** Begin Patch
+*** Update File: a.ts
+*** Move to: c.ts
+@@
+-function a() { return 1; }
++function a() { return 10; }
+*** Delete File: b.ts
+*** Add File: d/nested/file.txt
++new
+*** Update File: z.ts
+@@
+-function a() { return 1; }
++function a() { return 10; }
+*** End Patch",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsparse"))
+        .current_dir(&f.root)
+        .args(["--apply-patch", "patch", "--plan", "plan"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    PreparedBatch::load(&f.path("plan")).unwrap()
+}
+
+#[test]
+fn all_patch_files_and_created_directories_roll_back_together() {
+    let f = fixture();
+    let batch = patch_batch(&f);
+    let before = names(&f);
+    for step in (0..5)
+        .map(Step::Stage)
+        .chain([Step::Link(0), Step::Link(1), Step::Link(4)])
+        .chain((0..5).map(Step::Install))
+    {
+        let applied = batch.apply_with(&mut |at| {
+            if at == step {
+                Err(io::Error::other("injected"))
+            } else {
+                Ok(())
+            }
+        });
+        let expected = if matches!(step, Step::Install(1..)) {
+            Effect::RolledBack
+        } else {
+            Effect::Unchanged
+        };
+        assert_eq!(applied.effect, expected, "{step:?} {applied:?}");
+        assert_eq!(names(&f), before, "{step:?}");
+        assert_eq!(read(&f, "a.ts"), A);
+        assert_eq!(read(&f, "b.ts"), B);
+        assert_eq!(read(&f, "z.ts"), A);
+    }
+    let applied = batch.apply_with(&mut |at| match at {
+        Step::Cleanup(0) => Err(io::Error::other("cleanup")),
+        _ => Ok(()),
+    });
+    assert_eq!(applied.effect, Effect::Applied);
+    assert_eq!(
+        std::fs::read_to_string(&applied.leftovers[0].path).unwrap(),
+        A
+    );
+    assert!(!f.path("a.ts").exists() && !f.path("b.ts").exists());
+    assert_eq!(read(&f, "c.ts"), A2);
+    assert_eq!(read(&f, "d/nested/file.txt"), "new\n");
+    assert_eq!(read(&f, "z.ts"), A2);
+}
+
+#[test]
+fn a_failed_restore_identifies_the_surviving_file_or_original() {
+    let f = fixture();
+    let batch = patch_batch(&f);
+    let applied = batch.apply_with(&mut |at| match at {
+        Step::Install(4) | Step::Restore(0) | Step::Restore(2) => Err(io::Error::other("fault")),
+        _ => Ok(()),
+    });
+    assert_eq!(applied.effect, Effect::RecoveryRequired);
+    let FileState::RecoveryRequired { original, .. } = state(&applied, &f.path("a.ts")) else {
+        panic!("{applied:?}")
+    };
+    assert_eq!(std::fs::read_to_string(original).unwrap(), A);
+    assert_eq!(read(&f, "c.ts"), A2);
+    assert_ne!(state(&applied, &f.path("c.ts")), &FileState::Restored);
+    assert_eq!(read(&f, "b.ts"), B);
+    assert!(!f.path("d").exists());
+}
+
+#[test]
+fn installation_cannot_overwrite_a_new_destination() {
+    let f = fixture();
+    let batch = patch_batch(&f);
+    let applied = batch.apply_with(&mut |step| {
+        if step == Step::Install(2) {
+            std::fs::write(f.path("c.ts"), "mine")?;
+        }
+        Ok(())
+    });
+    assert_eq!(applied.effect, Effect::RolledBack);
+    assert_eq!(
+        applied.failure.unwrap().kind,
+        editing::ApplyFailureKind::Stale
+    );
+    assert_eq!(read(&f, "c.ts"), "mine");
+    assert_eq!(read(&f, "a.ts"), A);
+    assert_eq!(read(&f, "b.ts"), B);
+    assert!(!f.path("d").exists());
+}

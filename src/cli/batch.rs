@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::fmt;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use typescript_parser::editing::Operation;
+use typescript_parser::editing::{Operation, TextReplacement};
 use typescript_parser::navigation::{NameFilter, NameSelector, Selector, ShowQuery, TestPath};
 
 /// Read a selection list or fragment from a file, or stdin for `-`, exactly.
@@ -46,11 +46,9 @@ pub(super) enum Fragment {
 }
 
 pub(super) fn edits(path: &Path) -> Result<Vec<Pending>, Failure> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| Failure::new(Code::Read, format!("{}: {error}", path.display())))?;
-    decode(
+    let edits = decode(
         path,
-        &text,
+        &read_input(path)?,
         Schema {
             operation: OperationId::EditBatch,
             key: "edits",
@@ -58,7 +56,20 @@ pub(super) fn edits(path: &Path) -> Result<Vec<Pending>, Failure> {
             invalid: "not an edit batch",
             parse: edit,
         },
-    )
+    )?;
+    if path == Path::new("-")
+        && let Some(index) = edits.iter().position(
+            |edit| matches!(&edit.fragment, Fragment::From(from) if from == Path::new("-")),
+        )
+    {
+        return Err(Failure::new(
+            Code::Operands,
+            format!(
+                "edits[{index}].from cannot read stdin because --edit-batch - reads the batch from stdin. Give a fragment or a file."
+            ),
+        ));
+    }
+    Ok(edits)
 }
 
 pub(super) fn selections(path: &Path) -> Result<Vec<(PathBuf, Selector)>, Failure> {
@@ -488,15 +499,34 @@ fn test_path(value: &Node) -> Result<TestPath, &'static str> {
 fn edit(index: usize, path: &str, node: &Node, found: &mut Found) -> Option<Pending> {
     let issues = found.issues.len();
     let mut action = None;
-    let mut to = Given::Absent;
+    let mut reexport = None;
+    let [mut to, mut old, mut new] = [Given::Absent; 3];
     let [mut name, mut at, mut file, mut fragment, mut from] = [Given::Absent; 5];
     let seen = fields(
         index,
         path,
         node,
         found,
-        ["operation", "name", "at", "file", "fragment", "from", "to"],
+        [
+            "operation",
+            "name",
+            "at",
+            "file",
+            "fragment",
+            "from",
+            "to",
+            "old",
+            "new",
+            "reexport",
+        ],
         |found, key, field, value| match key {
+            "reexport" => match value {
+                Node::Null => {}
+                Node::Bool(flag) => reexport = Some(*flag),
+                _ => found.item(index, field, "expected a boolean"),
+            },
+            "old" => old = Given::of(found, index, field, value),
+            "new" => new = Given::of(found, index, field, value),
             "to" => to = Given::of(found, index, field, value),
             "operation" => action = operation(found, index, field, value),
             "name" => name = Given::of(found, index, field, value),
@@ -536,7 +566,53 @@ fn edit(index: usize, path: &str, node: &Node, found: &mut Found) -> Option<Pend
     } else {
         target(index, path, found, name, at, file)
     };
-    if matches!(
+    if reexport.is_some() && action != Some(Operation::MoveDeclaration) {
+        found.item(
+            index,
+            member(path, "reexport"),
+            "reexport requires move_declaration",
+        );
+    }
+    if action != Some(Operation::ReplaceText) && (old.is_given() || new.is_given()) {
+        found.item(index, path, "old and new require replace_text");
+    }
+    if action == Some(Operation::DeleteDeclaration) {
+        if fragment.is_given() || from.is_given() || to.is_given() {
+            found.item(
+                index,
+                path,
+                "delete_declaration takes only a selector and file",
+            );
+        }
+        fragment = Given::Text("");
+    } else if action == Some(Operation::RemoveReexport) {
+        if !matches!(target, Some(ShowQuery::Name { file: Some(_), .. }))
+            || fragment.is_given()
+            || from.is_given()
+            || to.is_given()
+        {
+            found.item(
+                index,
+                path,
+                "remove_reexport takes only file and the exported name",
+            );
+        }
+        fragment = Given::Text("");
+    } else if action == Some(Operation::ReplaceText) {
+        if fragment.is_given() || from.is_given() || to.is_given() {
+            found.item(
+                index,
+                path,
+                "replace_text takes old and new instead of fragment, from or to",
+            );
+        }
+        if matches!(old, Given::Absent | Given::Text("")) {
+            found.item(index, member(path, "old"), "give nonempty text to find");
+        }
+        if matches!(new, Given::Absent) {
+            found.item(index, member(path, "new"), "give the replacement text");
+        }
+    } else if matches!(
         action,
         Some(Operation::MoveDeclaration | Operation::RenameSymbol)
     ) {
@@ -554,6 +630,9 @@ fn edit(index: usize, path: &str, node: &Node, found: &mut Found) -> Option<Pend
             Given::Text(_) => {}
         }
         fragment = to;
+        if reexport == Some(true) {
+            action = Some(Operation::MoveForward);
+        }
     } else {
         if to.is_given() && action.is_some() {
             found.item(index, path, "to requires a project refactoring");
@@ -566,11 +645,21 @@ fn edit(index: usize, path: &str, node: &Node, found: &mut Found) -> Option<Pend
         return None;
     }
     let target = target.expect("an edit with no issue names its target");
-    let fragment = match (fragment, from) {
-        (Given::Text(fragment), _) => Fragment::Inline(fragment.to_owned()),
-        (_, Given::Text(from)) => Fragment::From(PathBuf::from(from)),
-        (Given::Absent | Given::Invalid, Given::Absent | Given::Invalid) => {
-            unreachable!("an edit with no issue names its fragment")
+    let fragment = if let (Given::Text(old), Given::Text(new)) = (old, new) {
+        Fragment::Inline(
+            TextReplacement {
+                old: old.into(),
+                new: new.into(),
+            }
+            .fragment(),
+        )
+    } else {
+        match (fragment, from) {
+            (Given::Text(fragment), _) => Fragment::Inline(fragment.to_owned()),
+            (_, Given::Text(from)) => Fragment::From(PathBuf::from(from)),
+            (Given::Absent | Given::Invalid, Given::Absent | Given::Invalid) => {
+                unreachable!("an edit with no issue names its fragment")
+            }
         }
     };
     Some(Pending {
@@ -592,6 +681,15 @@ fn operation(found: &mut Found, index: usize, path: String, value: &Node) -> Opt
         }
     };
     match serde_json::from_value(Value::String(name.clone())) {
+        Ok(
+            Operation::RenameBinding
+            | Operation::Repoint
+            | Operation::InsertImports
+            | Operation::MoveForward,
+        ) => {
+            found.item(index, path, "internal project edit");
+            None
+        }
         Ok(Operation::ReceiveDeclaration) => {
             found.item(index, path, "use move_declaration to move an export");
             None
@@ -604,4 +702,53 @@ fn operation(found: &mut Found, index: usize, path: String, value: &Node) -> Opt
             None
         }
     }
+}
+
+/// Inverse of the batch decoder for a recorded public request. Targets
+/// and fragments have already been made independent of the caller's cwd.
+pub(super) fn recorded(request: &typescript_parser::editing::EditRequest) -> Option<String> {
+    use serde_json::json;
+    let mut edits = Vec::new();
+    for e in &request.edits {
+        let mut item = json!({"operation":e.operation.as_str()});
+        let import = matches!(e.operation, Operation::AddImport | Operation::RemoveImport);
+        match &e.target {
+            ShowQuery::Name { file, name } => {
+                item["name"] = json!(name);
+                if let Some(file) = file {
+                    item["file"] = json!(file.to_str()?);
+                }
+            }
+            ShowQuery::At { file, position } => {
+                item["file"] = json!(file.to_str()?);
+                if !import {
+                    item["at"] = json!(format!("{}:{}", position.line, position.column));
+                }
+            }
+        }
+        match e.operation {
+            Operation::MoveDeclaration | Operation::MoveForward | Operation::RenameSymbol => {
+                item["to"] = json!(e.fragment);
+                if e.operation == Operation::MoveForward {
+                    item["reexport"] = json!(true);
+                }
+            }
+            Operation::ReplaceText => {
+                let pair: TextReplacement = match serde_json::from_str(&e.fragment) {
+                    Ok(pair) => pair,
+                    Err(_) => return None,
+                };
+                item["old"] = json!(pair.old);
+                item["new"] = json!(pair.new);
+            }
+            Operation::RemoveReexport | Operation::DeleteDeclaration => {}
+            Operation::RenameBinding
+            | Operation::InsertImports
+            | Operation::ReceiveDeclaration
+            | Operation::Repoint => return None,
+            _ => item["fragment"] = json!(e.fragment),
+        }
+        edits.push(item);
+    }
+    Some(json!({"edits":edits}).to_string())
 }

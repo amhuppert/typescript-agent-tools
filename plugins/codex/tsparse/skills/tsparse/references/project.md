@@ -34,6 +34,8 @@ On a project of about 4,000 files:
 | the first question after any file changed | about 4.5 s |
 | the next: `--definition`, `--type`, a bare name with `--references`, `--show` | under 0.2 s |
 | `--check` after an edit | about 4.5 s, the load of the changed project |
+| `--apply-patch` with `--project`, or an `--edit-batch` that renames, moves or deletes | about 8 s; a refusal under 0.2 s |
+| `--apply` of a rename, a move or a deletion, which is prepared again | about 15 s |
 | 150 exports with `--references --summary` | about 3 s |
 | a member with `--references` | about 10 s |
 | `--constructs` | 15 to 25 s |
@@ -97,8 +99,8 @@ With `allowJs`, a project reads JavaScript that is written as ES modules, or wit
 `module.exports = name;`. Of JSDoc it reads only `@type` on a variable. `require`, `exports.x`,
 a member that is added by assignment, and other JSDoc types, stop the load at the place that
 uses them, also in a file that you did not ask about. If the project does not need the file, exclude it in a
-configuration. Else use `rg` and reads without `--project`. JavaScript cannot be edited with
-TSParse.
+configuration. Else use `rg` and reads without `--project`. JavaScript can be
+edited with `--apply-patch`, as text.
 
 ## Limits
 

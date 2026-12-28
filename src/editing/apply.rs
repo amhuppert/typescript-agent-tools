@@ -5,7 +5,7 @@
 //! effect from their outcomes; each file's resources and identity checks
 //! are `file::Replacement`'s. It knows nothing of TypeScript.
 
-use super::file::{Mismatch, Replacement, Unstaged};
+use super::file::{Mismatch, Replacement};
 use super::{
     Applied, ApplyFailure, ApplyFailureKind, Effect, FileOutcome, FileState, Leftover,
     PreparedFile, Step,
@@ -17,6 +17,7 @@ use std::io;
 pub(super) fn apply(
     files: &[PreparedFile],
     hook: &mut dyn FnMut(Step) -> io::Result<()>,
+    preflight: impl FnOnce() -> Option<ApplyFailure>,
 ) -> Applied {
     let mut order: Vec<&PreparedFile> = files.iter().filter(|file| file.changes()).collect();
     order.sort_by(|a, b| a.captured.referent.cmp(&b.captured.referent));
@@ -33,55 +34,51 @@ pub(super) fn apply(
             return outcome.finish(Some(failure(file, mismatch)));
         }
     }
+    if let Some(failure) = preflight() {
+        return outcome.finish(Some(failure));
+    }
     let mut staged: Vec<Replacement<'_>> = Vec::with_capacity(order.len());
     for (index, file) in order.iter().enumerate() {
-        let result = match hook(Step::Stage(index)) {
-            Ok(()) => Replacement::stage(&file.captured, &file.proposed, &mut || {
-                hook(Step::Link(index))
-            }),
-            Err(error) => Err(Unstaged {
-                mismatch: Mismatch::Io(error),
-                partial: None,
-            }),
-        };
-        match result {
-            Ok(replacement) => staged.push(replacement),
-            Err(unstaged) => {
-                staged.extend(unstaged.partial);
-                outcome.release(staged, hook);
-                return outcome.finish(Some(failure(file, unstaged.mismatch)));
-            }
+        let mut replacement = Replacement::new(file);
+        let result = hook(Step::Stage(index))
+            .map_err(Mismatch::Io)
+            .and_then(|()| replacement.stage(|| hook(Step::Link(index))));
+        staged.push(replacement);
+        if let Err(mismatch) = result {
+            outcome.release(staged, true, hook);
+            return outcome.finish(Some(failure(file, mismatch)));
         }
     }
     // Staging took time; the first check does not cover it.
     for (replacement, file) in staged.iter().zip(&order) {
         if let Err(mismatch) = replacement.recheck() {
             let failure = failure(file, mismatch);
-            outcome.release(staged, hook);
+            outcome.release(staged, true, hook);
             return outcome.finish(Some(failure));
         }
     }
     for index in 0..staged.len() {
-        if let Err(error) = hook(Step::Install(index)).and_then(|()| staged[index].install()) {
-            let failure = failure(order[index], Mismatch::Io(error));
-            for restored in (0..index).rev() {
-                let position = outcome.position(order[restored]);
-                outcome.states[position] =
-                    match staged[restored].restore(hook(Step::Restore(restored))) {
-                        Ok(()) => FileState::Restored,
-                        Err(unrestored) => FileState::RecoveryRequired {
-                            observed: unrestored.observed,
-                            original: unrestored.original,
-                        },
-                    };
+        match hook(Step::Install(index))
+            .map_err(Mismatch::Io)
+            .and_then(|()| staged[index].install())
+        {
+            Ok(state) => {
+                let position = outcome.position(order[index]);
+                outcome.states[position] = state;
             }
-            outcome.release(staged, hook);
-            return outcome.finish(Some(failure));
+            Err(error) => {
+                let failure = failure(order[index], error);
+                for restored in (0..index).rev() {
+                    let position = outcome.position(order[restored]);
+                    outcome.states[position] =
+                        staged[restored].restore(hook(Step::Restore(restored)));
+                }
+                outcome.release(staged, true, hook);
+                return outcome.finish(Some(failure));
+            }
         }
-        let position = outcome.position(order[index]);
-        outcome.states[position] = FileState::Replaced;
     }
-    outcome.release(staged, hook);
+    outcome.release(staged, false, hook);
     outcome.finish(None)
 }
 
@@ -121,14 +118,15 @@ impl Outcome<'_> {
     fn release(
         &mut self,
         staged: Vec<Replacement<'_>>,
+        rollback: bool,
         hook: &mut dyn FnMut(Step) -> io::Result<()>,
     ) {
-        for (index, replacement) in staged.into_iter().enumerate() {
+        for (index, replacement) in staged.into_iter().enumerate().rev() {
             let fault = hook(Step::Cleanup(index));
             self.leftovers
                 .extend(
                     replacement
-                        .release(fault)
+                        .release(rollback, fault)
                         .into_iter()
                         .map(|leftover| Leftover {
                             path: leftover.path,
@@ -142,11 +140,21 @@ impl Outcome<'_> {
     /// and the failure, as the design's per-file outcomes decide it.
     fn finish(self, failure: Option<ApplyFailure>) -> Applied {
         let any = |wanted: fn(&FileState) -> bool| self.states.iter().any(wanted);
-        let effect = if any(|state| matches!(state, FileState::RecoveryRequired { .. })) {
+        let effect = if any(|state| {
+            matches!(
+                state,
+                FileState::RecoveryRequired { .. } | FileState::RemovalRequired { .. }
+            )
+        }) {
             Effect::RecoveryRequired
         } else if any(|state| *state == FileState::Restored) {
             Effect::RolledBack
-        } else if any(|state| *state == FileState::Replaced) {
+        } else if any(|state| {
+            matches!(
+                state,
+                FileState::Replaced | FileState::Created | FileState::Deleted
+            )
+        }) {
             Effect::Applied
         } else if failure.is_some() {
             Effect::Unchanged

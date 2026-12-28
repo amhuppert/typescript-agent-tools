@@ -54,9 +54,9 @@ tsparse --check --project tsconfig.json
 | `--show` by selector | optional | in each selector; `NAME` alone with a project | one or more [selectors](#selectors), or `-` for the [lines of a search](#input-from-a-search) | [excerpt options](#selected-lines), [`--uses`](#what-a-declaration-uses), `--limit N` or `--limit all`, `--all`, `--json`, `--pretty` with `--json`, `-o` |
 | `--show` by name | optional | required without `--project`; optional with it, to narrow the search | `--name NAME [--kind KIND] [--top-level]` | [excerpt options](#selected-lines), [`--uses`](#what-a-declaration-uses), `--limit N` or `--limit all`, `--all`, `--json`, `--pretty` with `--json`, `-o` |
 | `--show` by position | optional | exactly one named file, as the operand or in `--at` | `--at LINE:COLUMN FILE` or `--at FILE:LINE:COLUMN` | [excerpt options](#selected-lines), [`--uses`](#what-a-declaration-uses), `--limit N` or `--limit all`, `--all`, `--json`, `--pretty` with `--json`, `-o` |
-| `--show` by test path | none | exactly one named file | `--test-path JSON` from the [test view](#test-view) | [excerpt options](#selected-lines), [`--uses`](#what-a-declaration-uses), `--limit`, `--all`, `--json`, `--pretty` with `--json`, `-o` |
+| `--show` by test path | none | exactly one named file | `--test-path JSON` with the `test_path` array from [`--test-outline --json`](#test-view) | [excerpt options](#selected-lines), [`--uses`](#what-a-declaration-uses), `--limit`, `--all`, `--json`, `--pretty` with `--json`, `-o` |
 | `--show-batch` | none | JSON file or `-` for stdin | [selections](#batch-reads) in the JSON request | `--limit N\|all` per selection, `--json`, `--pretty` with `--json`, `-o` |
-| `--references` | required | required for `--at`, as for show; optional for `--name`, to narrow the candidates | one or more [selectors](#selectors), `-` for the [lines of a search](#input-from-a-search), or exactly one of `--name`, `--at` | `--calls`, `--summary` with `--jsonl`, `--no-tests`, `--file FILE`, `--limit N` or `--limit all`, `--json`, `--pretty` (alone, the indented document), `-o` ([find references](references.md)) |
+| `--references` | required | required for `--at`, as for show; optional for `--name`, to narrow the candidates | one or more [selectors](#selectors), `-` for the [lines of a search](#input-from-a-search), or exactly one of `--name`, `--at` | `--calls` or `--writes`, `--summary` with `--jsonl`, `--no-tests`, `--file FILE`, `--limit N` or `--limit all`, `--json`, `--pretty` (alone, the indented document), `-o` ([find references](references.md)) |
 | `--test-outline` | none | exactly one named file | none | `--limit N` or `--limit all`, `--json`, `--pretty` with `--json`, `-o` ([test view](#test-view)) |
 
 Each `--show` without a project also takes [`--rev REV`](#old-revisions).
@@ -280,6 +280,12 @@ a final line break exists. In a project, FILE is matched and must be
 a searched file as for [every project query](#project-mode).
 
 ### Input from a search
+
+A [patch](editing.md#patches) row `FILE:LINE:COLUMN NAME +N -M` selects the
+innermost declaration at that changed position in the new text. A change to
+a leading comment selects the declaration below it. The reader checks the printed label at that position, including when two declarations
+share a name. File operations and changes without a declaration supply no
+declaration row.
 
 `--show -`, `--outline -` and `--references -` read lines from stdin, as a search or
 the compiler prints them. `-` is the only operand of its call.
@@ -684,8 +690,8 @@ Supply a nonempty array. Each entry takes exactly one of `name`, `at` or
 `test_path`, plus `file` unless the position already includes it. The
 `name`, `at` and `file` fields take strings and treat `null` as absent.
 With `name`, optionally give `kind` (an outline kind) and `top_level` (a
-boolean, default false). Copy `test_path` as a JSON array, including its
-ancestors. These three new fields reject `null`. Unknown and
+boolean, default false). Copy the entire `test_path` array from
+`--test-outline --json`, including its ancestors. These three new fields reject `null`. Unknown and
 duplicate fields are errors. Invalid JSON or a malformed request fails
 the whole batch with `input.batch` (exit 2). Inspect `error.issues` in
 JSON for paths such as `selections[1].at`. Validation precedes source reads.
@@ -906,6 +912,15 @@ imports or re-exports it, while `--name made` selects
 `import { createThing as made }`. A specifier without a key keeps its entry,
 label, and anchor, and `--at` on its name shows its whole declaration; a
 `--name` that misses its file names it ([import hint](#import-hint)).
+The project edit [`remove_reexport`](editing.md) selects by the name
+the module exports, including an unrenamed specifier.
+A `move_declaration` name searches only the top level. In a
+`delete_declaration` batch a name selects all declarations of one symbol,
+and a test statement can be selected at its first token. The rows of a
+deletion refusal select the smallest enclosing declarations or tests in
+`--show -`, including a local helper in a suite. An `at` entry can also
+select a default export assignment or an entire destructuring statement.
+The deletion checks uses of every binding it removes.
 Only imports and exports follow workspace symbols: object-literal properties
 keep their keys (workspace symbols omit them), so a name shared by a
 declaration and a property, often a test mock, is ambiguous and `--at`
@@ -1693,6 +1708,11 @@ src/app.ts:5:21 missing_module "./draft"
 checked 1 changed file and 0 importers: 4 problems, 1 name not judged (missing module "./draft")
 ```
 
+[`--apply-patch PATCH --project TSCONFIG`](editing.md#patches) compares
+these rows across the write or a proposed plan. Configuration changes compare
+the whole project. The last line counts changed TypeScript files outside both
+versions of the project. The patch prints only new problems and keeps its exit code.
+
 **The rule** is TypeScript 7's: there is a row exactly where its checker reports one of
 these codes, at the same place, under the options of the project. `Code` in
 `src/checking.rs` names each, and `src/project/binding/link/unresolved.rs` ports the
@@ -2060,8 +2080,8 @@ at the top level, even inside a helper function. Entries are ordered by
 position, which is a pre-order, and every level is shown; there is no
 `--depth`.
 
-**Stable paths.** Each entry gives a shell-quoted `--test-path` argument
-and a `test_path` array in JSON. Pass the entire array unchanged to
+**Stable paths.** Copy the `test_path` array of the entry from
+`--test-outline --json`. Pass the entire array unchanged to
 `--show --test-path JSON FILE` or a read batch. These are file-only reads.
 Each segment is the decoded call above plus, if named, one space and the
 first argument exactly as written, including quotes, escapes and internal
@@ -2079,7 +2099,7 @@ listed position. Edits continue to require a name or position.
 
 **Output.** Text prints the file's [path](#paths-in-text), then one line per entry:
 two spaces per containment level, `LINE:COLUMN`, the call, and, when the
-entry has a name, a space and the name. The path follows. For this file:
+entry has a name, a space and the name. For this file:
 
 ```ts
  1 import { describe, it, test, beforeEach, expect } from "vitest";
@@ -2105,17 +2125,17 @@ entry has a name, a space and the name. The path follows. For this file:
 
 ```text
 edge-cases.test.ts
-3:1 describe Widget.name  --test-path '["describe Widget.name"]'
-  4:3 beforeEach  --test-path '["describe Widget.name","beforeEach"]'
-  5:3 it.each() "adds %i"  --test-path '["describe Widget.name","it.each() \"adds %i\""]'
-  6:3 describe.each() "case %s"  --test-path '["describe Widget.name","describe.each() \"case %s\""]'
-    7:5 it `handles ${"x"}`  --test-path '["describe Widget.name","describe.each() \"case %s\"","it `handles ${\"x\"}`"]'
-  9:3 it.todo "writes later"  --test-path '["describe Widget.name","it.todo \"writes later\""]'
-  10:3 it.skip "skipped one"  --test-path '["describe Widget.name","it.skip \"skipped one\""]'
-  11:3 test "with options"  --test-path '["describe Widget.name","test \"with options\""]'
-  12:3 it.skipIf() "conditional"  --test-path '["describe Widget.name","it.skipIf() \"conditional\""]'
-  13:3 test.concurrent "parallel"  --test-path '["describe Widget.name","test.concurrent \"parallel\""]'
-16:3 test "pw case"  --test-path '["test \"pw case\""]'
+3:1 describe Widget.name
+  4:3 beforeEach
+  5:3 it.each() "adds %i"
+  6:3 describe.each() "case %s"
+    7:5 it `handles ${"x"}`
+  9:3 it.todo "writes later"
+  10:3 it.skip "skipped one"
+  11:3 test "with options"
+  12:3 it.skipIf() "conditional"
+  13:3 test.concurrent "parallel"
+16:3 test "pw case"
 ```
 
 Line 16's `test` is at the top level, since `test.describe(…)` is not a test
@@ -2144,9 +2164,9 @@ and a cut document adds `display`, as an outline's does:
 
 ```text
 edge-cases.test.ts
-3:1 describe Widget.name  --test-path '["describe Widget.name"]'
-  4:3 beforeEach  --test-path '["describe Widget.name","beforeEach"]'
-  5:3 it.each() "adds %i"  --test-path '["describe Widget.name","it.each() \"adds %i\""]'
+3:1 describe Widget.name
+  4:3 beforeEach
+  5:3 it.each() "adds %i"
 … 8 more entries; see all with: tsparse --test-outline edge-cases.test.ts --limit all, or write them to a file with -o FILE
 ```
 
@@ -2163,8 +2183,8 @@ budget at other counts), and a JSON or other non-source file is
 `CODE: message` (exit 2).
 
 JavaScript test files are accepted by the same file reader. Their listed
-positions select statements for `--show`; every edit entry point still refuses
-JavaScript. The view reads no project, so a project capability refusal or
+positions select statements for `--show`. Structural edits refuse JavaScript.
+[`--apply-patch`](editing.md#patches) treats it as unchecked text. The view reads no project, so a project capability refusal or
 TS1540 does not prevent this syntax-only listing.
 
 **Library.** `navigation::test_outline_file(path)` returns a `TestOutline`

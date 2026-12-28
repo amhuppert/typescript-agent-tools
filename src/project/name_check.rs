@@ -8,10 +8,10 @@ use super::binding::unresolved::Unresolved;
 use super::sources::FileId;
 use super::{Project, references};
 use crate::analysis::{AnalysisError, QueryErrorKind};
-use crate::editing::PreparedFile;
+use crate::input::{Case, InputKind, exact_path};
 use crate::name_check::{
-    CheckedNames, NameProblem, NameProblemKind, NamesBefore, NamesRequest, NewNames, Subject,
-    by_subject,
+    CheckedNames, NameComparison, NameProblem, NameProblemKind, NamesBefore, NamesRequest,
+    NewNames, Subject, by_subject,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ impl Project {
         // What a declaration file that is gone declared is not known.
         let reaches_all =
             self.declare_globally(&changed) || request.gone.iter().any(|gone| is_declaration(gone));
-        let found = self.checked(&changed, reaches_all, !request.gone.is_empty());
+        let found = self.checked(&changed, reaches_all, !request.gone.is_empty(), None);
         let is_problem = |row: &&Unresolved| {
             row.kind != NameProblemKind::UnusedImport || self.semantic.no_unused_locals
         };
@@ -112,7 +112,13 @@ impl Project {
     /// What does not resolve in the `changed` files and in those that import
     /// from them, or in all, and after a deletion in every file with an import
     /// that leads nowhere.
-    fn checked(&self, changed: &HashSet<FileId>, all: bool, is_deletion: bool) -> Checked<'_> {
+    fn checked(
+        &self,
+        changed: &HashSet<FileId>,
+        all: bool,
+        is_deletion: bool,
+        before: Option<&NamesBefore>,
+    ) -> Checked<'_> {
         let found = &self.bindings.unresolved;
         let mut importers: BTreeSet<FileId> = if all {
             let files = self.sources.ids();
@@ -122,6 +128,16 @@ impl Project {
         } else {
             self.bindings.importers(self.sources.ids(), changed)
         };
+        if let Some(before) = before
+            && !all
+            && !before.importers.is_empty()
+        {
+            importers.extend(
+                self.sources
+                    .ids()
+                    .filter(|&file| before.importers.contains(&self.sources.get(file).display)),
+            );
+        }
         if is_deletion {
             let broken = found.problems.iter();
             let broken = broken.filter(|row| row.kind == NameProblemKind::MissingModule);
@@ -161,9 +177,29 @@ impl Project {
     /// compared with (`new_names`).
     pub(super) fn names_before(&self, files: impl Iterator<Item = FileId>) -> NamesBefore {
         let found = &self.bindings.unresolved;
-        let problem = |row: &Unresolved| (self.subject(row), row.start);
+        let problem = |row: &Unresolved| (self.subject(row), Some(row.start));
+        let files: HashSet<_> = files.collect();
+        let reaches_all = self.declare_globally(&files);
+        let importers = if reaches_all {
+            BTreeSet::new()
+        } else {
+            self.bindings
+                .importers(self.sources.ids(), &files)
+                .into_iter()
+                .map(|id| self.sources.get(id).display.clone())
+                .collect()
+        };
         NamesBefore {
-            reaches_all: self.declare_globally(&files.collect()),
+            outside: Vec::new(),
+            reaches_all,
+            importers,
+            edited: files
+                .into_iter()
+                .map(|id| {
+                    let file = self.sources.get(id);
+                    (file.display.clone(), file.path.clone())
+                })
+                .collect(),
             problems: found.problems.iter().map(problem).collect(),
             unjudged: found
                 .unjudged
@@ -171,6 +207,22 @@ impl Project {
                 .map(|&name| self.unjudged(name))
                 .collect(),
         }
+    }
+
+    pub(super) fn patch_names_before(
+        &self,
+        files: &[PathBuf],
+    ) -> Result<NamesBefore, AnalysisError> {
+        let (changed, outside) = self.searched_among(files.iter().map(PathBuf::as_path))?;
+        let mut before = self.names_before(changed.into_iter());
+        before.outside = outside;
+        for file in files {
+            if self.files.is_configuration(file)? {
+                before.reaches_all = true;
+                break;
+            }
+        }
+        Ok(before)
     }
 
     fn unjudged(&self, (file, missing): (FileId, MissingImportId)) -> (String, String) {
@@ -183,27 +235,35 @@ impl Project {
     /// either. A problem is one from before if it is of the same subject,
     /// wherever it stands. Of more than before of one subject, those are old that
     /// stand where one stood, and then the first.
-    pub(crate) fn new_names(
-        &self,
-        before: &NamesBefore,
-        edited: &[PreparedFile],
-    ) -> Result<NewNames, AnalysisError> {
-        let edited: Vec<&PreparedFile> = edited.iter().filter(|file| file.changes()).collect();
-        let (changed, _) = self.searched_among(edited.iter().map(|file| file.path()))?;
-        let reaches_all = before.reaches_all || self.declare_globally(&changed);
-        let found = self.checked(&changed, reaches_all, false);
+    pub(crate) fn new_names(&self, comparison: &NameComparison) -> Result<NewNames, AnalysisError> {
+        let before = &comparison.before;
+        let (changed, outside) =
+            self.searched_among(comparison.files.iter().map(PathBuf::as_path))?;
+        let mut reaches_all = before.reaches_all || self.declare_globally(&changed);
+        let mut files_outside = 0;
+        let mut checked_files = 0;
+        for (index, file) in comparison.files.iter().enumerate() {
+            reaches_all |= self.files.is_configuration(file)?;
+            if InputKind::of(exact_path(file)?, Case::detect()) == InputKind::TypeScript {
+                // A creation is absent before, a deletion after. Both ends
+                // of a move have their own index in the same path list.
+                if outside.binary_search(&index).is_ok()
+                    && before.outside.binary_search(&index).is_ok()
+                {
+                    files_outside += 1;
+                } else {
+                    checked_files += 1;
+                }
+            }
+        }
+        let found = self.checked(&changed, reaches_all, comparison.deletion, Some(before));
 
         // The places from before in the proposed text, `None` for one that an
         // edit replaced.
         let mut known: HashMap<&Subject, Vec<Option<usize>>> = HashMap::new();
         let mut unused = HashSet::new();
         for (subject, start) in &before.problems {
-            let edited = edited.iter().find(|file| file.display() == subject.file);
-            let start = match edited {
-                Some(file) => file.proposed_offset(*start),
-                None => Some(*start),
-            };
-            known.entry(subject).or_default().push(start);
+            known.entry(subject).or_default().push(*start);
             if subject.kind == NameProblemKind::UnusedImport {
                 let names = subject.names();
                 unused.extend(names.map(|name| (&*subject.file, name, &subject.module)));
@@ -238,6 +298,9 @@ impl Project {
         }
         let missing: BTreeSet<&String> = unjudged.iter().map(|(_, module)| module).collect();
         Ok(NewNames {
+            files_outside,
+            checked_files,
+            whole_project: reaches_all,
             problems: new
                 .into_iter()
                 .map(|(place, _)| self.name_problem(place, 1))

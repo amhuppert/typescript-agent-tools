@@ -119,7 +119,7 @@ fn trim(fragment: &str, first_line: FirstLine) -> &str {
 
 /// The line-ending style at `at`: the line break that ends its line, else
 /// the text's first line break, else LF.
-fn eol(text: &str, at: usize) -> &'static str {
+pub(super) fn eol(text: &str, at: usize) -> &'static str {
     let style = |found: &str| match found {
         "\r\n" => "\r\n",
         "\r" => "\r",
@@ -202,8 +202,21 @@ pub(super) fn first(ast: &Ast<'_>, fragment: &str, edit: usize) -> Seam {
         .take_while(|&end| end <= doc.min(directive))
         .last()
         .unwrap_or_else(|| lexer::shebang_end(text));
-    let end = eol(text, at);
-    let before = if at == 0 { "" } else { end };
+    standalone(text, at, at != 0, fragment, edit)
+}
+
+/// Insert after the entire cut, including the removed line break.
+pub(super) fn after_removal(ast: &Ast<'_>, fragment: &str, edit: usize) -> Seam {
+    standalone(ast.source(), ast.source().len(), false, fragment, edit)
+}
+
+fn standalone(text: &str, at: usize, leading: bool, fragment: &str, edit: usize) -> Seam {
+    let end = if text.is_empty() {
+        eol(fragment, 0)
+    } else {
+        eol(text, at)
+    };
+    let before = if leading { end } else { "" };
     let after = if text[at..].starts_with(lexer::line_break) {
         ""
     } else {
@@ -356,13 +369,7 @@ pub(super) fn body(ast: &Ast<'_>, body: NodeId, fragment: &str, edit: usize) -> 
 pub(super) fn after(ast: &Ast<'_>, statement: NodeId, fragment: &str, edit: usize) -> Seam {
     let text = ast.source();
     let end = ast.node(statement).span.end;
-    let mut seam = end;
-    for comment in lexer::comments(text, end) {
-        if comment.space_before.contains(lexer::line_break) {
-            break;
-        }
-        seam = comment.start + comment.text.len();
-    }
+    let seam = trailing_end(text, end);
     let fragment = trim(fragment, FirstLine::AtLineStart);
     let indent = indentation(text, ast.token_span(statement).start).to_owned();
     let eol = eol(text, seam);
@@ -781,7 +788,7 @@ impl Attachments {
                 let before = self.coverage.governing(line);
                 let after =
                     composed_coverage.governing(composed_line).map(|start| {
-                        match composition.origin(start) {
+                        match composition.byte_origin(start) {
                             Origin::Preserved(start) => Some(start),
                             Origin::Changed { .. } => None,
                         }
@@ -813,6 +820,30 @@ impl Attachments {
                 });
             }
         }
+        // A file header may precede the first import or stand apart
+        // above the first declaration following the imports. Only when
+        // that statement goes can the header pass to its neighbour.
+        let mut headers = Vec::new();
+        let statements = crate::syntax::ids(original.root(), "statements");
+        let first_import = statements
+            .first()
+            .filter(|&&stmt| original.node(stmt).syntax_kind == SyntaxKind::ImportDeclaration);
+        let first_declaration = statements.get(super::imports::insertion_index(original));
+        for &stmt in first_import.into_iter().chain(first_declaration) {
+            let token = original.token_span(stmt).start;
+            if composition.regions().iter().any(|r| {
+                r.change.text.is_empty()
+                    && (r.change.span.start..r.change.span.end).contains(&token)
+            }) && let Some(docs) = jsdoc(original, token)
+            {
+                let boundary = if Some(&stmt) == first_import {
+                    token
+                } else {
+                    crate::navigation::leading_start(original, stmt)
+                };
+                headers.extend(docs.into_iter().filter(|s| s.end <= boundary));
+            }
+        }
         // The first token after each change, when it is preserved: the
         // trivia before it, and so the JSDoc it collects, may have changed.
         let mut checked = Vec::new();
@@ -820,28 +851,47 @@ impl Attachments {
             let composed_next = Lexer::new(composition.text(), region.composed.end)
                 .next()
                 .start;
-            let Origin::Preserved(next) = composition.origin(composed_next) else {
+            let Origin::Preserved(next) = composition.byte_origin(composed_next) else {
                 continue;
             };
             if checked.contains(&next) {
                 continue;
             }
             checked.push(next);
-            let (Some(before), Some(after)) =
-                (jsdoc(original, next), jsdoc(composed, composed_next))
+            // Adding a modifier moves the start of the same declaration
+            // to the insertion. Its old first token now starts a child.
+            let documented = if next == region.change.span.start
+                && crate::syntax::ids(composed.root(), "statements")
+                    .iter()
+                    .any(|&stmt| {
+                        let span = composed.token_span(stmt);
+                        span.start == region.composed.start && span.end > composed_next
+                    }) {
+                region.composed.start
+            } else {
+                composed_next
+            };
+            let (Some(before), Some(after)) = (jsdoc(original, next), jsdoc(composed, documented))
             else {
                 continue;
             };
-            let after: Vec<Option<Span>> = after
+            let mut after: Vec<Option<Span>> = after
                 .into_iter()
-                .map(|span| match composition.origin(span.start) {
-                    Origin::Preserved(start) => Some(Span {
-                        start,
-                        end: start + (span.end - span.start),
-                    }),
-                    Origin::Changed { .. } => None,
+                .map(|span| {
+                    // A renamed JSDoc link can change a comment's length.
+                    match (
+                        composition.byte_origin(span.start),
+                        composition.byte_origin(span.end - 1),
+                    ) {
+                        (Origin::Preserved(start), Origin::Preserved(last)) => Some(Span {
+                            start,
+                            end: last + 1,
+                        }),
+                        _ => None,
+                    }
                 })
                 .collect();
+            after.retain(|s| s.is_none_or(|s| !headers.contains(&s)));
             let message = if after.contains(&None) {
                 "a JSDoc comment in the fragment would document the preserved syntax that follows it"
             } else if after.into_iter().flatten().collect::<Vec<_>>() != before {
@@ -857,4 +907,89 @@ impl Attachments {
         }
         Ok(())
     }
+}
+
+/// Take the line ending with a removed statement when the rest of that
+/// line is empty. Never swallow a trailing comment or another statement.
+pub(super) fn cut_statement(ast: &Ast<'_>, mut span: Span, edit: usize) -> Seam {
+    let text = ast.source();
+    // When the whole statement owns its line, the indentation is
+    // part of the cut too. Keep spaces that separate inline statements.
+    let indent = indentation(text, span.start);
+    if text[..span.start].ends_with(indent) {
+        let start = span.start - indent.len();
+        if start == 0 || text[..start].ends_with(lexer::line_break) {
+            span.start = start;
+        }
+    }
+    let tail = &text[span.end..];
+    let spaces = tail.len() - tail.trim_start_matches([' ', '\t']).len();
+    let at = span.end + spaces;
+    if span.start == 0 || text[..span.start].ends_with(lexer::line_break) {
+        if let Some(br) = crate::source::line_breaks(&text[at..])
+            .next()
+            .filter(|br| br.start == 0)
+        {
+            span.end = at + br.end;
+        } else if at == text.len() {
+            span.end = at;
+        }
+    } else {
+        span.end = at;
+    }
+    splice(span, String::new(), edit)
+}
+
+/// A run of cuts owns the redundant separators between its statements.
+/// Keep one blank between surviving neighbours if there was one on either side.
+pub(super) fn finish_cuts<'a>(source: &SourceText, cuts: impl Iterator<Item = &'a mut Seam>) {
+    let mut spans: Vec<_> = cuts.map(|cut| &mut cut.changes[0].change.span).collect();
+    spans.sort_unstable_by_key(|span| span.start);
+    let text = source.as_str();
+    let mut first = 0;
+    for i in 0..spans.len() {
+        let end = spans[i].end;
+        let after = crate::source::line_breaks(&text[end..])
+            .next()
+            .filter(|br| br.start == 0)
+            .map_or(end, |br| end + br.end);
+        if spans.get(i + 1).is_some_and(|next| next.start == after) {
+            spans[i].end = after;
+            continue;
+        }
+        let start = spans[first].start;
+        let pos = source.position(start);
+        let before = (pos.column == 1 && pos.line > 1)
+            .then(|| source.line(pos.line - 1).expect("previous line"))
+            .filter(|line| line.is_empty());
+        if start == 0 || before.is_some() || after == text.len() {
+            spans[i].end = after;
+        }
+        if after == text.len()
+            && let Some(blank) = before
+        {
+            spans[first].start = blank.start;
+        }
+        first = i + 1;
+    }
+}
+
+fn trailing_end(text: &str, end: usize) -> usize {
+    let mut seam = end;
+    for comment in lexer::comments(text, end) {
+        if comment.space_before.contains(lexer::line_break) {
+            break;
+        }
+        seam = comment.start + comment.text.len();
+    }
+    seam
+}
+
+/// Include the documentation that would otherwise attach to the next
+/// declaration and the comments on this one's last line.
+pub(crate) fn moved_span(ast: &Ast<'_>, statement: NodeId) -> Span {
+    let mut span = ast.token_span(statement);
+    span.start = crate::navigation::leading_start(ast, statement);
+    span.end = trailing_end(ast.source(), span.end);
+    span
 }
